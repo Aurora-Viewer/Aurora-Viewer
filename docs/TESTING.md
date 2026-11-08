@@ -10644,7 +10644,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   object has no name at all, as in the Legacy Viewer.
   `AURORA_DEMO_OPTIONS=chat:script-errors` opens that section: the switch
   on, "Also say them on a chat channel" off, its channel (1) among its
-  sub-settings.
+  sub-settings. Last comes "Aurora Demo (gagged)", a gag we wear talking
+  for us: its line shows our profile picture where the other objects show
+  the cube, in every style, the compact rows and the cards above the chat
+  bar included.
 - **`AURORA_DEMO_EMOTES=aurora|compact[:on]`**: the nearby chat in the
   Conversations window of that workspace style (`1` is `aurora`): Tess says
   a line, an emote ("/me sets a bench down…") and another line, then Nova
