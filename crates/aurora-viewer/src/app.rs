@@ -22969,6 +22969,8 @@ impl App {
                     ctx.request_repaint();
                 }
                 self.world.record_notification_history();
+                // the jabs of the pokes sent, over everything
+                ui::poke::paint_jabs(&ctx, &p, &self.skin.icons, self.settings.reduce_motion);
                 t = self.ui_parts.lap(Part::UiMenus, t);
                 // RlvUIEnabler::filterFloaterShowLoc, asked again for what the window shows
                 self.land_ui.buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
