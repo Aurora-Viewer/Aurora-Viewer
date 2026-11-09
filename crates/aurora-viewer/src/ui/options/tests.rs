@@ -423,6 +423,7 @@ const BEFORE: &[&str] = &[
     "world_mouse_walk",
     "mmo_mouse_buttons",
     "arrows_strafe",
+    "double_tap_run",
     "arrow_keys_always_move",
     "letter_keys_move",
     "walk_backwards_without_turning",
