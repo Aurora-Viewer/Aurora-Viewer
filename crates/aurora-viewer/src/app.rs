@@ -5069,6 +5069,12 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
+            // folders it created inside colored ones take their color, whoever made them
+            if let Ok(reply) = &result
+                && ui::inventory::folder_colors_inherit(&mut self.settings.inventory, &reply.folders)
+            {
+                self.inventory_ui.preferences_dirty = true;
+            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);
@@ -16231,13 +16237,15 @@ impl App {
             raw.events
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
-            ui::inventory::folder_colors_demo_frame(
+            if let Some(action) = ui::inventory::folder_colors_demo_frame(
                 &ctx,
                 &self.world.inventory,
                 &mut self.inventory_ui,
                 &mut self.settings.inventory,
                 self.frame_count,
-            );
+            ) {
+                self.apply_inventory_action(action);
+            }
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -28427,6 +28435,7 @@ impl ApplicationHandler for App {
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
                         | "aurora-folder-colors-subfolders"
+                        | "aurora-folder-colors-inherit"
                         | "aurora-explorer"
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
