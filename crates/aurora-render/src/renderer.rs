@@ -68,7 +68,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const CASCADES: usize = 3;
-const MAX_LIGHTS: usize = 64;
+const MAX_LIGHTS: usize = light_tiles::LIGHTS;
+/// Lights walked in the other passes (reflections, probe faces, impostor
+/// pictures): the head of the list, the lights that reach the view, nearest
+/// first. They walk it whole for each fragment, with no sets: 256 there cost
+/// 4.7 ms of GPU time a frame in a lit street (2026-11-10, against 64).
+const PASS_LIGHTS: usize = 64;
 /// Index in `FrameU::features` of the face-select pattern's texture slot
 /// (common.wgsl FEATURE_FACE_SELECT_SLOT).
 const FEATURE_FACE_SELECT_SLOT: usize = 2;
@@ -264,8 +269,8 @@ struct FrameU {
     light_sets: LightSets,
     /// Projector of light `i`, for the lights of `light_projectors`.
     projectors: [ProjectorU; MAX_LIGHTS],
-    /// Bit `i` (low word, then high word): light `i` is a projector.
-    light_projectors: [u32; 4],
+    /// Bit `i % 32` of word `i / 32`: light `i` is a projector.
+    light_projectors: light_tiles::Mask,
     /// World to the clip space of each projector shadow map.
     spot_vp: [[[f32; 4]; 4]; SPOT_SHADOWS],
     /// Light of each projector shadow map (-1: none).
@@ -11048,7 +11053,12 @@ impl Backend {
         u.ground_color = f.ground_color.extend(1.0).to_array();
         u.fog = f.fog_color.extend(f.fog_density).to_array();
         let n_lights = f.lights.len().min(MAX_LIGHTS);
-        u.params = [f.exposure, f.water_height, if f.shadows { 1.0 } else { 0.0 }, n_lights as f32];
+        u.params = [
+            f.exposure,
+            f.water_height,
+            if f.shadows { 1.0 } else { 0.0 },
+            n_lights.min(PASS_LIGHTS) as f32,
+        ];
         // the light the sun's shadows let through, in every pass: the
         // reflections darken their shadows as the view does
         u.soft[1] = 1.0 - f.shadow_intensity.clamp(0.0, 1.0);
@@ -12944,6 +12954,8 @@ impl Backend {
             }
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
+        // the main view walks the whole list (its sets narrow it per fragment)
+        main.params[3] = fu.lights.len().min(MAX_LIGHTS) as f32;
         main.cam_up[3] = camera_water_level;
         if self.fog_volume_now {
             main.fog_look[2][3] = crate::fog::MODE_VOLUME;
@@ -19489,6 +19501,8 @@ mod tests {
     #[test]
     fn frame_uniform_layout_is_16_byte_aligned() {
         assert_eq!(std::mem::size_of::<FrameU>() % 16, 0);
+        // wgpu's default max_uniform_buffer_binding_size: 256 lights fit
+        assert!(std::mem::size_of::<FrameU>() <= 64 << 10, "{} bytes", std::mem::size_of::<FrameU>());
     }
 
     /// The scene pass tests its vertices against the depth the prepasses
