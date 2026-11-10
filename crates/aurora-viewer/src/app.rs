@@ -16231,7 +16231,13 @@ impl App {
             raw.events
                 .extend(ui::inventory::delete_demo_events(&ctx, self.frame_count, &self.inventory_ui));
             ui::inventory::aurora_demo(&ctx, self.frame_count);
-            ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
+            ui::inventory::folder_colors_demo_frame(
+                &ctx,
+                &self.world.inventory,
+                &mut self.inventory_ui,
+                &mut self.settings.inventory,
+                self.frame_count,
+            );
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
@@ -28420,6 +28426,7 @@ impl ApplicationHandler for App {
                         | "aurora-folder-colors"
                         | "aurora-folder-colors-behind"
                         | "aurora-folder-colors-follow"
+                        | "aurora-folder-colors-subfolders"
                         | "aurora-explorer"
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
