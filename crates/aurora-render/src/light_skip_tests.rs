@@ -59,7 +59,7 @@ fn projector_at(i: i32, world_pos: vec3<f32>, n: vec3<f32>, frag: vec2<f32>) -> 
     return at;
 }
 fn projector_ambiance(at: LightAt, nl: f32, lit: f32) -> vec3<f32> { return vec3<f32>(0.3, 0.2, 0.1); }
-fn point_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> f32 { return 1.0; }
+fn point_shadow(i: i32, world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn ll_classic_mode() -> bool { return classic_mode; }
 fn colored_sky_ambient() -> bool { return true; }
 fn screen_ao(frag: vec2<f32>) -> f32 { lookups += 1u; return 0.8; }

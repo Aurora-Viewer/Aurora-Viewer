@@ -2141,6 +2141,9 @@ fn apply_test_overrides(settings: &mut Settings) {
             );
         }
     }
+    if let Ok(v) = std::env::var("AURORA_POINT_SHADOW_TINT") {
+        settings.point_shadow_tint = v != "0";
+    }
     if let Ok(v) = std::env::var("AURORA_HDR") {
         settings.hdr_emissive = v != "0";
     }

@@ -213,6 +213,7 @@ struct VoxelViewU {
     vp: [[f32; 4]; 4],
     anim_clock: [u32; 4],
     kind: [u32; 4],
+    light: [f32; 4],
 }
 
 /// object.wgsl `FogVoxelGrid`.
@@ -737,6 +738,7 @@ impl Fog {
                 vp: vp.to_cols_array_2d(),
                 anim_clock,
                 kind: [2, 0, 0, 0],
+                light: [0.0; 4],
             };
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&u));
         }
