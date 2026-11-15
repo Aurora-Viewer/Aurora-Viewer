@@ -259,6 +259,10 @@ pub struct BuildSettings {
     pub scale_uniform: bool,
     /// ScaleStretchTextures.
     pub scale_stretch_textures: bool,
+    /// Aurora: the stretch tool's face handles also stretch a whole linkset
+    /// on one axis, which the Legacy Viewer shows for a single prim only
+    /// (`stretch_linksets`; off by default, so a stretch looks as there).
+    pub stretch_linksets: bool,
     /// Keep the camera attached to the focused object while editing it.
     pub follow_edit_object: bool,
     /// Aurora: the wheel steps a number field while the pointer is over it,
@@ -996,6 +1000,7 @@ impl Default for BuildSettings {
             edit_linked: false,
             scale_uniform: false,
             scale_stretch_textures: true,
+            stretch_linksets: false,
             follow_edit_object: false,
             wheel_on_hover: false,
             shift_click: face_buttons::ModifierClick::Object,
@@ -1273,6 +1278,10 @@ pub struct BuildTool {
     pub menu_selection: bool,
     /// Selection mode of `selection`.
     pub selection_linked: bool,
+    /// Prims the last released edit changed besides the roots: a linkset
+    /// stretched on one axis carries its own place and size per prim, so the
+    /// simulator holds an undo step for each of them (`undo`).
+    stretch_prims: Vec<ObjKey>,
     /// Ordered link instruction awaiting confirmed simulator parents.
     pending_link: Option<(Vec<Uuid>, Instant)>,
     /// Mesh-header estimates refreshed from the scene before editor input.
@@ -1384,6 +1393,7 @@ impl Default for BuildTool {
             next_tag: 1,
             menu_selection: false,
             selection_linked: false,
+            stretch_prims: Vec::new(),
             pending_link: None,
             link_triangles: HashMap::new(),
             link_properties: HashSet::new(),
@@ -2613,7 +2623,8 @@ impl BuildTool {
     }
 
     /// What Undo / Redo would send: the selected roots, or the highlighted
-    /// prims with Edit linked parts (SEND_ONLY_ROOTS / SEND_CHILDREN_FIRST).
+    /// prims with Edit linked parts (SEND_ONLY_ROOTS / SEND_CHILDREN_FIRST),
+    /// and the prims a one-axis linkset stretch changed beside them.
     fn undo_units(&self, world: &World) -> Vec<usize> {
         if self.selection_linked {
             self.highlighted(world).into_iter().map(|(i, _)| i).collect()
@@ -2633,10 +2644,31 @@ impl BuildTool {
     /// LLSelectMgr::undo, which sends the whole selection once canUndo holds
     /// for one of them, so that another avatar's attachment is never sent.
     pub fn undo(&mut self, world: &World, redo: bool) {
+        let units: Vec<usize> = self.undo_units(world).into_iter().filter(|&i| undo_allowed(world, i, redo)).collect();
         let mut by_region: HashMap<RegionHandle, Vec<Uuid>> = HashMap::new();
-        for i in self.undo_units(world).into_iter().filter(|&i| undo_allowed(world, i, redo)) {
+        for &i in &units {
             if let Some(o) = world.objects.get(i) {
                 by_region.entry(o.key.region).or_default().push(o.full_id);
+            }
+        }
+        // A linkset stretched on one axis has an undo step of its own on every
+        // prim: the roots alone would leave the children stretched, and a child
+        // turned 90 degrees cannot get its size back from the root's step.
+        if !self.selection_linked {
+            for key in &self.stretch_prims {
+                let Some(idx) = world.objects.index_of(key) else {
+                    continue;
+                };
+                if !units.contains(&root_of(world, idx)) {
+                    continue;
+                }
+                let Some(o) = world.objects.get(idx) else {
+                    continue;
+                };
+                let ids = by_region.entry(o.key.region).or_default();
+                if !ids.contains(&o.full_id) {
+                    ids.push(o.full_id);
+                }
             }
         }
         for (handle, ids) in by_region {
@@ -3224,7 +3256,9 @@ impl BuildTool {
             self.rect_space = None;
         }
         let mut cmds = Vec::new();
-        self.manip.release(world, s, self.selection_linked, &mut cmds);
+        if let Some(prims) = self.manip.release(world, s, self.selection_linked, &mut cmds) {
+            self.stretch_prims = prims;
+        }
         self.land.mouse_up();
         for c in cmds {
             self.send(c);
