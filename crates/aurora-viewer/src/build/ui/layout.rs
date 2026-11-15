@@ -843,6 +843,10 @@ pub(super) fn control(
     let link = (item == Item::Linked && value && !s.legacy_window).then(|| tool.selected_link_number(world));
     ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(width);
+        let experimental = item == Item::StretchLinksets;
+        if experimental {
+            ui.spacing_mut().item_spacing.x = 6.0;
+        }
         let label = match link {
             Some(number) => aurora_i18n::tr!(
                 "build-compact-link-value",
@@ -853,7 +857,14 @@ pub(super) fn control(
         if item == Item::ShowDetailedSelection && !tool.wireframe_supported {
             ui.disable();
         }
-        let response = widgets::checkbox(ui, p, &mut value, RichText::new(label).size(common::BODY));
+        let response = ui
+            .scope(|ui| {
+                if experimental {
+                    ui.set_max_width((ui.available_width() - 19.0).max(1.0));
+                }
+                widgets::checkbox(ui, p, &mut value, RichText::new(label).size(common::BODY))
+            })
+            .inner;
         let response = match item {
             Item::ShowDetailedSelection if !tool.wireframe_supported => {
                 response.on_disabled_hover_text(aurora_i18n::tr!("build-selection-wireframe-unavailable"))
@@ -862,6 +873,10 @@ pub(super) fn control(
             Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
             _ => response,
         };
+        if experimental {
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
+            widgets::experimental_mark(ui, p, mark, ui.scope_id().with("stretch-linksets-experimental"));
+        }
         if let Some(number) = link {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
