@@ -2888,6 +2888,7 @@ impl App {
                 self.world.system_message(text);
             }
             crate::demo::experience::Reply::Nothing => {}
+            crate::demo::experience::Reply::OpenList => self.panels.experiences = true,
         }
     }
 
@@ -11009,6 +11010,7 @@ impl App {
         wanted.extend(self.conversation_log_ui.wanted_pics.drain());
         wanted.extend(self.inspect_ui.wanted_pics.drain());
         wanted.extend(self.area_search_ui.wanted_pics.get_mut().drain());
+        wanted.extend(self.experience_profile_ui.wanted_pics.drain());
         let portrait = self.appearance_ui.wanted_outfit_portrait.take();
         self.scene.textures.show_outfit_portrait(portrait);
         if let Some(image) = portrait
@@ -11089,6 +11091,7 @@ impl App {
         images.extend(self.wearable_ui.wanted_images.drain());
         images.extend(self.day_editor.wanted_images.drain());
         images.extend(self.favorite_images.drain());
+        images.extend(self.experiences_ui.wanted_images.drain());
         let overlays = self.world.rlva_overlay_frames(Instant::now());
         self.rlva_overlay_slots.retain(|id, _| {
             let keep = overlays.iter().any(|frame| frame.texture == *id);
@@ -22716,7 +22719,8 @@ impl App {
                 }
                 self.show_pay(&ctx, &p, &mut a);
                 self.show_money_tracker(&ctx, &p, &mut a);
-                self.experiences_ui.show(&ctx, &p, &mut self.world, &mut self.panels.experiences);
+                self.experiences_ui
+                    .show(&ctx, &p, &mut self.world, &mut self.panels.experiences, &self.ui_images);
                 for action in contents_actions {
                     self.apply_contents_action(action);
                 }
@@ -23063,7 +23067,11 @@ impl App {
                     self.send(cmd);
                 }
                 // the experience profile (the permission question's link)
-                if let Some((experience, change)) = self.experience_profile_ui.show(&ctx, &p, &mut self.world, &self.ui_images) {
+                let pictures = ui::experience_profile::Pictures {
+                    images: &self.ui_images,
+                    avatars: &self.avatar_pics,
+                };
+                if let Some((experience, change)) = self.experience_profile_ui.show(&ctx, &p, &mut self.world, pictures) {
                     self.world.experiences.change(experience, change);
                 }
                 // an `objectim` link clicked (LLInspectRemoteObject)
