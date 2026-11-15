@@ -349,16 +349,6 @@ impl DemoSim {
         self.placement.insert(id, (position, rotation, scale));
     }
 
-    fn remember_world_if_new(&mut self, world: &World, id: Uuid) {
-        if self.placement.contains_key(&id) {
-            return;
-        }
-        let Some(o) = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get(i)) else {
-            return;
-        };
-        self.remember_placement(id, o.position, o.rotation, o.scale);
-    }
-
     fn object_updates(&mut self, handle: u64, objects: Vec<aurora_net::objects::ObjectUpdate>) -> NetEvent {
         for o in &objects {
             self.remember_placement(o.full_id, o.position, o.rotation, o.scale);
