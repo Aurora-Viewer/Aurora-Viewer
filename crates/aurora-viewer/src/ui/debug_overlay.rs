@@ -341,7 +341,7 @@ pub fn draw_hitboxes(ctx: &egui::Context, world: &World, scene: &Scene, proj: &P
         let Some((pp, _, _)) = Scene::object_transform_unshifted(world, idx, now) else {
             continue;
         };
-        if !pp.is_finite() || pp.distance_squared(eye) > range_squared || !world.parcel_object_visible(idx) {
+        if !pp.is_finite() || pp.distance_squared(eye) > range_squared || !world.object_shown(idx) {
             continue;
         }
         let Some(rot) = hitbox_rotation(world, o, now) else {

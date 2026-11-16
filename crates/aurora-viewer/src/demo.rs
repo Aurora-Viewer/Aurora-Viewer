@@ -382,6 +382,8 @@ pub mod skin_layer;
 /// A rainbow or a 22° halo in the region's sky (AURORA_DEMO_SKY_OPTICS).
 #[path = "demo_sky.rs"]
 pub mod sky;
+#[path = "demo_skyboxes.rs"]
+pub mod skyboxes;
 /// A panel whose texture a script changes every few seconds
 /// (AURORA_DEMO_SLIDESHOW).
 #[path = "demo_slideshow.rs"]
@@ -7282,6 +7284,9 @@ pub fn events() -> Vec<NetEvent> {
     } else if neon_room::enabled() {
         // AURORA_DEMO_NEON_ROOM: inside the room, facing its pink strip
         neon_room::start()
+    } else if let Some(sky) = skyboxes::start() {
+        // AURORA_DEMO_SKYBOXES: in a skybox or on the island
+        (sky, Vec3::new(0.8, 0.4, 0.0))
     } else {
         (start, Vec3::new(0.8, 0.4, 0.0))
     };
@@ -7520,6 +7525,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());
+    ev.extend(skyboxes::events());
     ev.extend(tortured_prims::events());
     ev.extend(bom_rezzed::events());
     ev.extend(land_beside_events());

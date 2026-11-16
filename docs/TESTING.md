@@ -5069,6 +5069,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TERRAIN_CROSSING=1` | Two render-origin crossings preserving the transition position (#2335) |
 | `AURORA_DEMO_PARCEL_VISIBILITY=<mode>` | Parcel content isolation and same-owner neighbours |
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
+| `AURORA_DEMO_SKYBOXES=<start>[,off][,view]` | Skyboxes, a floating island and a vehicle at several heights, for Hide skyboxes at other heights |
 | `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, or particle load |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
 | `AURORA_DEMO_LOD_FADE=1` | Spheres and tori along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
@@ -5404,6 +5405,22 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_OPTIONS=graphics/6` for the list in Graphics > Parcels. The
   parcels are known by the demo region's UUID and their local ids, with no
   request; the demo keeps its saves in memory, never in a file.
+
+- **`AURORA_DEMO_SKYBOXES=ground|skybox|island|below[,off][,view]`**: ahead of the
+  start, a 160 m tower standing on the ground, a violet skybox at 300 m with a
+  resident inside, a resident flying alone at 220 m, an amber physical vehicle
+  hovering at 250 m with a seated rider, and far above a green floating island
+  at 3500 m (a hut and a resident on it) with a blue skybox 200 m under it. The
+  draw distance is 512 m for the run. `ground` starts on the ground, `skybox`
+  in the violet skybox, `island` on the island, `below` in the blue skybox;
+  `off` turns "Hide skyboxes at other heights" off to compare; `view` puts the
+  flycam above our avatar at frame 300, aimed at what that start tests
+  (capture at 620; `AURORA_DEMO_POS=100,100` for the ground). From the ground: the tower, the vehicle and its rider
+  show; the violet skybox, its resident and the flying resident do not, nor
+  their name tags. In the violet skybox: it and its resident show, the flying
+  resident (80 m below) does not. On the island: the blue skybox 200 m under it
+  is hidden; in the blue skybox, the island is. Opening the build tools shows
+  everything.
 
 - **`AURORA_DEMO_PARCEL_VISIBILITY=off|always|listed|except|except-listed|same-owner|same-group|group-owned-current|always-visible|lists|crossings`**:
   four parcels split the plaza at x/y 128 m. The northern parcels share an owner;

@@ -226,6 +226,7 @@ pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
 pub mod sim_console;
+pub mod sky_visibility;
 pub mod social;
 pub mod social_history;
 pub mod sound_parcels;
@@ -1009,8 +1010,11 @@ pub struct World {
     pub parcel_visibility: parcel_visibility::Visibility,
     /// Environments saved for parcels.
     pub parcel_env: parcel_env::ParcelEnv,
+    /// Skyboxes hidden from other heights (`sky_visibility`), read with the
+    /// parcel filter by `object_shown`.
+    pub sky_visibility: sky_visibility::SkyVisibility,
     /// The photo's isolation (`snapshot::isolate`): read with the parcel
-    /// filter by `parcel_object_visibility`.
+    /// filter by `object_shown`.
     pub photo_isolation: crate::snapshot::isolate::Isolation,
     /// Inventory item of the Aurora bridge while its factory sets it up
     /// (`bridge::Bridge::update`), nil otherwise: its worn object is the
@@ -1453,6 +1457,7 @@ impl World {
             parcel_name: String::new(),
             parcel_visibility: Default::default(),
             parcel_env: Default::default(),
+            sky_visibility: Default::default(),
             photo_isolation: Default::default(),
             concealed_attachment: Uuid::nil(),
             avatar_studio: false,
