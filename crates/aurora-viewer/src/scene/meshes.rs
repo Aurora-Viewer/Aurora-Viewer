@@ -37,7 +37,8 @@
 //! block came too, a heavy one from its own block. Any other level waits
 //! for the high level too and is compared with it (`Plan::Check`,
 //! `repair::reshape`): one that has the wrong shape, whatever its
-//! triangles, is made again from the high level. The Legacy Viewer draws
+//! triangles, or the right shape under a texture that stands elsewhere on
+//! it, is made again from the high level. The Legacy Viewer draws
 //! every level as uploaded.
 //!
 //! A level that differs has two geometries, `GeomKey::Mesh::alt` apart: the
@@ -61,7 +62,7 @@ use super::jobs::{JobResult, Jobs, mesh_to_faces};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
 use crate::fast_hash::FastMap;
 use aurora_assets::material::PbrOverride;
-use aurora_assets::mesh_lod::repair::{self, Plan};
+use aurora_assets::mesh_lod::repair::{self, Fault, Plan};
 use aurora_assets::{AssetError, MeshFace, MeshHeader, PbrMaterial, SkinInfo};
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -450,9 +451,11 @@ fn made_slot(lod: u8, alt: bool) -> usize {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Repairs {
     /// Levels made again from the high level for their few triangles, for
-    /// their shape (`repair::reshape`), and levels lightened.
+    /// their shape or for their texture (`repair::reshape`), and levels
+    /// lightened.
     pub rebuilt: u64,
     pub reshaped: u64,
+    pub retextured: u64,
     pub lightened: u64,
     /// Levels looked at that were fine after all, drawn as uploaded.
     pub kept: u64,
@@ -478,6 +481,7 @@ pub struct Repairs {
 
 static REBUILT: AtomicU64 = AtomicU64::new(0);
 static RESHAPED: AtomicU64 = AtomicU64::new(0);
+static RETEXTURED: AtomicU64 = AtomicU64::new(0);
 static LIGHTENED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
 static UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
@@ -527,6 +531,7 @@ impl MeshStreamer {
         Repairs {
             rebuilt: REBUILT.load(Ordering::Relaxed),
             reshaped: RESHAPED.load(Ordering::Relaxed),
+            retextured: RETEXTURED.load(Ordering::Relaxed),
             lightened: LIGHTENED.load(Ordering::Relaxed),
             kept: KEPT.load(Ordering::Relaxed),
             uploaded_triangles: UPLOADED_TRIANGLES.load(Ordering::Relaxed),
@@ -982,7 +987,8 @@ impl MeshStreamer {
             let r = Self::repairs();
             log::info!(
                 "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed; \
-                 levels of detail: {} rebuilt, {} rebuilt for their shape, {} lightened, {} kept as uploaded \
+                 levels of detail: {} rebuilt, {} rebuilt for their shape, {} rebuilt for their texture, {} lightened, \
+                 {} kept as uploaded \
                  ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
                  high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
                  of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn)",
@@ -993,6 +999,7 @@ impl MeshStreamer {
                 failed,
                 r.rebuilt,
                 r.reshaped,
+                r.retextured,
                 r.lightened,
                 r.kept,
                 r.uploaded_triangles,
@@ -1362,7 +1369,7 @@ fn repaired(
     }
     let start = Instant::now();
     let uploaded: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
-    let mut reshaped = false;
+    let mut fault = None;
     let level = if matches!(plan, Plan::Rebuild | Plan::Check) {
         // (the block is held: the level was not built before it came)
         let high = bytes
@@ -1370,12 +1377,12 @@ fn repaired(
             .and_then(|section| aurora_assets::decode_mesh_lod(section).ok());
         high.and_then(|high| {
             // too few triangles for the shape; else, with enough of them,
-            // the wrong shape
+            // the wrong shape, or the wrong texture on the right one
             let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(&high, uploaded, lod, max_error));
             sparse.flatten().or_else(|| {
-                let level = repair::reshape(&high, &faces, lod, max_error);
-                reshaped = level.is_some();
-                level
+                let (level, found) = repair::reshape(&high, &faces, lod, max_error)?;
+                fault = Some(found);
+                Some(level)
             })
         })
     } else {
@@ -1398,7 +1405,8 @@ fn repaired(
     if count {
         let (levels, from, to) = match (high, plan) {
             (true, _) => (&HIGH_LIGHTENED, &HIGH_UPLOADED_TRIANGLES, &HIGH_DRAWN_TRIANGLES),
-            (false, _) if reshaped => (&RESHAPED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, _) if fault == Some(Fault::Shape) => (&RESHAPED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, _) if fault == Some(Fault::Texture) => (&RETEXTURED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
             (false, Plan::Rebuild) => (&REBUILT, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
             (false, _) => (&LIGHTENED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
         };
@@ -1413,7 +1421,11 @@ fn repaired(
     }
     log::debug!(
         "mesh {id} lod {lod}: {plan:?}{}, {uploaded} triangles uploaded, {} drawn (error {:.4}, {:.1} ms)",
-        if reshaped { ", wrong shape" } else { "" },
+        match fault {
+            Some(Fault::Shape) => ", wrong shape",
+            Some(Fault::Texture) => ", wrong texture",
+            None => "",
+        },
         level.triangles,
         level.error,
         start.elapsed().as_secs_f64() * 1e3
@@ -2066,6 +2078,50 @@ mod tests {
                 deviation(&drawn, &top).expect("measure"),
             );
             assert!(after * 4.0 < before && after <= max_error, "level {lod}: {after} from {before}");
+        }
+    }
+
+    /// A level with the right shape and texture coordinates that point
+    /// anywhere is made again from the high level, whose texture it keeps;
+    /// the same level with its texture in place is the creator's.
+    #[test]
+    fn a_level_of_the_wrong_texture_is_made_again_from_the_high_level() {
+        use aurora_assets::mesh_lod::deviation::measure;
+        let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
+        let id = Uuid::from_u128(1);
+        for scrambled in [false, true] {
+            let (asset, _) = crate::demo::lod_repair::mistextured(scrambled).expect("asset");
+            let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+            let bytes = MeshBytes::whole(Arc::new(asset));
+            let level =
+                |lod: usize| aurora_assets::decode_mesh_lod(bytes.section(header.lods[lod].expect("level")).expect("held")).expect("faces");
+            let top = level(3);
+            // (as the lowest level it is heavy, and lightened from its own
+            // triangles)
+            for (lod, max_error) in [(2u8, 0.0021), (1, 0.0085)] {
+                let uploaded = level(usize::from(lod));
+                assert_eq!(planned(lod, usize::from(lod), &header).0, Plan::Check);
+                let before = measure(&uploaded, &top).expect("measure");
+                let (drawn, generated) = repaired(
+                    id,
+                    lod,
+                    usize::from(lod),
+                    &bytes,
+                    &header,
+                    uploaded.clone(),
+                    max_error,
+                    (false, false),
+                );
+                let after = measure(&drawn, &top).expect("measure");
+                assert_eq!(generated, scrambled, "level {lod}: {before:?}");
+                if scrambled {
+                    assert_eq!(drawn.len(), 2, "both materials keep their face");
+                    assert!(count(&drawn) <= count(&top) >> (3 - lod), "level {lod}: {}", count(&drawn));
+                    let (slid, kept) = (before.texture.expect("texture"), after.texture.expect("texture"));
+                    assert!(slid > 0.05 && kept <= max_error, "level {lod}: {kept} from {slid}");
+                    assert!(after.shape <= max_error * 1.5, "level {lod}: {}", after.shape);
+                }
+            }
         }
     }
 

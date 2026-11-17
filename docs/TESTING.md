@@ -5511,7 +5511,8 @@ both open states and the selection count. Capture at frame 620.
   692) and at frame 960 (the lightened ones: frame 1032).
   The log gives the counts at frames 420, 700 and 900 (`demo lod repair:`
   each setting, the objects drawn with a level it replaces, the levels
-  rebuilt, rebuilt for their shape, lightened and kept, the triangles
+  rebuilt, rebuilt for their shape, rebuilt for their texture, lightened
+  and kept, the triangles
   uploaded and drawn, the time of the jobs, then the same for the lighter
   high levels).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
@@ -14165,7 +14166,9 @@ the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
 meshes. It ends with the levels of detail that "Repair poor levels of
 detail" rebuilt for their few triangles, rebuilt for their shape (a level
-with enough triangles that stands away from the high level), lightened and
+with enough triangles that stands away from the high level), rebuilt for
+their texture (the right shape under texture coordinates that point
+elsewhere), lightened and
 kept as uploaded among those it looked at, their triangles as uploaded and
 as drawn, and the time of the jobs that made them, the comparisons with
 the high level included (summed over the background tasks); then the same

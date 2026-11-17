@@ -23,13 +23,20 @@
 //! surfaces ([`deviation`]) says whether the level is drawn as uploaded or
 //! made again from the high level.
 //!
+//! A fourth one shows in no shape: the right triangles under the wrong
+//! texture (the levels an uploader generates often scramble the texture
+//! coordinates: a staircase that turns to stripes a few metres away, human
+//! report of 2026-11-17). The same comparison measures how far the texture
+//! slid on the surface ([`Deviation::texture`]), and such a level is made
+//! again from the high level too ([`Fault::Texture`]).
+//!
 //! **Different from the Legacy Viewer, deliberately:** it draws every level
 //! as uploaded. A generated level stays within the error given to it, about
 //! a pixel at the nearest distance the level is drawn at
 //! (`lod_error_budgets` in the viewer), so that the change shows only where
 //! the uploaded level was wrong.
 
-use super::deviation::deviation;
+use super::deviation::{Deviation, measure};
 use super::{LodLevel, LodOptions, LodTarget, simplify};
 use crate::MeshFace;
 
@@ -73,6 +80,22 @@ const HIGH_DENSE_FROM: usize = 1536;
 /// chain made with care (a quarter of the triangles at each level, for a
 /// smooth shape) stays under the limit.
 const POOR: f32 = 1.5;
+/// A creator's level has the wrong texture when its texture stands, on
+/// average over its surface, this many times the error of a generated
+/// level away from where the high level has it: a pixel where the level
+/// starts to be drawn. Texture coordinates are stored on 16 bits and a
+/// level made with care keeps them at its corners: its texture slides far
+/// less than its surface moves.
+const SLID: f32 = 2.5;
+
+/// What [`reshape`] found wrong in an uploaded level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Its surface stands away from the high level's.
+    Shape,
+    /// Its surface is right and its texture stands elsewhere on it.
+    Texture,
+}
 
 /// Triangles of a level from the size of its block, as the Legacy Viewer
 /// estimates them for the render cost (LLMeshCostData::init,
@@ -155,8 +178,10 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
 
 /// Level `lod` made again from the `high` level when the `uploaded` one has
 /// the wrong shape: it stands more than [`POOR`] times `max_error` away
-/// from the high level ([`deviation`]). None when the uploaded level is
-/// close enough, or when nothing twice closer can be made.
+/// from the high level ([`measure`]); or the wrong texture on the right
+/// shape: its texture slid by more than [`SLID`] times `max_error`. None
+/// when the uploaded level is close enough, or when nothing twice closer
+/// can be made (for the texture: twice closer, on a shape still right).
 ///
 /// The level made is what `max_error` lets through, down to the ceiling of
 /// [`rebuild`] with up to [`POOR`] times the error. A shape that resists
@@ -166,10 +191,11 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
 ///   the high level, or when the mesh is dense;
 /// - for a light mesh, what the error lets through and no ceiling: at worst
 ///   the high level as it is, which costs little to draw.
-pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32) -> Option<LodLevel> {
+pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32) -> Option<(LodLevel, Fault)> {
     let limit = max_error * POOR;
-    let before = deviation(uploaded, high)?;
-    if before <= limit {
+    let before = measure(uploaded, high)?;
+    let slid = before.texture.filter(|slide| *slide > max_error * SLID);
+    if before.shape <= limit && slid.is_none() {
         return None;
     }
     let count = triangles(high);
@@ -190,19 +216,28 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
     ];
     let mut levels = simplify(high, &targets, &LodOptions::default());
     let (forced, bounded) = (levels.pop()?, levels.pop()?);
-    let (level, after) = if bounded.triangles <= ceiling {
-        let after = deviation(&bounded.faces, high)?;
+    let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling {
+        let after = measure(&bounded.faces, high)?;
         (bounded, after)
     } else {
-        let after = deviation(&forced.faces, high)?;
-        if after <= limit || count > HIGH_DENSE_FROM {
+        let after = measure(&forced.faces, high)?;
+        if after.shape <= limit || count > HIGH_DENSE_FROM {
             (forced, after)
         } else {
-            let after = deviation(&bounded.faces, high)?;
+            let after = measure(&bounded.faces, high)?;
             (bounded, after)
         }
     };
-    (level.triangles > 0 && after * 2.0 <= before).then_some(level)
+    if level.triangles == 0 {
+        return None;
+    }
+    if before.shape > limit {
+        return (after.shape * 2.0 <= before.shape).then_some((level, Fault::Shape));
+    }
+    // the right shape under the wrong texture: the level made keeps the
+    // shape right, and its texture twice closer at least
+    let closer = after.texture.is_some_and(|after| slid.is_some_and(|before| after * 2.0 <= before));
+    (closer && after.shape <= limit).then_some((level, Fault::Texture))
 }
 
 #[cfg(test)]
@@ -403,13 +438,14 @@ mod tests {
         let flat = [sheet(22)];
         assert!(triangles(&flat) * 5 > count && rebuild(&high, triangles(&flat), 1, 0.0085).is_none());
         for (lod, error) in [(2u8, 0.0021), (1, 0.0085), (0, 0.017)] {
-            let level = reshape(&high, &flat, lod, error).expect("made again");
+            let (level, fault) = reshape(&high, &flat, lod, error).expect("made again");
+            assert_eq!(fault, Fault::Shape);
             assert!(
                 level.triangles <= count >> (3 - lod) && level.triangles > 20,
                 "level {lod}: {}",
                 level.triangles
             );
-            let after = deviation(&level.faces, &high).unwrap();
+            let after = measure(&level.faces, &high).unwrap().shape;
             assert!(after <= error * POOR, "level {lod}: {after}");
         }
         // the same shape with fewer triangles is what a level is
@@ -435,18 +471,64 @@ mod tests {
         let light = [leaves(6)];
         let count = triangles(&light);
         assert!(count <= HIGH_DENSE_FROM);
-        let level = reshape(&light, &[sheet(4)], 2, 0.001).expect("made again");
+        let (level, _) = reshape(&light, &[sheet(4)], 2, 0.001).expect("made again");
         assert_eq!(level.triangles, count);
         // moved a little: wrong for a tight error, and still the closest
         let heavy = [leaves(10)];
         assert!(triangles(&heavy) > HIGH_DENSE_FROM);
         let near = [moved(leaves(10))];
-        let before = deviation(&near, &heavy).unwrap();
+        let before = measure(&near, &heavy).unwrap().shape;
         assert!(before > 0.004 && before < 0.012, "{before}");
         assert!(reshape(&heavy, &near, 2, 0.001).is_none());
         // against a level far from it, the forced one is the closest
-        let level = reshape(&heavy, &[sheet(4)], 2, 0.001).expect("made again");
+        let (level, _) = reshape(&heavy, &[sheet(4)], 2, 0.001).expect("made again");
         assert!(level.triangles <= triangles(&heavy) / 2, "{}", level.triangles);
+    }
+
+    /// The right shape under scrambled texture coordinates, as an uploader
+    /// generates it: made again from the high level, whose texture it keeps.
+    #[test]
+    fn a_level_of_the_wrong_texture_is_made_again() {
+        let high = [blob(64, 32)];
+        let count = triangles(&high);
+        let scrambled = |mut face: MeshFace| {
+            let mut k = 7u32;
+            for uv in &mut face.uvs {
+                k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *uv = [(k >> 8) as f32 / 16_777_216.0, (k >> 4 & 0xffff) as f32 / 65_536.0];
+            }
+            face
+        };
+        for (lod, error, level) in [(2u8, 0.0021, blob(48, 24)), (1, 0.0085, blob(24, 12)), (0, 0.017, blob(16, 8))] {
+            // the shape alone says nothing against it
+            assert!(reshape(&high, std::slice::from_ref(&level), lod, error).is_none(), "level {lod}");
+            let wrong = [scrambled(level)];
+            let before = measure(&wrong, &high).unwrap();
+            assert!(before.shape <= error * POOR, "level {lod}: {}", before.shape);
+            let (made, fault) = reshape(&high, &wrong, lod, error).expect("made again");
+            assert_eq!(fault, Fault::Texture, "level {lod}");
+            assert!(
+                made.triangles <= count >> (3 - lod) && made.triangles > 20,
+                "level {lod}: {}",
+                made.triangles
+            );
+            let after = measure(&made.faces, &high).unwrap();
+            assert!(after.shape <= error * POOR, "level {lod}: {}", after.shape);
+            assert!(
+                after.texture.unwrap() * 2.0 <= before.texture.unwrap(),
+                "level {lod}: {:?} from {:?}",
+                after.texture,
+                before.texture
+            );
+        }
+        // a texture slid by less than shows is the creator's
+        let mut slid = blob(24, 12);
+        slid.uvs.iter_mut().for_each(|uv| uv[0] += 0.001);
+        assert!(reshape(&high, &[slid], 1, 0.0085).is_none());
+        // without texture coordinates there is nothing to compare
+        let mut bare = blob(24, 12);
+        bare.uvs.clear();
+        assert!(reshape(&high, &[bare], 1, 0.0085).is_none());
     }
 
     #[test]

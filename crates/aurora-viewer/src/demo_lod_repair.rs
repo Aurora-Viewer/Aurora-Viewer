@@ -121,11 +121,16 @@ fn grid(material: usize, nu: u32, nv: u32, f: impl Fn(f32, f32) -> (Vec3, Vec3))
 
 /// A trefoil knot, a tube of 0.16 m around its curve.
 fn knot() -> Face {
+    knot_of(400, 64)
+}
+
+/// The knot as `nu` by `nv` quads.
+fn knot_of(nu: u32, nv: u32) -> Face {
     let curve = |t: f32| {
         let r = 1.0 + 0.45 * (3.0 * t).cos();
         Vec3::new(r * (2.0 * t).cos(), r * (2.0 * t).sin(), 0.45 * (3.0 * t).sin())
     };
-    grid(0, 400, 64, |u, v| {
+    grid(0, nu, nv, |u, v| {
         let t = u * std::f32::consts::TAU;
         let centre = curve(t);
         let tangent = (curve(t + 1e-3) - centre).normalize_or(Vec3::X);
@@ -213,6 +218,23 @@ pub(crate) fn asset(collapsed: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::A
 /// object.
 pub(crate) fn misshapen() -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
     encoded(vec![ball(), base()])
+}
+
+/// The asset whose lower levels are the knot again with a twelfth of its
+/// triangles, as a creator makes them with care; `scrambled`: with texture
+/// coordinates that point anywhere, as an uploader generates them. (The
+/// demo objects have no picture to show it: for the tests.)
+#[cfg(test)]
+pub(crate) fn mistextured(scrambled: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
+    let mut knot = knot_of(160, 26);
+    if scrambled {
+        let mut k = 7u32;
+        for vertex in &mut knot.vertices {
+            k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            vertex.uv = [(k >> 8) as f32 / 16_777_216.0 * 8.0, (k >> 4 & 0xffff) as f32 / 65_536.0];
+        }
+    }
+    encoded(vec![knot, base()])
 }
 
 /// The knot on its base as the high level, `lower` as the three others.
@@ -305,7 +327,8 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         let r = crate::scene::meshes::MeshStreamer::repairs();
         log::info!(
             "demo lod repair: frame {frame}, repair {}, {} objects drawn with a level it replaces; \
-             {} levels rebuilt, {} rebuilt for their shape, {} lightened, {} kept as uploaded; \
+             {} levels rebuilt, {} rebuilt for their shape, {} rebuilt for their texture, {} lightened, \
+             {} kept as uploaded; \
              {} triangles uploaded, {} drawn; {:.1} ms of jobs; \
              lighter high levels {}, {} objects drawn from one; {} made, {} kept as uploaded; \
              {} triangles uploaded, {} drawn; {:.1} ms of jobs",
@@ -313,6 +336,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             scene.lod_repair_objects().len(),
             r.rebuilt,
             r.reshaped,
+            r.retextured,
             r.lightened,
             r.kept,
             r.uploaded_triangles,

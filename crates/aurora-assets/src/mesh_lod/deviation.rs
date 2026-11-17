@@ -10,6 +10,11 @@
 //! Points are spread over each surface by area, and each looks for the
 //! other surface through a grid of its triangles: a few hundred exact
 //! point-triangle distances, whatever the size of the mesh.
+//!
+//! A level can have the right shape and the wrong texture too (the levels
+//! an uploader generates often scramble the texture coordinates): the same
+//! points say how far the texture of the level stands, on the surface, from
+//! where the high level has it ([`Deviation::texture`]).
 
 use crate::MeshFace;
 
@@ -27,6 +32,13 @@ const REACH: i32 = 3;
 /// Triangles times cells past which a surface is not put in the grid (a
 /// hostile mesh of many large triangles): no measure.
 const MAX_ENTRIES: usize = 4_000_000;
+/// Where the texture of a point is looked for on the high level: on the
+/// triangles up to twice as far as the closest one, and this much farther.
+/// Two sides of a seam of the texture, or of a thin shell, are as close as
+/// one another: the one that agrees with the level is its place.
+const SEAM: f32 = 0.005;
+/// Points with a texture on both levels under which it is not measured.
+const MEASURED: usize = SAMPLES / 8;
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -48,54 +60,85 @@ fn mix(a: V3, ab: V3, ac: V3, v: f32, w: f32) -> V3 {
     ]
 }
 
-/// Squared distance from `p` to triangle `t` (the closest point by its
-/// Voronoi regions: Ericson, Real-Time Collision Detection, 5.1.5).
-fn distance2(p: V3, t: &[V3; 3]) -> f32 {
+/// The point of triangle `t` closest to `p`: its squared distance, and
+/// where it is along the sides `ab` and `ac` (by the Voronoi regions of the
+/// triangle: Ericson, Real-Time Collision Detection, 5.1.5).
+fn closest(p: V3, t: &[V3; 3]) -> (f32, f32, f32) {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));
-    let closest = 'found: {
+    let (v, w) = 'found: {
         if d1 <= 0.0 && d2 <= 0.0 {
-            break 'found a;
+            break 'found (0.0, 0.0);
         }
         let bp = sub(p, b);
         let (d3, d4) = (dot(ab, bp), dot(ac, bp));
         if d3 >= 0.0 && d4 <= d3 {
-            break 'found b;
+            break 'found (1.0, 0.0);
         }
         let vc = d1 * d4 - d3 * d2;
         if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
-            break 'found mix(a, ab, ac, d1 / (d1 - d3).max(f32::MIN_POSITIVE), 0.0);
+            break 'found (d1 / (d1 - d3).max(f32::MIN_POSITIVE), 0.0);
         }
         let cp = sub(p, c);
         let (d5, d6) = (dot(ab, cp), dot(ac, cp));
         if d6 >= 0.0 && d5 <= d6 {
-            break 'found c;
+            break 'found (0.0, 1.0);
         }
         let vb = d5 * d2 - d1 * d6;
         if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
-            break 'found mix(a, ab, ac, 0.0, d2 / (d2 - d6).max(f32::MIN_POSITIVE));
+            break 'found (0.0, d2 / (d2 - d6).max(f32::MIN_POSITIVE));
         }
         let va = d3 * d6 - d5 * d4;
         if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
             let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(f32::MIN_POSITIVE);
-            break 'found mix(a, ab, ac, 1.0 - w, w);
+            break 'found (1.0 - w, w);
         }
         let sum = va + vb + vc;
         if sum.abs() <= f32::MIN_POSITIVE {
             // (a sliver: one of its corners is as close as anything)
-            break 'found a;
+            break 'found (0.0, 0.0);
         }
-        mix(a, ab, ac, vb / sum, vc / sum)
+        (vb / sum, vc / sum)
     };
-    let d = sub(p, closest);
-    dot(d, d)
+    let d = sub(p, mix(a, ab, ac, v, w));
+    (dot(d, d), v, w)
+}
+
+/// The texture of a triangle.
+#[derive(Clone, Copy)]
+struct Mapping {
+    /// The face of the mesh it belongs to: a face has its own texture.
+    face: u32,
+    /// The texture coordinates of its corners; None for a face without any,
+    /// or for values that are not numbers.
+    uv: Option<[[f32; 2]; 3]>,
+    /// Lengths of the surface that one unit of the texture covers on it, by
+    /// the ratio of the two areas (as the simplifier counts a slide of the
+    /// texture). 0 without a texture, or for one squeezed to nothing.
+    density: f32,
+}
+
+impl Mapping {
+    fn at(uv: &[[f32; 2]; 3], v: f32, w: f32) -> [f32; 2] {
+        std::array::from_fn(|k| uv[0][k] + (uv[1][k] - uv[0][k]) * v + (uv[2][k] - uv[0][k]) * w)
+    }
+}
+
+/// A point of a surface: its triangle, and where it is along two sides.
+struct Sample {
+    p: V3,
+    triangle: usize,
+    v: f32,
+    w: f32,
 }
 
 /// The triangles of a surface, in the frame of the high level: its box
 /// centred on the origin, its largest dimension 1.
 struct Surface {
     triangles: Vec<[V3; 3]>,
+    /// The texture of each triangle.
+    mappings: Vec<Mapping>,
     /// The triangles of each cell: `cells[starts[c]..starts[c + 1]]`.
     starts: Vec<u32>,
     cells: Vec<u32>,
@@ -150,16 +193,35 @@ impl Surface {
     /// None for a surface too large for the grid (`MAX_ENTRIES`); one with
     /// nothing to draw has no triangle.
     fn build(faces: &[MeshFace], frame: &Frame) -> Option<Surface> {
-        let mut triangles = Vec::new();
-        for f in faces {
+        let (mut triangles, mut mappings) = (Vec::new(), Vec::new());
+        for (face, f) in faces.iter().enumerate() {
+            let textured = f.uvs.len() == f.positions.len();
             for t in f.indices.as_chunks::<3>().0 {
                 let corner = |i: u16| f.positions.get(usize::from(i)).map(|p| frame.point(*p));
                 let (Some(a), Some(b), Some(c)) = (corner(t[0]), corner(t[1]), corner(t[2])) else {
                     continue;
                 };
-                if [a, b, c].iter().flatten().all(|v| v.is_finite()) {
-                    triangles.push([a, b, c]);
+                if ![a, b, c].iter().flatten().all(|v| v.is_finite()) {
+                    continue;
                 }
+                let uv = textured
+                    .then(|| t.map(|i| f.uvs[usize::from(i)]))
+                    .filter(|uv| uv.iter().flatten().all(|v| v.is_finite()));
+                let density = uv.map_or(0.0, |uv| {
+                    let n = cross(sub(b, a), sub(c, a));
+                    let (s, t) = (
+                        [uv[1][0] - uv[0][0], uv[1][1] - uv[0][1]],
+                        [uv[2][0] - uv[0][0], uv[2][1] - uv[0][1]],
+                    );
+                    let density = (dot(n, n).sqrt() / (s[0] * t[1] - s[1] * t[0]).abs()).sqrt();
+                    if density.is_finite() { density } else { 0.0 }
+                });
+                triangles.push([a, b, c]);
+                mappings.push(Mapping {
+                    face: face as u32,
+                    uv,
+                    density,
+                });
             }
         }
         // the cells the box of each triangle touches: counted, then filled
@@ -201,21 +263,41 @@ impl Surface {
                 }
             }
         }
-        Some(Surface { triangles, starts, cells })
+        Some(Surface {
+            triangles,
+            mappings,
+            starts,
+            cells,
+        })
     }
 
     /// Distance from `p` to the surface, `REACH` cells at most.
     fn distance(&self, p: V3) -> f32 {
+        self.probe(p, None).0
+    }
+
+    /// Distance from `p` to the surface, `REACH` cells at most. With
+    /// `texture` (the face `p` is drawn on and its texture coordinates
+    /// there), also how far that texture stands from where this surface
+    /// has it: the slide of the texture, as a length of the surface,
+    /// `REACH` cells at most. Its place is looked for among the closest
+    /// triangles of the face (`SEAM`), and a texture repeats: whole turns
+    /// of it are no slide. None where this surface has no texture on that
+    /// face within reach.
+    fn probe(&self, p: V3, texture: Option<(u32, [f32; 2])>) -> (f32, Option<f32>) {
         let size = cell_size();
         let far = REACH as f32 * size;
         let at = [cell(p[0]), cell(p[1]), cell(p[2])];
-        let mut best = far * far;
+        // the closest triangle, and the closest one of the face
+        let (mut best, mut best_face) = (far * far, far * far);
+        let mut found: Vec<(f32, u32, f32, f32)> = Vec::new();
         let grid = GRID as i32;
         for ring in 0..=REACH {
             // what is not looked at yet is at least `ring` cells away, less
             // what `p` stands off the grid
             let reached = (ring - 1).max(0) as f32 * size;
-            if best <= reached * reached {
+            let placed = texture.is_none() || 2.0 * best_face.sqrt() + SEAM <= reached;
+            if best <= reached * reached && placed {
                 break;
             }
             for x in (at[0] - ring).max(0)..=(at[0] + ring).min(grid - 1) {
@@ -227,17 +309,40 @@ impl Surface {
                         }
                         let c = (x as usize * GRID + y as usize) * GRID + z as usize;
                         for &t in &self.cells[self.starts[c] as usize..self.starts[c + 1] as usize] {
-                            best = best.min(distance2(p, &self.triangles[t as usize]));
+                            let (d2, v, w) = closest(p, &self.triangles[t as usize]);
+                            best = best.min(d2);
+                            let m = &self.mappings[t as usize];
+                            if texture.is_some_and(|(face, _)| m.face == face) && m.density > 0.0 && d2 < far * far {
+                                best_face = best_face.min(d2);
+                                found.push((d2, t, v, w));
+                            }
                         }
                     }
                 }
             }
         }
-        best.sqrt().min(far)
+        let within = 2.0 * best_face.sqrt() + SEAM;
+        let mut slide: Option<f32> = None;
+        for (d2, t, v, w) in found {
+            let m = &self.mappings[t as usize];
+            let (Some(corners), Some((_, uv))) = (m.uv.filter(|_| d2.sqrt() <= within), texture) else {
+                continue;
+            };
+            let here = Mapping::at(&corners, v, w);
+            let turn = |k: usize| {
+                let d = uv[k] - here[k];
+                d - d.round()
+            };
+            let length = (turn(0).hypot(turn(1)) * m.density).min(far);
+            if length.is_finite() {
+                slide = Some(slide.map_or(length, |s| s.min(length)));
+            }
+        }
+        (best.sqrt().min(far), slide)
     }
 
     /// `SAMPLES` points spread over the surface by area.
-    fn samples(&self) -> Vec<V3> {
+    fn samples(&self) -> Vec<Sample> {
         let areas: Vec<f32> = self
             .triangles
             .iter()
@@ -250,7 +355,13 @@ impl Surface {
         let total: f32 = areas.iter().sum();
         if total <= 0.0 || !total.is_finite() {
             // (no area at all: its corners stand for it)
-            return self.triangles.iter().take(SAMPLES).map(|t| t[0]).collect();
+            let corner = |(triangle, t): (usize, &[V3; 3])| Sample {
+                p: t[0],
+                triangle,
+                v: 0.0,
+                w: 0.0,
+            };
+            return self.triangles.iter().enumerate().take(SAMPLES).map(corner).collect();
         }
         let mut out = Vec::with_capacity(SAMPLES);
         let (mut i, mut before) = (0usize, 0f32);
@@ -266,7 +377,12 @@ impl Surface {
                 (u, v) = (1.0 - u, 1.0 - v);
             }
             let [a, b, c] = self.triangles[i];
-            out.push(mix(a, sub(b, a), sub(c, a), u, v));
+            out.push(Sample {
+                p: mix(a, sub(b, a), sub(c, a), u, v),
+                triangle: i,
+                v: u,
+                w: v,
+            });
         }
         out
     }
@@ -274,23 +390,84 @@ impl Surface {
     /// Mean distance from this surface to `other`.
     fn mean_to(&self, other: &Surface) -> f32 {
         let samples = self.samples();
-        samples.iter().map(|p| other.distance(*p)).sum::<f32>() / samples.len().max(1) as f32
+        samples.iter().map(|s| other.distance(s.p)).sum::<f32>() / samples.len().max(1) as f32
+    }
+
+    /// Mean distance from this surface to `other`, and mean slide of the
+    /// texture between the two (`probe`), over the points that have a
+    /// texture on both; None under `MEASURED` of them.
+    fn compared_to(&self, other: &Surface) -> (f32, Option<f32>) {
+        // (a face without a texture on `other` is not looked for: nothing
+        // of it would be found, as far as the measure goes)
+        let mut textured = Vec::new();
+        for m in other.mappings.iter().filter(|m| m.density > 0.0) {
+            let face = m.face as usize;
+            if textured.len() <= face {
+                textured.resize(face + 1, false);
+            }
+            textured[face] = true;
+        }
+        let samples = self.samples();
+        let (mut distance, mut slid, mut measured) = (0f32, 0f32, 0usize);
+        for s in &samples {
+            let m = &self.mappings[s.triangle];
+            let texture =
+                m.uv.filter(|_| textured.get(m.face as usize).copied().unwrap_or(false))
+                    .map(|uv| (m.face, Mapping::at(&uv, s.v, s.w)));
+            let (d, slide) = other.probe(s.p, texture);
+            distance += d;
+            if let Some(slide) = slide {
+                slid += slide;
+                measured += 1;
+            }
+        }
+        (
+            distance / samples.len().max(1) as f32,
+            (measured >= MEASURED).then(|| slid / measured as f32),
+        )
     }
 }
 
-/// The mean distance between the surfaces of `level` and of the `high`
-/// level it stands for, the larger of the two ways, as a fraction of the
-/// largest dimension of `high`. Distances count up to `REACH` cells: a
-/// level with nothing to draw is that far. None when there is no measure
-/// (no high level to compare with, a surface too large for the grid).
-pub fn deviation(level: &[MeshFace], high: &[MeshFace]) -> Option<f32> {
+/// How far a level stands from the high level of its mesh, as fractions of
+/// the largest dimension of the high level ([`measure`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Deviation {
+    /// The mean distance between the two surfaces, the larger of the two
+    /// ways. Distances count up to `REACH` cells: a level with nothing to
+    /// draw is that far.
+    pub shape: f32,
+    /// The mean slide of the texture: how far, along the surface, what the
+    /// level draws at a point stands from where the high level has it
+    /// (texture units count as lengths by the density of the texture on the
+    /// high level; up to `REACH` cells too). None when it cannot be told:
+    /// no texture coordinates, a texture squeezed to nothing on the high
+    /// level (one colour of a palette), faces that do not match.
+    pub texture: Option<f32>,
+}
+
+/// The measure of `level` against the `high` level it stands for. None when
+/// there is none (no high level to compare with, a surface too large for
+/// the grid).
+pub fn measure(level: &[MeshFace], high: &[MeshFace]) -> Option<Deviation> {
     let frame = Frame::of(high)?;
     let high = Surface::build(high, &frame).filter(|s| !s.triangles.is_empty())?;
     let level = Surface::build(level, &frame)?;
     if level.triangles.is_empty() {
-        return Some(REACH as f32 * cell_size());
+        return Some(Deviation {
+            shape: REACH as f32 * cell_size(),
+            texture: None,
+        });
     }
-    Some(level.mean_to(&high).max(high.mean_to(&level)))
+    let (shape, texture) = level.compared_to(&high);
+    Some(Deviation {
+        shape: shape.max(high.mean_to(&level)),
+        texture,
+    })
+}
+
+/// The shape of [`measure`] alone.
+pub fn deviation(level: &[MeshFace], high: &[MeshFace]) -> Option<f32> {
+    measure(level, high).map(|d| d.shape)
 }
 
 #[cfg(test)]
@@ -304,6 +481,7 @@ mod tests {
             for i in 0..=n {
                 face.positions
                     .push([f32::from(i) / f32::from(n) - 0.5, f32::from(j) / f32::from(n) - 0.5, z]);
+                face.uvs.push([f32::from(i) / f32::from(n), f32::from(j) / f32::from(n)]);
             }
         }
         let row = n + 1;
@@ -319,7 +497,7 @@ mod tests {
     #[test]
     fn the_distance_to_a_triangle_is_exact() {
         let t = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-        let near = |p: V3, d: f32| assert!((distance2(p, &t).sqrt() - d).abs() < 1e-6, "{p:?}");
+        let near = |p: V3, d: f32| assert!((closest(p, &t).0.sqrt() - d).abs() < 1e-6, "{p:?}");
         near([0.25, 0.25, 0.5], 0.5); // over the inside
         near([0.25, 0.25, 0.0], 0.0);
         near([-1.0, -1.0, 0.0], 2f32.sqrt()); // a corner
@@ -328,7 +506,7 @@ mod tests {
         near([1.0, 1.0, 0.0], 0.5f32.sqrt()); // the long edge
         // a triangle without area is a point or a segment
         let flat = [[0.0; 3], [0.0; 3], [0.0; 3]];
-        assert!((distance2([0.0, 3.0, 4.0], &flat).sqrt() - 5.0).abs() < 1e-6);
+        assert!((closest([0.0, 3.0, 4.0], &flat).0.sqrt() - 5.0).abs() < 1e-6);
     }
 
     /// The same surface at another density is no distance away; a surface
@@ -355,6 +533,109 @@ mod tests {
         tall_lifted[0].normalized_scale = Some([1.0, 4.0, 1.0]);
         let scaled = deviation(&tall_lifted, &tall).unwrap();
         assert!((scaled - 0.05).abs() < 1e-4, "{scaled}");
+    }
+
+    /// The texture of a level stands where the high level has it, or as far
+    /// from it as it slid on the surface.
+    #[test]
+    fn the_slide_of_the_texture_is_measured() {
+        let high = [sheet(40, 0.0)];
+        let slide = |level: &[MeshFace]| measure(level, &high).unwrap().texture;
+        let mapped = |n: u16, f: &dyn Fn([f32; 2]) -> [f32; 2]| {
+            let mut face = sheet(n, 0.0);
+            face.uvs.iter_mut().for_each(|uv| *uv = f(*uv));
+            face
+        };
+        // the same texture on fewer triangles
+        let same = slide(&[sheet(3, 0.0)]).unwrap();
+        assert!(same < 1e-4, "{same}");
+        // slid by a twentieth of the texture, which covers the sheet once
+        let slid = slide(&[mapped(3, &|uv| [uv[0] + 0.05, uv[1]])]).unwrap();
+        assert!((slid - 0.05).abs() < 1e-3, "{slid}");
+        // whole turns of a texture are the same texture
+        let turned = slide(&[mapped(3, &|uv| [uv[0] + 2.0, uv[1] - 1.0])]).unwrap();
+        assert!(turned < 1e-3, "{turned}");
+        // scrambled: every corner somewhere else in the texture
+        let mut k = 0u32;
+        let mut scrambled = sheet(6, 0.0);
+        for uv in &mut scrambled.uvs {
+            k = k.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *uv = [(k >> 8) as f32 / 16_777_216.0, (k >> 4 & 0xffff) as f32 / 65_536.0];
+        }
+        let wrong = slide(&[scrambled]).unwrap();
+        assert!(wrong > 0.1, "{wrong}");
+        // a texture twice as dense slides half as far for the same units
+        let dense = [mapped(40, &|uv| [uv[0] * 2.0, uv[1] * 2.0])];
+        let level = [mapped(3, &|uv| [uv[0] * 2.0 + 0.05, uv[1] * 2.0])];
+        let half = measure(&level, &dense).unwrap().texture.unwrap();
+        assert!((half - 0.025).abs() < 1e-3, "{half}");
+        // the shape is measured apart
+        assert!(measure(&[mapped(3, &|uv| [uv[0] + 0.05, uv[1]])], &high).unwrap().shape < 1e-5);
+
+        // each face has its texture: the place is looked for on the same face
+        let two = [sheet(20, 0.0), mapped(20, &|uv| [uv[0] + 0.5, uv[1]])];
+        let level = [sheet(2, 0.0), mapped(2, &|uv| [uv[0] + 0.5, uv[1]])];
+        let faces = measure(&level, &two).unwrap().texture.unwrap();
+        assert!(faces < 1e-3, "{faces}");
+        // two sides of a seam: either is the place of a point next to it
+        // (two halves of `n` by `n` quads, the second one elsewhere in the
+        // texture; the level cuts at the seam too, with its own triangles)
+        let halves = |n: u16| {
+            let mut face = MeshFace::default();
+            for (x0, du, dv) in [(0.0f32, 0.0f32, 0.0f32), (0.5, 0.3, 0.2)] {
+                let base = face.positions.len() as u16;
+                for j in 0..=n {
+                    for i in 0..=n {
+                        let (x, y) = (x0 + 0.5 * f32::from(i) / f32::from(n), f32::from(j) / f32::from(n));
+                        face.positions.push([x - 0.5, y - 0.5, 0.0]);
+                        face.uvs.push([x + du, y + dv]);
+                    }
+                }
+                let row = n + 1;
+                for j in 0..n {
+                    for i in 0..n {
+                        let a = base + j * row + i;
+                        face.indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+                    }
+                }
+            }
+            [face]
+        };
+        let seam = measure(&halves(1), &halves(20)).unwrap().texture.unwrap();
+        assert!(seam < 1e-3, "{seam}");
+    }
+
+    #[test]
+    fn a_texture_that_cannot_be_compared_is_not_measured() {
+        let high = [sheet(40, 0.0)];
+        let bare = |n: u16| {
+            let mut face = sheet(n, 0.0);
+            face.uvs.clear();
+            face
+        };
+        // no texture coordinates on one of the two
+        assert_eq!(measure(&[bare(3)], &high).unwrap().texture, None);
+        assert_eq!(measure(&[sheet(3, 0.0)], &[bare(40)]).unwrap().texture, None);
+        // one colour of a palette: the whole high level on one point
+        let mut palette = sheet(40, 0.0);
+        palette.uvs.iter_mut().for_each(|uv| *uv = [0.25, 0.75]);
+        assert_eq!(measure(&[sheet(3, 0.0)], &[palette]).unwrap().texture, None);
+        // the level on another face than the high level
+        let other = [MeshFace::default(), sheet(3, 0.0)];
+        assert_eq!(measure(&other, &high).unwrap().texture, None);
+        // nothing to draw, and values that are not numbers
+        assert_eq!(measure(&[MeshFace::default()], &high).unwrap().texture, None);
+        let mut broken = sheet(3, 0.0);
+        broken.uvs.iter_mut().for_each(|uv| *uv = [f32::NAN, f32::INFINITY]);
+        assert_eq!(measure(&[broken.clone()], &high).unwrap().texture, None);
+        assert_eq!(measure(&[sheet(3, 0.0)], &[broken]).unwrap().texture, None);
+        // out of any range: still a number, never a panic
+        let mut huge = sheet(3, 0.0);
+        huge.uvs.iter_mut().for_each(|uv| *uv = [uv[0] * 1e30, -uv[1] * 1e30]);
+        let measured = measure(&[huge.clone()], &high).unwrap().texture;
+        assert!(measured.is_none_or(|t| t.is_finite() && t <= 0.15 + 1e-6), "{measured:?}");
+        let measured = measure(&[sheet(3, 0.0)], &[huge]).unwrap().texture;
+        assert!(measured.is_none_or(|t| t.is_finite() && t <= 0.15 + 1e-6), "{measured:?}");
     }
 
     #[test]
