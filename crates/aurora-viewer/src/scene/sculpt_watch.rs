@@ -134,7 +134,7 @@ fn sculpt_text(sculpt: Option<SculptParams>, ids: &AssetIds) -> String {
 /// A geometry key as `{:?}` writes it, a mesh id by the asset id rule.
 fn key_text(key: Option<GeomKey>, ids: &AssetIds) -> String {
     match key {
-        Some(GeomKey::Mesh { id, lod }) => format!("Some(Mesh {{ id: {}, lod: {lod} }})", ids.id(id)),
+        Some(GeomKey::Mesh { id, lod, alt }) => format!("Some(Mesh {{ id: {}, lod: {lod}, alt: {alt} }})", ids.id(id)),
         key => format!("{key:?}"),
     }
 }
@@ -159,7 +159,11 @@ mod tests {
             "written out, it reads as before"
         );
         assert!(!sculpt_text(sculpt, &hidden).contains(&map.to_string()));
-        let mesh = Some(GeomKey::Mesh { id: map, lod: 2 });
+        let mesh = Some(GeomKey::Mesh {
+            id: map,
+            lod: 2,
+            alt: false,
+        });
         assert_eq!(key_text(mesh, &shown), format!("{mesh:?}"));
         assert!(!key_text(mesh, &hidden).contains(&map.to_string()));
         assert_eq!(key_text(None, &hidden), "None");

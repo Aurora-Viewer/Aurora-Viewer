@@ -88,6 +88,7 @@ mod gestures;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
+mod lod_repair_bar;
 mod parcel_music;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
 mod avatar_align;
@@ -1192,6 +1193,9 @@ pub struct App {
     inventory_ui: ui::inventory::InventoryUi,
     texture_library: ui::texture_library::LibraryUi,
     library_drag: texture_library::DragState,
+    /// The test bar of the repair of poor levels of detail
+    /// (AURORA_LOD_REPAIR_BAR).
+    lod_repair_bar: lod_repair_bar::State,
     library_demo_seeded: bool,
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
@@ -2233,6 +2237,7 @@ impl App {
             texture_library: Default::default(),
             library_demo_seeded: false,
             library_drag: Default::default(),
+            lod_repair_bar: Default::default(),
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
@@ -10600,6 +10605,13 @@ impl App {
             let view = (self.camera.position, self.camera.forward());
             crate::demo::coplanar_decal::tick(&mut self.world, &mut self.scene, self.frame_count, view);
             crate::demo::lod_repair::tick(&mut self.world, &mut self.scene, self.frame_count, view);
+            if crate::demo::lod_repair::switches(self.frame_count) {
+                // (not saved: the scenario leaves the setting as it found it)
+                self.settings.lod_repair = !self.settings.lod_repair;
+            }
+            if crate::demo::lod_repair::reveals(self.frame_count) {
+                self.lod_repair_bar.reveal(Instant::now());
+            }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
@@ -11405,7 +11417,7 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
-            self.scene.lod_repair = self.settings.lod_repair;
+            self.scene.set_lod_repair(&mut self.world, self.settings.lod_repair);
             self.scene.screen_height = lod_height as f32;
             self.scene.tree_lod_factor = self.settings.tree_lod_factor;
             self.scene.surface_protection = self.settings.surface_protection();
@@ -11683,6 +11695,10 @@ impl App {
             // Merge it before sync/list construction, alongside real selection.
             for &(idx, mask) in &self.library_drag.highlighted {
                 *selected_faces.entry(idx).or_default() |= mask;
+            }
+            // the objects the test bar of the repaired levels makes flash
+            for idx in self.lod_repair_revealed() {
+                *selected_faces.entry(idx).or_default() = u64::MAX;
             }
             self.scene.set_face_selection(&mut self.world, selected_faces);
             if std::mem::take(&mut self.build.ui.reveal_faces) {
@@ -12510,6 +12526,8 @@ impl App {
             },
             selection_pulse: if !self.library_drag.highlighted.is_empty() {
                 self.scene.selection_pulse(Instant::now(), true)
+            } else if let Some(pulse) = self.lod_repair_bar.pulse(Instant::now(), self.settings.reduce_motion) {
+                pulse
             } else {
                 self.imports
                     .local_status
@@ -19572,6 +19590,7 @@ impl App {
                 t = self.ui_parts.lap(Part::UiPeople, t);
                 self.poll_inventory_animation_stats();
                 self.show_imports(&ctx, &p);
+                self.show_lod_repair_bar(&ctx, &p);
                 self.show_blender_live(&ctx, &p);
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();

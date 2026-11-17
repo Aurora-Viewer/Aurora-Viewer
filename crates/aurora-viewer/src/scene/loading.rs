@@ -481,7 +481,7 @@ impl Scene {
                     let local = world.objects.get(p).map(|o| o.key.local_id).unwrap_or(0);
                     let g = self.gpu.get(p);
                     match (g.and_then(|g| g.wanted_geom), g.and_then(|g| g.sculpt_wait)) {
-                        (Some(GeomKey::Mesh { id, lod }), _) => {
+                        (Some(GeomKey::Mesh { id, lod, .. }), _) => {
                             format!("geometry of {local}: mesh {id} LOD {lod} ({})", self.meshes.describe(&id))
                         }
                         (Some(GeomKey::Sculpt { .. }), Some(t)) => {
@@ -1010,6 +1010,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
+            alt: false,
         };
         scene.gpu[worn(&world, own, 1)].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1026,6 +1027,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
+            alt: false,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1049,6 +1051,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: Uuid::from_u128(0x77),
             lod: 2,
+            alt: false,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Failed);

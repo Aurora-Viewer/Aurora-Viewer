@@ -387,7 +387,7 @@ impl super::Scene {
                     .collect();
                 self.upload_geom(
                     renderer,
-                    super::GeomKey::Mesh { id, lod },
+                    super::GeomKey::Mesh { id, lod, alt: false },
                     super::jobs::PreparedGeom::new(faces, center - Vec3::splat(0.3), center + Vec3::splat(0.3), true, None),
                 );
             }
@@ -475,7 +475,7 @@ impl super::Scene {
             }));
             self.upload_geom(
                 renderer,
-                super::GeomKey::Mesh { id, lod },
+                super::GeomKey::Mesh { id, lod, alt: false },
                 super::jobs::PreparedGeom::new(faces, Vec3::splat(-2.0), Vec3::splat(2.0), true, None),
             );
         }
@@ -604,7 +604,7 @@ impl super::Scene {
                     .collect();
                 self.upload_geom(
                     renderer,
-                    super::GeomKey::Mesh { id, lod },
+                    super::GeomKey::Mesh { id, lod, alt: false },
                     super::jobs::PreparedGeom::new(faces, Vec3::splat(-2.0), Vec3::splat(2.0), true, None),
                 );
             }
@@ -685,6 +685,7 @@ impl super::Scene {
                 super::GeomKey::Mesh {
                     id: crate::demo::physics::BODY_MESH,
                     lod,
+                    alt: false,
                 },
                 super::jobs::PreparedGeom::new(faces, Vec3::splat(-2.0), Vec3::splat(2.0), true, None),
             );
@@ -746,6 +747,7 @@ impl super::Scene {
                 super::GeomKey::Mesh {
                     id: crate::demo::ANIMESH_POINT_MESH,
                     lod,
+                    alt: false,
                 },
                 super::jobs::PreparedGeom::new(faces, min, max, true, None),
             );
@@ -803,6 +805,7 @@ impl super::Scene {
                 super::GeomKey::Mesh {
                     id: crate::demo::ANIMESH_STEM_MESH,
                     lod,
+                    alt: false,
                 },
                 super::jobs::PreparedGeom::new(faces, min - Vec3::splat(0.5), max + Vec3::splat(0.5), true, None),
             );
@@ -827,6 +830,7 @@ impl super::Scene {
                     super::GeomKey::Mesh {
                         id: crate::demo::ANIMESH_UNRIGGED_MESH,
                         lod,
+                        alt: false,
                     },
                     super::jobs::PreparedGeom::new(faces, min, max, true, None),
                 );

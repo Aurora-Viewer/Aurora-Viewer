@@ -140,6 +140,11 @@ pub enum GeomKey {
     Mesh {
         id: Uuid,
         lod: u8,
+        /// The other variant of a level that the repair of poor levels of
+        /// detail draws differently (`MeshStreamer::alt_wanted`): as
+        /// uploaded when the level was first built generated, generated
+        /// when it was first built as uploaded.
+        alt: bool,
     },
     /// A Linden tree of a species (`aurora_prim::tree`), shared by every
     /// tree of it at this detail level (0 the coarsest, like the others).
@@ -1130,7 +1135,8 @@ pub struct Scene {
     pub lod_factor: f32,
     /// The poor levels of detail of meshes are replaced by generated ones
     /// (the "Repair poor levels of detail" setting, `meshes.rs`), within
-    /// an error sized for a screen of `screen_height` pixels.
+    /// an error sized for a screen of `screen_height` pixels. Changed with
+    /// `set_lod_repair`, which has what is drawn follow.
     pub lod_repair: bool,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
@@ -1929,7 +1935,13 @@ impl Scene {
             // the skin bindings go with the last detail level of the mesh:
             // an object drawn with them holds one of its geometries
             if let GeomKey::Mesh { id, .. } = key
-                && !(0..4).any(|lod| self.geoms.contains_key(&GeomKey::Mesh { id, lod }))
+                && !(0..8).any(|i| {
+                    self.geoms.contains_key(&GeomKey::Mesh {
+                        id,
+                        lod: i & 3,
+                        alt: i > 3,
+                    })
+                })
             {
                 self.skin_binds.release(&id);
                 // no object wants it any more: a download still waiting goes
@@ -2026,8 +2038,8 @@ impl Scene {
                     failed,
                 );
             }
-            GeomKey::Mesh { id, lod } => {
-                self.meshes.want(id, lod);
+            GeomKey::Mesh { id, lod, alt } => {
+                self.meshes.want_variant(id, lod, alt);
                 self.meshes.need(id, need.px, need.own);
             }
             GeomKey::Tree { species, lod } => {
@@ -2237,8 +2249,8 @@ impl Scene {
                     self.finish_geometry(renderer, key, geom, area)
                 }
                 JobResult::GeometryFailed { key } => {
-                    if let GeomKey::Mesh { id, lod } = key {
-                        self.meshes.on_geometry_done(&id, lod);
+                    if let GeomKey::Mesh { id, lod, alt } = key {
+                        self.meshes.on_geometry_done(&id, lod, alt);
                     }
                     if let Some(e) = self.geoms.get_mut(&key)
                         && matches!(std::mem::replace(&mut e.state, GeomState::Failed), GeomState::Pending)
@@ -2276,8 +2288,8 @@ impl Scene {
 
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
-        if let GeomKey::Mesh { id, lod } = key {
-            self.meshes.on_geometry_done(&id, lod);
+        if let GeomKey::Mesh { id, lod, alt } = key {
+            self.meshes.on_geometry_done(&id, lod, alt);
         }
         if matches!(key, GeomKey::Sculpt { .. }) {
             self.sculpt_area.insert(key, area);
@@ -2695,7 +2707,11 @@ impl Scene {
             return None;
         }
         if o.visual_volume().is_mesh() {
-            return o.visual_volume().sculpt.map(|s| GeomKey::Mesh { id: s.texture, lod });
+            return o.visual_volume().sculpt.map(|s| GeomKey::Mesh {
+                id: s.texture,
+                lod,
+                alt: false,
+            });
         }
         if o.is_flexible() {
             return Some(GeomKey::Flexible {
@@ -3811,7 +3827,7 @@ impl Scene {
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        let wanted = Self::object_geom_key(o, lod);
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, Self::object_geom_key(o, lod));
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -5666,7 +5682,8 @@ impl Scene {
         self.textures.update(&self.jobs, &net.fetcher, va);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
-        self.meshes.repair = self.lod_repair.then(|| lod_error_budgets(self.lod_factor, self.screen_height));
+        self.meshes.repair = self.lod_repair;
+        self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
@@ -7061,7 +7078,11 @@ mod tests {
         });
         assert_eq!(
             Scene::object_geom_key(&Object::from_update(1, update), 3),
-            Some(GeomKey::Mesh { id: map, lod: 3 })
+            Some(GeomKey::Mesh {
+                id: map,
+                lod: 3,
+                alt: false
+            })
         );
     }
 

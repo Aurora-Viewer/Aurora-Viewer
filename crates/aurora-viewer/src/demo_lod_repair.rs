@@ -21,7 +21,14 @@
 //! To look at: the orange knot of the left is a flat sheet in every row,
 //! the one next to it keeps its shape; the two blue ones look the same,
 //! with far fewer triangles on the right. The counts are written to the
-//! log at frames 420 and 900 (`demo lod repair:`).
+//! log at frames 420, 700 and 900 (`demo lod repair:`).
+//!
+//! `AURORA_DEMO_LOD_REPAIR=switch` also turns the setting off at frame 600
+//! and on again at frame 780, as the switch of `AURORA_LOD_REPAIR_BAR`
+//! does: at frame 700 the two repaired columns are drawn as uploaded (two
+//! flat sheets, two heavy knots), at frame 900 they are repaired again. At
+//! frame 620 it presses the bar's button: the six objects of these two
+//! columns flash (strongest around frame 692 at 60 frames a second).
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -32,7 +39,10 @@ const HEAVY_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0
 const HEAVY: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0004);
 const LOCAL_ID: u32 = 9_860;
 const ARRIVE_FRAME: u64 = 120;
-const REPORT_FRAMES: [u64; 2] = [420, 900];
+const REPORT_FRAMES: [u64; 3] = [420, 700, 900];
+/// `switch`: the frames the setting is turned off, then on again.
+const SWITCH_FRAMES: [u64; 2] = [600, 780];
+const REVEAL_FRAME: u64 = 620;
 /// Distances of the rows: the medium, low and lowest levels of an object
 /// of this size at a level of detail factor of 2 (`scene::lod_for`).
 const ROWS: [f32; 3] = [10.0, 36.0, 71.0];
@@ -44,6 +54,20 @@ const SCALE: f32 = 0.33;
 
 fn on() -> bool {
     std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| !matches!(v.trim(), "" | "0"))
+}
+
+fn switching() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "switch")
+}
+
+/// The setting changes at this frame (`AURORA_DEMO_LOD_REPAIR=switch`).
+pub fn switches(frame: u64) -> bool {
+    SWITCH_FRAMES.contains(&frame) && switching()
+}
+
+/// The repaired objects start to flash at this frame (`switch`).
+pub fn reveals(frame: u64) -> bool {
+    frame == REVEAL_FRAME && switching()
 }
 
 /// A grid of `nu` by `nv` quads over `f(u, v) -> (position, normal)`.
@@ -228,8 +252,10 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
     if REPORT_FRAMES.contains(&frame) {
         let r = crate::scene::meshes::MeshStreamer::repairs();
         log::info!(
-            "demo lod repair: frame {frame}, {} levels rebuilt, {} lightened, {} kept as uploaded; \
-             {} triangles uploaded, {} drawn; {:.1} ms of jobs",
+            "demo lod repair: frame {frame}, repair {}, {} objects drawn with a level it replaces; \
+             {} levels rebuilt, {} lightened, {} kept as uploaded; {} triangles uploaded, {} drawn; {:.1} ms of jobs",
+            if scene.lod_repair { "on" } else { "off" },
+            scene.lod_repair_objects().len(),
             r.rebuilt,
             r.lightened,
             r.kept,

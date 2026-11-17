@@ -218,6 +218,7 @@ mod tests {
         let mesh = GeomKey::Mesh {
             id: uuid::Uuid::nil(),
             lod: 3,
+            alt: false,
         };
         assert_eq!(Measure::of(mesh, 5.0), None);
     }

@@ -247,6 +247,8 @@ pub(super) struct SyncCtx<'a> {
     lod_factor: f32,
     tree_lod_factor: f32,
     fov_y: f32,
+    /// `Scene::lod_repair`: which variant of a mesh level is drawn.
+    lod_repair: bool,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
@@ -484,7 +486,7 @@ impl SyncCtx<'_> {
             hud,
             super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
         );
-        Some(Scene::object_geom_key(o, lod))
+        Some(Scene::mesh_variant(self.meshes, self.lod_repair, Scene::object_geom_key(o, lod)))
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -535,7 +537,7 @@ impl SyncCtx<'_> {
             hud,
             super::object_lod(o, metrics.0, metrics.1, self.lod_factor, self.tree_lod_factor, self.fov_y),
         );
-        let Some(key) = Scene::object_geom_key(o, lod) else {
+        let Some(key) = Scene::mesh_variant(self.meshes, self.lod_repair, Scene::object_geom_key(o, lod)) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {
@@ -644,6 +646,7 @@ impl Scene {
             lod_factor: self.lod_factor,
             tree_lod_factor: self.tree_lod_factor,
             fov_y: self.fov_y,
+            lod_repair: self.lod_repair,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,

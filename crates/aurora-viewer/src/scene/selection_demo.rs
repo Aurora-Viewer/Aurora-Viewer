@@ -18,7 +18,11 @@ impl Scene {
             if empty_lowest && lod == 0 {
                 faces.fill_with(|| None);
             }
-            let key = GeomKey::Mesh { id, lod: lod as u8 };
+            let key = GeomKey::Mesh {
+                id,
+                lod: lod as u8,
+                alt: false,
+            };
             self.upload_geom(renderer, key, jobs::PreparedGeom::new(faces, min, max, true, None));
             // These generated fixtures have no downloadable asset bytes. Keep
             // their four geometries alive until the offline world is destroyed.
@@ -34,7 +38,7 @@ impl Scene {
         let cube = aurora_prim::generate_volume(&aurora_prim::VolumeParams::default(), 1.0);
         for lod in 0..4 {
             let (faces, min, max) = jobs::volume_to_faces(&cube);
-            let key = GeomKey::Mesh { id, lod };
+            let key = GeomKey::Mesh { id, lod, alt: false };
             self.upload_geom(renderer, key, jobs::PreparedGeom::new(faces, min, max, true, None));
             self.geom_ref(key);
         }
@@ -76,7 +80,7 @@ impl Scene {
             })];
             self.upload_geom(
                 renderer,
-                GeomKey::Mesh { id, lod },
+                GeomKey::Mesh { id, lod, alt: false },
                 jobs::PreparedGeom::new(faces, Vec3::splat(-0.5), Vec3::splat(0.5), true, None),
             );
         }

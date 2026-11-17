@@ -113,13 +113,13 @@ impl Scene {
         }
         if let Some(old) = self.inspected_mesh.take() {
             for lod in 0..4 {
-                self.geom_unref(GeomKey::Mesh { id: old, lod });
+                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: false });
             }
         }
         self.inspected_mesh = id;
         if let (Some(id), Some(object)) = (id, object) {
             for lod in 0..4 {
-                let key = GeomKey::Mesh { id, lod };
+                let key = GeomKey::Mesh { id, lod, alt: false };
                 self.request_geom(key, object, MeshNeed { px: 512.0, own: false });
                 self.geom_ref(key);
             }
@@ -165,6 +165,55 @@ impl Scene {
         self.mesh_lod_overrides = next;
     }
 
+    /// The geometry an object draws its mesh level from, among the two a
+    /// level has when the repair of poor levels of detail changes it
+    /// (`MeshStreamer::alt_wanted`); any other key as it is.
+    pub(super) fn mesh_variant(meshes: &super::meshes::MeshStreamer, repair: bool, key: Option<GeomKey>) -> Option<GeomKey> {
+        match key {
+            Some(GeomKey::Mesh { id, lod, .. }) => Some(GeomKey::Mesh {
+                id,
+                lod,
+                alt: meshes.alt_wanted(&id, lod, repair),
+            }),
+            key => key,
+        }
+    }
+
+    /// Turn the repair of poor levels of detail on or off. The objects
+    /// drawn with a level that differs are looked at again, and go to its
+    /// other geometry once it is built: what is on screen follows the
+    /// setting, without waiting for a change of detail level.
+    pub fn set_lod_repair(&mut self, world: &mut World, on: bool) {
+        if self.lod_repair == on {
+            return;
+        }
+        self.lod_repair = on;
+        for idx in 0..self.gpu.len() {
+            let drawn = [self.gpu[idx].geom, self.gpu[idx].wanted_geom];
+            let varies = drawn
+                .into_iter()
+                .flatten()
+                .any(|key| matches!(key, GeomKey::Mesh { id, lod, .. } if self.meshes.level_varies(&id, lod)));
+            if !varies {
+                continue;
+            }
+            // (as `set_mesh_lod_override`: SyncSets drops a dirty entry
+            // without a render change)
+            if let Some(object) = world.objects.get_mut_untracked(idx) {
+                object.render.needs_records = true;
+            }
+            self.sets.dirty.insert(idx);
+        }
+    }
+
+    /// The objects drawn now with a level of detail that the repair
+    /// replaces (generated when the setting is on, as uploaded when off).
+    pub fn lod_repair_objects(&self) -> Vec<usize> {
+        (0..self.gpu.len())
+            .filter(|&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { id, lod, .. }) if self.meshes.level_replaced(&id, lod)))
+            .collect()
+    }
+
     pub fn mesh_info(&self, world: &World, idx: usize) -> Option<MeshInfo> {
         let object = world.objects.get(idx)?;
         if !object.visual_volume().is_mesh() {
@@ -176,8 +225,12 @@ impl Scene {
             if view.as_ref().is_some_and(|v| v.header.lods[lod].is_none()) {
                 return None;
             }
-            self.geom_ready(&GeomKey::Mesh { id, lod: lod as u8 })
-                .map(|g| g.faces.iter().flatten().map(|f| (f.index_count / 3) as usize).sum())
+            self.geom_ready(&GeomKey::Mesh {
+                id,
+                lod: lod as u8,
+                alt: false,
+            })
+            .map(|g| g.faces.iter().flatten().map(|f| (f.index_count / 3) as usize).sum())
         });
         let rigged = view.as_ref().is_some_and(|v| v.skin.is_some());
         let radius = if rigged {
@@ -190,7 +243,7 @@ impl Scene {
         .filter(|r| r.is_finite() && *r > 0.0);
         Some(MeshInfo {
             triangles,
-            faces: self.geom_ready(&GeomKey::Mesh { id, lod: 3 }).map(|g| g.faces.len()),
+            faces: self.geom_ready(&GeomKey::Mesh { id, lod: 3, alt: false }).map(|g| g.faces.len()),
             radius,
             rigged,
         })
@@ -254,6 +307,7 @@ mod tests {
                 GeomKey::Mesh {
                     id: crate::demo::FACE_SELECTION_MESH,
                     lod: lod as u8,
+                    alt: false,
                 },
                 GeomState::Ready(Arc::new(GpuGeom {
                     faces: vec![Some(MeshAlloc {
@@ -285,7 +339,8 @@ mod tests {
             assert_eq!(
                 scene.geoms[&GeomKey::Mesh {
                     id: crate::demo::FACE_SELECTION_MESH,
-                    lod
+                    lod,
+                    alt: false,
                 }]
                     .refs,
                 1
@@ -294,6 +349,7 @@ mod tests {
         scene.geoms.remove(&GeomKey::Mesh {
             id: crate::demo::FACE_SELECTION_MESH,
             lod: 2,
+            alt: false,
         });
         assert_eq!(scene.mesh_info(&world, idx).unwrap().triangles[2], None);
         scene.inspect_mesh(&world, None);
@@ -369,6 +425,7 @@ mod tests {
         scene.gpu[idx].geom = Some(GeomKey::Mesh {
             id: crate::demo::FACE_SELECTION_MESH,
             lod: 3,
+            alt: false,
         });
         scene.finish_mesh_lod_resets(&mut world, now);
         assert!(!scene.mesh_lod_resets.is_empty(), "at least one forced synchronization");

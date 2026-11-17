@@ -15270,7 +15270,15 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
 ui-options-lod-repair = Réparer les niveaux de détail mal faits
-ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres) ou aussi lourdes que la version proche reçoit à la place des versions générées par Aurora, à un pixel près de l'original. S'applique aux mesh chargés à partir de ce moment.
+ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres) ou aussi lourdes que la version proche reçoit à la place des versions générées par Aurora, à un pixel près de l'original.
+lod-repair-bar-show = { $count ->
+    [0] Aucun objet réparé en vue
+    [one] Montrer l'objet réparé
+   *[other] Montrer les { $count } objets réparés
+    }
+lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec un niveau de détail réparé.
+lod-repair-bar-repaired = Réparé : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-uploaded = Tel qu'envoyé : { $fps } img/s · { $triangles } triangles
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

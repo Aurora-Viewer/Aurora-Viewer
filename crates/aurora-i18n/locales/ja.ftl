@@ -15165,7 +15165,14 @@ ui-options-attached-particles-hint = アバターが装着しているものの�
 ui-options-draw-distance-stepping = 描画距離を段階的に広げる
 ui-options-draw-distance-stepping-hint = ログイン後と別のリージョンへのテレポート後、描画距離を32mから始めて設定値まで倍々に広げ、近くのものから読み込みます。
 ui-options-lod-repair = 粗悪なＬＯＤを補正する
-ui-options-lod-repair-hint = 遠距離用のモデルがほぼ空（数メートル離れると崩れる、または消える）、あるいは近距離用と同じ重さのメッシュは、Auroraが生成したモデルに置き換えます。元の形との差は約１ピクセル以内です。以後に読み込むメッシュに適用されます。
+ui-options-lod-repair-hint = 遠距離用のモデルがほぼ空（数メートル離れると崩れる、または消える）、あるいは近距離用と同じ重さのメッシュは、Auroraが生成したモデルに置き換えます。元の形との差は約１ピクセル以内です。
+lod-repair-bar-show = { $count ->
+    [0] 補正されたオブジェクトはありません
+   *[other] 補正されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-hint = 補正されたＬＯＤで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-repaired = 補正あり：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-uploaded = 補正なし：{ $fps } fps・三角形{ $triangles }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット
