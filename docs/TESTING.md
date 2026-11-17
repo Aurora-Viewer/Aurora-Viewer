@@ -14157,9 +14157,11 @@ detail" rebuilt for their few triangles, rebuilt for their shape (a level
 with enough triangles that stands away from the high level), lightened and
 kept as uploaded among those it looked at, their triangles as uploaded and
 as drawn, and the time of the jobs that made them, the comparisons with
-the high level included (summed over the background tasks); then the same for the high
-levels that "Lighten dense meshes seen from a distance" gave a lighter
-version, or kept as uploaded for want of triangles to lose.
+the high level included (summed over the background tasks); then the same
+for the high levels that "Lighten dense meshes seen from a distance" gave
+a lighter version, or kept as uploaded for want of triangles to lose;
+then, among all of these, the generated levels of the meshes worn by
+avatars, with their triangles as uploaded and as drawn.
 
 What the simplifier behind it costs, and how far its levels are from the
 source, is measured outside the viewer, on generated meshes or on a folder
