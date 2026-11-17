@@ -537,6 +537,8 @@ pub struct InventoryPreferences {
     /// The views of the folders, with `view_per_folder` (at most
     /// `FOLDER_VIEWS`); the others take `explorer.view`.
     pub folder_views: std::collections::BTreeMap<Uuid, ExplorerView>,
+    /// The Wardrobe mode of Aurora's window (`wardrobe.rs`).
+    pub wardrobe: super::wardrobe::Preferences,
 }
 impl Default for InventoryPreferences {
     fn default() -> Self {
@@ -593,6 +595,7 @@ impl Default for InventoryPreferences {
             pinned: Vec::new(),
             view_per_folder: false,
             folder_views: Default::default(),
+            wardrobe: Default::default(),
         }
     }
 }
