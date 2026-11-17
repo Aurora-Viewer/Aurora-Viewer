@@ -1,0 +1,259 @@
+//! Which levels of detail of a mesh are replaced by generated ones.
+//!
+//! Two faults are common in the levels creators upload:
+//! - a level left nearly empty (a triangle or two, to lower the land
+//!   impact): the object collapses or vanishes a few metres away;
+//! - a level that is the high level again (often every level of a rigged
+//!   mesh): what is far is drawn with all its triangles.
+//!
+//! [`plan`] suspects them from the sizes of the blocks in the header alone,
+//! before anything more is downloaded. [`rebuild`] and [`lighten`] then
+//! make the level with the simplifier and confirm the fault on the decoded
+//! triangles: a level that was fine after all stays as uploaded.
+//!
+//! **Different from the Legacy Viewer, deliberately:** it draws every level
+//! as uploaded. A generated level stays within the error given to it, about
+//! a pixel at the nearest distance the level is drawn at
+//! (`lod_error_budgets` in the viewer), so that the change shows only where
+//! the uploaded level was wrong.
+
+use super::{LodLevel, LodOptions, LodTarget, simplify};
+use crate::MeshFace;
+
+/// What to do with one level of a mesh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Plan {
+    /// Drawn as uploaded.
+    Keep,
+    /// About as heavy as the high level: reduced from its own triangles.
+    Lighten,
+    /// Nearly empty next to the high level: made again from the high level,
+    /// which has to be held.
+    Rebuild,
+}
+
+/// A level with this many times fewer triangles than the high level is
+/// suspected empty (lowest, low, medium). A chain made with care goes down
+/// by 2 to 4 at each level; these are four times under the sparsest.
+const SPARSE: [usize; 3] = [256, 64, 16];
+/// Below this many triangles the high level has nothing to rebuild from.
+const REBUILD_FROM: usize = 96;
+/// A level is heavy from this share of the high level's triangles, in
+/// eighths (lowest, low, medium) ...
+const HEAVY_EIGHTHS: [usize; 3] = [1, 2, 4];
+/// ... and from this many triangles: a lighter one costs nothing to draw.
+const HEAVY_FROM: usize = 512;
+/// The uploaded level goes when it has fewer than one triangle for this
+/// many of the level the shape needs.
+const REBUILD_RATIO: usize = 3;
+
+/// Triangles of a level from the size of its block, as the Legacy Viewer
+/// estimates them for the render cost (LLMeshCostData::init,
+/// indra/newview/llmeshrepository.cpp: 384 bytes of metadata, 16 bytes a
+/// triangle).
+pub fn estimated_triangles(block_bytes: usize) -> usize {
+    block_bytes.saturating_sub(384).max(16) / 16
+}
+
+/// What the sizes of the blocks say of level `lod` (0 lowest to 2 medium;
+/// the high level is the reference and stays). `level_bytes` is the block
+/// drawn for the level, `high_bytes` the one of the high level.
+pub fn plan(lod: u8, level_bytes: usize, high_bytes: usize) -> Plan {
+    if lod > 2 {
+        return Plan::Keep;
+    }
+    let i = usize::from(lod);
+    let (level, high) = (estimated_triangles(level_bytes), estimated_triangles(high_bytes));
+    if high >= REBUILD_FROM && level.saturating_mul(SPARSE[i]) < high {
+        Plan::Rebuild
+    } else if level >= HEAVY_FROM && level.saturating_mul(8) >= high.saturating_mul(HEAVY_EIGHTHS[i]) {
+        Plan::Lighten
+    } else {
+        Plan::Keep
+    }
+}
+
+fn triangles(faces: &[MeshFace]) -> usize {
+    faces.iter().map(|f| f.indices.len() / 3).sum()
+}
+
+/// A generated level is used when it drops a quarter of its source's
+/// triangles at least: under that, the source did not have the fault.
+fn worth_it(level: LodLevel, source_triangles: usize) -> Option<LodLevel> {
+    (level.triangles > 0 && level.triangles.saturating_mul(4) <= source_triangles.saturating_mul(3)).then_some(level)
+}
+
+/// A heavy level without the triangles that `max_error` (a fraction of the
+/// mesh's largest dimension) does not let see. None when it had few to lose.
+pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
+    let count = triangles(faces);
+    if count < HEAVY_FROM / 2 {
+        return None;
+    }
+    let target = LodTarget {
+        max_triangles: 0,
+        max_error,
+    };
+    worth_it(simplify(faces, &[target], &LodOptions::default()).pop()?, count)
+}
+
+/// Level `lod` made again from the `high` level, for a creator's level of
+/// `uploaded_triangles`: what `max_error` lets through, and no more than a
+/// half, a quarter or an eighth of the high level (medium, low, lowest)
+/// whatever the error, so that a level stays lighter than the one before
+/// it. None when the uploaded level holds its own against it.
+pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error: f32) -> Option<LodLevel> {
+    let count = triangles(high);
+    let ceiling = (count >> (3 - u32::from(lod.min(2)))).max(1);
+    let targets = [
+        LodTarget {
+            max_triangles: 0,
+            max_error,
+        },
+        LodTarget {
+            max_triangles: ceiling,
+            max_error: f32::INFINITY,
+        },
+    ];
+    let level = worth_it(simplify(high, &targets, &LodOptions::default()).pop()?, count)?;
+    (uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bumpy sphere of `nu` by `nv` quads.
+    fn blob(nu: usize, nv: usize) -> MeshFace {
+        let mut face = MeshFace::default();
+        for j in 0..=nv {
+            for i in 0..=nu {
+                let a = (i % nu) as f32 / nu as f32 * std::f32::consts::TAU;
+                let b = j as f32 / nv as f32 * std::f32::consts::PI;
+                let r = 1.0 + 0.15 * (a * 3.0).sin() * (b * 4.0).sin();
+                let n = [a.cos() * b.sin(), a.sin() * b.sin(), b.cos()];
+                face.positions.push(n.map(|v| v * r));
+                face.normals.push(n);
+                face.uvs.push([i as f32 / nu as f32, j as f32 / nv as f32]);
+            }
+        }
+        let row = (nu + 1) as u16;
+        for j in 0..nv as u16 {
+            for i in 0..nu as u16 {
+                let a = j * row + i;
+                face.indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+        face
+    }
+
+    /// The size of a block of about `triangles` triangles.
+    fn block(triangles: usize) -> usize {
+        384 + triangles * 16
+    }
+
+    #[test]
+    fn the_estimate_is_the_legacy_one() {
+        assert_eq!(estimated_triangles(0), 1);
+        assert_eq!(estimated_triangles(384), 1);
+        assert_eq!(estimated_triangles(block(1000)), 1000);
+    }
+
+    #[test]
+    fn a_chain_made_with_care_is_kept() {
+        let high = block(8000);
+        for (lod, level) in [(2, 2000), (1, 500), (0, 125)] {
+            assert_eq!(plan(lod, block(level), high), Plan::Keep, "level {lod}");
+        }
+        // the high level is the reference, whatever its size
+        assert_eq!(plan(3, high, high), Plan::Keep);
+        assert_eq!(plan(9, 0, high), Plan::Keep);
+    }
+
+    #[test]
+    fn an_empty_level_is_rebuilt() {
+        let high = block(8000);
+        // two triangles for every level: the classic
+        for lod in 0..3 {
+            assert_eq!(plan(lod, 420, high), Plan::Rebuild, "level {lod}");
+        }
+        // sparse, not empty: the medium level alone is too poor
+        assert_eq!(plan(2, block(300), high), Plan::Rebuild);
+        assert_eq!(plan(1, block(300), high), Plan::Keep);
+        // nothing to rebuild a simple object from
+        assert_eq!(plan(2, 420, block(60)), Plan::Keep);
+    }
+
+    #[test]
+    fn a_level_as_heavy_as_the_high_one_is_lightened() {
+        let high = block(40_000);
+        for lod in 0..3 {
+            assert_eq!(plan(lod, high, high), Plan::Lighten, "level {lod}");
+        }
+        assert_eq!(plan(2, block(21_000), high), Plan::Lighten);
+        assert_eq!(plan(2, block(15_000), high), Plan::Keep);
+        assert_eq!(plan(1, block(15_000), high), Plan::Lighten);
+        assert_eq!(plan(0, block(6000), high), Plan::Lighten);
+        // a light object drawn whole at every level costs nothing
+        assert_eq!(plan(0, block(300), block(300)), Plan::Keep);
+    }
+
+    #[test]
+    fn a_dense_level_loses_what_cannot_be_seen() {
+        let source = [blob(96, 48)];
+        let count = triangles(&source);
+        let level = lighten(&source, 0.005).expect("lighter");
+        assert!(level.triangles * 2 < count, "{} of {count}", level.triangles);
+        assert!(level.error <= 0.005);
+        // a finer bound keeps more
+        let fine = lighten(&source, 0.001).expect("lighter");
+        assert!(fine.triangles > level.triangles);
+        // nothing to gain on a level already light, nor within no error at all
+        assert!(lighten(&[blob(10, 6)], 0.01).is_none());
+        assert!(lighten(&source, 0.0).is_none());
+    }
+
+    #[test]
+    fn an_empty_level_gives_way_to_a_rebuilt_one() {
+        let high = [blob(64, 32)];
+        let count = triangles(&high);
+        for (lod, error) in [(2u8, 0.005), (1, 0.02), (0, 0.04)] {
+            let level = rebuild(&high, 2, lod, error).expect("rebuilt");
+            assert!(level.triangles <= count >> (3 - lod), "level {lod}: {}", level.triangles);
+            assert!(level.triangles > 20, "level {lod}: {}", level.triangles);
+            assert_eq!(level.faces.len(), 1);
+        }
+        // the coarser the level, the fewer triangles
+        let (medium, lowest) = (rebuild(&high, 2, 2, 0.005), rebuild(&high, 2, 0, 0.04));
+        assert!(medium.map(|l| l.triangles) > lowest.map(|l| l.triangles));
+    }
+
+    #[test]
+    fn a_level_that_holds_its_own_stays() {
+        let high = [blob(64, 32)];
+        let needed = rebuild(&high, 0, 1, 0.02).expect("rebuilt").triangles;
+        assert!(rebuild(&high, needed / 2, 1, 0.02).is_none());
+        assert!(rebuild(&high, needed / 4, 1, 0.02).is_some());
+        // nothing to rebuild from
+        assert!(rebuild(&[], 0, 1, 0.02).is_none());
+        assert!(rebuild(&[MeshFace::default()], 0, 1, 0.02).is_none());
+    }
+
+    #[test]
+    fn a_rebuilt_level_stays_under_its_ceiling_whatever_the_error() {
+        // noise no error bound lets go of
+        let mut high = blob(64, 32);
+        for (i, p) in high.positions.iter_mut().enumerate() {
+            let k = 1.0 + 0.2 * ((i * 7919 % 97) as f32 / 97.0 - 0.5);
+            *p = p.map(|v| v * k);
+        }
+        let high = [high];
+        let count = triangles(&high);
+        let level = rebuild(&high, 2, 2, 1e-5).expect("rebuilt");
+        assert!(
+            level.triangles <= count / 2 && level.triangles > count / 3,
+            "{} of {count}",
+            level.triangles
+        );
+    }
+}
