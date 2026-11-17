@@ -15280,7 +15280,7 @@ lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec u
 lod-repair-bar-repaired = Réparé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
 lod-repair-bar-uploaded = Tel qu'envoyé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
 ui-options-lod-lighten = Alléger les meshes denses vus de loin
-ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé.
+ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé.
 lod-repair-bar-show-light = { $count ->
     [0] Aucun objet allégé en vue
     [one] Montrer l'objet allégé

@@ -1356,21 +1356,74 @@ fn lod_tan(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> Option<f3
 /// `lod_bench`), about a pixel here.
 const LOD_REPAIR_PIXELS: f32 = 0.4;
 
+/// Pixels across of an object where `lod_for` starts to draw each of its
+/// levels (lowest, low, medium, and the largest size `high_far` allows),
+/// and the pixels a metre takes at a metre. At a field of view of 60°: a
+/// zoom moves the distance of a level and the size on screen together.
+fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; 4], f32) {
+    // `lod_for` backwards: the radius over the distance at each of its bounds
+    let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
+    let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
+    let pixels = [0.03f32, 0.06, 0.24, 0.24 * HIGH_LIGHT_BAND].map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
+    (pixels, focal)
+}
+
 /// The error the generated levels of a mesh may carry (lowest, low,
 /// medium, and the lighter version of a dense high level:
 /// `MeshStreamer::budgets`), as a fraction of the mesh's size: what
 /// `LOD_REPAIR_PIXELS` is of the mesh on screen at the distance `lod_for`
-/// starts to draw the level from (`high_far` for the last one). At a field
-/// of view of 60°: a zoom moves that distance and the size on screen
-/// together.
+/// starts to draw the level from (`high_far` for the last one).
 pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
-    // `lod_for` backwards: the radius over the distance at each of its bounds
-    let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
-    let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
-    [0.03f32, 0.06, 0.24, 0.24 * HIGH_LIGHT_BAND].map(|tan| {
-        let diameter = 2.0 * tan / lod_factor.max(0.01) * near * focal;
-        (LOD_REPAIR_PIXELS / diameter.max(1.0)).clamp(0.0005, 0.05)
-    })
+    lod_start_pixels(lod_factor, screen_height)
+        .0
+        .map(|diameter| (LOD_REPAIR_PIXELS / diameter).clamp(0.0005, 0.05))
+}
+
+/// A rigged mesh worn by an avatar is drawn from the lighter version of
+/// its high level from this far from the avatar, in metres at a field of
+/// view of 60° (`worn_far`). Closer, it is drawn as uploaded: nothing
+/// changes in a close-up. Aurora's own, as `high_far`: the level of what an
+/// avatar wears comes from the size of the avatar, so that a worn mesh
+/// stays at its high level up to some 20 m, with all its triangles.
+pub const WORN_NEAR: f32 = 2.5;
+/// How far from the centre of its avatar a worn mesh may stand: its
+/// lighter version is sized for an eye this much closer than `WORN_NEAR`.
+const WORN_REACH: f32 = 1.0;
+
+/// The avatar stands far enough for the lighter version of the high level
+/// of what it wears: `WORN_NEAR` or more, as a zoom shows it.
+pub fn worn_far(distance: f32, fov_y: f32) -> bool {
+    distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan() >= WORN_NEAR
+}
+
+/// `high_far`, or `worn_far` for a rigged mesh worn by an avatar (`worn`).
+pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool) -> bool {
+    if worn {
+        worn_far(distance, fov_y)
+    } else {
+        high_far(radius, distance, lod_factor, fov_y)
+    }
+}
+
+/// The error the generated levels of a mesh worn by an avatar may carry
+/// (as `lod_error_budgets`: `MeshStreamer::worn_budgets`), in metres. The
+/// level of a worn mesh comes from the size of its avatar
+/// (`sync_plan::AVATAR_LOD_RADIUS`), whatever its own: `LOD_REPAIR_PIXELS`
+/// is this much of the avatar where each level starts, and at `WORN_NEAR`
+/// less `WORN_REACH` for the lighter version of the high level. A fraction
+/// of the mesh's own size leaves a small dense piece (a jewel, a shoe, a
+/// lock of hair) nearly whole.
+pub fn worn_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
+    let (pixels, focal) = lod_start_pixels(lod_factor, screen_height);
+    let avatar = 2.0 * sync_plan::AVATAR_LOD_RADIUS;
+    let near = LOD_REPAIR_PIXELS * (WORN_NEAR - WORN_REACH) / focal;
+    [
+        LOD_REPAIR_PIXELS / pixels[0] * avatar,
+        LOD_REPAIR_PIXELS / pixels[1] * avatar,
+        LOD_REPAIR_PIXELS / pixels[2] * avatar,
+        near,
+    ]
+    .map(|metres| metres.clamp(0.0001, 0.1))
 }
 
 /// The detail level of object `o`: a plant's (`plants::plant_lod`), else
@@ -3842,10 +3895,10 @@ impl Scene {
         }
 
         // ---- geometry / LOD
-        let (lod_radius, lod_dist) = if hud {
-            (0.0, 0.0)
+        let (lod_radius, lod_dist, worn) = if hud {
+            (0.0, 0.0, false)
         } else {
-            self.sync_ctx(world, &renderer.records, view.eye, now).lod_metrics(idx, o, pos)
+            self.sync_ctx(world, &renderer.records, view.eye, now).lod_frame(idx, o, pos)
         };
         let lod = mesh_inspection::display_lod(
             &self.mesh_lod_overrides,
@@ -3863,9 +3916,14 @@ impl Scene {
             o,
             self.lod_lighten,
             lod,
-            high_far(lod_radius, lod_dist, self.lod_factor, self.fov_y),
+            high_light(lod_radius, lod_dist, self.lod_factor, self.fov_y, worn),
         );
-        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, Self::object_geom_key(o, lod));
+        let key = Self::object_geom_key(o, lod);
+        if worn && let Some(GeomKey::Mesh { id, .. }) = key {
+            // (before its levels are built: their error is the avatar's)
+            self.meshes.mark_worn(&id);
+        }
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -5722,6 +5780,7 @@ impl Scene {
         let rig = self.avatar_lib.rig.clone();
         self.meshes.repair = self.lod_repair;
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
+        self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
@@ -6810,7 +6869,48 @@ mod tests {
             for budget in lod_error_budgets(factor, height) {
                 assert!((0.0005..=0.05).contains(&budget), "{factor} {height}: {budget}");
             }
+            for metres in worn_error_budgets(factor, height) {
+                assert!((0.0001..=0.1).contains(&metres), "{factor} {height}: {metres}");
+            }
         }
+    }
+
+    /// What an avatar wears takes its level from the size of the avatar:
+    /// its generated levels are given `LOD_REPAIR_PIXELS` of the avatar, in
+    /// metres, and the lighter version of its high level is drawn from
+    /// `WORN_NEAR`, sized for an eye `WORN_REACH` closer.
+    #[test]
+    fn worn_meshes_are_sized_for_their_avatar() {
+        let fov = 60f32.to_radians();
+        let radius = sync_plan::AVATAR_LOD_RADIUS;
+        let metres = worn_error_budgets(2.0, 1080.0);
+        assert!(metres[0] > metres[1] && metres[1] > metres[2] && metres[2] > metres[3]);
+        // a metre is this many pixels at a metre
+        let focal = 1080.0 / (2.0 * 30f32.to_radians().tan());
+        // the medium level comes in where `lod_for` leaves the high one
+        let first = (1..8000)
+            .map(|i| i as f32 * 0.01)
+            .find(|d| lod_for(radius, *d, 2.0, fov) < 3)
+            .expect("a distance");
+        assert!((20.0..24.0).contains(&first), "{first}");
+        let pixels = metres[2] / first * focal;
+        assert!((pixels - LOD_REPAIR_PIXELS).abs() < 0.03, "{pixels} px at {first} m");
+        // the lighter high level: under half a millimetre a pixel up close
+        let pixels = metres[3] / (WORN_NEAR - WORN_REACH) * focal;
+        assert!((pixels - LOD_REPAIR_PIXELS).abs() < 1e-3, "{pixels} px");
+        assert!((0.0005..0.0008).contains(&metres[3]), "{}", metres[3]);
+        // drawn from `WORN_NEAR` on, where `high_far` waits for the avatar
+        // to be four times smaller; as uploaded in a close-up
+        let far: Vec<bool> = [1.0, 2.4, 2.6, 5.0, 20.0].map(|d| high_light(radius, d, 2.0, fov, true)).to_vec();
+        assert_eq!(far, [false, false, true, true, true]);
+        assert!(!high_far(radius, 5.0, 2.0, fov) && high_far(radius, 6.0, 2.0, fov));
+        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false), high_far(1.0, 9.0, 2.0, fov));
+        // a zoom brings the avatar closer
+        assert!(!worn_far(5.0, 20f32.to_radians()) && worn_far(5.0, 40f32.to_radians()));
+        assert!(!worn_far(f32::NAN, fov) && !worn_far(5.0, f32::NAN) && !worn_far(0.0, fov));
+        // a taller screen shows more
+        assert!(worn_error_budgets(2.0, 2160.0)[3] < metres[3]);
+        assert!(worn_error_budgets(4.0, 1080.0)[2] > metres[2]);
     }
 
     #[test]

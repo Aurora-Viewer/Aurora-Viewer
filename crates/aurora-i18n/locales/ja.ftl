@@ -15174,7 +15174,7 @@ lod-repair-bar-show-hint = 補正されたＬｏＤで描画されているオ�
 lod-repair-bar-repaired = 補正あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
 lod-repair-bar-uploaded = 補正なし、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
 ui-options-lod-lighten = 離れて見える高密度メッシュを軽量化する
-ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。
+ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュと、数メートル以上離れたアバターが身に着けているメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。
 lod-repair-bar-show-light = { $count ->
     [0] 軽量化されたオブジェクトはありません
    *[other] 軽量化されたオブジェクト{ $count }個を表示
