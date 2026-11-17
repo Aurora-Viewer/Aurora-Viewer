@@ -5221,7 +5221,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips beside our avatar |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
-| `AURORA_DEMO_LOD_REPAIR=1` or `switch` | A mesh with collapsed levels of detail and one with heavy levels, as uploaded and repaired, in rows at 10, 36 and 71 m along the start view; `switch`: the setting goes off, then on again |
+| `AURORA_DEMO_LOD_REPAIR=1` or `switch` | A mesh with collapsed levels of detail and one with heavy levels, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_BLEND_SHADOWS=1` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), or 400 greenhouse panes |
@@ -5485,28 +5485,32 @@ both open states and the selection count. Capture at frame 620.
   (`DrawRecord::set_layer_rank`) puts a worn layer over the skin it lies
   on. Skin-coloured bands, one strip in two, mean the winner follows the
   order of the draw records again. Capture with `AURORA_AA=6` and `3`.
-- **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 12,800 triangles on
+- **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as two mesh assets with the faults
   that "Repair poor levels of detail" (Preferences › Graphics) looks for:
   **collapsed** (orange), whose medium, low and lowest levels are two
   triangles a face, and **heavy** (blue), whose four levels are the high
-  one. Three rows stand at 10, 36 and 71 m along the start view, where the
-  medium, low and lowest levels are drawn at a level of detail factor of 2,
-  a farther row higher in the view (`AURORA_DEMO_POS=100,100` is clear of
-  the plaza). In each row, from the left: collapsed as uploaded, collapsed repaired,
-  heavy as uploaded, heavy repaired (labels over the first row). The
-  orange knot of the left is a flat sheet in every row and the one next
-  to it keeps its shape; the two blue ones must look the same. The copies
-  "as uploaded" are meshes held in memory, which are never repaired; with
-  the setting off (or the switch of `AURORA_LOD_REPAIR_BAR=1`) the two
-  repaired columns are drawn as uploaded too. `switch` does it by itself:
-  off at frame 600, on again at frame 780 (capture frames 700 and 900),
-  and the bar's button pressed at frame 620 (the flash is strongest around
-  frame 692).
+  one. Four rows stand at 6.5, 10, 36 and 71 m along the start view, where
+  the high, medium, low and lowest levels are drawn at a level of detail
+  factor of 2, a farther row higher in the view (`AURORA_DEMO_POS=100,100`
+  is clear of the plaza). In each row, from the left: collapsed as
+  uploaded, collapsed repaired, heavy as uploaded, heavy repaired (labels
+  over the first row). In the three far rows the orange knot of the left
+  is a flat sheet and the one next to it keeps its shape; the two blue
+  ones must look the same. In the near row the four knots must look the
+  same: the second and the fourth are drawn from the lighter version of
+  their high level ("Lighten dense meshes seen from a distance"). The
+  copies "as uploaded" are meshes held in memory, which are never repaired
+  nor lightened; with the settings off (or the switches of
+  `AURORA_LOD_REPAIR_BAR=1`) the two repaired columns are drawn as
+  uploaded too. `switch` does it by itself: off at frame 600, on again at
+  frame 780 (capture frames 700 and 900), and the bar's buttons pressed at
+  frame 620 (the repaired objects: the flash is strongest around frame
+  692) and at frame 960 (the lightened ones: frame 1032).
   The log gives the counts at frames 420, 700 and 900 (`demo lod repair:`
-  the setting, the objects drawn with a level it replaces, the levels
+  each setting, the objects drawn with a level it replaces, the levels
   rebuilt, lightened and kept, the triangles uploaded and drawn, the time
-  of the jobs).
+  of the jobs, then the same for the lighter high levels).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -12146,7 +12150,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail": its switch, a flash of the repaired objects, and the cost of each mode |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, and the cost of each combination |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those at least half covered (default), none, all, or `none` by turns |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
@@ -13009,17 +13013,20 @@ What the inventory must show with these scenarios:
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
 - **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`): on the grid or
   in demo mode (with `AURORA_DEMO_LOD_REPAIR=1`), a bar above the bottom
-  bar. Its switch is the setting "Repair poor levels of detail" of
-  Preferences › Graphics: what is drawn follows at once, so the two
-  versions of a level are compared with one click (the first switch builds
-  the other version, a few frames; the next ones are immediate). Its
-  button names the number of objects in the scene drawn with a level the
-  repair replaces and makes them flash for 2.4 s with the overlay of a
-  selected face, in either mode. Its two lines give the frame rate and the
-  triangles drawn in each mode, a mean of the last 240 frames shown in
-  that mode (the 45 frames after a switch are left out); a mode not shown
-  yet has dashes. With vertical sync the frame rate is capped: compare the
-  triangles.
+  bar. Its two switches are the settings "Repair poor levels of detail"
+  and "Lighten dense meshes seen from a distance" of Preferences ›
+  Graphics: what is drawn follows at once, so the two versions of a level
+  are compared with one click (the first switch builds the other version,
+  a few frames; the next ones are immediate). Next to each switch, a
+  button names the number of objects in the scene that the setting
+  changes and makes them flash for 2.4 s with the overlay of a selected
+  face: the objects drawn with a level the repair replaces, in either
+  mode, and the objects drawn now from the lighter version of their high
+  level (none while that setting is off, nor up close). The lines under
+  them give the frame rate and the triangles drawn for each combination of
+  the two switches shown so far, a mean of the last 240 frames shown that
+  way (the 45 frames after a switch are left out). With vertical sync the
+  frame rate is capped: compare the triangles.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,
@@ -14133,7 +14140,9 @@ beside the bytes of the `texture load:` line, what an arrival costs in
 meshes. It ends with the levels of detail that "Repair poor levels of
 detail" rebuilt, lightened and kept as uploaded among those it suspected,
 their triangles as uploaded and as drawn, and the time of the jobs that
-made them (summed over the background tasks).
+made them (summed over the background tasks); then the same for the high
+levels that "Lighten dense meshes seen from a distance" gave a lighter
+version, or kept as uploaded for want of triangles to lose.
 
 What the simplifier behind it costs, and how far its levels are from the
 source, is measured outside the viewer, on generated meshes or on a folder
