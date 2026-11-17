@@ -1280,26 +1280,62 @@ fn planned(lod: u8, actual: usize, header: &MeshHeader) -> (Plan, Option<(usize,
     }
 }
 
+/// The bounds of the error of a mesh worn by an avatar, as a fraction of
+/// its size (`worn_fraction`): the upper one is the largest error of any
+/// generated level (`scene::lod_error_budgets`), whatever the size found.
+const WORN_FRACTIONS: (f32, f32) = (0.0002, 0.05);
+
 /// The error in metres `metres` as the simplifier takes it for a rigged
 /// mesh: a fraction of its largest dimension as worn. The simplifier
-/// measures the mesh in the creator's proportions (`normalized_scale`) and
-/// `bind_shape` puts the mesh on the skeleton, in metres: the size as worn
-/// is the largest dimension it measures, times the largest stretch from
-/// its space to the skeleton's. None without a size.
-fn worn_fraction(faces: &[MeshFace], bind_shape: glam::Mat4, metres: f32) -> Option<f32> {
+/// measures the mesh in the creator's proportions (`normalized_scale`); a
+/// vertex goes from there to the avatar through the bind shape, the
+/// inverse bind matrix of its joint, then the joint (`SkinInfo::bind_pose`,
+/// the joints of the default skeleton `rig`). The size as worn is the
+/// largest dimension measured, times the largest stretch of that path
+/// among the joints that carry a vertex: the largest one keeps the error
+/// under `metres` everywhere. The bind shape alone is not that size: a
+/// mesh made in centimetres has a bind shape of a hundredth, which its
+/// inverse bind matrices undo, and took an error a hundred times too large
+/// (human report of 2026-11-17: a body left with a few dozen triangles).
+/// None without a size or a joint of the skeleton: the mesh keeps the
+/// error of its own size.
+fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, metres: f32) -> Option<f32> {
     let scale = faces.iter().find_map(|f| f.normalized_scale).unwrap_or([1.0; 3]);
     let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
-    for p in faces.iter().filter(|f| !f.is_empty()).flat_map(|f| &f.positions) {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k] * scale[k]);
-            hi[k] = hi[k].max(p[k] * scale[k]);
+    let mut carries = [false; 256];
+    for f in faces.iter().filter(|f| !f.is_empty()) {
+        for p in &f.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] * scale[k]);
+                hi[k] = hi[k].max(p[k] * scale[k]);
+            }
+        }
+        for (joints, weights) in f.joints.iter().zip(&f.weights) {
+            for (joint, weight) in joints.iter().zip(weights) {
+                carries[usize::from(*joint)] |= *weight > 0.0;
+            }
         }
     }
     let extent = (0..3).map(|k| hi[k] - lo[k]).fold(0f32, f32::max);
-    let axes = [bind_shape.x_axis, bind_shape.y_axis, bind_shape.z_axis];
-    let stretch = (0..3).map(|k| axes[k].truncate().length() / scale[k].abs()).fold(0f32, f32::max);
-    let size = extent * stretch;
-    (size.is_finite() && size > 0.0 && metres.is_finite()).then(|| (metres / size).clamp(0.0002, 0.2))
+    // (a mesh without weights: every joint of its skin)
+    let all = !carries.contains(&true);
+    let mut stretch: Option<f32> = None;
+    for (i, name) in skin.joint_names.iter().enumerate() {
+        if !all && !carries.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let joint = rig.names.get(name).and_then(|&joint| rig.default_world_inv.get(joint));
+        let (Some(joint), Some(bind)) = (joint, skin.bind_pose(i)) else {
+            continue;
+        };
+        let worn = joint.inverse() * bind;
+        let longest = (0..3)
+            .map(|k| worn.col(k).truncate().length() / scale[k].abs())
+            .fold(0f32, f32::max);
+        stretch = Some(stretch.map_or(longest, |s| if longest.is_nan() { longest } else { s.max(longest) }));
+    }
+    let size = extent * stretch?;
+    (size.is_finite() && size > 0.0 && metres.is_finite()).then(|| (metres / size).clamp(WORN_FRACTIONS.0, WORN_FRACTIONS.1))
 }
 
 /// The faces drawn for level `lod`, built from block `actual`: the uploaded
@@ -1414,7 +1450,7 @@ fn build_mesh_lod(
                     let worn = level
                         .worn_error
                         .zip(skin.as_deref())
-                        .and_then(|(metres, skin)| worn_fraction(&faces, skin.bind_shape, metres));
+                        .and_then(|(metres, skin)| worn_fraction(&faces, skin, rig, metres));
                     let max_error = worn.unwrap_or(max_error);
                     let (faces, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
                     made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
@@ -1434,7 +1470,6 @@ fn build_mesh_lod(
             let xform = skin.as_ref().map(|s| s.bind_shape);
             // joints stay mesh-local: the record's skin bindings map them to the
             // owner's skeleton with this mesh's inverse bind matrices
-            let _ = rig;
             let map: Option<Vec<u8>> = skin
                 .as_ref()
                 .filter(|s| !s.joint_names.is_empty())
@@ -2051,36 +2086,85 @@ mod tests {
                 "{fraction:?} for {expected}"
             );
         };
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let chest = rig.default_world_inv[rig.names["mChest"]];
+        // a skin on the chest: the bind shape, then what the inverse bind
+        // matrix adds to the inverse of the joint
+        let skin = |bind_shape: Mat4, inverse: Mat4| SkinInfo {
+            joint_names: vec!["mChest".to_owned()],
+            inverse_bind: vec![chest * inverse],
+            bind_shape,
+            ..Default::default()
+        };
+        let sized = |size: f32| skin(Mat4::from_scale(Vec3::splat(size)), Mat4::IDENTITY);
+        let fraction = |faces: &[MeshFace], skin: &SkinInfo, metres: f32| worn_fraction(faces, skin, &rig, metres);
         // a piece 20 cm across, a body 2 m tall
-        near(worn_fraction(&[cube(None)], Mat4::from_scale(Vec3::splat(0.2)), 0.00064), 0.0032);
-        near(worn_fraction(&[cube(None)], Mat4::from_scale(Vec3::splat(2.0)), 0.00064), 0.00032);
+        near(fraction(&[cube(None)], &sized(0.2), 0.00064), 0.0032);
+        near(fraction(&[cube(None)], &sized(2.0), 0.00064), 0.00032);
         // the creator's proportions: 0.4 m along the longest side
         let tall = [cube(Some([1.0, 4.0, 1.0]))];
-        near(worn_fraction(&tall, Mat4::from_scale(Vec3::new(0.1, 0.4, 0.1)), 0.002), 0.005);
+        let thin = Mat4::from_scale(Vec3::new(0.1, 0.4, 0.1));
+        near(fraction(&tall, &skin(thin, Mat4::IDENTITY), 0.002), 0.005);
         // turned on the skeleton, the same
-        let turned = Mat4::from_rotation_x(0.7) * Mat4::from_scale(Vec3::new(0.1, 0.4, 0.1));
-        near(worn_fraction(&tall, turned, 0.002), 0.005);
-        // within its bounds, and nothing without a size
-        near(worn_fraction(&[cube(None)], Mat4::from_scale(Vec3::splat(0.01)), 0.0094), 0.2);
-        near(worn_fraction(&[cube(None)], Mat4::from_scale(Vec3::splat(50.0)), 0.00064), 0.0002);
-        assert!(worn_fraction(&[], Mat4::IDENTITY, 0.001).is_none());
-        assert!(worn_fraction(&[MeshFace::default()], Mat4::IDENTITY, 0.001).is_none());
-        assert!(worn_fraction(&[cube(None)], Mat4::ZERO, 0.001).is_none());
-        assert!(worn_fraction(&[cube(None)], Mat4::IDENTITY, f32::NAN).is_none());
-        assert!(worn_fraction(&[cube(Some([0.0; 3]))], Mat4::IDENTITY, 0.001).is_none());
+        near(
+            fraction(&tall, &skin(Mat4::from_rotation_x(0.7) * thin, Mat4::IDENTITY), 0.002),
+            0.005,
+        );
+        near(fraction(&tall, &skin(thin, Mat4::from_rotation_z(1.1)), 0.002), 0.005);
+        // made in centimetres: a bind shape of a hundredth that the inverse
+        // bind matrix undoes, or the size in the inverse bind matrix alone
+        let hundred = Mat4::from_scale(Vec3::splat(100.0));
+        near(
+            fraction(&[cube(None)], &skin(Mat4::from_scale(Vec3::splat(0.002)), hundred), 0.00064),
+            0.0032,
+        );
+        near(
+            fraction(&[cube(None)], &skin(Mat4::from_scale(Vec3::splat(0.02)), hundred), 0.00064),
+            0.00032,
+        );
+        near(
+            fraction(&[cube(None)], &skin(hundred, Mat4::from_scale(Vec3::splat(0.002))), 0.00064),
+            0.0032,
+        );
+        // the joints that carry a vertex count, the largest of them
+        let mut two = sized(0.2);
+        two.joint_names.push("mHead".to_owned());
+        two.inverse_bind
+            .push(rig.default_world_inv[rig.names["mHead"]] * Mat4::from_scale(Vec3::splat(10.0)));
+        let on = |joint: u8| MeshFace {
+            joints: vec![[joint, 0, 0, 0]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            ..cube(None)
+        };
+        near(fraction(&[on(0)], &two, 0.00064), 0.0032);
+        near(fraction(&[on(1)], &two, 0.00064), 0.00032);
+        near(fraction(&[on(0), on(1)], &two, 0.00064), 0.00032);
+        near(fraction(&[cube(None)], &two, 0.00064), 0.00032);
+        // within its bounds, and nothing without a size or a known joint
+        near(fraction(&[cube(None)], &sized(0.01), 0.0094), WORN_FRACTIONS.1);
+        near(fraction(&[cube(None)], &sized(50.0), 0.00064), WORN_FRACTIONS.0);
+        assert!(fraction(&[], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[MeshFace::default()], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(0.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(f32::NAN), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(1.0), f32::NAN).is_none());
+        assert!(fraction(&[cube(Some([0.0; 3]))], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &SkinInfo::default(), 0.001).is_none());
+        let unknown = SkinInfo {
+            joint_names: vec!["no such joint".to_owned()],
+            ..sized(1.0)
+        };
+        assert!(fraction(&[cube(None)], &unknown, 0.001).is_none());
 
         // the job: the lighter version of a dense high level, for a piece
-        // 16 cm across on its skeleton, with and without an avatar
-        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        // 16 cm across on its skeleton and made in centimetres, with and
+        // without an avatar
         let (asset, _) = crate::demo::lod_repair::asset(false).expect("asset");
         let header = aurora_assets::parse_mesh_header(&asset).expect("header");
         let bytes = MeshBytes::whole(Arc::new(asset));
         let high = aurora_assets::decode_mesh_lod(bytes.section(header.lods[3].expect("high")).expect("held")).expect("faces");
         let scale = Vec3::from(high[0].normalized_scale.unwrap_or([1.0; 3]));
-        let skin = Arc::new(SkinInfo {
-            bind_shape: Mat4::from_scale(scale * (0.16 / scale.max_element())),
-            ..Default::default()
-        });
+        let skin = Arc::new(skin(Mat4::from_scale(scale * (0.0016 / scale.max_element())), hundred));
         let lighter = |worn_error: Option<f32>| {
             let level = Level {
                 lod: 3,
