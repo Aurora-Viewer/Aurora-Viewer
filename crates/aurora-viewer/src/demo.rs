@@ -182,6 +182,10 @@ pub mod land;
 pub mod legacy_bump;
 #[path = "demo_link.rs"]
 pub mod link;
+/// Meshes with poorly made levels of detail, as uploaded and repaired
+/// (AURORA_DEMO_LOD_REPAIR).
+#[path = "demo_lod_repair.rs"]
+pub mod lod_repair;
 /// A Mask of cutoff 255 over an alpha just under opaque (AURORA_DEMO_MASK_255).
 #[path = "demo_mask_255.rs"]
 pub mod mask_255;

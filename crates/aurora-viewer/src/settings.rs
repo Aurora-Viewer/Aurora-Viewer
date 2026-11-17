@@ -769,6 +769,12 @@ pub struct Settings {
     /// the new default.
     pub occlusion_culling: bool,
     pub lod_factor: f32,
+    /// A level of detail of a mesh that its creator left nearly empty, or as
+    /// heavy as the high level, is replaced by one Aurora generates from the
+    /// mesh (scene/meshes.rs, `aurora_assets::mesh_lod`). The Legacy Viewer
+    /// draws every level as uploaded; on by default (the human's request,
+    /// 2026-11-17).
+    pub lod_repair: bool,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
@@ -2357,6 +2363,7 @@ impl Default for Settings {
             bloom_strength: BLOOM_STRENGTH,
             occlusion_culling: true,
             lod_factor: 2.0,
+            lod_repair: true,
             tree_lod_factor: 0.5,
             texture_budget_auto: true,
             texture_budget_mb: 1536,

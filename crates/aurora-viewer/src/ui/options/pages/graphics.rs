@@ -499,6 +499,12 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own: the Legacy Viewer draws every level as uploaded
+        cx.keywords("LOD mesh decimate simplify collapse").toggle(
+            tr!("ui-options-lod-repair"),
+            tr!("ui-options-lod-repair-hint"),
+            &field!(lod_repair),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

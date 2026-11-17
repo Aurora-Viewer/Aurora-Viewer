@@ -1128,6 +1128,11 @@ pub struct Scene {
     last_sync: Option<Instant>,
     frame: u32,
     pub lod_factor: f32,
+    /// The poor levels of detail of meshes are replaced by generated ones
+    /// (the "Repair poor levels of detail" setting, `meshes.rs`), within
+    /// an error sized for a screen of `screen_height` pixels.
+    pub lod_repair: bool,
+    pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
     pub draw_distance: f32,
@@ -1309,6 +1314,27 @@ pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
     } else {
         0
     }
+}
+
+/// Pixels a generated level of detail may be off by, where it is drawn the
+/// largest. The simplifier's error is a mean over what each vertex stands
+/// for: the worst point of a level is two to three times it (measured,
+/// `lod_bench`), about a pixel here.
+const LOD_REPAIR_PIXELS: f32 = 0.4;
+
+/// The error the generated levels of a mesh may carry (lowest, low and
+/// medium: `MeshStreamer::repair`), as a fraction of the mesh's size: what
+/// `LOD_REPAIR_PIXELS` is of the mesh on screen at the distance `lod_for`
+/// starts to draw the level from. At a field of view of 60°: a zoom moves
+/// that distance and the size on screen together.
+pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 3] {
+    // `lod_for` backwards: the radius over the distance at each of its bounds
+    let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
+    let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
+    [0.03f32, 0.06, 0.24].map(|tan| {
+        let diameter = 2.0 * tan / lod_factor.max(0.01) * near * focal;
+        (LOD_REPAIR_PIXELS / diameter.max(1.0)).clamp(0.0005, 0.05)
+    })
 }
 
 /// The detail level of object `o`: a plant's (`plants::plant_lod`), else
@@ -1774,6 +1800,8 @@ impl Scene {
             last_sync: None,
             frame: 0,
             lod_factor: 2.0,
+            lod_repair: true,
+            screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
             last_origin: None,
@@ -5638,6 +5666,7 @@ impl Scene {
         self.textures.update(&self.jobs, &net.fetcher, va);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
+        self.meshes.repair = self.lod_repair.then(|| lod_error_budgets(self.lod_factor, self.screen_height));
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
@@ -6690,6 +6719,36 @@ mod layer_rank_tests {
 mod tests {
     use super::*;
     use aurora_net::NetEvent;
+
+    /// The generated levels of a mesh are given the error that is
+    /// `LOD_REPAIR_PIXELS` on screen where `lod_for` starts to draw them.
+    #[test]
+    fn generated_levels_are_sized_for_the_distance_they_appear_at() {
+        let budgets = lod_error_budgets(2.0, 1080.0);
+        // a coarser level is drawn smaller: more room
+        assert!(budgets[0] > budgets[1] && budgets[1] > budgets[2]);
+        // the medium level of an object 2 m across comes in where `lod_for` leaves the high one
+        let first = (1..4000)
+            .map(|i| i as f32 * 0.01)
+            .find(|d| lod_for(1.0, *d, 2.0, 60f32.to_radians()) < 3)
+            .expect("a distance");
+        let pixels = 2.0 / first * 1080.0 / (2.0 * 30f32.to_radians().tan());
+        assert!(
+            (LOD_REPAIR_PIXELS / pixels - budgets[2]).abs() < budgets[2] * 0.05,
+            "{pixels} px, {}",
+            budgets[2]
+        );
+        // a taller screen and a lower factor show the levels larger
+        assert!(lod_error_budgets(2.0, 2160.0)[2] < budgets[2]);
+        assert!(lod_error_budgets(1.0, 1080.0)[2] < budgets[2]);
+        assert!(lod_error_budgets(4.0, 1080.0)[2] > budgets[2]);
+        // within its bounds whatever the view
+        for (factor, height) in [(0.0, 0.0), (f32::NAN, 1080.0), (100.0, 1e9), (4.0, 1.0), (2.0, f32::NAN)] {
+            for budget in lod_error_budgets(factor, height) {
+                assert!((0.0005..=0.05).contains(&budget), "{factor} {height}: {budget}");
+            }
+        }
+    }
 
     #[test]
     fn saved_material_local_maps_rebuild_the_object_after_local_slot_restoration() {

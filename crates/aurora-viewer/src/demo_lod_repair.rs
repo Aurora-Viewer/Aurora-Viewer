@@ -1,0 +1,290 @@
+//! AURORA_DEMO_LOD_REPAIR=1: meshes whose levels of detail are poorly made,
+//! each drawn as uploaded and with its levels replaced by generated ones
+//! (the "Repair poor levels of detail" setting, scene/meshes.rs).
+//!
+//! One shape, a knot of 12,800 triangles on a round base (a second face),
+//! as two mesh assets with the faults `aurora_assets::mesh_lod::repair`
+//! looks for:
+//! - **collapsed** (orange): its medium, low and lowest levels are two
+//!   triangles a face, as a creator leaves them to lower the land impact;
+//! - **heavy** (blue): its four levels are the high level again.
+//!
+//! Three rows stand along the start view, at the distances the medium
+//! (10 m), low (36 m) and lowest (71 m) levels are drawn at with the
+//! default level of detail factor (2), a farther row higher in the view
+//! (`AURORA_DEMO_POS=100,100` is clear of the plaza). In each row, from the left: the
+//! collapsed mesh as uploaded, the same repaired, the heavy mesh as
+//! uploaded, the same repaired. The copies "as uploaded" are meshes held
+//! in memory, which are never repaired; `MeshStreamer::repair_local` lets
+//! the two others through.
+//!
+//! To look at: the orange knot of the left is a flat sheet in every row,
+//! the one next to it keeps its shape; the two blue ones look the same,
+//! with far fewer triangles on the right. The counts are written to the
+//! log at frames 420 and 900 (`demo lod repair:`).
+
+use super::*;
+use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
+
+const COLLAPSED_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0001);
+const COLLAPSED: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0002);
+const HEAVY_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0003);
+const HEAVY: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0004);
+const LOCAL_ID: u32 = 9_860;
+const ARRIVE_FRAME: u64 = 120;
+const REPORT_FRAMES: [u64; 2] = [420, 900];
+/// Distances of the rows: the medium, low and lowest levels of an object
+/// of this size at a level of detail factor of 2 (`scene::lod_for`).
+const ROWS: [f32; 3] = [10.0, 36.0, 71.0];
+/// How high each row stands over the horizontal look, in radians: a far
+/// row shows above the nearer ones.
+const RISE: [f32; 3] = [0.0, 0.13, 0.21];
+/// Size of the objects against the shape as modelled (3.2 m across).
+const SCALE: f32 = 0.33;
+
+fn on() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| !matches!(v.trim(), "" | "0"))
+}
+
+/// A grid of `nu` by `nv` quads over `f(u, v) -> (position, normal)`.
+fn grid(material: usize, nu: u32, nv: u32, f: impl Fn(f32, f32) -> (Vec3, Vec3)) -> Face {
+    let mut vertices = Vec::new();
+    for j in 0..=nv {
+        for i in 0..=nu {
+            let (u, v) = (i as f32 / nu as f32, j as f32 / nv as f32);
+            let (position, normal) = f(u, v);
+            vertices.push(Vertex {
+                position: position.to_array(),
+                normal: normal.to_array(),
+                uv: [u * 8.0, v],
+                joints: [0; 4],
+                weights: [0.0; 4],
+            });
+        }
+    }
+    let row = nu + 1;
+    let indices = (0..nv)
+        .flat_map(|j| (0..nu).map(move |i| j * row + i))
+        .flat_map(|a| [a, a + 1, a + row + 1, a, a + row + 1, a + row])
+        .collect();
+    Face {
+        vertices,
+        indices,
+        material,
+    }
+}
+
+/// A trefoil knot, a tube of 0.16 m around its curve.
+fn knot() -> Face {
+    let curve = |t: f32| {
+        let r = 1.0 + 0.45 * (3.0 * t).cos();
+        Vec3::new(r * (2.0 * t).cos(), r * (2.0 * t).sin(), 0.45 * (3.0 * t).sin())
+    };
+    grid(0, 200, 32, |u, v| {
+        let t = u * std::f32::consts::TAU;
+        let centre = curve(t);
+        let tangent = (curve(t + 1e-3) - centre).normalize_or(Vec3::X);
+        let side = tangent.cross(Vec3::Z).normalize_or(Vec3::Y);
+        let up = side.cross(tangent);
+        let a = v * std::f32::consts::TAU;
+        let normal = side * a.cos() + up * a.sin();
+        (centre + normal * 0.16, normal)
+    })
+}
+
+/// The base under the knot: the side and the top of a low cylinder.
+fn base() -> Face {
+    grid(1, 48, 6, |u, v| {
+        let a = u * std::f32::consts::TAU;
+        let out = Vec3::new(a.cos(), a.sin(), 0.0);
+        // up the side for half of it, then across the top to the centre
+        if v < 0.5 {
+            (out * 1.5 + Vec3::Z * (-0.95 + v * 0.4), out)
+        } else {
+            (out * (1.5 * (1.0 - v) * 2.0) + Vec3::Z * -0.75, Vec3::Z)
+        }
+    })
+}
+
+/// The two triangles a creator leaves for a level: a sheet across the box
+/// of the shape, which faces the start view (the objects look along it).
+fn sheet(material: usize) -> Face {
+    let corner = |y: f32, z: f32, u: f32, v: f32| Vertex {
+        position: [y * 0.3, y, z],
+        normal: [-1.0, 0.0, 0.0],
+        uv: [u, v],
+        joints: [0; 4],
+        weights: [0.0; 4],
+    };
+    let (lo, hi) = if material == 0 { (-0.6, 0.6) } else { (-0.95, -0.75) };
+    Face {
+        vertices: vec![
+            corner(-1.5, lo, 0.0, 0.0),
+            corner(1.5, lo, 1.0, 0.0),
+            corner(1.5, hi, 1.0, 1.0),
+            corner(-1.5, hi, 0.0, 1.0),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+        material,
+    }
+}
+
+fn model(faces: Vec<Face>) -> Model {
+    Model {
+        name: "Demo LOD repair".into(),
+        submodel: 0,
+        faces,
+        skin: None,
+        center: Vec3::ZERO,
+        size: Vec3::ONE,
+    }
+}
+
+/// One of the two assets (`collapsed`, else heavy), and the size its upload
+/// gives the object.
+pub(crate) fn asset(collapsed: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
+    let mut high = model(vec![knot(), base()]);
+    high.normalize()?;
+    let mut lower = model(if collapsed {
+        vec![sheet(0), sheet(1)]
+    } else {
+        vec![knot(), base()]
+    });
+    lower.normalize_to(high.center, high.size)?;
+    let size = high.size;
+    let data = encode::asset(
+        &[Some(lower.clone()), Some(lower.clone()), Some(lower), Some(high)],
+        None,
+        &import_mesh::process::Physics::default(),
+        encode::Options::default(),
+    )?;
+    Ok((data, size))
+}
+
+/// The two assets in the scene's mesh cache, twice each; the size of the
+/// objects.
+fn install(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
+    let mut size = Vec3::ONE;
+    for (collapsed, plain, repaired) in [(true, COLLAPSED_PLAIN, COLLAPSED), (false, HEAVY_PLAIN, HEAVY)] {
+        let (data, modelled) = asset(collapsed)?;
+        size = modelled * SCALE;
+        let header = aurora_assets::parse_mesh_header(&data)?;
+        let data = Arc::new(data);
+        scene.meshes.insert_local(plain, data.clone(), header.clone(), None);
+        scene.meshes.insert_local(repaired, data, header, None);
+        scene.meshes.repair_local(&repaired);
+    }
+    Ok(size)
+}
+
+/// The four objects of each row: `ROWS` metres along the horizontal look
+/// from `pos`, spread across it from the left to the right.
+fn objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
+    let across = Vec3::new(look.y, -look.x, 0.0);
+    let columns = [
+        (COLLAPSED_PLAIN, [1.0, 0.55, 0.2, 1.0], "Collapsed levels\nas uploaded"),
+        (COLLAPSED, [1.0, 0.55, 0.2, 1.0], "Collapsed levels\nrepaired"),
+        (HEAVY_PLAIN, [0.3, 0.6, 1.0, 1.0], "Heavy levels\nas uploaded"),
+        (HEAVY, [0.3, 0.6, 1.0, 1.0], "Heavy levels\nrepaired"),
+    ];
+    let mut out = Vec::new();
+    for (row, distance) in ROWS.into_iter().enumerate() {
+        // the same spread on screen in every row; our avatar stands in the middle
+        let step = distance * 0.2;
+        for (column, (mesh, color, label)) in columns.into_iter().enumerate() {
+            let sculpt = SculptParams {
+                texture: mesh,
+                sculpt_type: LL_SCULPT_TYPE_MESH,
+            };
+            let mut entry = (*te(color, 0, false, 0.0)).clone();
+            entry.faces[1].color = [0.55, 0.55, 0.6, 1.0];
+            let side = (column as f32 - 1.5) * step;
+            out.push(prim(
+                LOCAL_ID + (row * columns.len() + column) as u32,
+                pos + look * distance + across * side + Vec3::Z * (0.4 + distance * RISE[row].tan()),
+                Quat::from_rotation_z(look.y.atan2(look.x)) * Quat::from_rotation_y(-0.5),
+                size,
+                aurora_prim::VolumeParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                Arc::new(entry),
+                ExtraParams {
+                    sculpt: Some(sculpt),
+                    ..Default::default()
+                },
+                if row == 0 { label } else { "" },
+            ));
+        }
+    }
+    out
+}
+
+/// The meshes and the objects at ARRIVE_FRAME; the counts at REPORT_FRAMES.
+pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, frame: u64, (eye, forward): (Vec3, Vec3)) {
+    if !on() {
+        return;
+    }
+    if REPORT_FRAMES.contains(&frame) {
+        let r = crate::scene::meshes::MeshStreamer::repairs();
+        log::info!(
+            "demo lod repair: frame {frame}, {} levels rebuilt, {} lightened, {} kept as uploaded; \
+             {} triangles uploaded, {} drawn; {:.1} ms of jobs",
+            r.rebuilt,
+            r.lightened,
+            r.kept,
+            r.uploaded_triangles,
+            r.drawn_triangles,
+            r.ms
+        );
+    }
+    if frame != ARRIVE_FRAME {
+        return;
+    }
+    let size = match install(scene) {
+        Ok(size) => size,
+        Err(e) => {
+            log::warn!("demo lod repair: {e}");
+            return;
+        }
+    };
+    let look = Vec3::new(forward.x, forward.y, 0.0).try_normalize().unwrap_or(Vec3::X);
+    log::info!("demo lod repair: frame {frame}, rows at {ROWS:?} m from {eye:.1?}");
+    world.apply(NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: objects(size, eye, look),
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aurora_assets::mesh_lod::repair::{Plan, plan};
+
+    /// The two assets have the faults the scenario is about, at every level.
+    #[test]
+    fn the_assets_have_the_faults_the_repair_looks_for() {
+        for (collapsed, expected) in [(true, Plan::Rebuild), (false, Plan::Lighten)] {
+            let (data, _) = asset(collapsed).unwrap();
+            let header = aurora_assets::parse_mesh_header(&data).unwrap();
+            let size = |lod: usize| header.lods[header.actual_lod(lod).unwrap()].unwrap().1;
+            for lod in 0..3u8 {
+                assert_eq!(plan(lod, size(usize::from(lod)), size(3)), expected, "level {lod}");
+            }
+        }
+    }
+
+    /// Each row stands where its level is drawn, for the size of the objects.
+    #[test]
+    fn the_rows_stand_at_the_distances_of_their_levels() {
+        let (_, size) = asset(true).unwrap();
+        let radius = (size * SCALE * 0.5).length();
+        for (distance, level) in ROWS.into_iter().zip([2u8, 1, 0]) {
+            assert_eq!(
+                crate::scene::lod_for(radius, distance, 2.0, 60f32.to_radians()),
+                level,
+                "{distance} m"
+            );
+        }
+    }
+}
