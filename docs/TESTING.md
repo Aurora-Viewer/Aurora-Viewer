@@ -5221,6 +5221,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips beside our avatar |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
+| `AURORA_DEMO_LOD_REPAIR=1` | A mesh with collapsed levels of detail and one with heavy levels, as uploaded and repaired, in rows at 10, 36 and 71 m along the start view |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_BLEND_SHADOWS=1` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), or 400 greenhouse panes |
@@ -5484,6 +5485,22 @@ both open states and the selection count. Capture at frame 620.
   (`DrawRecord::set_layer_rank`) puts a worn layer over the skin it lies
   on. Skin-coloured bands, one strip in two, mean the winner follows the
   order of the draw records again. Capture with `AURORA_AA=6` and `3`.
+- **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 12,800 triangles on
+  a round base (`demo_lod_repair.rs`), as two mesh assets with the faults
+  that "Repair poor levels of detail" (Preferences › Graphics) looks for:
+  **collapsed** (orange), whose medium, low and lowest levels are two
+  triangles a face, and **heavy** (blue), whose four levels are the high
+  one. Three rows stand at 10, 36 and 71 m along the start view, where the
+  medium, low and lowest levels are drawn at a level of detail factor of 2,
+  a farther row higher in the view (`AURORA_DEMO_POS=100,100` is clear of
+  the plaza). In each row, from the left: collapsed as uploaded, collapsed repaired,
+  heavy as uploaded, heavy repaired (labels over the first row). The
+  orange knot of the left is a flat sheet in every row and the one next
+  to it keeps its shape; the two blue ones must look the same. The copies
+  "as uploaded" are meshes held in memory, which are never repaired: the
+  setting does not change the scene. The log gives the counts at frames
+  420 and 900 (`demo lod repair:` levels rebuilt, lightened and kept, the
+  triangles uploaded and drawn, the time of the jobs).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -14093,7 +14110,26 @@ While meshes download, a `mesh load:` line (`scene/meshes.rs`) gives every
 10 s the requests sent and the megabytes of mesh assets downloaded since
 the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
-meshes.
+meshes. It ends with the levels of detail that "Repair poor levels of
+detail" rebuilt, lightened and kept as uploaded among those it suspected,
+their triangles as uploaded and as drawn, and the time of the jobs that
+made them (summed over the background tasks).
+
+What the simplifier behind it costs, and how far its levels are from the
+source, is measured outside the viewer, on generated meshes or on a folder
+of mesh assets, next to the meshoptimizer library at the same triangle
+counts:
+
+```powershell
+cargo run --release -p aurora-assets --example lod_bench
+```
+
+Options: `--runs <n>` (best of 5 by default), `--samples <n>` (points of
+the distance measure), `--only <name>`, `--uv <weight>`,
+`--border <weight>`, then a folder. Per mesh and per level (1/4, 1/16 and
+1/64 of the triangles): the triangles reached, the time of the whole
+chain, and the distance between the two surfaces (root mean square and
+largest, as a fraction of the mesh's largest dimension).
 
 The cost of decoding alone is measured outside the viewer on a folder of
 cached textures (read-only), per size class, on one thread then on as many
