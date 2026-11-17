@@ -12150,7 +12150,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, and the cost of each combination |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, and a global switch that changes the level of detail factor too |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those at least half covered (default), none, all, or `none` by turns |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
@@ -13022,11 +13022,23 @@ What the inventory must show with these scenarios:
   changes and makes them flash for 2.4 s with the overlay of a selected
   face: the objects drawn with a level the repair replaces, in either
   mode, and the objects drawn now from the lighter version of their high
-  level (none while that setting is off, nor up close). The lines under
-  them give the frame rate and the triangles drawn for each combination of
-  the two switches shown so far, a mean of the last 240 frames shown that
-  way (the 45 frames after a switch are left out). With vertical sync the
-  frame rate is capped: compare the triangles.
+  level (none while that setting is off, nor up close). Over them, the
+  switch "Level of detail optimisation" turns the two settings on or off
+  together and sets the level of detail factor of Preferences › Graphics
+  to the value of the field of that side: 2 with the settings on and 4
+  with them off by default (the side the settings are on when the bar is
+  first shown starts from the factor in use). One click then compares the
+  generated levels at a low factor with the uploaded levels at a high one.
+  A field changed while its side is the one shown changes the factor at
+  once. The switches and the factor are saved like the settings they are:
+  put the factor back before leaving if the test changed it. The lines at
+  the top of the bar give the level of detail factor, the frame rate and
+  the triangles drawn for each combination of the two switches shown so
+  far, a mean of the last 240 frames shown that way (the 45 frames after a
+  switch or a change of factor are left out, and another factor starts the
+  mean of its combination again). They grow the bar upwards: the controls
+  under them do not move. With vertical sync the frame rate is capped:
+  compare the triangles.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,
