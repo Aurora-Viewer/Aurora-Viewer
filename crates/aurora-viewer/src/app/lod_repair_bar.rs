@@ -1,6 +1,10 @@
 //! AURORA_LOD_REPAIR_BAR=1: a bar at the bottom of the screen to judge the
 //! generated levels of detail of meshes (Preferences › Graphics,
 //! scene/meshes.rs) where it matters, on the grid:
+//! - a switch for the whole of it: the two settings together, and a level
+//!   of detail factor of its own on each side (2 with the generated
+//!   levels, 4 without, by default), to compare what Aurora draws at a low
+//!   factor with what the uploaded levels need a high one for;
 //! - a switch for each of the two settings, the repair of poor levels and
 //!   the lighter version of dense high levels, which what is drawn follows
 //!   at once (`Scene::set_lod_options`): the versions of a level are
@@ -9,6 +13,10 @@
 //!   with the overlay of a selected face;
 //! - the frame rate and the triangles drawn, measured for each combination
 //!   of the two switches while it is the one shown.
+//!
+//! The controls are the bottom of the bar and the measures stand over
+//! them: a line that comes in grows the bar upwards, and its left edge is
+//! fixed, so that a control stays under the pointer.
 
 use super::App;
 use crate::theme::Palette;
@@ -21,20 +29,31 @@ const REVEAL: Duration = Duration::from_millis(2400);
 const SETTLE: u32 = 45;
 /// Frames a mean looks back on.
 const WINDOW: f32 = 240.0;
+/// The bounds of the level of detail factor (`Settings::lod_factor`).
+const FACTORS: std::ops::RangeInclusive<f32> = 0.5..=4.0;
+/// From the middle of the screen to the left edge of the bar.
+const HALF_WIDTH: f32 = 300.0;
 
-/// What one mode cost while it was shown: running means.
+/// What one mode cost while it was shown: running means, at one level of
+/// detail factor.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Cost {
     frames: u32,
+    pub factor: f32,
     pub ms: f32,
     pub triangles: f32,
 }
 
 impl Cost {
-    fn add(&mut self, ms: f32, triangles: u64) {
+    fn add(&mut self, factor: f32, ms: f32, triangles: u64) {
         if !ms.is_finite() || ms <= 0.0 {
             return;
         }
+        // (another factor draws other levels: its own means)
+        if self.frames > 0 && (self.factor - factor).abs() > 1e-3 {
+            *self = Cost::default();
+        }
+        self.factor = factor;
         self.frames = self.frames.saturating_add(1);
         let share = 1.0 / (self.frames as f32).min(WINDOW);
         self.ms += (ms - self.ms) * share;
@@ -57,11 +76,16 @@ pub struct State {
     /// When a button was pressed, and which: the lightened objects (true)
     /// or the repaired ones.
     reveal: Option<(Instant, bool)>,
-    /// The mode of the last frame, and the frames it still settles for.
-    mode: Option<usize>,
+    /// The mode and the factor of the last frame, and the frames they
+    /// still settle for.
+    last: Option<(usize, f32)>,
     settle: u32,
     /// By `mode`.
     pub costs: [Cost; 4],
+    /// The level of detail factors of the global switch: with the two
+    /// settings on, and with both off. None until the bar is first shown,
+    /// when the side the settings are on takes the factor in use.
+    factors: Option<(f32, f32)>,
 }
 
 impl Default for State {
@@ -69,18 +93,38 @@ impl Default for State {
         State {
             shown: std::env::var("AURORA_LOD_REPAIR_BAR").is_ok_and(|v| !matches!(v.trim(), "" | "0")),
             reveal: None,
-            mode: None,
+            last: None,
             settle: 0,
             costs: [Cost::default(); 4],
+            factors: None,
         }
     }
 }
 
+/// The factors the global switch starts with: 2 with the generated levels
+/// and 4 without, but the side the settings are on now keeps the factor in
+/// use, so that the bar changes nothing before it is touched.
+fn first_factors(repair: bool, lighten: bool, factor: f32) -> (f32, f32) {
+    match (repair, lighten) {
+        (true, true) => (factor, 4.0),
+        (false, false) => (2.0, factor),
+        _ => (2.0, 4.0),
+    }
+}
+
+/// The global switch: where the two settings go together (on unless both
+/// are), and the level of detail factor of that side.
+fn switched(repair: bool, lighten: bool, (factor_on, factor_off): (f32, f32)) -> (bool, f32) {
+    let on = !(repair && lighten);
+    (on, if on { factor_on } else { factor_off })
+}
+
 impl State {
-    /// A frame drawn in `mode`: its time and its triangles.
-    pub fn frame(&mut self, mode: usize, ms: f32, triangles: u64) {
-        if self.mode != Some(mode) {
-            self.mode = Some(mode);
+    /// A frame drawn in `mode` at level of detail factor `factor`: its
+    /// time and its triangles.
+    pub fn frame(&mut self, mode: usize, factor: f32, ms: f32, triangles: u64) {
+        if self.last.is_none_or(|(m, f)| m != mode || (f - factor).abs() > 1e-3) {
+            self.last = Some((mode, factor));
             self.settle = SETTLE;
         }
         if self.settle > 0 {
@@ -88,7 +132,7 @@ impl State {
             return;
         }
         if let Some(cost) = self.costs.get_mut(mode) {
-            cost.add(ms, triangles);
+            cost.add(factor, ms, triangles);
         }
     }
 
@@ -130,6 +174,17 @@ fn short_count(n: f32) -> String {
     }
 }
 
+/// A level of detail factor with the decimals it needs, three at most:
+/// "2", "2.5", "1.125".
+fn factor_text(factor: f32) -> String {
+    let whole = |decimals: i32| {
+        let scaled = factor * 10f32.powi(decimals);
+        (scaled - scaled.round()).abs() < 1e-3
+    };
+    let decimals = (0..3).find(|&d| whole(d)).unwrap_or(3);
+    aurora_i18n::number(f64::from(factor), decimals as usize)
+}
+
 fn cost_text(cost: &Cost) -> (String, String) {
     if !cost.measured() {
         return ("–".to_owned(), "–".to_owned());
@@ -141,17 +196,23 @@ fn cost_text(cost: &Cost) -> (String, String) {
 }
 
 enum Action {
+    /// The two settings together, and the factor of the side they go to.
+    Global,
     Repair,
     Lighten,
     /// The lightened objects (true) or the repaired ones.
     Reveal(bool),
+    /// The factor with the generated levels (true) or without, and whether
+    /// the edit is over (a drag still goes on otherwise).
+    Factor(bool, f32, bool),
 }
 
-/// What the scene draws now: the two settings, and the objects each one
-/// changes.
+/// What the scene draws now: the two settings, the level of detail
+/// factor, and the objects each setting changes.
 struct Shown {
     repair: bool,
     lighten: bool,
+    factor: f32,
     repaired: usize,
     lightened: usize,
 }
@@ -162,12 +223,52 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
     }
     let mut action = None;
     let work = crate::ui::layout::work_area(ctx);
+    let left = (work.center().x - HALF_WIDTH).max(work.left() + 8.0);
     egui::Area::new(egui::Id::unique("lod_repair_bar"))
-        .pivot(egui::Align2::CENTER_BOTTOM)
-        .fixed_pos(egui::pos2(work.center().x, work.bottom() - 8.0))
+        .pivot(egui::Align2::LEFT_BOTTOM)
+        .fixed_pos(egui::pos2(left, work.bottom() - 8.0))
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
             widgets::overlay(ui, p, egui::Margin::symmetric(10, 8), |ui| {
+                // the mode shown, then the others once they were measured
+                let current = mode(now.repair, now.lighten);
+                for shown in [3usize, 1, 2, 0] {
+                    let cost = &state.costs[shown];
+                    if shown != current && !cost.measured() {
+                        continue;
+                    }
+                    let (fps, triangles) = cost_text(cost);
+                    let factor = factor_text(if cost.measured() { cost.factor } else { now.factor });
+                    let text = match shown {
+                        3 => aurora_i18n::tr!("lod-repair-bar-both", factor = factor, fps = fps, triangles = triangles),
+                        1 => aurora_i18n::tr!("lod-repair-bar-repaired", factor = factor, fps = fps, triangles = triangles),
+                        2 => aurora_i18n::tr!("lod-repair-bar-lightened", factor = factor, fps = fps, triangles = triangles),
+                        _ => aurora_i18n::tr!("lod-repair-bar-uploaded", factor = factor, fps = fps, triangles = triangles),
+                    };
+                    let color = if shown == current { p.ink } else { p.muted };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                }
+                ui.add_space(4.0);
+                // the controls last: the lines above come and go over them
+                let (factor_on, factor_off) = state.factors.unwrap_or((2.0, 4.0));
+                ui.horizontal(|ui| {
+                    let mut on = now.repair && now.lighten;
+                    let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-global"))
+                        .on_hover_text(aurora_i18n::tr!("lod-repair-bar-global-hint"));
+                    if switch.changed() {
+                        action = Some(Action::Global);
+                    }
+                    ui.add_space(8.0);
+                    for (with, value, label) in [
+                        (true, factor_on, aurora_i18n::tr!("lod-repair-bar-factor-on")),
+                        (false, factor_off, aurora_i18n::tr!("lod-repair-bar-factor-off")),
+                    ] {
+                        ui.label(egui::RichText::new(label).size(12.0).color(p.muted));
+                        if let Some((value, done)) = factor_field(ui, value) {
+                            action = Some(Action::Factor(with, value, done));
+                        }
+                    }
+                });
                 egui::Grid::new("lod_repair_bar_rows")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
@@ -193,27 +294,33 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                         }
                         ui.end_row();
                     });
-                ui.add_space(4.0);
-                // the mode shown, then the others once they were measured
-                let current = mode(now.repair, now.lighten);
-                for shown in [3usize, 1, 2, 0] {
-                    let cost = &state.costs[shown];
-                    if shown != current && !cost.measured() {
-                        continue;
-                    }
-                    let (fps, triangles) = cost_text(cost);
-                    let text = match shown {
-                        3 => aurora_i18n::tr!("lod-repair-bar-both", fps = fps, triangles = triangles),
-                        1 => aurora_i18n::tr!("lod-repair-bar-repaired", fps = fps, triangles = triangles),
-                        2 => aurora_i18n::tr!("lod-repair-bar-lightened", fps = fps, triangles = triangles),
-                        _ => aurora_i18n::tr!("lod-repair-bar-uploaded", fps = fps, triangles = triangles),
-                    };
-                    let color = if shown == current { p.ink } else { p.muted };
-                    ui.label(egui::RichText::new(text).size(12.0).color(color));
-                }
             });
         });
     action
+}
+
+/// A field for a level of detail factor: its new value, and whether the
+/// edit is over (the end of a drag is told even when its last frame moved
+/// nothing, for the settings to be saved once).
+fn factor_field(ui: &mut egui::Ui, value: f32) -> Option<(f32, bool)> {
+    let mut edited = value;
+    let r = ui.add_sized(
+        [52.0, 24.0],
+        egui::DragValue::new(&mut edited)
+            .update_while_editing(false)
+            .custom_parser(aurora_i18n::parse_number)
+            .custom_formatter(|v, _| factor_text(v as f32))
+            .speed(0.0125)
+            .max_decimals(3)
+            .range(FACTORS),
+    );
+    let edited = if edited.is_finite() {
+        edited.clamp(*FACTORS.start(), *FACTORS.end())
+    } else {
+        value
+    };
+    let done = r.drag_stopped() || !r.dragged();
+    ((edited - value).abs() > 1e-4 || r.drag_stopped()).then_some((edited, done))
 }
 
 fn reveal_button(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, enabled: bool) -> bool {
@@ -231,24 +338,44 @@ impl App {
         let now = Shown {
             repair: self.settings.lod_repair,
             lighten: self.settings.lod_lighten,
+            factor: self.settings.lod_factor,
             repaired: self.scene.lod_repair_objects().len(),
             lightened: self.scene.lod_lightened_objects().len(),
         };
+        let (factor_on, factor_off) = *self
+            .lod_repair_bar
+            .factors
+            .get_or_insert_with(|| first_factors(now.repair, now.lighten, now.factor));
         if let Some(&ms) = self.perf.frame_ms.back() {
             self.lod_repair_bar
-                .frame(mode(now.repair, now.lighten), ms, self.last_render.triangles);
+                .frame(mode(now.repair, now.lighten), now.factor, ms, self.last_render.triangles);
         }
+        let mut save = true;
         match show(ctx, palette, &self.lod_repair_bar, &now) {
-            Some(Action::Repair) => {
-                self.settings.lod_repair = !self.settings.lod_repair;
-                self.settings.save();
+            Some(Action::Global) => {
+                let (on, factor) = switched(now.repair, now.lighten, (factor_on, factor_off));
+                self.settings.lod_repair = on;
+                self.settings.lod_lighten = on;
+                self.settings.lod_factor = factor;
             }
-            Some(Action::Lighten) => {
-                self.settings.lod_lighten = !self.settings.lod_lighten;
-                self.settings.save();
+            Some(Action::Repair) => self.settings.lod_repair = !now.repair,
+            Some(Action::Lighten) => self.settings.lod_lighten = !now.lighten,
+            Some(Action::Reveal(lightened)) => {
+                self.lod_repair_bar.reveal(Instant::now(), lightened);
+                save = false;
             }
-            Some(Action::Reveal(lightened)) => self.lod_repair_bar.reveal(Instant::now(), lightened),
-            None => {}
+            Some(Action::Factor(with, value, done)) => {
+                self.lod_repair_bar.factors = Some(if with { (value, factor_off) } else { (factor_on, value) });
+                // the factor of the side the settings are on is the one in use
+                if now.repair == with && now.lighten == with {
+                    self.settings.lod_factor = value;
+                }
+                save = done;
+            }
+            None => save = false,
+        }
+        if save {
+            self.settings.save();
         }
         if self.lod_repair_bar.revealing(Instant::now()).is_some() {
             ctx.request_repaint();
@@ -285,27 +412,60 @@ mod tests {
         let (both, uploaded) = (mode(true, true), mode(false, false));
         assert_eq!((both, mode(true, false), mode(false, true), uploaded), (3, 1, 2, 0));
         for _ in 0..SETTLE {
-            state.frame(both, 100.0, 9_000_000);
+            state.frame(both, 2.0, 100.0, 9_000_000);
         }
         assert!(!state.costs[both].measured());
         for _ in 0..50 {
-            state.frame(both, 10.0, 1_000_000);
+            state.frame(both, 2.0, 10.0, 1_000_000);
         }
         assert!((state.costs[both].ms - 10.0).abs() < 1e-3 && (state.costs[both].triangles - 1e6).abs() < 1.0);
         assert!(!state.costs[uploaded].measured());
         // another mode: its own mean, the switch left out
-        state.frame(uploaded, 500.0, 0);
+        state.frame(uploaded, 4.0, 500.0, 0);
         for _ in 0..SETTLE + 20 {
-            state.frame(uploaded, 20.0, 3_000_000);
+            state.frame(uploaded, 4.0, 20.0, 3_000_000);
         }
         assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3 && (state.costs[uploaded].triangles - 3e6).abs() < 1.0);
+        assert_eq!((state.costs[both].factor, state.costs[uploaded].factor), (2.0, 4.0));
         assert!((state.costs[both].ms - 10.0).abs() < 1e-3);
         assert!(!state.costs[1].measured() && !state.costs[2].measured());
         // a frame without a time counts for nothing, nor a mode there is not
-        state.frame(uploaded, f32::NAN, 5);
-        state.frame(uploaded, 0.0, 5);
+        state.frame(uploaded, 4.0, f32::NAN, 5);
+        state.frame(uploaded, 4.0, 0.0, 5);
         assert!((state.costs[uploaded].triangles - 3e6).abs() < 1.0);
-        state.frame(9, 10.0, 5);
+        state.frame(9, 4.0, 10.0, 5);
+    }
+
+    /// Another level of detail factor draws other levels: the mode settles
+    /// again and its means start over.
+    #[test]
+    fn a_mode_is_measured_again_at_another_factor() {
+        let mut state = State::default();
+        for _ in 0..SETTLE + 10 {
+            state.frame(0, 4.0, 20.0, 3_000_000);
+        }
+        assert!(state.costs[0].measured());
+        for _ in 0..SETTLE {
+            state.frame(0, 2.0, 99.0, 9_000_000);
+        }
+        assert!((state.costs[0].ms - 20.0).abs() < 1e-3, "the frames after the change are left out");
+        state.frame(0, 2.0, 10.0, 1_000_000);
+        assert_eq!(state.costs[0].factor, 2.0);
+        assert!((state.costs[0].ms - 10.0).abs() < 1e-3 && (state.costs[0].triangles - 1e6).abs() < 1.0);
+    }
+
+    /// The global switch starts at 2 with the generated levels and 4
+    /// without; the side the settings are on keeps the factor in use.
+    #[test]
+    fn the_global_switch_starts_from_the_factor_in_use() {
+        assert_eq!(first_factors(true, true, 2.0), (2.0, 4.0));
+        assert_eq!(first_factors(true, true, 3.0), (3.0, 4.0));
+        assert_eq!(first_factors(false, false, 1.5), (2.0, 1.5));
+        assert_eq!(first_factors(true, false, 3.0), (2.0, 4.0));
+        // off from both on, with the factor of that side; on from anything else
+        assert_eq!(switched(true, true, (2.0, 4.0)), (false, 4.0));
+        assert_eq!(switched(false, false, (2.0, 4.0)), (true, 2.0));
+        assert_eq!(switched(true, false, (1.5, 3.0)), (true, 1.5));
     }
 
     #[test]
@@ -329,5 +489,9 @@ mod tests {
         assert!(short_count(356_400.0).ends_with(" k"));
         assert!(short_count(1_840_000.0).ends_with(" M"));
         assert_eq!(cost_text(&Cost::default()).0, "–");
+        assert_eq!(factor_text(2.0), "2");
+        assert_eq!(factor_text(2.5), aurora_i18n::number(2.5, 1));
+        assert_eq!(factor_text(2.3), aurora_i18n::number(2.3, 1));
+        assert_eq!(factor_text(1.125), aurora_i18n::number(1.125, 3));
     }
 }

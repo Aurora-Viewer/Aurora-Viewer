@@ -15164,24 +15164,28 @@ ui-options-attached-particles-hint = アバターが装着しているものの�
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = 描画距離を段階的に広げる
 ui-options-draw-distance-stepping-hint = ログイン後と別のリージョンへのテレポート後、描画距離を32mから始めて設定値まで倍々に広げ、近くのものから読み込みます。
-ui-options-lod-repair = 粗悪なＬＯＤを補正する
+ui-options-lod-repair = 粗悪なＬｏＤを補正する
 ui-options-lod-repair-hint = 遠距離用のモデルがほぼ空（数メートル離れると崩れる、または消える）、あるいは近距離用と同じ重さのメッシュは、Auroraが生成したモデルに置き換えます。元の形との差は約１ピクセル以内です。
 lod-repair-bar-show = { $count ->
     [0] 補正されたオブジェクトはありません
    *[other] 補正されたオブジェクト{ $count }個を表示
     }
-lod-repair-bar-show-hint = 補正されたＬＯＤで描画されているオブジェクトをしばらく点滅させます。
-lod-repair-bar-repaired = 補正あり：{ $fps } fps・三角形{ $triangles }
-lod-repair-bar-uploaded = 補正なし：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-show-hint = 補正されたＬｏＤで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-repaired = 補正あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-uploaded = 補正なし、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
 ui-options-lod-lighten = 離れて見える高密度メッシュを軽量化する
 ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。
 lod-repair-bar-show-light = { $count ->
     [0] 軽量化されたオブジェクトはありません
    *[other] 軽量化されたオブジェクト{ $count }個を表示
     }
-lod-repair-bar-show-light-hint = 高ＬＯＤの軽量なモデルで描画されているオブジェクトをしばらく点滅させます。
-lod-repair-bar-both = 補正・軽量化あり：{ $fps } fps・三角形{ $triangles }
-lod-repair-bar-lightened = 軽量化あり：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-show-light-hint = 高ＬｏＤの軽量なモデルで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-both = 補正・軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-lightened = 軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-global = ＬｏＤの最適化
+lod-repair-bar-global-hint = 下の２つの設定をまとめてオン・オフし、ＬｏＤ係数をその状態用の値に切り替えます。
+lod-repair-bar-factor-on = オン時のＬｏＤ係数
+lod-repair-bar-factor-off = オフ時
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット
