@@ -5221,7 +5221,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips beside our avatar |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
-| `AURORA_DEMO_LOD_REPAIR=1` or `switch` | A mesh with collapsed levels of detail and one with heavy levels, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again |
+| `AURORA_DEMO_LOD_REPAIR=1` or `switch` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_BLEND_SHADOWS=1` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), or 400 greenhouse panes |
@@ -5486,31 +5486,34 @@ both open states and the selection count. Capture at frame 620.
   on. Skin-coloured bands, one strip in two, mean the winner follows the
   order of the draw records again. Capture with `AURORA_AA=6` and `3`.
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
-  a round base (`demo_lod_repair.rs`), as two mesh assets with the faults
+  a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
   that "Repair poor levels of detail" (Preferences › Graphics) looks for:
   **collapsed** (orange), whose medium, low and lowest levels are two
-  triangles a face, and **heavy** (blue), whose four levels are the high
-  one. Four rows stand at 6.5, 10, 36 and 71 m along the start view, where
+  triangles a face, **heavy** (blue), whose four levels are the high one,
+  and **wrong shape** (green), whose medium, low and lowest levels are a
+  bumpy ball with a tenth of the triangles of the knot. Four rows stand at 6.5, 10, 36 and 71 m along the start view, where
   the high, medium, low and lowest levels are drawn at a level of detail
   factor of 2, a farther row higher in the view (`AURORA_DEMO_POS=100,100`
   is clear of the plaza). In each row, from the left: collapsed as
-  uploaded, collapsed repaired, heavy as uploaded, heavy repaired (labels
-  over the first row). In the three far rows the orange knot of the left
-  is a flat sheet and the one next to it keeps its shape; the two blue
-  ones must look the same. In the near row the four knots must look the
-  same: the second and the fourth are drawn from the lighter version of
-  their high level ("Lighten dense meshes seen from a distance"). The
-  copies "as uploaded" are meshes held in memory, which are never repaired
-  nor lightened; with the settings off (or the switches of
-  `AURORA_LOD_REPAIR_BAR=1`) the two repaired columns are drawn as
-  uploaded too. `switch` does it by itself: off at frame 600, on again at
+  uploaded, collapsed repaired, heavy as uploaded, heavy repaired, wrong
+  shape as uploaded, wrong shape repaired (labels over the first row). In
+  the three far rows the orange knot of the left is a flat sheet and the
+  one next to it keeps its shape; the two blue ones must look the same;
+  the green one of the left is a ball and the one next to it a knot. In
+  the near row the six knots must look the same: the second, the fourth
+  and the sixth are drawn from the lighter version of their high level
+  ("Lighten dense meshes seen from a distance"). The copies "as uploaded"
+  are meshes held in memory, which are never repaired nor lightened; with
+  the settings off (or the switches of `AURORA_LOD_REPAIR_BAR=1`) the
+  three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
   frame 780 (capture frames 700 and 900), and the bar's buttons pressed at
   frame 620 (the repaired objects: the flash is strongest around frame
   692) and at frame 960 (the lightened ones: frame 1032).
   The log gives the counts at frames 420, 700 and 900 (`demo lod repair:`
   each setting, the objects drawn with a level it replaces, the levels
-  rebuilt, lightened and kept, the triangles uploaded and drawn, the time
-  of the jobs, then the same for the lighter high levels).
+  rebuilt, rebuilt for their shape, lightened and kept, the triangles
+  uploaded and drawn, the time of the jobs, then the same for the lighter
+  high levels).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -14150,9 +14153,11 @@ While meshes download, a `mesh load:` line (`scene/meshes.rs`) gives every
 the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
 meshes. It ends with the levels of detail that "Repair poor levels of
-detail" rebuilt, lightened and kept as uploaded among those it suspected,
-their triangles as uploaded and as drawn, and the time of the jobs that
-made them (summed over the background tasks); then the same for the high
+detail" rebuilt for their few triangles, rebuilt for their shape (a level
+with enough triangles that stands away from the high level), lightened and
+kept as uploaded among those it looked at, their triangles as uploaded and
+as drawn, and the time of the jobs that made them, the comparisons with
+the high level included (summed over the background tasks); then the same for the high
 levels that "Lighten dense meshes seen from a distance" gave a lighter
 version, or kept as uploaded for want of triangles to lose.
 
