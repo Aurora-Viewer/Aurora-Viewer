@@ -1143,6 +1143,12 @@ pub struct Scene {
     /// meshes seen from a distance" setting). Changed with
     /// `set_lod_options`.
     pub lod_lighten: bool,
+    /// What an avatar wears is drawn as uploaded while the avatar stands
+    /// closer than this, in metres at a field of view of 60° (`worn_far`;
+    /// the "Keep what avatars wear as uploaded up close" setting and its
+    /// distance). None: from its lighter version at any distance. Changed
+    /// with `set_lod_options`.
+    pub worn_near: Option<f32>,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -1381,25 +1387,31 @@ pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
 
 /// A rigged mesh worn by an avatar is drawn from the lighter version of
 /// its high level from this far from the avatar, in metres at a field of
-/// view of 60° (`worn_far`). Closer, it is drawn as uploaded: nothing
-/// changes in a close-up. Aurora's own, as `high_far`: the level of what an
-/// avatar wears comes from the size of the avatar, so that a worn mesh
-/// stays at its high level up to some 20 m, with all its triangles.
+/// view of 60° (`worn_far`), unless the settings give another distance
+/// (`Scene::worn_near`). Closer, it is drawn as uploaded: nothing changes
+/// in a close-up. Aurora's own, as `high_far`: the level of what an avatar
+/// wears comes from the size of the avatar, so that a worn mesh stays at
+/// its high level up to some 20 m, with all its triangles.
 pub const WORN_NEAR: f32 = 2.5;
+/// The bounds of that distance in the settings
+/// (`Settings::lod_worn_distance`).
+pub const WORN_NEAR_BOUNDS: std::ops::RangeInclusive<f32> = 0.5..=20.0;
 /// How far from the centre of its avatar a worn mesh may stand: its
 /// lighter version is sized for an eye this much closer than `WORN_NEAR`.
 const WORN_REACH: f32 = 1.0;
 
 /// The avatar stands far enough for the lighter version of the high level
-/// of what it wears: `WORN_NEAR` or more, as a zoom shows it.
-pub fn worn_far(distance: f32, fov_y: f32) -> bool {
-    distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan() >= WORN_NEAR
+/// of what it wears: `near` or more, as a zoom shows it. Without a `near`
+/// (the close-up is not kept as uploaded) any distance is.
+pub fn worn_far(distance: f32, fov_y: f32, near: Option<f32>) -> bool {
+    near.is_none_or(|near| distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan() >= near)
 }
 
-/// `high_far`, or `worn_far` for a rigged mesh worn by an avatar (`worn`).
-pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool) -> bool {
+/// `high_far`, or `worn_far` for a rigged mesh worn by an avatar (`worn`),
+/// from the distance `worn_near`.
+pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool, worn_near: Option<f32>) -> bool {
     if worn {
-        worn_far(distance, fov_y)
+        worn_far(distance, fov_y, worn_near)
     } else {
         high_far(radius, distance, lod_factor, fov_y)
     }
@@ -1410,9 +1422,10 @@ pub fn high_light(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn:
 /// level of a worn mesh comes from the size of its avatar
 /// (`sync_plan::AVATAR_LOD_RADIUS`), whatever its own: `LOD_REPAIR_PIXELS`
 /// is this much of the avatar where each level starts, and at `WORN_NEAR`
-/// less `WORN_REACH` for the lighter version of the high level. A fraction
-/// of the mesh's own size leaves a small dense piece (a jewel, a shoe, a
-/// lock of hair) nearly whole.
+/// less `WORN_REACH` for the lighter version of the high level, whatever
+/// the distance the settings draw it from (`Scene::worn_near`): a version
+/// is made once. A fraction of the mesh's own size leaves a small dense
+/// piece (a jewel, a shoe, a lock of hair) nearly whole.
 pub fn worn_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
     let (pixels, focal) = lod_start_pixels(lod_factor, screen_height);
     let avatar = 2.0 * sync_plan::AVATAR_LOD_RADIUS;
@@ -1891,6 +1904,7 @@ impl Scene {
             lod_factor: 2.0,
             lod_repair: true,
             lod_lighten: true,
+            worn_near: Some(WORN_NEAR),
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -3916,7 +3930,7 @@ impl Scene {
             o,
             self.lod_lighten,
             lod,
-            high_light(lod_radius, lod_dist, self.lod_factor, self.fov_y, worn),
+            high_light(lod_radius, lod_dist, self.lod_factor, self.fov_y, worn, self.worn_near),
         );
         let key = Self::object_geom_key(o, lod);
         if worn && let Some(GeomKey::Mesh { id, .. }) = key {
@@ -6901,13 +6915,21 @@ mod tests {
         assert!((0.0005..0.0008).contains(&metres[3]), "{}", metres[3]);
         // drawn from `WORN_NEAR` on, where `high_far` waits for the avatar
         // to be four times smaller; as uploaded in a close-up
-        let far: Vec<bool> = [1.0, 2.4, 2.6, 5.0, 20.0].map(|d| high_light(radius, d, 2.0, fov, true)).to_vec();
-        assert_eq!(far, [false, false, true, true, true]);
+        let near = Some(WORN_NEAR);
+        let far = |near| [1.0, 2.4, 2.6, 5.0, 20.0].map(|d| high_light(radius, d, 2.0, fov, true, near));
+        assert_eq!(far(near), [false, false, true, true, true]);
         assert!(!high_far(radius, 5.0, 2.0, fov) && high_far(radius, 6.0, 2.0, fov));
-        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false), high_far(1.0, 9.0, 2.0, fov));
+        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false, near), high_far(1.0, 9.0, 2.0, fov));
+        // the settings move that distance, or give the close-up up
+        assert_eq!(far(Some(4.0)), [false, false, false, true, true]);
+        assert_eq!(far(Some(*WORN_NEAR_BOUNDS.start())), [true; 5]);
+        assert_eq!(far(None), [true; 5]);
+        assert!(WORN_NEAR_BOUNDS.contains(&WORN_NEAR));
+        assert_eq!(high_light(1.0, 9.0, 2.0, fov, false, None), high_far(1.0, 9.0, 2.0, fov));
         // a zoom brings the avatar closer
-        assert!(!worn_far(5.0, 20f32.to_radians()) && worn_far(5.0, 40f32.to_radians()));
-        assert!(!worn_far(f32::NAN, fov) && !worn_far(5.0, f32::NAN) && !worn_far(0.0, fov));
+        assert!(!worn_far(5.0, 20f32.to_radians(), near) && worn_far(5.0, 40f32.to_radians(), near));
+        assert!(!worn_far(f32::NAN, fov, near) && !worn_far(5.0, f32::NAN, near) && !worn_far(0.0, fov, near));
+        assert!(!worn_far(5.0, fov, Some(f32::NAN)) && worn_far(0.0, fov, None));
         // a taller screen shows more
         assert!(worn_error_budgets(2.0, 2160.0)[3] < metres[3]);
         assert!(worn_error_budgets(4.0, 1080.0)[2] > metres[2]);

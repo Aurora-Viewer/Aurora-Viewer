@@ -15186,6 +15186,12 @@ lod-repair-bar-global = ＬｏＤの最適化
 lod-repair-bar-global-hint = 下の２つの設定をまとめてオン・オフし、ＬｏＤ係数をその状態用の値に切り替えます。
 lod-repair-bar-factor-on = オン時のＬｏＤ係数
 lod-repair-bar-factor-off = オフ時
+ui-options-lod-worn-original = 近くのアバターの装着メッシュは元のまま描画する
+ui-options-lod-worn-original-hint = 「離れて見える高密度メッシュを軽量化する」がオンのとき、下の距離より近いアバターのメッシュは元のまま描画します。オフにすると、距離にかかわらず軽量なモデルで描画します。
+ui-options-lod-worn-distance = アバターを近くとみなす距離
+ui-options-lod-worn-distance-hint = アバターが身に着けているメッシュを元のまま描画する距離の上限です（初期値は２．５ｍ）。ズームは近づいたものとして扱います。
+lod-repair-bar-worn-original = アバターを元のまま描画する距離
+lod-repair-bar-worn-original-hint = オフにすると、アバターが身に着けているメッシュは距離にかかわらず軽量なモデルで描画します。
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

@@ -15284,6 +15284,12 @@ lod-repair-bar-global = Level of detail optimisation
 lod-repair-bar-global-hint = Turns the two settings below on or off together, and sets the level of detail factor to the value given for that side.
 lod-repair-bar-factor-on = LOD factor on
 lod-repair-bar-factor-off = off
+ui-options-lod-worn-original = Keep what avatars wear as uploaded up close
+ui-options-lod-worn-original-hint = With "Lighten dense meshes seen from a distance", an avatar closer than the distance below is drawn with its meshes as uploaded. Off, their lighter version is drawn at any distance.
+ui-options-lod-worn-distance = Close-up distance for avatars
+ui-options-lod-worn-distance-hint = The distance under which what an avatar wears is drawn as uploaded (2.5 m by default). A zoom counts as coming closer.
+lod-repair-bar-worn-original = Avatars as uploaded closer than
+lod-repair-bar-worn-original-hint = Off, what avatars wear is drawn from its lighter version at any distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view

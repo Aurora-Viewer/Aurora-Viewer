@@ -195,16 +195,18 @@ impl Scene {
     }
 
     /// Turn the repair of poor levels of detail and the lighter version of
-    /// dense high levels on or off. The objects drawn with a level that
-    /// differs are looked at again, and go to its other geometry once it is
-    /// built: what is on screen follows the settings, without waiting for a
-    /// change of detail level.
-    pub fn set_lod_options(&mut self, world: &mut World, repair: bool, lighten: bool) {
-        if self.lod_repair == repair && self.lod_lighten == lighten {
+    /// dense high levels on or off, and set the distance under which what
+    /// an avatar wears is drawn as uploaded (`Scene::worn_near`). The
+    /// objects drawn with a level that differs are looked at again, and go
+    /// to its other geometry once it is built: what is on screen follows
+    /// the settings, without waiting for a change of detail level.
+    pub fn set_lod_options(&mut self, world: &mut World, repair: bool, lighten: bool, worn_near: Option<f32>) {
+        if self.lod_repair == repair && self.lod_lighten == lighten && self.worn_near == worn_near {
             return;
         }
         self.lod_repair = repair;
         self.lod_lighten = lighten;
+        self.worn_near = worn_near;
         for idx in 0..self.gpu.len() {
             let drawn = [self.gpu[idx].geom, self.gpu[idx].wanted_geom];
             let varies = drawn

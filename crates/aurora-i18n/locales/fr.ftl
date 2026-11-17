@@ -15293,6 +15293,12 @@ lod-repair-bar-global = Optimisation des niveaux de détail
 lod-repair-bar-global-hint = Active ou désactive ensemble les deux réglages ci-dessous, et met le facteur LOD à la valeur donnée pour cet état.
 lod-repair-bar-factor-on = Facteur LOD activé
 lod-repair-bar-factor-off = désactivé
+ui-options-lod-worn-original = Garder tel qu'envoyé ce que portent les avatars vus de près
+ui-options-lod-worn-original-hint = Avec « Alléger les meshes denses vus de loin », un avatar plus proche que la distance ci-dessous est dessiné avec ses meshes tels qu'envoyés. Désactivé, leur version allégée est dessinée à toute distance.
+ui-options-lod-worn-distance = Distance de vue de près pour les avatars
+ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte un avatar est dessiné tel qu'envoyé (2,5 m par défaut). Un zoom compte comme un rapprochement.
+lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
+lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

@@ -251,6 +251,8 @@ pub(super) struct SyncCtx<'a> {
     /// level is drawn.
     lod_repair: bool,
     lod_lighten: bool,
+    /// `Scene::worn_near`.
+    worn_near: Option<f32>,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
@@ -509,7 +511,7 @@ impl SyncCtx<'_> {
             o,
             self.lod_lighten,
             lod,
-            super::high_light(radius, distance, self.lod_factor, self.fov_y, worn),
+            super::high_light(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near),
         );
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
@@ -673,6 +675,7 @@ impl Scene {
             fov_y: self.fov_y,
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
+            worn_near: self.worn_near,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,

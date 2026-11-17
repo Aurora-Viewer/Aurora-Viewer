@@ -510,6 +510,18 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-lod-lighten-hint"),
             &field!(lod_lighten),
         );
+        cx.keywords("LOD mesh avatar rigged attachment close-up original").toggle(
+            tr!("ui-options-lod-worn-original"),
+            tr!("ui-options-lod-worn-original-hint"),
+            &field!(lod_worn_original),
+        );
+        cx.keywords("LOD mesh avatar rigged attachment close-up").slider(
+            tr!("ui-options-lod-worn-distance"),
+            tr!("ui-options-lod-worn-distance-hint"),
+            &field!(lod_worn_distance),
+            crate::scene::WORN_NEAR_BOUNDS,
+            " m",
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

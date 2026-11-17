@@ -780,6 +780,14 @@ pub struct Settings {
     /// (`scene::high_far`), and as uploaded up close. The Legacy Viewer has
     /// one high level; on by default (the human's request, 2026-11-17).
     pub lod_lighten: bool,
+    /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
+    /// the avatar stands closer than `lod_worn_distance`; off, from its
+    /// lighter version at any distance (`Scene::worn_near`). Aurora's own;
+    /// on by default (the human's request, 2026-11-17).
+    pub lod_worn_original: bool,
+    /// That distance, in metres (`scene::WORN_NEAR` by default, within
+    /// `scene::WORN_NEAR_BOUNDS`).
+    pub lod_worn_distance: f32,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
@@ -2370,6 +2378,8 @@ impl Default for Settings {
             lod_factor: 2.0,
             lod_repair: true,
             lod_lighten: true,
+            lod_worn_original: true,
+            lod_worn_distance: crate::scene::WORN_NEAR,
             tree_lod_factor: 0.5,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
@@ -3539,6 +3549,12 @@ impl Settings {
             BLOOM_STRENGTH
         };
         self.lod_factor = self.lod_factor.clamp(0.5, 4.0);
+        self.lod_worn_distance = if self.lod_worn_distance.is_finite() {
+            let bounds = crate::scene::WORN_NEAR_BOUNDS;
+            self.lod_worn_distance.clamp(*bounds.start(), *bounds.end())
+        } else {
+            crate::scene::WORN_NEAR
+        };
         let area = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { default };
         self.large_surface_prim_threshold = area(self.large_surface_prim_threshold, 75.0);
         self.large_surface_sculpt_threshold = area(self.large_surface_sculpt_threshold, 150.0);
@@ -3801,6 +3817,12 @@ impl Settings {
             3 => (2048, 192.0),
             _ => (4096, 256.0),
         }
+    }
+
+    /// The distance under which what an avatar wears is drawn as uploaded
+    /// (`Scene::worn_near`): none when the close-up is not kept.
+    pub fn lod_worn_near(&self) -> Option<f32> {
+        self.lod_worn_original.then_some(self.lod_worn_distance)
     }
 
     /// The large surface protection the scene applies.

@@ -1763,6 +1763,7 @@ impl App {
         scene.lod_factor = settings.lod_factor;
         scene.lod_repair = settings.lod_repair;
         scene.lod_lighten = settings.lod_lighten;
+        scene.worn_near = settings.lod_worn_near();
         scene.tree_lod_factor = settings.tree_lod_factor;
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
@@ -11419,8 +11420,12 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
-            self.scene
-                .set_lod_options(&mut self.world, self.settings.lod_repair, self.settings.lod_lighten);
+            self.scene.set_lod_options(
+                &mut self.world,
+                self.settings.lod_repair,
+                self.settings.lod_lighten,
+                self.settings.lod_worn_near(),
+            );
             self.scene.screen_height = lod_height as f32;
             self.scene.tree_lod_factor = self.settings.tree_lod_factor;
             self.scene.surface_protection = self.settings.surface_protection();

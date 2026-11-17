@@ -12153,7 +12153,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ST_SAMPLES=4` or `8` | The most samples a stochastic pass takes (default 8), to measure the cost and the grain of 4; for measurements, not a setting |
 | `AURORA_ST_GUARDS=0` | The stochastic transparency's tests for a NaN left out of the alpha passes and of the resolve's samples, to measure what they cost; development builds only |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, and a global switch that changes the level of detail factor too |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those at least half covered (default), none, all, or `none` by turns |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
@@ -13033,8 +13033,19 @@ What the inventory must show with these scenarios:
   first shown starts from the factor in use). One click then compares the
   generated levels at a low factor with the uploaded levels at a high one.
   A field changed while its side is the one shown changes the factor at
-  once. The switches and the factor are saved like the settings they are:
-  put the factor back before leaving if the test changed it. The lines at
+  once. Under the two settings, a third row is for what avatars wear: the
+  switch "Avatars as uploaded closer than" and the distance in a field
+  (the settings "Keep what avatars wear as uploaded up close" and
+  "Close-up distance for avatars" of Preferences › Graphics; 2.5 m by
+  default, 0.5 to 20 m; greyed while "Lighten dense meshes" is off). With
+  the switch on, an avatar closer than the distance (as a zoom shows it)
+  is drawn with its meshes as uploaded, and from their lighter version
+  beyond; off, from the lighter version at any distance. What is drawn
+  follows at once: stand next to an avatar and flip the switch to compare
+  the two versions in a close-up. A change starts the means of the
+  combinations with the lighter high levels again. The switches, the
+  factor and the distance are saved like the settings they are: put the
+  factor back before leaving if the test changed it. The lines at
   the top of the bar give the level of detail factor, the frame rate and
   the triangles drawn for each combination of the two switches shown so
   far, a mean of the last 240 frames shown that way (the 45 frames after a

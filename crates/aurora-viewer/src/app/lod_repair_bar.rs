@@ -11,6 +11,9 @@
 //!   compared with one click;
 //! - next to each, a button that makes the objects drawn that way flash,
 //!   with the overlay of a selected face;
+//! - a switch for the close-up of avatars (what they wear as uploaded up
+//!   close, or from its lighter version at any distance) and the distance
+//!   of that close-up in a field (`Scene::worn_near`);
 //! - the frame rate and the triangles drawn, measured for each combination
 //!   of the two switches while it is the one shown.
 //!
@@ -136,6 +139,15 @@ impl State {
         }
     }
 
+    /// What the lighter high levels draw changed (the close-up of avatars):
+    /// the modes with them are measured again.
+    fn remeasure(&mut self) {
+        for lightened in [mode(false, true), mode(true, true)] {
+            self.costs[lightened] = Cost::default();
+        }
+        self.last = None;
+    }
+
     /// A button: the repaired objects, or the `lightened` ones, flash from
     /// now.
     pub fn reveal(&mut self, now: Instant, lightened: bool) {
@@ -205,6 +217,10 @@ enum Action {
     /// The factor with the generated levels (true) or without, and whether
     /// the edit is over (a drag still goes on otherwise).
     Factor(bool, f32, bool),
+    /// What avatars wear as uploaded up close, or not.
+    WornOriginal,
+    /// The distance of that close-up, and whether the edit is over.
+    WornDistance(f32, bool),
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -215,6 +231,9 @@ struct Shown {
     factor: f32,
     repaired: usize,
     lightened: usize,
+    /// `Settings::lod_worn_original` and `lod_worn_distance`.
+    worn_original: bool,
+    worn_distance: f32,
 }
 
 fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<Action> {
@@ -264,7 +283,7 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                         (false, factor_off, aurora_i18n::tr!("lod-repair-bar-factor-off")),
                     ] {
                         ui.label(egui::RichText::new(label).size(12.0).color(p.muted));
-                        if let Some((value, done)) = factor_field(ui, value) {
+                        if let Some((value, done)) = number_field(ui, value, FACTORS, 0.0125, "") {
                             action = Some(Action::Factor(with, value, done));
                         }
                     }
@@ -293,29 +312,47 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                             action = Some(Action::Reveal(true));
                         }
                         ui.end_row();
+                        // (both belong to the lighter high levels)
+                        ui.add_enabled_ui(now.lighten, |ui| {
+                            let mut on = now.worn_original;
+                            let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-worn-original"))
+                                .on_hover_text(aurora_i18n::tr!("lod-repair-bar-worn-original-hint"));
+                            if switch.changed() {
+                                action = Some(Action::WornOriginal);
+                            }
+                        });
+                        ui.add_enabled_ui(now.lighten && now.worn_original, |ui| {
+                            let bounds = crate::scene::WORN_NEAR_BOUNDS;
+                            if let Some((value, done)) = number_field(ui, now.worn_distance, bounds, 0.02, " m") {
+                                action = Some(Action::WornDistance(value, done));
+                            }
+                        });
+                        ui.end_row();
                     });
             });
         });
     action
 }
 
-/// A field for a level of detail factor: its new value, and whether the
-/// edit is over (the end of a drag is told even when its last frame moved
-/// nothing, for the settings to be saved once).
-fn factor_field(ui: &mut egui::Ui, value: f32) -> Option<(f32, bool)> {
+/// A field for a level of detail factor or a distance, within `bounds`:
+/// its new value, and whether the edit is over (the end of a drag is told
+/// even when its last frame moved nothing, for the settings to be saved
+/// once).
+fn number_field(ui: &mut egui::Ui, value: f32, bounds: std::ops::RangeInclusive<f32>, speed: f64, suffix: &str) -> Option<(f32, bool)> {
     let mut edited = value;
     let r = ui.add_sized(
-        [52.0, 24.0],
+        [if suffix.is_empty() { 52.0 } else { 64.0 }, 24.0],
         egui::DragValue::new(&mut edited)
             .update_while_editing(false)
             .custom_parser(aurora_i18n::parse_number)
             .custom_formatter(|v, _| factor_text(v as f32))
-            .speed(0.0125)
+            .speed(speed)
             .max_decimals(3)
-            .range(FACTORS),
+            .suffix(suffix)
+            .range(bounds.clone()),
     );
     let edited = if edited.is_finite() {
-        edited.clamp(*FACTORS.start(), *FACTORS.end())
+        edited.clamp(*bounds.start(), *bounds.end())
     } else {
         value
     };
@@ -341,6 +378,8 @@ impl App {
             factor: self.settings.lod_factor,
             repaired: self.scene.lod_repair_objects().len(),
             lightened: self.scene.lod_lightened_objects().len(),
+            worn_original: self.settings.lod_worn_original,
+            worn_distance: self.settings.lod_worn_distance,
         };
         let (factor_on, factor_off) = *self
             .lod_repair_bar
@@ -370,6 +409,15 @@ impl App {
                 if now.repair == with && now.lighten == with {
                     self.settings.lod_factor = value;
                 }
+                save = done;
+            }
+            Some(Action::WornOriginal) => {
+                self.settings.lod_worn_original = !now.worn_original;
+                self.lod_repair_bar.remeasure();
+            }
+            Some(Action::WornDistance(value, done)) => {
+                self.settings.lod_worn_distance = value;
+                self.lod_repair_bar.remeasure();
                 save = done;
             }
             None => save = false,
@@ -429,6 +477,14 @@ mod tests {
         assert_eq!((state.costs[both].factor, state.costs[uploaded].factor), (2.0, 4.0));
         assert!((state.costs[both].ms - 10.0).abs() < 1e-3);
         assert!(!state.costs[1].measured() && !state.costs[2].measured());
+        // the close-up of avatars changes what the lighter levels draw
+        state.remeasure();
+        assert!(!state.costs[both].measured() && state.costs[uploaded].measured());
+        state.frame(uploaded, 4.0, 500.0, 0);
+        assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3, "the mode settles again");
+        for _ in 0..SETTLE {
+            state.frame(uploaded, 4.0, 20.0, 3_000_000);
+        }
         // a frame without a time counts for nothing, nor a mode there is not
         state.frame(uploaded, 4.0, f32::NAN, 5);
         state.frame(uploaded, 4.0, 0.0, 5);
