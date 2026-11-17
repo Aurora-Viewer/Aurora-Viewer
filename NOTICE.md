@@ -54,6 +54,7 @@ its authors:
 - Second Life viewer — <https://github.com/secondlife/viewer>
 - Firestorm — <https://github.com/FirestormViewer/phoenix-firestorm>
 - Alchemy — <https://github.com/AlchemyViewer/Alchemy>
+- Megapahit — <https://github.com/megapahit/viewer>
 
 The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
@@ -313,6 +314,7 @@ thanked here.
 | Second camera, a small window that keeps one's own avatar in view (face or whole body) while the main camera looks elsewhere: SnowPastel's [multi-view-viewer](https://github.com/snowpastel/multi-view-viewer) | `aurora-viewer/src/camera/second.rs`, `ui/second_camera.rs`, `app/second_camera.rs`; `aurora-render/src/second_view.rs` |
 | Sea spray kept on the water, hopping off it, widening and flattening, and breaking up into drops as it fades: Ethan Truong's [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) (MIT) | `aurora-render/src/shaders/env.wgsl` (`water_spindrift_particle`, `vs_water_crest_mist`, kind 13 of `water_crash_color`) |
 | Spray thrown the way a crest folds over, the eigenvector of the surface's Jacobian's smaller eigenvalue: the spray map of [Blender](https://www.blender.org)'s ocean modifier (`blenkernel/intern/ocean.cc`, from the Houdini Ocean Toolkit; GPL-2.0-or-later) | `aurora-viewer/src/scene/water_spindrift.rs` (`squeeze`) |
+| Over-the-shoulder camera (`CAMERA_MODE_OTS`, `OTSEnabled` and its offsets), Megapahit viewer `newview/llagentcamera.cpp`, `llagent.cpp`, `skins/default/xui/en/panel_preferences_move.xml` ([megapahit/viewer#23](https://github.com/megapahit/viewer/pull/23)) — by HadetTheUndying | `aurora-viewer/src/camera/mod.rs`, `camera/settings.rs`, `ui/options/pages/camera.rs` | Originally LGPL 2.1 |
 
 ## Bundled assets
 
