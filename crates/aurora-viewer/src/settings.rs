@@ -775,6 +775,11 @@ pub struct Settings {
     /// draws every level as uploaded; on by default (the human's request,
     /// 2026-11-17).
     pub lod_repair: bool,
+    /// A mesh with a dense high level is drawn from a lighter version that
+    /// Aurora generates from it while the object does not fill the screen
+    /// (`scene::high_far`), and as uploaded up close. The Legacy Viewer has
+    /// one high level; on by default (the human's request, 2026-11-17).
+    pub lod_lighten: bool,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
@@ -2364,6 +2369,7 @@ impl Default for Settings {
             occlusion_culling: true,
             lod_factor: 2.0,
             lod_repair: true,
+            lod_lighten: true,
             tree_lod_factor: 0.5,
             texture_budget_auto: true,
             texture_budget_mb: 1536,

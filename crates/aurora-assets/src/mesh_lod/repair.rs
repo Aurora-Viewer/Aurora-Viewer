@@ -6,6 +6,11 @@
 //! - a level that is the high level again (often every level of a rigged
 //!   mesh): what is far is drawn with all its triangles.
 //!
+//! The high level has no fault to repair, but a dense one holds far more
+//! triangles than a screen shows unless the object fills it: [`plan`] has
+//! it lightened too, for the distances the viewer draws that version at
+//! (`scene::high_far`), and the uploaded one stays for the close views.
+//!
 //! [`plan`] suspects them from the sizes of the blocks in the header alone,
 //! before anything more is downloaded. [`rebuild`] and [`lighten`] then
 //! make the level with the simplifier and confirm the fault on the decoded
@@ -46,6 +51,9 @@ const HEAVY_FROM: usize = 512;
 /// The uploaded level goes when it has fewer than one triangle for this
 /// many of the level the shape needs.
 const REBUILD_RATIO: usize = 3;
+/// A high level is dense from this many triangles: under it, a lighter
+/// version saves too little for the job and the second geometry.
+const HIGH_DENSE_FROM: usize = 1536;
 
 /// Triangles of a level from the size of its block, as the Legacy Viewer
 /// estimates them for the render cost (LLMeshCostData::init,
@@ -55,15 +63,19 @@ pub fn estimated_triangles(block_bytes: usize) -> usize {
     block_bytes.saturating_sub(384).max(16) / 16
 }
 
-/// What the sizes of the blocks say of level `lod` (0 lowest to 2 medium;
-/// the high level is the reference and stays). `level_bytes` is the block
-/// drawn for the level, `high_bytes` the one of the high level.
+/// What the sizes of the blocks say of level `lod` (0 lowest to 2 medium,
+/// 3 the high level, which is the reference of the others: only lightened,
+/// when it is dense). `level_bytes` is the block drawn for the level,
+/// `high_bytes` the one of the high level.
 pub fn plan(lod: u8, level_bytes: usize, high_bytes: usize) -> Plan {
-    if lod > 2 {
+    let (level, high) = (estimated_triangles(level_bytes), estimated_triangles(high_bytes));
+    if lod == 3 {
+        return if high >= HIGH_DENSE_FROM { Plan::Lighten } else { Plan::Keep };
+    }
+    if lod > 3 {
         return Plan::Keep;
     }
     let i = usize::from(lod);
-    let (level, high) = (estimated_triangles(level_bytes), estimated_triangles(high_bytes));
     if high >= REBUILD_FROM && level.saturating_mul(SPARSE[i]) < high {
         Plan::Rebuild
     } else if level >= HEAVY_FROM && level.saturating_mul(8) >= high.saturating_mul(HEAVY_EIGHTHS[i]) {
@@ -165,9 +177,25 @@ mod tests {
         for (lod, level) in [(2, 2000), (1, 500), (0, 125)] {
             assert_eq!(plan(lod, block(level), high), Plan::Keep, "level {lod}");
         }
-        // the high level is the reference, whatever its size
-        assert_eq!(plan(3, high, high), Plan::Keep);
         assert_eq!(plan(9, 0, high), Plan::Keep);
+    }
+
+    /// The high level is the reference of the others: never rebuilt, and
+    /// lightened only when it is dense.
+    #[test]
+    fn a_dense_high_level_is_lightened() {
+        let dense = block(8000);
+        assert_eq!(plan(3, dense, dense), Plan::Lighten);
+        assert_eq!(plan(3, block(HIGH_DENSE_FROM), block(HIGH_DENSE_FROM)), Plan::Lighten);
+        let light = block(HIGH_DENSE_FROM - 1);
+        assert_eq!(plan(3, light, light), Plan::Keep);
+        assert_eq!(plan(3, 0, 0), Plan::Keep);
+        // within the tight error of a version seen larger, a dense shape
+        // still loses most of its triangles
+        let source = [blob(256, 128)];
+        let level = lighten(&source, 0.0005).expect("lighter");
+        assert!(level.triangles * 2 < triangles(&source), "{}", level.triangles);
+        assert!(level.error <= 0.0005);
     }
 
     #[test]

@@ -1136,8 +1136,13 @@ pub struct Scene {
     /// The poor levels of detail of meshes are replaced by generated ones
     /// (the "Repair poor levels of detail" setting, `meshes.rs`), within
     /// an error sized for a screen of `screen_height` pixels. Changed with
-    /// `set_lod_repair`, which has what is drawn follow.
+    /// `set_lod_options`, which has what is drawn follow.
     pub lod_repair: bool,
+    /// A dense high level is drawn from a lighter generated version while
+    /// the object is small enough on screen (`high_far`; the "Lighten dense
+    /// meshes seen from a distance" setting). Changed with
+    /// `set_lod_options`.
+    pub lod_lighten: bool,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -1298,19 +1303,9 @@ impl CullView {
 /// Detail level like LLVOVolume::calcLOD + computeLODDetail: distance
 /// factor, near ramp, FOV scaling and LLVolumeLODGroup::getDetailFromTan.
 pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
-    let mut d = distance * (1.0 - lod_factor * 0.1).max(0.01);
-    let ramp = lod_factor * 2.0;
-    if d < ramp && ramp > 0.0 {
-        d = (d / ramp) * (d / ramp) * ramp;
-    }
-    d *= std::f32::consts::PI / 3.0;
-    let lod_factor = lod_factor * (60f32.to_radians() / fov_y.max(0.1));
-    let round = |v: f32| (v * 100.0).round() / 100.0;
-    let (d, radius) = (round(d), round(radius));
-    if d <= 0.0 || radius <= 0.0 {
+    let Some(tan) = lod_tan(radius, distance, lod_factor, fov_y) else {
         return 3;
-    }
-    let tan = round((lod_factor * radius) / d);
+    };
     if tan > 0.24 {
         3
     } else if tan > 0.06 {
@@ -1322,22 +1317,57 @@ pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
     }
 }
 
+/// How far over the bound of the high level (`lod_for`'s 0.24) an object
+/// is still drawn from the lighter version of a dense high level
+/// (`repair::plan`): up to this many times larger on screen than where the
+/// medium level leaves. At a level of detail factor of 2 on a screen 1080
+/// high, that is an object under about 750 pixels.
+pub const HIGH_LIGHT_BAND: f32 = 4.0;
+
+/// The object is drawn at its high level, and small enough on screen for
+/// the lighter version of a dense high level: within `HIGH_LIGHT_BAND` of
+/// the distance the medium level starts at. Closer, the level is drawn as
+/// uploaded. Aurora's own: the Legacy Viewer has one high level.
+pub fn high_far(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> bool {
+    lod_tan(radius, distance, lod_factor, fov_y).is_some_and(|tan| tan > 0.24 && tan <= 0.24 * HIGH_LIGHT_BAND)
+}
+
+/// The tangent `lod_for` compares to its bounds; None without a size or a
+/// distance (the high level).
+fn lod_tan(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> Option<f32> {
+    let mut d = distance * (1.0 - lod_factor * 0.1).max(0.01);
+    let ramp = lod_factor * 2.0;
+    if d < ramp && ramp > 0.0 {
+        d = (d / ramp) * (d / ramp) * ramp;
+    }
+    d *= std::f32::consts::PI / 3.0;
+    let lod_factor = lod_factor * (60f32.to_radians() / fov_y.max(0.1));
+    let round = |v: f32| (v * 100.0).round() / 100.0;
+    let (d, radius) = (round(d), round(radius));
+    if d <= 0.0 || radius <= 0.0 {
+        return None;
+    }
+    Some(round((lod_factor * radius) / d))
+}
+
 /// Pixels a generated level of detail may be off by, where it is drawn the
 /// largest. The simplifier's error is a mean over what each vertex stands
 /// for: the worst point of a level is two to three times it (measured,
 /// `lod_bench`), about a pixel here.
 const LOD_REPAIR_PIXELS: f32 = 0.4;
 
-/// The error the generated levels of a mesh may carry (lowest, low and
-/// medium: `MeshStreamer::repair`), as a fraction of the mesh's size: what
+/// The error the generated levels of a mesh may carry (lowest, low,
+/// medium, and the lighter version of a dense high level:
+/// `MeshStreamer::budgets`), as a fraction of the mesh's size: what
 /// `LOD_REPAIR_PIXELS` is of the mesh on screen at the distance `lod_for`
-/// starts to draw the level from. At a field of view of 60°: a zoom moves
-/// that distance and the size on screen together.
-pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 3] {
+/// starts to draw the level from (`high_far` for the last one). At a field
+/// of view of 60°: a zoom moves that distance and the size on screen
+/// together.
+pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; 4] {
     // `lod_for` backwards: the radius over the distance at each of its bounds
     let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
     let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
-    [0.03f32, 0.06, 0.24].map(|tan| {
+    [0.03f32, 0.06, 0.24, 0.24 * HIGH_LIGHT_BAND].map(|tan| {
         let diameter = 2.0 * tan / lod_factor.max(0.01) * near * focal;
         (LOD_REPAIR_PIXELS / diameter.max(1.0)).clamp(0.0005, 0.05)
     })
@@ -1807,6 +1837,7 @@ impl Scene {
             frame: 0,
             lod_factor: 2.0,
             lod_repair: true,
+            lod_lighten: true,
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -3827,7 +3858,14 @@ impl Scene {
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, Self::object_geom_key(o, lod));
+        let lightened = mesh_inspection::high_lightened(
+            &self.mesh_lod_overrides,
+            o,
+            self.lod_lighten,
+            lod,
+            high_far(lod_radius, lod_dist, self.lod_factor, self.fov_y),
+        );
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, Self::object_geom_key(o, lod));
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -6743,7 +6781,15 @@ mod tests {
     fn generated_levels_are_sized_for_the_distance_they_appear_at() {
         let budgets = lod_error_budgets(2.0, 1080.0);
         // a coarser level is drawn smaller: more room
-        assert!(budgets[0] > budgets[1] && budgets[1] > budgets[2]);
+        assert!(budgets[0] > budgets[1] && budgets[1] > budgets[2] && budgets[2] > budgets[3]);
+        // the lighter high level: from the high level's bound up to
+        // `HIGH_LIGHT_BAND` times larger on screen, never without a size
+        let fov = 60f32.to_radians();
+        let far: Vec<bool> = [40.0, 9.0, 4.0, 1.0, 0.0].map(|d| high_far(1.0, d, 2.0, fov)).to_vec();
+        assert_eq!(far, [false, true, true, false, false]);
+        assert_eq!(lod_for(1.0, 9.0, 2.0, fov), 3);
+        assert!(!high_far(0.0, 5.0, 2.0, fov) && !high_far(f32::NAN, 5.0, 2.0, fov));
+        assert!((budgets[3] * HIGH_LIGHT_BAND - budgets[2]).abs() < budgets[2] * 0.01);
         // the medium level of an object 2 m across comes in where `lod_for` leaves the high one
         let first = (1..4000)
             .map(|i| i as f32 * 0.01)

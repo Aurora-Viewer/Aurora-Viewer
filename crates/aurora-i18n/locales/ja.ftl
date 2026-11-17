@@ -15173,6 +15173,15 @@ lod-repair-bar-show = { $count ->
 lod-repair-bar-show-hint = 補正されたＬＯＤで描画されているオブジェクトをしばらく点滅させます。
 lod-repair-bar-repaired = 補正あり：{ $fps } fps・三角形{ $triangles }
 lod-repair-bar-uploaded = 補正なし：{ $fps } fps・三角形{ $triangles }
+ui-options-lod-lighten = 離れて見える高密度メッシュを軽量化する
+ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。
+lod-repair-bar-show-light = { $count ->
+    [0] 軽量化されたオブジェクトはありません
+   *[other] 軽量化されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-light-hint = 高ＬＯＤの軽量なモデルで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-both = 補正・軽量化あり：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-lightened = 軽量化あり：{ $fps } fps・三角形{ $triangles }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

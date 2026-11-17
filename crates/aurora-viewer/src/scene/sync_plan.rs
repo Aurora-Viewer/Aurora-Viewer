@@ -247,8 +247,10 @@ pub(super) struct SyncCtx<'a> {
     lod_factor: f32,
     tree_lod_factor: f32,
     fov_y: f32,
-    /// `Scene::lod_repair`: which variant of a mesh level is drawn.
+    /// `Scene::lod_repair` and `lod_lighten`: which variant of a mesh
+    /// level is drawn.
     lod_repair: bool,
+    lod_lighten: bool,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
@@ -486,7 +488,20 @@ impl SyncCtx<'_> {
             hud,
             super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
         );
-        Some(Scene::mesh_variant(self.meshes, self.lod_repair, Scene::object_geom_key(o, lod)))
+        Some(self.variant(o, lod, radius, distance))
+    }
+
+    /// The geometry of the object at level `lod`, of the variant the
+    /// settings ask for at this size on screen (`Scene::mesh_variant`).
+    fn variant(&self, o: &Object, lod: u8, radius: f32, distance: f32) -> Option<GeomKey> {
+        let lightened = super::mesh_inspection::high_lightened(
+            self.mesh_lod_overrides,
+            o,
+            self.lod_lighten,
+            lod,
+            super::high_far(radius, distance, self.lod_factor, self.fov_y),
+        );
+        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -537,7 +552,7 @@ impl SyncCtx<'_> {
             hud,
             super::object_lod(o, metrics.0, metrics.1, self.lod_factor, self.tree_lod_factor, self.fov_y),
         );
-        let Some(key) = Scene::mesh_variant(self.meshes, self.lod_repair, Scene::object_geom_key(o, lod)) else {
+        let Some(key) = self.variant(o, lod, metrics.0, metrics.1) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {
@@ -647,6 +662,7 @@ impl Scene {
             tree_lod_factor: self.tree_lod_factor,
             fov_y: self.fov_y,
             lod_repair: self.lod_repair,
+            lod_lighten: self.lod_lighten,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,

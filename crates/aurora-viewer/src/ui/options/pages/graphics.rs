@@ -505,6 +505,11 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-lod-repair-hint"),
             &field!(lod_repair),
         );
+        cx.keywords("LOD mesh decimate simplify triangles performance").toggle(
+            tr!("ui-options-lod-lighten"),
+            tr!("ui-options-lod-lighten-hint"),
+            &field!(lod_lighten),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

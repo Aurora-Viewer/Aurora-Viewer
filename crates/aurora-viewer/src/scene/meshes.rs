@@ -44,6 +44,13 @@
 //! already drawn, and both stay in memory while objects go from one to the
 //! other. What each geometry holds is written by the job that builds it
 //! (`MeshEntry::made`).
+//!
+//! The high level has no fault, but a dense one is lightened too: its first
+//! geometry is always the level as uploaded, the other one a version
+//! generated within the error of an object that does not fill the screen
+//! (`scene::high_far`, the fourth of `budgets`). The scene draws the
+//! uploaded one up close and the lighter one farther, both at once when
+//! objects of the same mesh stand on each side.
 
 use super::GeomKey;
 use super::fetch_priority::{self, urgent};
@@ -200,11 +207,12 @@ impl MeshEntry {
     /// The build of level `lod` (with `ALT`: of its other variant) tries
     /// generated faces. The first build of a level follows the setting and
     /// the next ones do as it did: a geometry asked for again holds what it
-    /// held, and the other variant the opposite.
+    /// held, and the other variant the opposite. The high level is always
+    /// built as uploaded first: its lighter version is the other variant.
     fn generates(&self, lod: u8) -> bool {
         !self.plain
             && match (lod & ALT != 0, self.made(lod, false)) {
-                (false, MADE_NONE) => self.repair,
+                (false, MADE_NONE) => self.repair && lod & 3 != 3,
                 (false, made) => made == MADE_GENERATED,
                 (true, made) => made == MADE_UPLOADED,
             }
@@ -405,9 +413,10 @@ pub struct MeshStreamer {
     /// build of a level makes. The other variant of a level is asked for by
     /// the scene (`alt_wanted`).
     pub repair: bool,
-    /// The error a generated level may carry (lowest, low, medium), as a
-    /// fraction of the mesh's largest dimension (`scene::lod_error_budgets`).
-    pub budgets: [f32; 3],
+    /// The error a generated level may carry (lowest, low, medium, and the
+    /// lighter version of a dense high level), as a fraction of the mesh's
+    /// largest dimension (`scene::lod_error_budgets`).
+    pub budgets: [f32; 4],
 }
 
 /// In `MeshEntry::wanted_lods` and `building`: the other variant of a level.
@@ -440,6 +449,14 @@ pub struct Repairs {
     pub drawn_triangles: u64,
     /// Time the jobs spent on it, decoding the high level included.
     pub ms: f64,
+    /// Dense high levels given a lighter version, and those that had too
+    /// little to lose within the error; their triangles as uploaded and in
+    /// the lighter version, and the time of these jobs.
+    pub high_lightened: u64,
+    pub high_kept: u64,
+    pub high_uploaded_triangles: u64,
+    pub high_drawn_triangles: u64,
+    pub high_ms: f64,
 }
 
 static REBUILT: AtomicU64 = AtomicU64::new(0);
@@ -448,6 +465,11 @@ static KEPT: AtomicU64 = AtomicU64::new(0);
 static UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static REPAIR_MICROS: AtomicU64 = AtomicU64::new(0);
+static HIGH_LIGHTENED: AtomicU64 = AtomicU64::new(0);
+static HIGH_KEPT: AtomicU64 = AtomicU64::new(0);
+static HIGH_UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static HIGH_DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static HIGH_MICROS: AtomicU64 = AtomicU64::new(0);
 
 impl MeshStreamer {
     /// `cache_dir` empty: no disk cache (tests, which run in the crate's
@@ -474,7 +496,7 @@ impl MeshStreamer {
             logged_requests: 0,
             repair: false,
             // (those of a level of detail factor of 2 on a screen 1080 high)
-            budgets: [0.017, 0.0085, 0.0021],
+            budgets: [0.017, 0.0085, 0.0021, 0.00053],
         }
     }
 
@@ -487,6 +509,11 @@ impl MeshStreamer {
             uploaded_triangles: UPLOADED_TRIANGLES.load(Ordering::Relaxed),
             drawn_triangles: DRAWN_TRIANGLES.load(Ordering::Relaxed),
             ms: REPAIR_MICROS.load(Ordering::Relaxed) as f64 / 1e3,
+            high_lightened: HIGH_LIGHTENED.load(Ordering::Relaxed),
+            high_kept: HIGH_KEPT.load(Ordering::Relaxed),
+            high_uploaded_triangles: HIGH_UPLOADED_TRIANGLES.load(Ordering::Relaxed),
+            high_drawn_triangles: HIGH_DRAWN_TRIANGLES.load(Ordering::Relaxed),
+            high_ms: HIGH_MICROS.load(Ordering::Relaxed) as f64 / 1e3,
         }
     }
 
@@ -639,9 +666,11 @@ impl MeshStreamer {
     }
 
     /// An object draws level `lod` of mesh `id` from the other variant of
-    /// its geometry (`GeomKey::Mesh::alt`), with the repair of poor levels
-    /// on (`generated`) or off: the level differs, and the geometry built
-    /// first is not the one the setting asks for now.
+    /// its geometry (`GeomKey::Mesh::alt`), when it is to draw the
+    /// generated version of the level (`generated`: the repair of poor
+    /// levels is on, or the object draws the lighter version of its high
+    /// level) or the uploaded one: the level differs, and the geometry
+    /// built first is not the one asked for now.
     pub fn alt_wanted(&self, id: &Uuid, lod: u8, generated: bool) -> bool {
         self.entries.get(id).is_some_and(|e| {
             !e.plain
@@ -916,7 +945,8 @@ impl MeshStreamer {
             let r = Self::repairs();
             log::info!(
                 "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed; \
-                 levels of detail: {} rebuilt, {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs)",
+                 levels of detail: {} rebuilt, {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
+                 high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs)",
                 self.requests,
                 self.downloaded as f64 / 1e6,
                 ready,
@@ -927,13 +957,18 @@ impl MeshStreamer {
                 r.kept,
                 r.uploaded_triangles,
                 r.drawn_triangles,
-                r.ms
+                r.ms,
+                r.high_lightened,
+                r.high_kept,
+                r.high_uploaded_triangles,
+                r.high_drawn_triangles,
+                r.high_ms
             );
         }
     }
 
     /// Build the wanted levels whose blocks are held, once the skin is known.
-    fn build(jobs: &Jobs, id: Uuid, e: &mut MeshEntry, rig: &Arc<super::anim::Rig>, staging: Option<&Arc<StagingPool>>, budgets: [f32; 3]) {
+    fn build(jobs: &Jobs, id: Uuid, e: &mut MeshEntry, rig: &Arc<super::anim::Rig>, staging: Option<&Arc<StagingPool>>, budgets: [f32; 4]) {
         if !e.ready() {
             return;
         }
@@ -1223,20 +1258,29 @@ fn repaired(
     } else {
         repair::lighten(&faces, max_error)
     };
+    // (the lighter versions of the high levels are counted apart: they
+    // take triangles away where the repaired levels mostly add some)
+    let high = lod == 3;
     if count {
-        REPAIR_MICROS.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+        let micros = if high { &HIGH_MICROS } else { &REPAIR_MICROS };
+        micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
     let Some(level) = level else {
         if count {
-            KEPT.fetch_add(1, Ordering::Relaxed);
+            let kept = if high { &HIGH_KEPT } else { &KEPT };
+            kept.fetch_add(1, Ordering::Relaxed);
         }
         return (faces, false);
     };
     if count {
-        let levels = if plan == Plan::Rebuild { &REBUILT } else { &LIGHTENED };
+        let (levels, from, to) = match (high, plan) {
+            (true, _) => (&HIGH_LIGHTENED, &HIGH_UPLOADED_TRIANGLES, &HIGH_DRAWN_TRIANGLES),
+            (false, Plan::Rebuild) => (&REBUILT, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, _) => (&LIGHTENED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+        };
         levels.fetch_add(1, Ordering::Relaxed);
-        UPLOADED_TRIANGLES.fetch_add(uploaded as u64, Ordering::Relaxed);
-        DRAWN_TRIANGLES.fetch_add(level.triangles as u64, Ordering::Relaxed);
+        from.fetch_add(uploaded as u64, Ordering::Relaxed);
+        to.fetch_add(level.triangles as u64, Ordering::Relaxed);
     }
     log::debug!(
         "mesh {id} lod {lod}: {plan:?}, {uploaded} triangles uploaded, {} drawn (error {:.4}, {:.1} ms)",
@@ -1732,7 +1776,7 @@ mod tests {
             logged_at: None,
             logged_requests: 0,
             repair: false,
-            budgets: [0.02, 0.01, 0.002],
+            budgets: [0.02, 0.01, 0.002, 0.0005],
         }
     }
 
@@ -1853,19 +1897,20 @@ mod tests {
         let header = aurora_assets::parse_mesh_header(&asset).expect("header");
         let bytes = MeshBytes::whole(Arc::new(asset));
         // what `build` hands to the job for a level asked for
-        let build = |s: &mut MeshStreamer, id: Uuid, alt: bool| {
-            s.want_variant(id, 2, alt);
+        let build_level = |s: &mut MeshStreamer, id: Uuid, lod: u8, alt: bool| {
+            s.want_variant(id, lod, alt);
             let e = &s.entries[&id];
-            let wanted = 2 | if alt { ALT } else { 0 };
+            let wanted = lod | if alt { ALT } else { 0 };
             let level = Level {
-                lod: 2,
+                lod,
                 alt,
-                max_error: e.generates(wanted).then_some(s.budgets[2]),
+                max_error: e.generates(wanted).then_some(s.budgets[usize::from(lod)]),
                 plain: e.plain,
                 made: e.made.clone(),
             };
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, None))
         };
+        let build = |s: &mut MeshStreamer, id: Uuid, alt: bool| build_level(s, id, 2, alt);
         let known = |s: &mut MeshStreamer, id: Uuid| {
             s.entries.insert(
                 id,
@@ -1908,17 +1953,30 @@ mod tests {
         assert!(s.level_replaced(&off, 2));
         assert_eq!(build(&mut s, off, false), 8);
 
-        // the high level, and a mesh that is never repaired, have one geometry
-        for (id, lod) in [(on, 3u8), (off, 3)] {
-            assert!(!s.alt_wanted(&id, lod, true) && !s.alt_wanted(&id, lod, false));
+        // the high level is built as uploaded first whatever the settings,
+        // and a dense one has a lighter version as its other geometry: for
+        // the objects that draw it (`generated`), not for the close ones
+        for id in [on, off] {
+            assert!(!s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
+            let uploaded = build_level(&mut s, id, 3, false);
+            assert!(uploaded > 12_000, "{uploaded}");
+            assert!(s.level_varies(&id, 3));
+            assert!(s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
+            let lighter = build_level(&mut s, id, 3, true);
+            assert!(lighter > 500 && lighter * 2 < uploaded, "{lighter} of {uploaded}");
+            assert!(s.alt_wanted(&id, 3, true) && !s.alt_wanted(&id, 3, false));
+            // asked for again, each holds what it held
+            assert_eq!(build_level(&mut s, id, 3, false), uploaded);
+            assert_eq!(build_level(&mut s, id, 3, true), lighter);
+            s.repair = !s.repair;
         }
         s.fail(on, Duration::ZERO, false);
         assert!(!s.alt_wanted(&on, 2, false) && !s.level_replaced(&on, 2));
     }
 
     /// What the job draws for a poor level: a collapsed one takes the shape
-    /// of the high level back, a heavy one loses most of its triangles, and
-    /// the high level stays as uploaded.
+    /// of the high level back, a heavy one loses most of its triangles. The
+    /// high level, dense here, has a lighter version within its finer error.
     #[test]
     fn a_poor_level_is_drawn_from_generated_faces() {
         let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
@@ -1941,10 +1999,12 @@ mod tests {
                 assert_eq!(before, high);
                 assert!(after * 2 < before && after > 40, "level {lod}: {after} of {before}");
             }
-            // the high level is the reference
-            let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), max_error, false);
-            assert!(!generated);
-            assert_eq!(count(&top), high);
+            // the high level: lightened from its own triangles, less than
+            // a level drawn smaller
+            let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, false);
+            assert!(generated);
+            assert_eq!(top.len(), 2, "both materials keep their face");
+            assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }
     }
 

@@ -33,6 +33,14 @@ pub struct MeshInfo {
     pub rigged: bool,
 }
 
+/// The object draws its high level from the lighter generated version: the
+/// setting is on, the object is small enough on screen (`far`, from
+/// `scene::high_far`) and its level is not one the mesh inspector forces,
+/// which shows the levels as uploaded.
+pub(super) fn high_lightened(overrides: &HashMap<ObjKey, u8>, object: &Object, lighten: bool, lod: u8, far: bool) -> bool {
+    lighten && lod == 3 && far && !overrides.contains_key(&object.key)
+}
+
 pub(super) fn display_lod(overrides: &HashMap<ObjKey, u8>, object: &Object, hud: bool, automatic: u8) -> u8 {
     if hud {
         return 3;
@@ -166,28 +174,37 @@ impl Scene {
     }
 
     /// The geometry an object draws its mesh level from, among the two a
-    /// level has when the repair of poor levels of detail changes it
-    /// (`MeshStreamer::alt_wanted`); any other key as it is.
-    pub(super) fn mesh_variant(meshes: &super::meshes::MeshStreamer, repair: bool, key: Option<GeomKey>) -> Option<GeomKey> {
+    /// level has when a generated version replaces it
+    /// (`MeshStreamer::alt_wanted`): a level under the high one with the
+    /// repair of poor levels on, the high level when the object draws its
+    /// lighter version (`high_lightened`). Any other key as it is.
+    pub(super) fn mesh_variant(
+        meshes: &super::meshes::MeshStreamer,
+        repair: bool,
+        lightened: bool,
+        key: Option<GeomKey>,
+    ) -> Option<GeomKey> {
         match key {
             Some(GeomKey::Mesh { id, lod, .. }) => Some(GeomKey::Mesh {
                 id,
                 lod,
-                alt: meshes.alt_wanted(&id, lod, repair),
+                alt: meshes.alt_wanted(&id, lod, if lod == 3 { lightened } else { repair }),
             }),
             key => key,
         }
     }
 
-    /// Turn the repair of poor levels of detail on or off. The objects
-    /// drawn with a level that differs are looked at again, and go to its
-    /// other geometry once it is built: what is on screen follows the
-    /// setting, without waiting for a change of detail level.
-    pub fn set_lod_repair(&mut self, world: &mut World, on: bool) {
-        if self.lod_repair == on {
+    /// Turn the repair of poor levels of detail and the lighter version of
+    /// dense high levels on or off. The objects drawn with a level that
+    /// differs are looked at again, and go to its other geometry once it is
+    /// built: what is on screen follows the settings, without waiting for a
+    /// change of detail level.
+    pub fn set_lod_options(&mut self, world: &mut World, repair: bool, lighten: bool) {
+        if self.lod_repair == repair && self.lod_lighten == lighten {
             return;
         }
-        self.lod_repair = on;
+        self.lod_repair = repair;
+        self.lod_lighten = lighten;
         for idx in 0..self.gpu.len() {
             let drawn = [self.gpu[idx].geom, self.gpu[idx].wanted_geom];
             let varies = drawn
@@ -206,11 +223,22 @@ impl Scene {
         }
     }
 
-    /// The objects drawn now with a level of detail that the repair
-    /// replaces (generated when the setting is on, as uploaded when off).
+    /// The objects drawn now with a level of detail under the high one that
+    /// the repair replaces (generated when the setting is on, as uploaded
+    /// when off).
     pub fn lod_repair_objects(&self) -> Vec<usize> {
         (0..self.gpu.len())
-            .filter(|&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { id, lod, .. }) if self.meshes.level_replaced(&id, lod)))
+            .filter(
+                |&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { id, lod, .. }) if lod < 3 && self.meshes.level_replaced(&id, lod)),
+            )
+            .collect()
+    }
+
+    /// The objects drawn now from the lighter version of a dense high level
+    /// (the generated one is always the other geometry of that level).
+    pub fn lod_lightened_objects(&self) -> Vec<usize> {
+        (0..self.gpu.len())
+            .filter(|&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { lod: 3, alt: true, .. })))
             .collect()
     }
 

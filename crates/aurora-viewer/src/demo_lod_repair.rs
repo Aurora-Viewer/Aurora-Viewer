@@ -1,34 +1,40 @@
 //! AURORA_DEMO_LOD_REPAIR=1: meshes whose levels of detail are poorly made,
 //! each drawn as uploaded and with its levels replaced by generated ones
-//! (the "Repair poor levels of detail" setting, scene/meshes.rs).
+//! (the "Repair poor levels of detail" and "Lighten dense meshes seen from
+//! a distance" settings, scene/meshes.rs).
 //!
-//! One shape, a knot of 12,800 triangles on a round base (a second face),
+//! One shape, a knot of 51,200 triangles on a round base (a second face),
 //! as two mesh assets with the faults `aurora_assets::mesh_lod::repair`
 //! looks for:
 //! - **collapsed** (orange): its medium, low and lowest levels are two
 //!   triangles a face, as a creator leaves them to lower the land impact;
 //! - **heavy** (blue): its four levels are the high level again.
 //!
-//! Three rows stand along the start view, at the distances the medium
-//! (10 m), low (36 m) and lowest (71 m) levels are drawn at with the
-//! default level of detail factor (2), a farther row higher in the view
-//! (`AURORA_DEMO_POS=100,100` is clear of the plaza). In each row, from the left: the
-//! collapsed mesh as uploaded, the same repaired, the heavy mesh as
-//! uploaded, the same repaired. The copies "as uploaded" are meshes held
-//! in memory, which are never repaired; `MeshStreamer::repair_local` lets
-//! the two others through.
+//! Four rows stand along the start view, at the distances the high
+//! (6.5 m), medium (10 m), low (36 m) and lowest (71 m) levels are drawn at
+//! with the default level of detail factor (2), a farther row higher in
+//! the view (`AURORA_DEMO_POS=100,100` is clear of the plaza). In each row,
+//! from the left: the collapsed mesh as uploaded, the same repaired, the
+//! heavy mesh as uploaded, the same repaired. The copies "as uploaded" are
+//! meshes held in memory, which are never repaired nor lightened;
+//! `MeshStreamer::repair_local` lets the two others through.
 //!
-//! To look at: the orange knot of the left is a flat sheet in every row,
-//! the one next to it keeps its shape; the two blue ones look the same,
-//! with far fewer triangles on the right. The counts are written to the
-//! log at frames 420, 700 and 900 (`demo lod repair:`).
+//! To look at: in the three far rows, the orange knot of the left is a
+//! flat sheet, the one next to it keeps its shape; the two blue ones look
+//! the same, with far fewer triangles on the right. In the near row the
+//! four knots look the same: the second and the fourth are drawn from the
+//! lighter version of their high level (the objects stand where
+//! `scene::high_far` has it drawn). The counts are written to the log at
+//! frames 420, 700 and 900 (`demo lod repair:`).
 //!
-//! `AURORA_DEMO_LOD_REPAIR=switch` also turns the setting off at frame 600
-//! and on again at frame 780, as the switch of `AURORA_LOD_REPAIR_BAR`
-//! does: at frame 700 the two repaired columns are drawn as uploaded (two
-//! flat sheets, two heavy knots), at frame 900 they are repaired again. At
-//! frame 620 it presses the bar's button: the six objects of these two
-//! columns flash (strongest around frame 692 at 60 frames a second).
+//! `AURORA_DEMO_LOD_REPAIR=switch` also turns the two settings off at
+//! frame 600 and on again at frame 780, as the switches of
+//! `AURORA_LOD_REPAIR_BAR` do: at frame 700 the two repaired columns are
+//! drawn as uploaded (two flat sheets, two heavy knots in the far rows), at
+//! frame 900 they are repaired again. It presses the bar's buttons too: at
+//! frame 620 the six objects of these two columns in the far rows flash
+//! (strongest around frame 692 at 60 frames a second), at frame 960 the
+//! two of the near row drawn from a lighter high level (frame 1032).
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -43,12 +49,13 @@ const REPORT_FRAMES: [u64; 3] = [420, 700, 900];
 /// `switch`: the frames the setting is turned off, then on again.
 const SWITCH_FRAMES: [u64; 2] = [600, 780];
 const REVEAL_FRAME: u64 = 620;
-/// Distances of the rows: the medium, low and lowest levels of an object
-/// of this size at a level of detail factor of 2 (`scene::lod_for`).
-const ROWS: [f32; 3] = [10.0, 36.0, 71.0];
+const LIGHT_REVEAL_FRAME: u64 = 960;
+/// Distances of the rows: the high, medium, low and lowest levels of an
+/// object of this size at a level of detail factor of 2 (`scene::lod_for`).
+const ROWS: [f32; 4] = [6.5, 10.0, 36.0, 71.0];
 /// How high each row stands over the horizontal look, in radians: a far
 /// row shows above the nearer ones.
-const RISE: [f32; 3] = [0.0, 0.13, 0.21];
+const RISE: [f32; 4] = [0.0, 0.14, 0.25, 0.32];
 /// Size of the objects against the shape as modelled (3.2 m across).
 const SCALE: f32 = 0.33;
 
@@ -65,9 +72,15 @@ pub fn switches(frame: u64) -> bool {
     SWITCH_FRAMES.contains(&frame) && switching()
 }
 
-/// The repaired objects start to flash at this frame (`switch`).
-pub fn reveals(frame: u64) -> bool {
-    frame == REVEAL_FRAME && switching()
+/// A button of the bar is pressed at this frame (`switch`): the repaired
+/// objects start to flash (false), or the lightened ones (true).
+pub fn reveals(frame: u64) -> Option<bool> {
+    match frame {
+        REVEAL_FRAME => Some(false),
+        LIGHT_REVEAL_FRAME => Some(true),
+        _ => None,
+    }
+    .filter(|_| switching())
 }
 
 /// A grid of `nu` by `nv` quads over `f(u, v) -> (position, normal)`.
@@ -104,7 +117,7 @@ fn knot() -> Face {
         let r = 1.0 + 0.45 * (3.0 * t).cos();
         Vec3::new(r * (2.0 * t).cos(), r * (2.0 * t).sin(), 0.45 * (3.0 * t).sin())
     };
-    grid(0, 200, 32, |u, v| {
+    grid(0, 400, 64, |u, v| {
         let t = u * std::f32::consts::TAU;
         let centre = curve(t);
         let tangent = (curve(t + 1e-3) - centre).normalize_or(Vec3::X);
@@ -253,7 +266,9 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         let r = crate::scene::meshes::MeshStreamer::repairs();
         log::info!(
             "demo lod repair: frame {frame}, repair {}, {} objects drawn with a level it replaces; \
-             {} levels rebuilt, {} lightened, {} kept as uploaded; {} triangles uploaded, {} drawn; {:.1} ms of jobs",
+             {} levels rebuilt, {} lightened, {} kept as uploaded; {} triangles uploaded, {} drawn; {:.1} ms of jobs; \
+             lighter high levels {}, {} objects drawn from one; {} made, {} kept as uploaded; \
+             {} triangles uploaded, {} drawn; {:.1} ms of jobs",
             if scene.lod_repair { "on" } else { "off" },
             scene.lod_repair_objects().len(),
             r.rebuilt,
@@ -261,7 +276,14 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             r.kept,
             r.uploaded_triangles,
             r.drawn_triangles,
-            r.ms
+            r.ms,
+            if scene.lod_lighten { "on" } else { "off" },
+            scene.lod_lightened_objects().len(),
+            r.high_lightened,
+            r.high_kept,
+            r.high_uploaded_triangles,
+            r.high_drawn_triangles,
+            r.high_ms
         );
     }
     if frame != ARRIVE_FRAME {
@@ -305,12 +327,22 @@ mod tests {
     fn the_rows_stand_at_the_distances_of_their_levels() {
         let (_, size) = asset(true).unwrap();
         let radius = (size * SCALE * 0.5).length();
-        for (distance, level) in ROWS.into_iter().zip([2u8, 1, 0]) {
-            assert_eq!(
-                crate::scene::lod_for(radius, distance, 2.0, 60f32.to_radians()),
-                level,
-                "{distance} m"
-            );
+        let fov = 60f32.to_radians();
+        for (distance, level) in ROWS.into_iter().zip([3u8, 2, 1, 0]) {
+            assert_eq!(crate::scene::lod_for(radius, distance, 2.0, fov), level, "{distance} m");
+        }
+        // the near row is drawn from the lighter version of the high level
+        assert!(crate::scene::high_far(radius, ROWS[0], 2.0, fov));
+    }
+
+    /// The high level of both assets is dense enough for a lighter version.
+    #[test]
+    fn the_high_level_is_dense() {
+        for collapsed in [true, false] {
+            let (data, _) = asset(collapsed).unwrap();
+            let header = aurora_assets::parse_mesh_header(&data).unwrap();
+            let high = header.lods[header.actual_lod(3).unwrap()].unwrap().1;
+            assert_eq!(plan(3, high, high), Plan::Lighten);
         }
     }
 }

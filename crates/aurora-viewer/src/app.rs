@@ -1762,6 +1762,7 @@ impl App {
         scene.draw_distance = settings.draw_distance;
         scene.lod_factor = settings.lod_factor;
         scene.lod_repair = settings.lod_repair;
+        scene.lod_lighten = settings.lod_lighten;
         scene.tree_lod_factor = settings.tree_lod_factor;
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
@@ -10606,11 +10607,12 @@ impl App {
             crate::demo::coplanar_decal::tick(&mut self.world, &mut self.scene, self.frame_count, view);
             crate::demo::lod_repair::tick(&mut self.world, &mut self.scene, self.frame_count, view);
             if crate::demo::lod_repair::switches(self.frame_count) {
-                // (not saved: the scenario leaves the setting as it found it)
+                // (not saved: the scenario leaves the settings as it found them)
                 self.settings.lod_repair = !self.settings.lod_repair;
+                self.settings.lod_lighten = !self.settings.lod_lighten;
             }
-            if crate::demo::lod_repair::reveals(self.frame_count) {
-                self.lod_repair_bar.reveal(Instant::now());
+            if let Some(lightened) = crate::demo::lod_repair::reveals(self.frame_count) {
+                self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
@@ -11417,7 +11419,8 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
-            self.scene.set_lod_repair(&mut self.world, self.settings.lod_repair);
+            self.scene
+                .set_lod_options(&mut self.world, self.settings.lod_repair, self.settings.lod_lighten);
             self.scene.screen_height = lod_height as f32;
             self.scene.tree_lod_factor = self.settings.tree_lod_factor;
             self.scene.surface_protection = self.settings.surface_protection();
