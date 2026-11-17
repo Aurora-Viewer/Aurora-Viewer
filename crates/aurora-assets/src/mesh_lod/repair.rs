@@ -16,12 +16,20 @@
 //! make the level with the simplifier and confirm the fault on the decoded
 //! triangles: a level that was fine after all stays as uploaded.
 //!
+//! A third fault shows in no size: a level with a fair number of triangles
+//! and the wrong shape (a few planes for a plant, a box for a chair). Every
+//! other lower level is therefore compared with the high level
+//! ([`Plan::Check`], [`reshape`]): the mean distance between the two
+//! surfaces ([`deviation`]) says whether the level is drawn as uploaded or
+//! made again from the high level.
+//!
 //! **Different from the Legacy Viewer, deliberately:** it draws every level
 //! as uploaded. A generated level stays within the error given to it, about
 //! a pixel at the nearest distance the level is drawn at
 //! (`lod_error_budgets` in the viewer), so that the change shows only where
 //! the uploaded level was wrong.
 
+use super::deviation::deviation;
 use super::{LodLevel, LodOptions, LodTarget, simplify};
 use crate::MeshFace;
 
@@ -35,6 +43,9 @@ pub enum Plan {
     /// Nearly empty next to the high level: made again from the high level,
     /// which has to be held.
     Rebuild,
+    /// Nothing wrong in its size: compared with the high level, which has
+    /// to be held, and made again from it when its shape is wrong.
+    Check,
 }
 
 /// A level with this many times fewer triangles than the high level is
@@ -54,6 +65,14 @@ const REBUILD_RATIO: usize = 3;
 /// A high level is dense from this many triangles: under it, a lighter
 /// version saves too little for the job and the second geometry.
 const HIGH_DENSE_FROM: usize = 1536;
+/// A creator's level has the wrong shape when it stands, on average over
+/// the two surfaces, this many times the error of a generated level away
+/// from the high level: the budget is 0.4 pixel where the level starts to
+/// be drawn, so this is 0.6 pixel everywhere, or far more somewhere. A
+/// generated level stands a third of its error away on average, and a
+/// chain made with care (a quarter of the triangles at each level, for a
+/// smooth shape) stays under the limit.
+const POOR: f32 = 1.5;
 
 /// Triangles of a level from the size of its block, as the Legacy Viewer
 /// estimates them for the render cost (LLMeshCostData::init,
@@ -80,7 +99,10 @@ pub fn plan(lod: u8, level_bytes: usize, high_bytes: usize) -> Plan {
         Plan::Rebuild
     } else if level >= HEAVY_FROM && level.saturating_mul(8) >= high.saturating_mul(HEAVY_EIGHTHS[i]) {
         Plan::Lighten
+    } else if level.saturating_mul(4) < high.saturating_mul(3) {
+        Plan::Check
     } else {
+        // (three quarters of the high level or more: the high level again)
         Plan::Keep
     }
 }
@@ -131,6 +153,58 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
     (uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
 }
 
+/// Level `lod` made again from the `high` level when the `uploaded` one has
+/// the wrong shape: it stands more than [`POOR`] times `max_error` away
+/// from the high level ([`deviation`]). None when the uploaded level is
+/// close enough, or when nothing twice closer can be made.
+///
+/// The level made is what `max_error` lets through, down to the ceiling of
+/// [`rebuild`] with up to [`POOR`] times the error. A shape that resists
+/// (separate leaves, blades, cards, which no collapse takes away without a
+/// hole) stays over the ceiling; then:
+/// - the level forced down to the ceiling, when it still stands close to
+///   the high level, or when the mesh is dense;
+/// - for a light mesh, what the error lets through and no ceiling: at worst
+///   the high level as it is, which costs little to draw.
+pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32) -> Option<LodLevel> {
+    let limit = max_error * POOR;
+    let before = deviation(uploaded, high)?;
+    if before <= limit {
+        return None;
+    }
+    let count = triangles(high);
+    let ceiling = (count >> (3 - u32::from(lod.min(2)))).max(1);
+    let targets = [
+        LodTarget {
+            max_triangles: 0,
+            max_error,
+        },
+        LodTarget {
+            max_triangles: ceiling,
+            max_error: limit,
+        },
+        LodTarget {
+            max_triangles: ceiling,
+            max_error: f32::INFINITY,
+        },
+    ];
+    let mut levels = simplify(high, &targets, &LodOptions::default());
+    let (forced, bounded) = (levels.pop()?, levels.pop()?);
+    let (level, after) = if bounded.triangles <= ceiling {
+        let after = deviation(&bounded.faces, high)?;
+        (bounded, after)
+    } else {
+        let after = deviation(&forced.faces, high)?;
+        if after <= limit || count > HIGH_DENSE_FROM {
+            (forced, after)
+        } else {
+            let after = deviation(&bounded.faces, high)?;
+            (bounded, after)
+        }
+    };
+    (level.triangles > 0 && after * 2.0 <= before).then_some(level)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,13 +245,22 @@ mod tests {
         assert_eq!(estimated_triangles(block(1000)), 1000);
     }
 
+    /// Its sizes say nothing against it: its shape is compared.
     #[test]
-    fn a_chain_made_with_care_is_kept() {
+    fn a_chain_made_with_care_is_checked() {
         let high = block(8000);
         for (lod, level) in [(2, 2000), (1, 500), (0, 125)] {
-            assert_eq!(plan(lod, block(level), high), Plan::Keep, "level {lod}");
+            assert_eq!(plan(lod, block(level), high), Plan::Check, "level {lod}");
         }
         assert_eq!(plan(9, 0, high), Plan::Keep);
+        // the high level again, or nearly: nothing to compare
+        let light = block(300);
+        for lod in 0..3 {
+            assert_eq!(plan(lod, light, light), Plan::Keep);
+            assert_eq!(plan(lod, block(225), light), Plan::Keep);
+            assert_eq!(plan(lod, block(224), light), Plan::Check);
+            assert_eq!(plan(lod, 0, 0), Plan::Keep);
+        }
     }
 
     /// The high level is the reference of the others: never rebuilt, and
@@ -207,9 +290,9 @@ mod tests {
         }
         // sparse, not empty: the medium level alone is too poor
         assert_eq!(plan(2, block(300), high), Plan::Rebuild);
-        assert_eq!(plan(1, block(300), high), Plan::Keep);
-        // nothing to rebuild a simple object from
-        assert_eq!(plan(2, 420, block(60)), Plan::Keep);
+        assert_eq!(plan(1, block(300), high), Plan::Check);
+        // a simple object is not rebuilt on its sizes alone
+        assert_eq!(plan(2, 420, block(60)), Plan::Check);
     }
 
     #[test]
@@ -219,7 +302,7 @@ mod tests {
             assert_eq!(plan(lod, high, high), Plan::Lighten, "level {lod}");
         }
         assert_eq!(plan(2, block(21_000), high), Plan::Lighten);
-        assert_eq!(plan(2, block(15_000), high), Plan::Keep);
+        assert_eq!(plan(2, block(15_000), high), Plan::Check);
         assert_eq!(plan(1, block(15_000), high), Plan::Lighten);
         assert_eq!(plan(0, block(6000), high), Plan::Lighten);
         // a light object drawn whole at every level costs nothing
@@ -265,6 +348,105 @@ mod tests {
         // nothing to rebuild from
         assert!(rebuild(&[], 0, 1, 0.02).is_none());
         assert!(rebuild(&[MeshFace::default()], 0, 1, 0.02).is_none());
+    }
+
+    /// A flat square of `n` by `n` quads across the blob, through its middle.
+    fn sheet(n: u16) -> MeshFace {
+        let mut face = MeshFace::default();
+        for j in 0..=n {
+            for i in 0..=n {
+                let at = |k: u16| (f32::from(k) / f32::from(n) - 0.5) * 2.3;
+                face.positions.push([at(i), at(j), 0.0]);
+                face.normals.push([0.0, 0.0, 1.0]);
+                face.uvs.push([f32::from(i) / f32::from(n), f32::from(j) / f32::from(n)]);
+            }
+        }
+        let row = n + 1;
+        for j in 0..n {
+            for i in 0..n {
+                let a = j * row + i;
+                face.indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+        face
+    }
+
+    /// Small squares apart from one another, on a lattice of `n` a side and
+    /// turned three ways: the leaves of a plant. No collapse takes a
+    /// triangle away without a hole.
+    fn leaves(n: usize) -> MeshFace {
+        let mut face = MeshFace::default();
+        for q in 0..n * n * n {
+            let cell = [q % n, q / n % n, q / (n * n)].map(|k| k as f32 / n as f32 - 0.5);
+            let (u, v) = ((q % 3 + 1) % 3, (q % 3 + 2) % 3);
+            let base = face.positions.len() as u16;
+            for (du, dv) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+                let mut p = cell;
+                p[u] += du * 0.8 / n as f32;
+                p[v] += dv * 0.8 / n as f32;
+                face.positions.push(p);
+                face.uvs.push([du, dv]);
+            }
+            face.indices
+                .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        face
+    }
+
+    /// A level with a fair number of triangles and the wrong shape gives
+    /// way, whatever its count; one simplified with care stays.
+    #[test]
+    fn a_level_of_the_wrong_shape_is_made_again() {
+        let high = [blob(64, 32)];
+        let count = triangles(&high);
+        // a quarter of the triangles, all of them in one plane
+        let flat = [sheet(22)];
+        assert!(triangles(&flat) * 5 > count && rebuild(&high, triangles(&flat), 1, 0.0085).is_none());
+        for (lod, error) in [(2u8, 0.0021), (1, 0.0085), (0, 0.017)] {
+            let level = reshape(&high, &flat, lod, error).expect("made again");
+            assert!(
+                level.triangles <= count >> (3 - lod) && level.triangles > 20,
+                "level {lod}: {}",
+                level.triangles
+            );
+            let after = deviation(&level.faces, &high).unwrap();
+            assert!(after <= error * POOR, "level {lod}: {after}");
+        }
+        // the same shape with fewer triangles is what a level is
+        for (lod, error, level) in [(2u8, 0.0021, blob(48, 24)), (1, 0.0085, blob(24, 12)), (0, 0.017, blob(16, 8))] {
+            assert!(reshape(&high, &[level], lod, error).is_none(), "level {lod}");
+        }
+        // nothing to compare with, nothing to make it from
+        assert!(reshape(&[], &flat, 1, 0.0085).is_none());
+        assert!(reshape(&[MeshFace::default()], &flat, 1, 0.0085).is_none());
+        // a level with nothing to draw is the wrong shape
+        assert!(reshape(&high, &[], 1, 0.0085).is_some());
+    }
+
+    /// Separate leaves lose none without a hole: a light plant is drawn
+    /// whole in place of a wrong level, a heavy one keeps its level when
+    /// the forced one is no closer.
+    #[test]
+    fn a_shape_that_resists_is_not_wrecked() {
+        let moved = |mut face: MeshFace| {
+            face.positions.iter_mut().for_each(|p| *p = p.map(|v| v + 0.006));
+            face
+        };
+        let light = [leaves(6)];
+        let count = triangles(&light);
+        assert!(count <= HIGH_DENSE_FROM);
+        let level = reshape(&light, &[sheet(4)], 2, 0.001).expect("made again");
+        assert_eq!(level.triangles, count);
+        // moved a little: wrong for a tight error, and still the closest
+        let heavy = [leaves(10)];
+        assert!(triangles(&heavy) > HIGH_DENSE_FROM);
+        let near = [moved(leaves(10))];
+        let before = deviation(&near, &heavy).unwrap();
+        assert!(before > 0.004 && before < 0.012, "{before}");
+        assert!(reshape(&heavy, &near, 2, 0.001).is_none());
+        // against a level far from it, the forced one is the closest
+        let level = reshape(&heavy, &[sheet(4)], 2, 0.001).expect("made again");
+        assert!(level.triangles <= triangles(&heavy) / 2, "{}", level.triangles);
     }
 
     #[test]

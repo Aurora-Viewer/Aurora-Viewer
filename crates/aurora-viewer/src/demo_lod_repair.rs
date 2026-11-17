@@ -4,37 +4,43 @@
 //! a distance" settings, scene/meshes.rs).
 //!
 //! One shape, a knot of 51,200 triangles on a round base (a second face),
-//! as two mesh assets with the faults `aurora_assets::mesh_lod::repair`
+//! as three mesh assets with the faults `aurora_assets::mesh_lod::repair`
 //! looks for:
 //! - **collapsed** (orange): its medium, low and lowest levels are two
 //!   triangles a face, as a creator leaves them to lower the land impact;
-//! - **heavy** (blue): its four levels are the high level again.
+//! - **heavy** (blue): its four levels are the high level again;
+//! - **wrong shape** (green): its medium, low and lowest levels have a fair
+//!   number of triangles (a tenth of the high level) and another shape, a
+//!   bumpy ball in place of the knot.
 //!
 //! Four rows stand along the start view, at the distances the high
 //! (6.5 m), medium (10 m), low (36 m) and lowest (71 m) levels are drawn at
 //! with the default level of detail factor (2), a farther row higher in
 //! the view (`AURORA_DEMO_POS=100,100` is clear of the plaza). In each row,
 //! from the left: the collapsed mesh as uploaded, the same repaired, the
-//! heavy mesh as uploaded, the same repaired. The copies "as uploaded" are
-//! meshes held in memory, which are never repaired nor lightened;
-//! `MeshStreamer::repair_local` lets the two others through.
+//! heavy mesh as uploaded, the same repaired, the mesh of the wrong shape
+//! as uploaded, the same repaired. The copies "as uploaded" are meshes held
+//! in memory, which are never repaired nor lightened;
+//! `MeshStreamer::repair_local` lets the three others through.
 //!
 //! To look at: in the three far rows, the orange knot of the left is a
 //! flat sheet, the one next to it keeps its shape; the two blue ones look
-//! the same, with far fewer triangles on the right. In the near row the
-//! four knots look the same: the second and the fourth are drawn from the
+//! the same, with far fewer triangles on the right; the green one is a
+//! ball, and a knot again next to it. In the near row the six knots look
+//! the same: the second, the fourth and the sixth are drawn from the
 //! lighter version of their high level (the objects stand where
 //! `scene::high_far` has it drawn). The counts are written to the log at
 //! frames 420, 700 and 900 (`demo lod repair:`).
 //!
 //! `AURORA_DEMO_LOD_REPAIR=switch` also turns the two settings off at
 //! frame 600 and on again at frame 780, as the switches of
-//! `AURORA_LOD_REPAIR_BAR` do: at frame 700 the two repaired columns are
-//! drawn as uploaded (two flat sheets, two heavy knots in the far rows), at
-//! frame 900 they are repaired again. It presses the bar's buttons too: at
-//! frame 620 the six objects of these two columns in the far rows flash
-//! (strongest around frame 692 at 60 frames a second), at frame 960 the
-//! two of the near row drawn from a lighter high level (frame 1032).
+//! `AURORA_LOD_REPAIR_BAR` do: at frame 700 the three repaired columns are
+//! drawn as uploaded (two flat sheets, two heavy knots, two balls in the
+//! far rows), at frame 900 they are repaired again. It presses the bar's
+//! buttons too: at frame 620 the nine objects of these three columns in the
+//! far rows flash (strongest around frame 692 at 60 frames a second), at
+//! frame 960 the three of the near row drawn from a lighter high level
+//! (frame 1032).
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -43,6 +49,8 @@ const COLLAPSED_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_00
 const COLLAPSED: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0002);
 const HEAVY_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0003);
 const HEAVY: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0004);
+const MISSHAPEN_PLAIN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0005);
+const MISSHAPEN: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0006);
 const LOCAL_ID: u32 = 9_860;
 const ARRIVE_FRAME: u64 = 120;
 const REPORT_FRAMES: [u64; 3] = [420, 700, 900];
@@ -143,6 +151,20 @@ fn base() -> Face {
     })
 }
 
+/// A level of the wrong shape: a bumpy ball where the knot is, with about
+/// a tenth of its triangles (neither nearly empty nor heavy for
+/// `repair::plan`, at any level).
+fn ball() -> Face {
+    grid(0, 80, 32, |u, v| {
+        let (a, b) = (u * std::f32::consts::TAU, v * std::f32::consts::PI);
+        let out = Vec3::new(a.cos() * b.sin(), a.sin() * b.sin(), b.cos());
+        (
+            out * (1.0 + 0.12 * (a * 5.0).sin() * (b * 4.0).sin()) * Vec3::new(1.4, 1.4, 0.5),
+            out,
+        )
+    })
+}
+
 /// The two triangles a creator leaves for a level: a sheet across the box
 /// of the shape, which faces the start view (the objects look along it).
 fn sheet(material: usize) -> Face {
@@ -177,16 +199,27 @@ fn model(faces: Vec<Face>) -> Model {
     }
 }
 
-/// One of the two assets (`collapsed`, else heavy), and the size its upload
-/// gives the object.
+/// The collapsed asset or the heavy one, and the size its upload gives the
+/// object.
 pub(crate) fn asset(collapsed: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
-    let mut high = model(vec![knot(), base()]);
-    high.normalize()?;
-    let mut lower = model(if collapsed {
+    encoded(if collapsed {
         vec![sheet(0), sheet(1)]
     } else {
         vec![knot(), base()]
-    });
+    })
+}
+
+/// The asset whose lower levels have the wrong shape, and the size of its
+/// object.
+pub(crate) fn misshapen() -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
+    encoded(vec![ball(), base()])
+}
+
+/// The knot on its base as the high level, `lower` as the three others.
+fn encoded(lower: Vec<Face>) -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
+    let mut high = model(vec![knot(), base()]);
+    high.normalize()?;
+    let mut lower = model(lower);
     lower.normalize_to(high.center, high.size)?;
     let size = high.size;
     let data = encode::asset(
@@ -198,12 +231,16 @@ pub(crate) fn asset(collapsed: bool) -> Result<(Vec<u8>, Vec3), aurora_assets::A
     Ok((data, size))
 }
 
-/// The two assets in the scene's mesh cache, twice each; the size of the
+/// The three assets in the scene's mesh cache, twice each; the size of the
 /// objects.
 fn install(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::AssetError> {
     let mut size = Vec3::ONE;
-    for (collapsed, plain, repaired) in [(true, COLLAPSED_PLAIN, COLLAPSED), (false, HEAVY_PLAIN, HEAVY)] {
-        let (data, modelled) = asset(collapsed)?;
+    for (made, plain, repaired) in [
+        (asset(true), COLLAPSED_PLAIN, COLLAPSED),
+        (asset(false), HEAVY_PLAIN, HEAVY),
+        (misshapen(), MISSHAPEN_PLAIN, MISSHAPEN),
+    ] {
+        let (data, modelled) = made?;
         size = modelled * SCALE;
         let header = aurora_assets::parse_mesh_header(&data)?;
         let data = Arc::new(data);
@@ -214,7 +251,7 @@ fn install(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets::Asset
     Ok(size)
 }
 
-/// The four objects of each row: `ROWS` metres along the horizontal look
+/// The six objects of each row: `ROWS` metres along the horizontal look
 /// from `pos`, spread across it from the left to the right.
 fn objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
     let across = Vec3::new(look.y, -look.x, 0.0);
@@ -223,6 +260,8 @@ fn objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
         (COLLAPSED, [1.0, 0.55, 0.2, 1.0], "Collapsed levels\nrepaired"),
         (HEAVY_PLAIN, [0.3, 0.6, 1.0, 1.0], "Heavy levels\nas uploaded"),
         (HEAVY, [0.3, 0.6, 1.0, 1.0], "Heavy levels\nrepaired"),
+        (MISSHAPEN_PLAIN, [0.35, 0.8, 0.4, 1.0], "Wrong shape\nas uploaded"),
+        (MISSHAPEN, [0.35, 0.8, 0.4, 1.0], "Wrong shape\nrepaired"),
     ];
     let mut out = Vec::new();
     for (row, distance) in ROWS.into_iter().enumerate() {
@@ -235,7 +274,7 @@ fn objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
             };
             let mut entry = (*te(color, 0, false, 0.0)).clone();
             entry.faces[1].color = [0.55, 0.55, 0.6, 1.0];
-            let side = (column as f32 - 1.5) * step;
+            let side = (column as f32 - 2.5) * step;
             out.push(prim(
                 LOCAL_ID + (row * columns.len() + column) as u32,
                 pos + look * distance + across * side + Vec3::Z * (0.4 + distance * RISE[row].tan()),
@@ -266,12 +305,14 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
         let r = crate::scene::meshes::MeshStreamer::repairs();
         log::info!(
             "demo lod repair: frame {frame}, repair {}, {} objects drawn with a level it replaces; \
-             {} levels rebuilt, {} lightened, {} kept as uploaded; {} triangles uploaded, {} drawn; {:.1} ms of jobs; \
+             {} levels rebuilt, {} rebuilt for their shape, {} lightened, {} kept as uploaded; \
+             {} triangles uploaded, {} drawn; {:.1} ms of jobs; \
              lighter high levels {}, {} objects drawn from one; {} made, {} kept as uploaded; \
              {} triangles uploaded, {} drawn; {:.1} ms of jobs",
             if scene.lod_repair { "on" } else { "off" },
             scene.lod_repair_objects().len(),
             r.rebuilt,
+            r.reshaped,
             r.lightened,
             r.kept,
             r.uploaded_triangles,
@@ -309,11 +350,15 @@ mod tests {
     use super::*;
     use aurora_assets::mesh_lod::repair::{Plan, plan};
 
-    /// The two assets have the faults the scenario is about, at every level.
+    /// The three assets have the faults the scenario is about, at every level.
     #[test]
     fn the_assets_have_the_faults_the_repair_looks_for() {
-        for (collapsed, expected) in [(true, Plan::Rebuild), (false, Plan::Lighten)] {
-            let (data, _) = asset(collapsed).unwrap();
+        for (made, expected) in [
+            (asset(true), Plan::Rebuild),
+            (asset(false), Plan::Lighten),
+            (misshapen(), Plan::Check),
+        ] {
+            let (data, _) = made.unwrap();
             let header = aurora_assets::parse_mesh_header(&data).unwrap();
             let size = |lod: usize| header.lods[header.actual_lod(lod).unwrap()].unwrap().1;
             for lod in 0..3u8 {

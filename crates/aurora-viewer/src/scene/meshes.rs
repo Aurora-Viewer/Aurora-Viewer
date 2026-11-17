@@ -34,7 +34,10 @@
 //! Aurora's simplifier (`aurora_assets::mesh_lod`), in the job that builds
 //! its geometry. The fault is suspected from the sizes in the header
 //! (`repair::plan`): an empty level is then built once the high level's
-//! block came too, a heavy one from its own block. The Legacy Viewer draws
+//! block came too, a heavy one from its own block. Any other level waits
+//! for the high level too and is compared with it (`Plan::Check`,
+//! `repair::reshape`): one that has the wrong shape, whatever its
+//! triangles, is made again from the high level. The Legacy Viewer draws
 //! every level as uploaded.
 //!
 //! A level that differs has two geometries, `GeomKey::Mesh::alt` apart: the
@@ -219,14 +222,15 @@ impl MeshEntry {
     }
 
     /// The block of the high level, when level `lod` looks nearly empty
-    /// next to it and is made again from it (`repair::plan`).
+    /// next to it and is made again from it, or is compared with it
+    /// (`repair::plan`).
     fn rebuild_source(&self, lod: u8) -> Option<(usize, usize)> {
         if !self.generates(lod) {
             return None;
         }
         let h = self.header.as_ref()?;
         let high = h.actual_lod(3).and_then(|a| h.lods[a])?;
-        (repair::plan(lod & 3, self.lod_block(lod)?.1, high.1) == Plan::Rebuild).then_some(high)
+        matches!(repair::plan(lod & 3, self.lod_block(lod)?.1, high.1), Plan::Rebuild | Plan::Check).then_some(high)
     }
 
     /// Every block level `lod` is built from is held.
@@ -439,10 +443,12 @@ fn made_slot(lod: u8, alt: bool) -> usize {
 /// What the generated levels did since the start (`MeshStreamer::repairs`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Repairs {
-    /// Levels made again from the high level, and levels lightened.
+    /// Levels made again from the high level for their few triangles, for
+    /// their shape (`repair::reshape`), and levels lightened.
     pub rebuilt: u64,
+    pub reshaped: u64,
     pub lightened: u64,
-    /// Suspected levels that were fine after all, drawn as uploaded.
+    /// Levels looked at that were fine after all, drawn as uploaded.
     pub kept: u64,
     /// Triangles of the levels replaced, as uploaded and as drawn.
     pub uploaded_triangles: u64,
@@ -460,6 +466,7 @@ pub struct Repairs {
 }
 
 static REBUILT: AtomicU64 = AtomicU64::new(0);
+static RESHAPED: AtomicU64 = AtomicU64::new(0);
 static LIGHTENED: AtomicU64 = AtomicU64::new(0);
 static KEPT: AtomicU64 = AtomicU64::new(0);
 static UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
@@ -504,6 +511,7 @@ impl MeshStreamer {
     pub fn repairs() -> Repairs {
         Repairs {
             rebuilt: REBUILT.load(Ordering::Relaxed),
+            reshaped: RESHAPED.load(Ordering::Relaxed),
             lightened: LIGHTENED.load(Ordering::Relaxed),
             kept: KEPT.load(Ordering::Relaxed),
             uploaded_triangles: UPLOADED_TRIANGLES.load(Ordering::Relaxed),
@@ -945,7 +953,8 @@ impl MeshStreamer {
             let r = Self::repairs();
             log::info!(
                 "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed; \
-                 levels of detail: {} rebuilt, {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
+                 levels of detail: {} rebuilt, {} rebuilt for their shape, {} lightened, {} kept as uploaded \
+                 ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
                  high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs)",
                 self.requests,
                 self.downloaded as f64 / 1e6,
@@ -953,6 +962,7 @@ impl MeshStreamer {
                 fetching,
                 failed,
                 r.rebuilt,
+                r.reshaped,
                 r.lightened,
                 r.kept,
                 r.uploaded_triangles,
@@ -1249,12 +1259,22 @@ fn repaired(
     }
     let start = Instant::now();
     let uploaded: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
-    let level = if plan == Plan::Rebuild {
+    let mut reshaped = false;
+    let level = if matches!(plan, Plan::Rebuild | Plan::Check) {
         // (the block is held: the level was not built before it came)
         let high = bytes
             .section(high_block)
             .and_then(|section| aurora_assets::decode_mesh_lod(section).ok());
-        high.and_then(|high| repair::rebuild(&high, uploaded, lod, max_error))
+        high.and_then(|high| {
+            // too few triangles for the shape; else, with enough of them,
+            // the wrong shape
+            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(&high, uploaded, lod, max_error));
+            sparse.flatten().or_else(|| {
+                let level = repair::reshape(&high, &faces, lod, max_error);
+                reshaped = level.is_some();
+                level
+            })
+        })
     } else {
         repair::lighten(&faces, max_error)
     };
@@ -1275,6 +1295,7 @@ fn repaired(
     if count {
         let (levels, from, to) = match (high, plan) {
             (true, _) => (&HIGH_LIGHTENED, &HIGH_UPLOADED_TRIANGLES, &HIGH_DRAWN_TRIANGLES),
+            (false, _) if reshaped => (&RESHAPED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
             (false, Plan::Rebuild) => (&REBUILT, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
             (false, _) => (&LIGHTENED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
         };
@@ -1283,7 +1304,8 @@ fn repaired(
         to.fetch_add(level.triangles as u64, Ordering::Relaxed);
     }
     log::debug!(
-        "mesh {id} lod {lod}: {plan:?}, {uploaded} triangles uploaded, {} drawn (error {:.4}, {:.1} ms)",
+        "mesh {id} lod {lod}: {plan:?}{}, {uploaded} triangles uploaded, {} drawn (error {:.4}, {:.1} ms)",
+        if reshaped { ", wrong shape" } else { "" },
         level.triangles,
         level.error,
         start.elapsed().as_secs_f64() * 1e3
@@ -1872,6 +1894,57 @@ mod tests {
         let plain = Uuid::from_u128(4);
         known(&mut s, plain);
         assert_eq!(s.entries[&plain].missing(), [medium]);
+    }
+
+    /// A level whose sizes say nothing against it waits for the high level
+    /// too, to be compared with it: with a fair number of triangles and the
+    /// wrong shape, it is made again from the high level.
+    #[test]
+    fn a_level_of_the_wrong_shape_is_made_again_from_the_high_level() {
+        use aurora_assets::mesh_lod::deviation::deviation;
+        let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
+        let (asset, _) = crate::demo::lod_repair::misshapen().expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (medium, high) = (header.lods[2].expect("medium"), header.lods[3].expect("high"));
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        for (repair, missing) in [(false, vec![medium]), (true, vec![medium, high])] {
+            s.repair = repair;
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    header: Some(header.clone()),
+                    stage: Stage::Known,
+                    ..Default::default()
+                },
+            );
+            s.want(id, 2);
+            assert_eq!(s.entries[&id].missing(), missing, "repair {repair}");
+        }
+
+        let bytes = MeshBytes::whole(Arc::new(asset));
+        let level =
+            |lod: usize| aurora_assets::decode_mesh_lod(bytes.section(header.lods[lod].expect("level")).expect("held")).expect("faces");
+        let top = level(3);
+        for (lod, max_error) in [(2u8, 0.0021), (1, 0.0085), (0, 0.017)] {
+            let uploaded = level(usize::from(lod));
+            // neither nearly empty nor heavy
+            assert!(count(&uploaded) * 16 > count(&top) && count(&uploaded) * 8 < count(&top));
+            let (drawn, generated) = repaired(id, lod, usize::from(lod), &bytes, &header, uploaded.clone(), max_error, false);
+            assert!(generated, "level {lod}");
+            assert_eq!(drawn.len(), 2, "both materials keep their face");
+            assert!(
+                count(&drawn) > 40 && count(&drawn) <= count(&top) >> (3 - lod),
+                "level {lod}: {} of {}",
+                count(&drawn),
+                count(&top)
+            );
+            let (before, after) = (
+                deviation(&uploaded, &top).expect("measure"),
+                deviation(&drawn, &top).expect("measure"),
+            );
+            assert!(after * 4.0 < before && after <= max_error, "level {lod}: {after} from {before}");
+        }
     }
 
     /// A level that differs has two geometries. The one built first follows

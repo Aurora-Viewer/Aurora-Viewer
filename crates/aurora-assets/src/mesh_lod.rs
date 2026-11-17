@@ -36,6 +36,7 @@
 
 use crate::MeshFace;
 
+pub mod deviation;
 pub mod repair;
 
 /// The limits of one generated level.
