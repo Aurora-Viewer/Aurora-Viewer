@@ -269,6 +269,7 @@ const BEFORE: &[&str] = &[
     "pointer.touch_size",
     "pointer.touch_look",
     "use_pie_menu",
+    "pie_menu_on_press",
     "snap_windows",
     "window_display_recovery",
     "windows_stop_left",
