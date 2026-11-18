@@ -6,7 +6,8 @@
 //! detached rivets), or read from a folder of mesh assets.
 //!
 //! Usage: lod_bench [--runs N] [--samples N] [--only <name>] [--uv <weight>]
-//!        [--border <weight>] [--normal <weight>] [<folder of .mesh files>]
+//!        [--border <weight>] [--normal <weight>] [--detail <width>]
+//!        [<folder of .mesh files>]
 //!
 //! Prints, per mesh and per level (1/4, 1/16 and 1/64 of the triangles):
 //! the triangles reached, the time of the whole chain, and the distance
@@ -522,6 +523,10 @@ fn main() {
             "--normal" => {
                 i += 1;
                 options.normal_weight = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(options.normal_weight);
+            }
+            "--detail" => {
+                i += 1;
+                options.normal_detail = args.get(i).and_then(|v| v.parse().ok()).unwrap_or(options.normal_detail);
             }
             "--only" => {
                 i += 1;

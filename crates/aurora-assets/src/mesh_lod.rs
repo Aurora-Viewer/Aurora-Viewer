@@ -19,6 +19,8 @@
 //! - **Every vertex of a level is a vertex of the source** (a collapse moves
 //!   a vertex onto a neighbour). Skin weights, normals and texture
 //!   coordinates are never blended, so a rigged mesh keeps valid weights.
+//!   (The normals alone are averaged first when a width of detail is given,
+//!   see below.)
 //! - **Texture seams and material boundaries are costs, not locks.** A
 //!   position shared by several texture islands or faces holds one quadric
 //!   per island; a collapse pairs each island with the one of the target
@@ -34,6 +36,18 @@
 //!   over its triangles (`Shading`), and a collapse costs what the normals
 //!   drawn afterwards differ from it (`LodOptions::normal_weight`). A
 //!   smooth curve costs nothing: its normals follow the surface.
+//! - **A relief too fine to show does not count.** A level drawn from far
+//!   away covers a relief with a few pixels, which show its mean normal and
+//!   nothing of its waves. With `LodOptions::normal_detail`, the normals
+//!   are first averaged over that width along the surface
+//!   (`smoothed_normals`), as the smaller images of a normal map are: the
+//!   level is compared with these normals and draws them. The finer relief
+//!   then costs little to take away, and what is left of it is not lit
+//!   from the normal of one of its waves. Hard edges stay: the average does
+//!   not cross a vertex split for its normal. So do the normals of a bead
+//!   or of a coarse round shape, which turn too much from one vertex to the
+//!   next to have a mean (`TURNING`), and those of a mesh without relief
+//!   (`STILL`).
 //! - **Faces weld across their boundaries**, including the small gaps the
 //!   16-bit positions of two faces leave between them, so that no crack
 //!   opens between materials.
@@ -70,6 +84,11 @@ pub struct LodOptions {
     /// length, as a fraction of the mesh's largest dimension, that a turn
     /// of one radian is worth. 0 ignores the normals.
     pub normal_weight: f32,
+    /// The width under which a relief does not show where the levels are
+    /// drawn from, as a fraction of the mesh's largest dimension: the
+    /// normals are averaged over it, for the error and in the levels. 0
+    /// keeps the normals of the source.
+    pub normal_detail: f32,
 }
 
 impl Default for LodOptions {
@@ -79,6 +98,7 @@ impl Default for LodOptions {
             skin_weight: 0.5,
             border_weight: 4.0,
             normal_weight: 0.04,
+            normal_detail: 0.0,
         }
     }
 }
@@ -144,6 +164,24 @@ const FLIP_COS: f32 = 0.25;
 const PASS_BAND: f32 = 1.5;
 /// Largest weight of a texture slide across a triangle, against one along it.
 const UV_STRETCH: f32 = 16.0;
+/// Passes that average the normals over the width of detail: what it
+/// costs stays bounded for a mesh much finer than that width.
+const MAX_SMOOTH: usize = 8;
+/// Vertices of one point looked at for the same normal (the two sides of a
+/// texture seam).
+const SEAM_WALK: usize = 16;
+/// cos 2.5°: two normals of one point are the same normal.
+const SAME_NORMAL: f32 = 0.999;
+/// How long the mean of the normals around a vertex is, next to each of
+/// them, when they are averaged: under it they turn too much from one
+/// vertex to the next (a bead, a rivet, a coarse round shape) for their
+/// mean to be what is seen, and the vertex keeps its normal.
+const TURNING: f32 = 0.97;
+/// The turn, in radians (0.3°), under which the first pass of the average
+/// changes nothing that shows: when no normal turns that much, the mesh has
+/// no relief to average and keeps the normals of its source, without the
+/// other passes.
+const STILL: f32 = 0.005;
 
 type V3 = [f32; 3];
 
@@ -355,6 +393,10 @@ struct Work<'a> {
     v_live: Vec<u32>,
     /// Empty when the normals do not count (`shaded`).
     shade: Vec<Shading>,
+    /// The normal of each vertex averaged over the width of detail
+    /// (`LodOptions::normal_detail`); empty when the levels keep the
+    /// normals of the source.
+    smooth: Vec<V3>,
 
     // per island
     a_head: Vec<u32>,
@@ -506,6 +548,7 @@ impl<'a> Work<'a> {
             vmap: (0..nv as u32).collect(),
             v_live: vec![0; nv],
             shade: Vec::new(),
+            smooth: Vec::new(),
             a_head: Vec::new(),
             isl: Vec::new(),
             a_live: Vec::new(),
@@ -876,9 +919,185 @@ impl<'a> Work<'a> {
         self.quad = vec![Quadric::default(); self.a_head.len()];
     }
 
+    /// The normal of each vertex averaged over the surface around it, about
+    /// `radius` away: passes in which each vertex takes a share of the
+    /// normals at the other end of its edges, by the area of their
+    /// triangles and the less the longer the edge (none from `radius` on),
+    /// as many passes as the mean edge is small next to `radius`
+    /// (`MAX_SMOOTH` at most: a mesh much finer than that is averaged over
+    /// less). Vertices of one point with the same normal are one vertex
+    /// here (the two sides of a texture seam); a vertex split for its
+    /// normal is not crossed, so a hard edge keeps its two normals. A
+    /// vertex takes a normal by how much it faces its own, and nothing from
+    /// one that faces away, so an averaged normal stays within a quarter
+    /// turn of the source's. Where the normals turn much from one vertex to
+    /// the next (`TURNING`: a bead, a rivet, a coarse round shape), their
+    /// mean is not what is seen, and it would only bend normals that follow
+    /// the surface, which cost nothing: such a vertex keeps its normal. So
+    /// does a vertex with no edge that short, and the result is empty when
+    /// no vertex is averaged, or when the first pass turns no normal
+    /// (`STILL`: a smooth mesh): the normals of the source stand.
+    /// A normal that is not a direction (not a number, without a length or
+    /// of a length no float holds) counts for nothing in the others.
+    fn smoothed_normals(&self, radius: f32) -> Vec<V3> {
+        let nv = self.vp.len();
+        let mut raw = vec![[0f32; 3]; nv];
+        for (f, face) in self.faces.iter().enumerate() {
+            if face.normals.len() == face.positions.len() {
+                for (i, n) in face.normals.iter().enumerate() {
+                    let len = dot(*n, *n).sqrt();
+                    if len.is_finite() && len > 0.0 {
+                        raw[self.base[f] as usize + i] = n.map(|v| v / len);
+                    }
+                }
+            }
+        }
+        // the vertices of one point that share a normal: the first of them
+        let mut rep: Vec<u32> = (0..nv as u32).collect();
+        let mut here: Vec<u32> = Vec::with_capacity(SEAM_WALK);
+        for p in &self.pos {
+            here.clear();
+            let mut a = p.island;
+            'point: while a != NONE {
+                let mut y = self.a_head[a as usize];
+                while y != NONE {
+                    if here.len() == SEAM_WALK {
+                        break 'point;
+                    }
+                    if let Some(&z) = here.iter().find(|&&z| dot(raw[z as usize], raw[y as usize]) > SAME_NORMAL) {
+                        rep[y as usize] = rep[z as usize];
+                    }
+                    here.push(y);
+                    y = self.v_next[y as usize];
+                }
+                a = self.isl[a as usize].next;
+            }
+        }
+
+        let count = self.tri_v.len() + self.passive.len();
+        let triangle = |i: usize| {
+            if i < self.tri_v.len() {
+                self.tri_v[i]
+            } else {
+                self.passive[i - self.tri_v.len()]
+            }
+        };
+        // the edges that mix two vertices and their share (once per triangle
+        // that holds them), the area around each vertex, the mean edge
+        let r2 = radius * radius;
+        let mut links: Vec<(u32, u32, f32)> = Vec::new();
+        let mut area = vec![0f32; nv];
+        let (mut total, mut edges) = (0f64, 0usize);
+        for i in 0..count {
+            let tv = triangle(i);
+            let p = tv.map(|x| self.pos[self.vp[x as usize] as usize].p);
+            for k in 0..3 {
+                let d = sub(p[NEXT[k]], p[k]);
+                let len2 = dot(d, d);
+                if len2.is_finite() {
+                    total += f64::from(len2.sqrt());
+                    edges += 1;
+                    let (a, b) = (rep[tv[k] as usize], rep[tv[NEXT[k]] as usize]);
+                    if len2 < r2 && a != b {
+                        links.push((a, b, 1.0 - len2 / r2));
+                    }
+                }
+            }
+            let n = cross(sub(p[1], p[0]), sub(p[2], p[0]));
+            let a = dot(n, n).sqrt();
+            if a.is_finite() {
+                for x in tv {
+                    area[rep[x as usize] as usize] += a;
+                }
+            }
+        }
+        if links.is_empty() {
+            return Vec::new();
+        }
+        let mean = (total / edges.max(1) as f64) as f32;
+        let passes = ((0.4 * r2 / (mean * mean)).ceil() as usize).clamp(1, MAX_SMOOTH);
+
+        let mut current = raw.clone();
+        let mut next = vec![[0f32; 3]; nv];
+        let mut mixed = vec![false; nv];
+        // the weights a vertex takes in the first pass, then whether it
+        // keeps its normal
+        let mut taken = vec![0f32; nv];
+        let mut kept = vec![false; nv];
+        // (a vertex without a normal of its own takes its neighbours')
+        let facing = |own: V3, other: V3| if own == [0.0; 3] { 1.0 } else { dot(own, other).max(0.0) };
+        for pass in 0..passes {
+            // (an edge between two triangles is met twice: so is the vertex itself)
+            for x in 0..nv {
+                next[x] = current[x].map(|v| v * 2.0 * area[x]);
+            }
+            for &(a, b, share) in &links {
+                let (a, b) = (a as usize, b as usize);
+                let wa = share * area[a] * facing(raw[b], current[a]);
+                let wb = share * area[b] * facing(raw[a], current[b]);
+                for j in 0..3 {
+                    next[a][j] += wb * current[b][j];
+                    next[b][j] += wa * current[a][j];
+                }
+                if pass == 0 {
+                    taken[a] += wb;
+                    taken[b] += wa;
+                    mixed[a] = true;
+                    mixed[b] = true;
+                }
+            }
+            let (mut any, mut turn) = (false, 0f32);
+            for x in 0..nv {
+                if kept[x] || !mixed[x] {
+                    continue;
+                }
+                let len = dot(next[x], next[x]).sqrt();
+                // normals that turn that much around a vertex have no mean to
+                // show: it keeps its own (one without a normal takes any)
+                let whole = taken[x] + 2.0 * area[x];
+                if pass == 0 && raw[x] != [0.0; 3] && (!len.is_finite() || len < TURNING * whole) {
+                    kept[x] = true;
+                } else if len.is_finite() && len > 0.0 {
+                    current[x] = next[x].map(|v| v / len);
+                    any = true;
+                    if pass == 0 {
+                        let d = sub(current[x], raw[x]);
+                        turn = turn.max(dot(d, d));
+                    }
+                }
+            }
+            if !any || (pass == 0 && turn < STILL * STILL) {
+                return Vec::new();
+            }
+            if pass == 0 {
+                // nothing moves between two vertices that keep their normals
+                links.retain(|&(a, b, _)| !(kept[a as usize] && kept[b as usize]));
+            }
+        }
+        (0..nv)
+            .map(|x| {
+                let group = rep[x] as usize;
+                if mixed[group] && !kept[group] { current[group] } else { raw[x] }
+            })
+            .collect()
+    }
+
+    /// The normal vertex `x` of face `f` is compared and drawn with.
+    #[inline]
+    fn normal_of(&self, f: usize, x: u32) -> Option<V3> {
+        match self.smooth.get(x as usize) {
+            Some(n) => Some(*n),
+            None => self.faces[f].normals.get((x - self.base[f]) as usize).copied(),
+        }
+    }
+
     fn quadrics(&mut self) {
         if self.shaded {
             self.shade = vec![Shading::default(); self.vp.len()];
+            let detail = self.options.normal_detail;
+            if detail.is_finite() && detail > 0.0 {
+                self.smooth = self.smoothed_normals(detail * 0.5);
+            }
         }
         for i in 0..self.tri_v.len() + self.passive.len() {
             let tv = if i < self.tri_v.len() {
@@ -944,7 +1163,7 @@ impl<'a> Work<'a> {
             let f = self.face_of(tv[0]);
             let face = &self.faces[f];
             if self.shaded && det > 0.0 && face.normals.len() == face.positions.len() {
-                let [n0, n1, n2] = tv.map(|x| face.normals[(x - self.base[f]) as usize]);
+                let [n0, n1, n2] = tv.map(|x| self.normal_of(f, x).unwrap_or([0.0; 3]));
                 let weight = area * self.options.normal_weight.powi(2);
                 let mut shading = Shading::default();
                 let mut lit = weight.is_finite() && weight > 0.0;
@@ -1083,7 +1302,6 @@ impl<'a> Work<'a> {
         let q = &self.shade[x as usize];
         let (geo, lin) = q.at(p);
         let f = usize::from(self.isl[b as usize].face);
-        let (face, base) = (&self.faces[f], self.base[f]);
         let head = self.a_head[b as usize];
         let (mut best, mut pick) = (f32::INFINITY, head);
         let mut y = head;
@@ -1091,8 +1309,8 @@ impl<'a> Work<'a> {
             if y == NONE {
                 break;
             }
-            if let Some(s) = face.normals.get((y - base) as usize) {
-                let e = q.w * dot(*s, *s) - 2.0 * dot(*s, lin);
+            if let Some(s) = self.normal_of(f, y) {
+                let e = q.w * dot(s, s) - 2.0 * dot(s, lin);
                 if e < best {
                     (best, pick) = (e, y);
                 }
@@ -1480,7 +1698,11 @@ impl<'a> Work<'a> {
             let count = source.positions.len();
             face.positions = order.iter().map(|&i| source.positions[i as usize]).collect();
             if source.normals.len() == count {
-                face.normals = order.iter().map(|&i| source.normals[i as usize]).collect();
+                face.normals = if self.smooth.is_empty() {
+                    order.iter().map(|&i| source.normals[i as usize]).collect()
+                } else {
+                    order.iter().map(|&i| self.smooth[(base + i) as usize]).collect()
+                };
             }
             if source.uvs.len() == count {
                 face.uvs = order.iter().map(|&i| source.uvs[i as usize]).collect();
@@ -1685,6 +1907,172 @@ mod tests {
                 "weight {normal_weight}: {}",
                 level.error
             );
+        }
+    }
+
+    /// A relief a few pixels wide where its level is drawn from shows its
+    /// mean normal, not its waves: with the width of detail the level drops
+    /// it and draws that mean normal. A relief wider than that, a level
+    /// seen from close and a hard edge are left as they are.
+    #[test]
+    fn a_relief_too_fine_to_show_does_not_count() {
+        let level = |source: &[MeshFace], max_error: f32, normal_weight: f32, normal_detail: f32| {
+            let options = LodOptions {
+                normal_weight,
+                normal_detail,
+                ..LodOptions::default()
+            };
+            let target = LodTarget {
+                max_triangles: 0,
+                max_error,
+            };
+            simplify(source, &[target], &options).remove(0)
+        };
+        let weight = LodOptions::default().normal_weight;
+        // the largest angle, in radians, between a normal and straight up
+        let tilt = |faces: &[MeshFace]| {
+            let mut worst = 0f32;
+            for n in faces.iter().flat_map(|f| &f.normals) {
+                worst = worst.max(n[2].clamp(-1.0, 1.0).acos());
+            }
+            worst
+        };
+
+        // far away, waves 0.08 wide under a detail of 0.085
+        let fine = [relief(96, 12.0, 0.0015)];
+        let (far, detail) = (0.0085, 0.085);
+        let (flat, lit, seen) = (
+            level(&fine, far, 0.0, 0.0),
+            level(&fine, far, weight, 0.0),
+            level(&fine, far, weight, detail),
+        );
+        assert!(
+            seen.triangles * 4 < lit.triangles && seen.triangles <= flat.triangles * 4,
+            "{} against {} with the normals and {} without",
+            seen.triangles,
+            lit.triangles,
+            flat.triangles
+        );
+        assert!(seen.error <= far, "{}", seen.error);
+        assert_well_formed(&seen, &fine);
+        // what is left of it is lit from averaged normals, which turn less
+        // than half of what a wave's do
+        let (waves, left) = (tilt(&fine), tilt(&seen.faces));
+        assert!(waves > 0.1 && tilt(&lit.faces) > 0.05, "{waves}");
+        assert!(left * 2.0 < waves, "{left} from {waves}");
+        for n in seen.faces.iter().flat_map(|f| &f.normals) {
+            assert!((dot(*n, *n) - 1.0).abs() < 1e-4, "{n:?}");
+        }
+
+        // from close the same relief shows: no edge is that short, and the
+        // level is the one made without a width
+        let near = 0.0006;
+        assert_eq!(level(&fine, near, weight, near * 10.0).faces, level(&fine, near, weight, 0.0).faces);
+
+        // a relief wider than the detail stays, and its light with it
+        let broad = [relief(96, 3.0, 0.006)];
+        let (lit, seen) = (level(&broad, 0.0021, weight, 0.0), level(&broad, 0.0021, weight, 0.021));
+        assert!(
+            lit.triangles.abs_diff(seen.triangles) * 10 < lit.triangles,
+            "{} and {}",
+            seen.triangles,
+            lit.triangles
+        );
+        let (before, after) = (shading_error(&lit.faces, &broad), shading_error(&seen.faces, &broad));
+        assert!(after < before * 1.2 + 0.002, "{after} from {before}");
+
+        // a hard edge: the vertices split for their normal are not mixed
+        let mut cube = MeshFace::default();
+        for (n, a, b) in [
+            ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+            ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+        ] {
+            let side = grid(12, 12, |u, v| {
+                let p: V3 = std::array::from_fn(|k| 0.5 * n[k] + (u - 0.5) * a[k] + (v - 0.5) * b[k]);
+                (p, n)
+            });
+            append(&mut cube, &side);
+        }
+        let cube = [cube];
+        let seen = level(&cube, 0.01, weight, 0.4);
+        assert!(seen.triangles < triangles(&cube) / 4, "{}", seen.triangles);
+        for n in &seen.faces[0].normals {
+            let axis = n.iter().filter(|v| v.abs() > 1.0 - 1e-5).count();
+            let rest = n.iter().filter(|v| v.abs() < 1e-5).count();
+            assert!(axis == 1 && rest == 2, "{n:?}");
+        }
+
+        // the two sides of a texture seam hold one normal, before and after
+        let ball = [sphere([0.0; 3], 1.0, 32, 16)];
+        let seen = level(&ball, 0.004, weight, 0.3);
+        assert!(seen.triangles < triangles(&ball), "{}", seen.triangles);
+        let mut normals: HashMap<[u32; 3], V3> = HashMap::new();
+        let face = &seen.faces[0];
+        for (p, n) in face.positions.iter().zip(&face.normals) {
+            // (the poles hold more vertices than are looked at for one normal)
+            if p[2].abs() < 0.99 {
+                let first = *normals.entry(bits(*p)).or_insert(*n);
+                assert!(dot(first, *n) > 1.0 - 1e-5, "{first:?} and {n:?} at {p:?}");
+            }
+        }
+        assert!(shading_error(&seen.faces, &ball) < 0.02);
+
+        // a bead on a sheet: its normals turn too much to have a mean, and
+        // each one stays as it is
+        let centre = [0.5, 0.5, 0.012];
+        let mut beaded = plane(12);
+        append(&mut beaded, &sphere(centre, 0.01, 8, 6));
+        let beaded = [beaded];
+        let (lit, seen) = (level(&beaded, 0.0005, weight, 0.0), level(&beaded, 0.0005, weight, 0.2));
+        let face = &seen.faces[0];
+        let mut bead = 0;
+        for (p, n) in face.positions.iter().zip(&face.normals) {
+            if p[2] > 0.001 {
+                let out = sub(*p, centre).map(|v| v / 0.01);
+                assert!(dot(out, *n) > 0.999, "{n:?} at {p:?}");
+                bead += 1;
+            }
+        }
+        assert!(bead > 8, "{bead}");
+        // (normals bent on a round shape would cost it triangles)
+        assert!(
+            seen.triangles.abs_diff(lit.triangles) * 20 <= lit.triangles,
+            "{} and {}",
+            seen.triangles,
+            lit.triangles
+        );
+        // a round shape of few sides keeps its normals too
+        let coarse = [sphere([0.0; 3], 1.0, 12, 6)];
+        assert_eq!(level(&coarse, far, weight, detail).faces, level(&coarse, far, weight, 0.0).faces);
+
+        // normals that are not numbers, and widths out of any range
+        let mut broken = relief(48, 6.0, 0.0015);
+        for (i, n) in broken.normals.iter_mut().enumerate() {
+            match i % 7 {
+                0 => *n = [f32::NAN; 3],
+                2 => *n = [0.0; 3],
+                3 => *n = [f32::INFINITY, 0.0, -f32::INFINITY],
+                5 => *n = [1e30, -1e30, 1e30],
+                _ => {}
+            }
+        }
+        let broken = [broken];
+        for width in [0.085, 1e-30, 1e30, f32::MAX, f32::INFINITY, f32::NAN, -1.0] {
+            let made = level(&broken, far, weight, width);
+            assert!(made.triangles > 0 && made.triangles <= triangles(&broken), "width {width}");
+            assert!(made.error.is_finite() && made.error <= far, "width {width}: {}", made.error);
+            assert_well_formed(&made, &broken);
+            // an averaged normal is a direction, or nothing
+            if width.is_finite() && width >= 0.085 {
+                for n in &made.faces[0].normals {
+                    let len = dot(*n, *n).sqrt();
+                    assert!(len == 0.0 || (len - 1.0).abs() < 1e-4, "width {width}: {n:?}");
+                }
+            }
         }
     }
 
@@ -2056,6 +2444,7 @@ mod tests {
             skin_weight: f32::INFINITY,
             border_weight: -3.0,
             normal_weight: f32::NAN,
+            normal_detail: f32::NAN,
         };
         let levels = simplify(&[ragged], &targets, &wild);
         assert_eq!(levels.len(), 2);

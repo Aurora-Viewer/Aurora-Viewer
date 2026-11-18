@@ -88,6 +88,23 @@ const POOR: f32 = 1.5;
 /// less than its surface moves.
 const SLID: f32 = 2.5;
 
+/// A relief narrower than this many times the error of a level does not
+/// show where the level is drawn from: 4 pixels, the error being 0.4 pixel
+/// there (`lod_error_budgets` in the viewer). The normals of a generated
+/// level are averaged over that width (`LodOptions::normal_detail`), so
+/// that a finer relief neither holds triangles nor lights the level from
+/// the normal of one of its waves. For a level seen close, this is less
+/// than the side of a triangle and changes nothing.
+const RELIEF: f32 = 10.0;
+
+/// The simplifier's options for a level of error `max_error`.
+fn options(max_error: f32) -> LodOptions {
+    LodOptions {
+        normal_detail: if max_error.is_finite() { max_error.max(0.0) * RELIEF } else { 0.0 },
+        ..LodOptions::default()
+    }
+}
+
 /// What [`reshape`] found wrong in an uploaded level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
@@ -151,7 +168,7 @@ pub fn lighten(faces: &[MeshFace], max_error: f32) -> Option<LodLevel> {
         max_triangles: 0,
         max_error,
     };
-    worth_it(simplify(faces, &[target], &LodOptions::default()).pop()?, count)
+    worth_it(simplify(faces, &[target], &options(max_error)).pop()?, count)
 }
 
 /// Level `lod` made again from the `high` level, for a creator's level of
@@ -172,7 +189,7 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
             max_error: f32::INFINITY,
         },
     ];
-    let level = worth_it(simplify(high, &targets, &LodOptions::default()).pop()?, count)?;
+    let level = worth_it(simplify(high, &targets, &options(max_error)).pop()?, count)?;
     (uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
 }
 
@@ -214,7 +231,7 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
             max_error: f32::INFINITY,
         },
     ];
-    let mut levels = simplify(high, &targets, &LodOptions::default());
+    let mut levels = simplify(high, &targets, &options(max_error));
     let (forced, bounded) = (levels.pop()?, levels.pop()?);
     let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling {
         let after = measure(&bounded.faces, high)?;
@@ -529,6 +546,20 @@ mod tests {
         let mut bare = blob(24, 12);
         bare.uvs.clear();
         assert!(reshape(&high, &[bare], 1, 0.0085).is_none());
+    }
+
+    /// The width of the relief that does not show follows the error of the
+    /// level, and an error that is not one asks for none.
+    #[test]
+    fn the_width_of_detail_follows_the_error() {
+        assert_eq!(options(0.0085).normal_detail, 0.0085 * RELIEF);
+        for error in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(options(error).normal_detail, 0.0, "error {error}");
+        }
+        let (made, default) = (options(0.002), LodOptions::default());
+        assert_eq!(made.normal_weight, default.normal_weight);
+        assert_eq!(made.uv_weight, default.uv_weight);
+        assert_eq!(made.border_weight, default.border_weight);
     }
 
     #[test]
