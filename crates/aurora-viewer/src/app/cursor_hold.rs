@@ -445,6 +445,54 @@ impl App {
             .set_cursor_position(winit::dpi::PhysicalPosition::new(f64::from(x), f64::from(y)));
         self.cursor_pos = (x, y);
     }
+
+    /// Put the shown cursor at `to` (physical pixels): the pie that opens on
+    /// the press near an edge of the window is moved inside it, and the
+    /// cursor goes to its centre (PieMenu::show → setMousePositionLocal,
+    /// indra/newview/piemenu.cpp). Wayland only moves the cursor while it
+    /// is locked, as a hint the compositor applies when the lock ends, once
+    /// a surface commit carried it: the cursor is locked and hidden, moved,
+    /// then released and shown two frames later ([`CursorHold::unlock_due`]).
+    /// The windows are told at once, so a release that comes before the
+    /// move is not read at the old place.
+    pub(super) fn warp_cursor(&mut self, to: (f32, f32)) {
+        if self.cursor_hold.hidden() || self.clicks.scripted() || !self.focused {
+            // the camera holds the cursor, or it is not ours to move
+            // (AURORA_DEMO_CLICKS, a window in the background)
+            return;
+        }
+        let Some(g) = &self.gfx else {
+            return;
+        };
+        if wayland(&g.window) {
+            match g.window.set_cursor_grab(CursorGrabMode::Locked) {
+                Ok(()) => {
+                    g.window.set_cursor_visible(false);
+                    self.move_cursor(to);
+                    self.cursor_hold.unlock_later(self.frame_count);
+                }
+                Err(e) => log::warn!("pie menu: the cursor could not be moved to its centre ({e})"),
+            }
+        } else {
+            self.move_cursor(to);
+        }
+        if let Some(g) = &mut self.gfx {
+            let moved = WindowEvent::CursorMoved {
+                device_id: winit::event::DeviceId::dummy(),
+                position: winit::dpi::PhysicalPosition::new(f64::from(to.0), f64::from(to.1)),
+            };
+            let _ = g.egui_state.on_window_event(&g.window, &moved);
+        }
+    }
+}
+
+/// Whether the window is a Wayland surface, where the cursor can only be
+/// moved while locked.
+fn wayland(window: &winit::window::Window) -> bool {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    window
+        .window_handle()
+        .is_ok_and(|h| matches!(h.as_raw(), RawWindowHandle::Wayland(_)))
 }
 
 /// Whether the window is a Wayland surface, where the cursor can only be
