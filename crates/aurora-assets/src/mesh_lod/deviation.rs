@@ -63,7 +63,7 @@ fn mix(a: V3, ab: V3, ac: V3, v: f32, w: f32) -> V3 {
 /// The point of triangle `t` closest to `p`: its squared distance, and
 /// where it is along the sides `ab` and `ac` (by the Voronoi regions of the
 /// triangle: Ericson, Real-Time Collision Detection, 5.1.5).
-fn closest(p: V3, t: &[V3; 3]) -> (f32, f32, f32) {
+pub(super) fn closest(p: V3, t: &[V3; 3]) -> (f32, f32, f32) {
     let [a, b, c] = *t;
     let (ab, ac, ap) = (sub(b, a), sub(c, a), sub(p, a));
     let (d1, d2) = (dot(ab, ap), dot(ac, ap));

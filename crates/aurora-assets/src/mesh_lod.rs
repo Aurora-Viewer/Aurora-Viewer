@@ -9,7 +9,8 @@
 //! The method is a quadric error simplifier (Garland and Heckbert, "Surface
 //! Simplification Using Quadric Error Metrics", 1997) with the attribute
 //! term of Hoppe ("New Quadric Metric for Simplifying Meshes with Appearance
-//! Attributes", 1999) for the texture coordinates. Collapses are applied in
+//! Attributes", 1999) for the texture coordinates and the normals. Collapses
+//! are applied in
 //! passes of independent collapses sorted by cost, the structure the
 //! meshoptimizer library made common, instead of one priority queue: the
 //! data stays in flat arrays that are rebuilt after each pass.
@@ -26,6 +27,13 @@
 //! - **Split normals do not block anything**: flat-shaded meshes, whose
 //!   every triangle owns its vertices, simplify like smooth ones. Each
 //!   corner then takes the vertex of the target whose normal is closest.
+//! - **The light counts too.** A fine relief (a seam, a fold, a bevel)
+//!   moves the surface by less than the error allows and turns its normals
+//!   a lot: without them in the error it is flattened, and the object
+//!   catches the light differently. Each vertex holds how its normal varies
+//!   over its triangles (`Shading`), and a collapse costs what the normals
+//!   drawn afterwards differ from it (`LodOptions::normal_weight`). A
+//!   smooth curve costs nothing: its normals follow the surface.
 //! - **Faces weld across their boundaries**, including the small gaps the
 //!   16-bit positions of two faces leave between them, so that no crack
 //!   opens between materials.
@@ -58,6 +66,10 @@ pub struct LodOptions {
     pub skin_weight: f32,
     /// What an open edge counts against the triangle next to it.
     pub border_weight: f32,
+    /// What a turn of the normals counts against a move of the surface: the
+    /// length, as a fraction of the mesh's largest dimension, that a turn
+    /// of one radian is worth. 0 ignores the normals.
+    pub normal_weight: f32,
 }
 
 impl Default for LodOptions {
@@ -66,6 +78,7 @@ impl Default for LodOptions {
             uv_weight: 0.3,
             skin_weight: 0.5,
             border_weight: 4.0,
+            normal_weight: 0.04,
         }
     }
 }
@@ -147,6 +160,85 @@ fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
+/// `w` times the squared value of `n·p + d`, added to a quadratic form:
+/// `a` (xx, yy, zz, xy, xz, yz), its linear part `b` and its constant `c`.
+#[inline]
+fn add_form(a: &mut [f32; 6], b: &mut V3, c: &mut f32, n: V3, d: f32, w: f32) {
+    a[0] += w * n[0] * n[0];
+    a[1] += w * n[1] * n[1];
+    a[2] += w * n[2] * n[2];
+    a[3] += w * n[0] * n[1];
+    a[4] += w * n[0] * n[2];
+    a[5] += w * n[1] * n[2];
+    b[0] += w * d * n[0];
+    b[1] += w * d * n[1];
+    b[2] += w * d * n[2];
+    *c += w * d * d;
+}
+
+/// The value of such a form at `p`.
+#[inline]
+fn form_at(a: &[f32; 6], b: &V3, c: f32, p: V3) -> f32 {
+    let [x, y, z] = p;
+    a[0] * x * x
+        + a[1] * y * y
+        + a[2] * z * z
+        + 2.0 * (a[3] * x * y + a[4] * x * z + a[5] * y * z)
+        + 2.0 * (b[0] * x + b[1] * y + b[2] * z)
+        + c
+}
+
+/// How the normal of one vertex varies over its triangles: the attribute
+/// term again, held by each vertex because the vertices of an island differ
+/// by their normal. The error of drawing the vertex at `p` with the normal
+/// `s` is `geo + w s·s − 2 s·lin`, with `(geo, lin)` from [`Shading::at`]:
+/// `lin / w` is the normal its triangles lead to at `p`.
+#[derive(Clone, Copy, Default)]
+struct Shading {
+    a: [f32; 6],
+    b: V3,
+    c: f32,
+    g: [V3; 3],
+    d: V3,
+    /// Weight of the triangles counted; 0: no normal to keep.
+    w: f32,
+}
+
+impl Shading {
+    fn add(&mut self, o: &Shading) {
+        for i in 0..6 {
+            self.a[i] += o.a[i];
+        }
+        for i in 0..3 {
+            self.b[i] += o.b[i];
+            self.d[i] += o.d[i];
+            for k in 0..3 {
+                self.g[k][i] += o.g[k][i];
+            }
+        }
+        self.c += o.c;
+        self.w += o.w;
+    }
+
+    /// The component `k` of the normal is `g·p + d` over a triangle of
+    /// weight `w`.
+    fn component(&mut self, k: usize, g: V3, d: f32, w: f32) {
+        add_form(&mut self.a, &mut self.b, &mut self.c, g, d, w);
+        for i in 0..3 {
+            self.g[k][i] += w * g[i];
+        }
+        self.d[k] += w * d;
+    }
+
+    #[inline]
+    fn at(&self, p: V3) -> (f32, V3) {
+        (
+            form_at(&self.a, &self.b, self.c, p),
+            std::array::from_fn(|k| dot(self.g[k], p) + self.d[k]),
+        )
+    }
+}
+
 /// Error quadric of one texture island around a position: the planes of its
 /// triangles, and how its texture coordinates vary over them.
 #[derive(Clone, Copy, Default)]
@@ -181,16 +273,7 @@ impl Quadric {
 
     /// `w` times the squared value of `n·p + d`.
     fn form(&mut self, n: V3, d: f32, w: f32) {
-        self.a[0] += w * n[0] * n[0];
-        self.a[1] += w * n[1] * n[1];
-        self.a[2] += w * n[2] * n[2];
-        self.a[3] += w * n[0] * n[1];
-        self.a[4] += w * n[0] * n[2];
-        self.a[5] += w * n[1] * n[2];
-        self.b[0] += w * d * n[0];
-        self.b[1] += w * d * n[1];
-        self.b[2] += w * d * n[2];
-        self.c += w * d * d;
+        add_form(&mut self.a, &mut self.b, &mut self.c, n, d, w);
     }
 
     fn plane(&mut self, n: V3, d: f32, w: f32) {
@@ -211,14 +294,7 @@ impl Quadric {
     /// at `p`, and what each coordinate multiplies.
     #[inline]
     fn at(&self, p: V3) -> (f32, [f32; 2]) {
-        let [x, y, z] = p;
-        let a = &self.a;
-        let geo = a[0] * x * x
-            + a[1] * y * y
-            + a[2] * z * z
-            + 2.0 * (a[3] * x * y + a[4] * x * z + a[5] * y * z)
-            + 2.0 * (self.b[0] * x + self.b[1] * y + self.b[2] * z)
-            + self.c;
+        let geo = form_at(&self.a, &self.b, self.c, p);
         (geo, [dot(self.g[0], p) + self.d[0], dot(self.g[1], p) + self.d[1]])
     }
 
@@ -275,6 +351,10 @@ struct Work<'a> {
     va: Vec<u32>,
     v_next: Vec<u32>,
     vmap: Vec<u32>,
+    /// The pass a triangle last drew the vertex in.
+    v_live: Vec<u32>,
+    /// Empty when the normals do not count (`shaded`).
+    shade: Vec<Shading>,
 
     // per island
     a_head: Vec<u32>,
@@ -304,6 +384,8 @@ struct Work<'a> {
     passive: Vec<[u32; 3]>,
 
     rigged: bool,
+    /// The normals count in the error of a collapse.
+    shaded: bool,
     pass: u32,
     max_err: f32,
     cands: Vec<Cand>,
@@ -422,6 +504,8 @@ impl<'a> Work<'a> {
             va: vec![NONE; nv],
             v_next: vec![NONE; nv],
             vmap: (0..nv as u32).collect(),
+            v_live: vec![0; nv],
+            shade: Vec::new(),
             a_head: Vec::new(),
             isl: Vec::new(),
             a_live: Vec::new(),
@@ -443,6 +527,11 @@ impl<'a> Work<'a> {
             rigged: faces
                 .iter()
                 .any(|f| !f.positions.is_empty() && f.weights.len() == f.positions.len() && f.joints.len() == f.positions.len()),
+            shaded: options.normal_weight.is_finite()
+                && options.normal_weight > 0.0
+                && faces
+                    .iter()
+                    .any(|f| !f.positions.is_empty() && f.normals.len() == f.positions.len()),
             pass: 1,
             max_err: 0.0,
             cands: Vec::new(),
@@ -788,12 +877,18 @@ impl<'a> Work<'a> {
     }
 
     fn quadrics(&mut self) {
+        if self.shaded {
+            self.shade = vec![Shading::default(); self.vp.len()];
+        }
         for i in 0..self.tri_v.len() + self.passive.len() {
             let tv = if i < self.tri_v.len() {
                 self.tri_v[i]
             } else {
                 self.passive[i - self.tri_v.len()]
             };
+            for x in tv {
+                self.v_live[x as usize] = self.pass;
+            }
             let islands = tv.map(|x| self.va[x as usize]);
             let [p0, p1, p2] = tv.map(|x| self.pos[self.vp[x as usize] as usize].p);
             let (e1, e2) = (sub(p1, p0), sub(p2, p0));
@@ -842,6 +937,31 @@ impl<'a> Work<'a> {
             for a in islands {
                 self.quad[a as usize].add(&q);
                 self.a_live[a as usize] = self.pass;
+            }
+            // How the normal varies over the triangle, for each of its
+            // vertices: a turn of the normals counts as a length of the
+            // surface (`normal_weight`).
+            let f = self.face_of(tv[0]);
+            let face = &self.faces[f];
+            if self.shaded && det > 0.0 && face.normals.len() == face.positions.len() {
+                let [n0, n1, n2] = tv.map(|x| face.normals[(x - self.base[f]) as usize]);
+                let weight = area * self.options.normal_weight.powi(2);
+                let mut shading = Shading::default();
+                let mut lit = weight.is_finite() && weight > 0.0;
+                for k in 0..3 {
+                    let (d1, d2) = (n1[k] - n0[k], n2[k] - n0[k]);
+                    let (ga, gb) = ((d1 * d22 - d2 * d12) / det, (d2 * d11 - d1 * d12) / det);
+                    let g: V3 = std::array::from_fn(|i| ga * e1[i] + gb * e2[i]);
+                    let d = n0[k] - dot(g, p0);
+                    lit &= d.is_finite() && g.iter().all(|v| v.is_finite());
+                    shading.component(k, g, d, weight);
+                }
+                if lit {
+                    shading.w = weight;
+                    for x in tv {
+                        self.shade[x as usize].add(&shading);
+                    }
+                }
             }
         }
         // An open edge holds its line: a plane through it, square to its triangle.
@@ -913,7 +1033,10 @@ impl<'a> Work<'a> {
             while b != NONE {
                 let other = self.isl[b as usize];
                 if other.face == face {
-                    let e = q.with_uv(geo, lin, other.uv);
+                    let mut e = q.with_uv(geo, lin, other.uv);
+                    if self.shaded {
+                        e += self.shading(a, b, target.p);
+                    }
                     if e < best || to == NONE {
                         (best, to) = (e, b);
                     }
@@ -930,6 +1053,58 @@ impl<'a> Work<'a> {
             weight += q.w;
         }
         Some(if weight > 0.0 { total.max(0.0) / weight } else { 0.0 })
+    }
+
+    /// What the normals of island `a` lose once its vertices are drawn at
+    /// `p` as vertices of island `b` (of the same face): the sum of
+    /// [`Self::heir`] over the vertices a triangle draws.
+    #[inline]
+    fn shading(&self, a: u32, b: u32, p: V3) -> f32 {
+        let mut total = 0.0;
+        let mut x = self.a_head[a as usize];
+        for _ in 0..MAX_NORMALS {
+            if x == NONE {
+                break;
+            }
+            if self.v_live[x as usize] == self.pass && self.shade[x as usize].w > 0.0 {
+                total += self.heir(x, b, p).0;
+            }
+            x = self.v_next[x as usize];
+        }
+        total
+    }
+
+    /// The vertex of island `b` that vertex `x` (which has a [`Shading`],
+    /// in the same face) becomes at `p`: the one whose normal is closest to
+    /// what the triangles of `x` lead to there, and the error of that
+    /// normal. For a flat-shaded mesh this is the closest normal; on a
+    /// smooth curve the normal of the place, at no cost.
+    fn heir(&self, x: u32, b: u32, p: V3) -> (f32, u32) {
+        let q = &self.shade[x as usize];
+        let (geo, lin) = q.at(p);
+        let f = usize::from(self.isl[b as usize].face);
+        let (face, base) = (&self.faces[f], self.base[f]);
+        let head = self.a_head[b as usize];
+        let (mut best, mut pick) = (f32::INFINITY, head);
+        let mut y = head;
+        for _ in 0..MAX_NORMALS {
+            if y == NONE {
+                break;
+            }
+            if let Some(s) = face.normals.get((y - base) as usize) {
+                let e = q.w * dot(*s, *s) - 2.0 * dot(*s, lin);
+                if e < best {
+                    (best, pick) = (e, y);
+                }
+            }
+            y = self.v_next[y as usize];
+        }
+        // (normals that are not numbers: no error to tell)
+        if best.is_finite() {
+            ((geo + best).max(0.0), pick)
+        } else {
+            (0.0, head)
+        }
     }
 
     /// How differently two positions follow the skeleton: 0 for the same
@@ -1137,7 +1312,16 @@ impl<'a> Work<'a> {
             let face = usize::from(self.isl[from[i] as usize].face);
             let mut x = self.a_head[from[i] as usize];
             while x != NONE {
-                self.vmap[x as usize] = self.closest_normal(face, x, to[i]);
+                self.vmap[x as usize] = if self.shaded && self.v_live[x as usize] == self.pass && self.shade[x as usize].w > 0.0 {
+                    // as `cost` counted it, and the vertex it becomes
+                    // answers for its triangles from now on
+                    let y = self.heir(x, to[i], pn).1;
+                    let q = self.shade[x as usize];
+                    self.shade[y as usize].add(&q);
+                    y
+                } else {
+                    self.closest_normal(face, x, to[i])
+                };
                 x = self.v_next[x as usize];
             }
         }
@@ -1185,9 +1369,10 @@ impl<'a> Work<'a> {
                 continue;
             }
             let v = self.tri_v[t].map(|x| self.vmap[x as usize]);
-            // the islands still drawn
+            // the islands and the vertices still drawn
             for x in v {
                 self.a_live[self.va[x as usize] as usize] = self.pass;
+                self.v_live[x as usize] = self.pass;
             }
             self.tri_v[kept] = v;
             self.tri_p[kept] = p;
@@ -1206,6 +1391,7 @@ impl<'a> Work<'a> {
             }
             for x in v {
                 self.a_live[self.va[x as usize] as usize] = self.pass;
+                self.v_live[x as usize] = self.pass;
             }
             self.passive[kept] = v;
             kept += 1;
@@ -1379,6 +1565,127 @@ mod tests {
 
     fn bits(p: V3) -> [u32; 3] {
         p.map(f32::to_bits)
+    }
+
+    /// Mean angle, in radians and by area, between the normals a level
+    /// draws and those of its source at the same places: one point a
+    /// triangle of the level, against the closest point of the same face of
+    /// the source.
+    fn shading_error(level: &[MeshFace], source: &[MeshFace]) -> f32 {
+        let corners = |f: &MeshFace, t: &[u16; 3]| t.map(|i| (f.positions[usize::from(i)], f.normals[usize::from(i)]));
+        let at = |c: &[(V3, V3); 3], v: f32, w: f32| -> (V3, V3) {
+            let mix = |a: V3, b: V3, c: V3| -> V3 { std::array::from_fn(|k| a[k] + (b[k] - a[k]) * v + (c[k] - a[k]) * w) };
+            let n = mix(c[0].1, c[1].1, c[2].1);
+            let len = dot(n, n).sqrt().max(f32::MIN_POSITIVE);
+            (mix(c[0].0, c[1].0, c[2].0), n.map(|x| x / len))
+        };
+        let (mut sum, mut total) = (0f32, 0f32);
+        for (f, face) in level.iter().enumerate() {
+            for (i, t) in face.indices.as_chunks::<3>().0.iter().enumerate() {
+                let c = corners(face, t);
+                let (v, w) = [(0.2, 0.3), (0.5, 0.2), (0.3, 0.5)][i % 3];
+                let (p, drawn) = at(&c, v, w);
+                let area = {
+                    let n = cross(sub(c[1].0, c[0].0), sub(c[2].0, c[0].0));
+                    dot(n, n).sqrt()
+                };
+                let mut best = (f32::INFINITY, drawn);
+                for s in source[f].indices.as_chunks::<3>().0 {
+                    let c = corners(&source[f], s);
+                    let (d2, v, w) = deviation::closest(p, &[c[0].0, c[1].0, c[2].0]);
+                    if d2 < best.0 {
+                        best = (d2, at(&c, v, w).1);
+                    }
+                }
+                sum += dot(drawn, best.1).clamp(-1.0, 1.0).acos() * area;
+                total += area;
+            }
+        }
+        sum / total.max(f32::MIN_POSITIVE)
+    }
+
+    /// A sheet 1 across with a fine relief: waves `height` high, `waves` of
+    /// them across, and the normals of that surface.
+    fn relief(n: usize, waves: f32, height: f32) -> MeshFace {
+        let k = waves * std::f32::consts::TAU;
+        grid(n, n, |u, v| {
+            let (dx, dy) = (
+                height * k * (k * u).cos() * (k * v).sin(),
+                height * k * (k * u).sin() * (k * v).cos(),
+            );
+            let len = (dx * dx + dy * dy + 1.0).sqrt();
+            ([u, v, height * (k * u).sin() * (k * v).sin()], [-dx / len, -dy / len, 1.0 / len])
+        })
+    }
+
+    /// A fine relief moves the surface by less than the error allows and
+    /// turns its normals: the level keeps the light of its source, with the
+    /// triangles that takes. A smooth shape costs nothing more.
+    #[test]
+    fn the_normals_hold_the_light_of_a_relief() {
+        let source = [relief(96, 12.0, 0.0015)];
+        let target = LodTarget {
+            max_triangles: 0,
+            max_error: 0.0021,
+        };
+        let level = |source: &[MeshFace], normal_weight: f32| {
+            let options = LodOptions {
+                normal_weight,
+                ..LodOptions::default()
+            };
+            simplify(source, &[target], &options).remove(0)
+        };
+        let weight = LodOptions::default().normal_weight;
+        let (flat, lit) = (level(&source, 0.0), level(&source, weight));
+        // without the normals the relief goes, within the error
+        let (before, after) = (shading_error(&flat.faces, &source), shading_error(&lit.faces, &source));
+        assert!(before > 0.05, "{before}");
+        assert!(after < 0.02 && after * 3.0 < before, "{after} from {before}");
+        assert!(
+            lit.triangles > flat.triangles * 2 && lit.triangles * 2 < triangles(&source),
+            "{} and {} of {}",
+            lit.triangles,
+            flat.triangles,
+            triangles(&source)
+        );
+        assert!(lit.error <= 0.0021 && flat.error <= 0.0021);
+        assert_well_formed(&lit, &source);
+
+        // a smooth curve: its normals follow the surface, at no cost
+        let ball = [sphere([0.0; 3], 1.0, 96, 48)];
+        let (flat, lit) = (level(&ball, 0.0), level(&ball, weight));
+        assert!(
+            lit.triangles.abs_diff(flat.triangles) * 20 < flat.triangles,
+            "{} and {}",
+            lit.triangles,
+            flat.triangles
+        );
+        assert!(shading_error(&lit.faces, &ball) < 0.002);
+
+        // normals that are not numbers, and weights out of any range
+        let mut broken = relief(48, 6.0, 0.0015);
+        for (i, n) in broken.normals.iter_mut().enumerate() {
+            match i % 7 {
+                0 => *n = [f32::NAN; 3],
+                3 => *n = [f32::INFINITY, 0.0, -f32::INFINITY],
+                5 => *n = [1e30, -1e30, 1e30],
+                _ => {}
+            }
+        }
+        let count = triangles(std::slice::from_ref(&broken));
+        for normal_weight in [weight, 1e30, f32::INFINITY, f32::NAN, -1.0] {
+            let options = LodOptions {
+                normal_weight,
+                ..LodOptions::default()
+            };
+            let level = simplify(std::slice::from_ref(&broken), &[target], &options).remove(0);
+            assert!(level.triangles > 0 && level.triangles <= count, "weight {normal_weight}");
+            assert!(
+                level.error.is_finite() && level.error <= 0.0021,
+                "weight {normal_weight}: {}",
+                level.error
+            );
+        }
     }
 
     fn degenerate(face: &MeshFace, t: &[u16]) -> bool {
@@ -1748,6 +2055,7 @@ mod tests {
             uv_weight: f32::NAN,
             skin_weight: f32::INFINITY,
             border_weight: -3.0,
+            normal_weight: f32::NAN,
         };
         let levels = simplify(&[ragged], &targets, &wild);
         assert_eq!(levels.len(), 2);

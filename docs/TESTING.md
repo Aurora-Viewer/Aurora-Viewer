@@ -14188,7 +14188,8 @@ cargo run --release -p aurora-assets --example lod_bench
 
 Options: `--runs <n>` (best of 5 by default), `--samples <n>` (points of
 the distance measure), `--only <name>`, `--uv <weight>`,
-`--border <weight>`, then a folder. Per mesh and per level (1/4, 1/16 and
+`--border <weight>`, `--normal <weight>` (0: the normals do not count),
+then a folder. Per mesh and per level (1/4, 1/16 and
 1/64 of the triangles): the triangles reached, the time of the whole
 chain, and the distance between the two surfaces (root mean square and
 largest, as a fraction of the mesh's largest dimension).
