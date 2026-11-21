@@ -41,6 +41,7 @@
 //! (llinventory/llnotecard.cpp), LLEnvironment::coroUpdateEnvironment /
 //! coroResetEnvironment (newview/llenvironment.cpp), originally LGPL 2.1.
 
+use crate::experience::ExperienceDetails;
 use crate::types::{ParcelInfo, RegionHandle};
 use aurora_llsd::Llsd;
 use glam::Vec3;
@@ -393,7 +394,7 @@ pub enum LandCommand {
     },
     /// LLExperienceCache::findExperienceByName (the experience picker).
     ExperienceSearch { query: String, page: i32 },
-    /// Names of experiences (GetExperienceInfo capability).
+    /// The details of these experiences (GetExperienceInfo capability).
     ExperienceInfo(Vec<Uuid>),
     /// Group names (UUIDGroupNameRequest, LLCacheName::getGroupName).
     GroupNames(Vec<Uuid>),
@@ -457,8 +458,9 @@ pub enum LandEvent {
         request: Option<Uuid>,
         result: Result<Llsd, String>,
     },
-    /// GetExperienceInfo: (experience, name).
-    ExperienceInfo(Vec<(Uuid, String)>),
+    /// GetExperienceInfo: the details of the experiences asked for, those the
+    /// server does not know included (LLExperienceCache's invalid entries).
+    ExperienceInfo(Vec<ExperienceDetails>),
     /// UUIDGroupNameReply: (group, name).
     GroupNames(Vec<(Uuid, String)>),
     /// Avatar picker results for `query`, None when the search failed.
