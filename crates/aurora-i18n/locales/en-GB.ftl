@@ -336,6 +336,9 @@ ui-options-high-contrast-skin = While high contrast is on (Accessibility), it re
 ui-options-interface-colors = Interface colours
 
 ui-options-interface-colors-high-contrast = High contrast is on: it keeps its own colours. These come back when it is disabled.
+ui-options-follow-system-theme-help = Your system's light or dark mode and accent colour, as they change. A colour chosen below stays. On Linux, a desktop set to no preference counts as light.
+ui-options-follow-system-no-accent = This desktop gives no accent colour, so the accent below stays.
+ui-options-follow-system-nothing = This desktop gives no theme to follow, so these colours stay. On Linux, xdg-desktop-portal-gtk gives the light or dark mode.
 
 ui-options-accent-color = Accent colour
 
