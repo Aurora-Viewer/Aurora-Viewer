@@ -4393,7 +4393,7 @@ impl App {
         // a relog used to open on that shot, or on the avatar once the
         // shot no longer matched the new region
         self.snapshots.view_kept = None;
-        self.camera_slots.select(None, Default::default(), &[]);
+        self.camera_slots.select(None, Default::default());
         self.refresh_camera_shots();
         self.controls_ui.reset_quick_names();
         if !self.demo {
