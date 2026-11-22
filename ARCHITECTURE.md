@@ -2908,6 +2908,20 @@ inventory operation/progress path. Library, protected, foreign-owned items and
 links are excluded. Its controls and type filters are shared with
 `build/ui/contents_permissions.rs`.
 
+`world/inventory/sorter.rs` is Auto-sort's pure part: it reads a creator's item
+name (body tags, category keywords, unpackers, then the asset or wearable type)
+and the user's word rules into a `<base>/<body>/<category>`
+path (with a store and a Squish folder when asked), one of the user's folders
+or the root Pre-Trash folder, plans the moves of one folder's direct contents,
+chosen entries or the whole inventory (My Inventory's loose items, Objects and the user's own folders; the ordinary default folders only once the user allows each one, Lost and Found only through its own switch; every other place is hands-off, `hands_off` / `folder_open`) with the drag rules
+(`relocatable`, nothing worn, no link, never the Trash, Marketplace Listings or
+an excluded folder) and builds bounded mutations that create the missing folders and move
+the entries in one request. Its Clean up (`plan_cleanup`) lists what was acquired before a date, of the chosen kinds, at any depth (a delivery folder whole or not at all). `sorter_duplicates.rs` is Clean up's duplicate finder (`plan_duplicates`): every copy but one of an item held more than once (same asset, type, creator, rights and name; an unknown asset id never matches), the one kept already filed or the oldest, the others to Pre-Trash. `sorter_purge.rs` cuts Pre-Trash or the Trash into small pieces for Empty in small steps (deepest folders first, items a few at a time; a refused piece is split smaller), for a folder too large for one purge. `sorter_share.rs` writes and reads the settings as shareable text (never a folder id; creator hints carry the creator's public id). `sorter_vocab.rs` reads the vocabulary (bodies, category words, skin tones, unpackers, variants, store tag patterns and store stopwords) from `assets/auto-sort/vocabulary.json`, checks it, and sorts the golden corpus `assets/auto-sort/corpus.json` for its test and the `sorter-vocab` demo (docs/AUTO_SORT_VOCABULARY.md). `sorter_journal.rs` keeps the last runs' confirmed moves (Undo), layout snapshots and a stopped run's remaining moves, per account, gzip-compressed. Options can export a private backup and import either that format or an older anonymized JSON layout. An anonymized import matches exact, unique item names against existing folder paths and requires separate confirmation. The sort destination remembers the root folder ID for the current account. `SharedLayout::take` and `save_shared` write the layout to share (Options › Snapshots) as plain JSON on the Desktop, built on its own thread from a copy: no account, numbers in place of ids, nothing of the Trash, Lost and Found, Calling Cards, Landmarks, the Photo Album or Favorites. The share file includes native item types and the applicable wearable types for offline planner replays. The restore reader still uses the original layout fields. Its read of the whole inventory hands what is left to the background walk (`BackgroundFetch::fetch_subtrees`, once `Inventory::walk_busy` says the walk is idle). `sorter_demo.rs` seeds its demo inventory.
+`ui/inventory/sorter.rs` is its window (source, rule cards, folder picker,
+options, preview by destination, the Clean up tab, progress, the whole-inventory,
+Pre-Trash and Clean up Trash confirmations; Pre-Trash goes to the Trash through the ordinary delete request); it sends one batch at a time through the ordinary pending inventory
+edit, like Bulk permissions, and the options live in `InventoryPreferences`. Each account has one shared journal for all its inventory windows (`SharedJournal`): one run at a time per account, and Undo in any window sees every run.
+
 `ui/inventory/folder_colors.rs` keeps the user's folder icon colors in the
 inventory preferences, keyed by folder id and never sent to the grid. On by
 default (off hides the menu entry and the tints); a folder's menu opens its palette window, and the plain tree,
@@ -4191,7 +4205,12 @@ Mutations that mix moves and metadata keep their AIS check.
 
 `inventory/operations.rs` remaps the UUIDs of the folders confirmed by AIS
 and returns their metadata, without reading back folders that are still
-empty. The model can thus receive their items immediately.
+empty. The model can thus receive their items immediately. An Auto-sort
+batch (`Mutation::confirm_each`) is read back entry by entry instead of
+re-reading its destinations: items fifty to a FetchInventory2 request,
+moved folders through `ais::read_folders`, and the reply carries the
+server's record of each entry read and the moves it did not see in place
+(`Reply::unconfirmed`).
 `session/inventory_copies.rs` sends the reliable copies and tracks their
 confirmations; the empty name is encoded with a zero length, like
 `LLTemplateMessageBuilder::addString(std::string)`.
