@@ -23759,6 +23759,7 @@ impl App {
                 timed!("poll_inventory_animation_stats", self.poll_inventory_animation_stats());
                 timed!("poll_preview_animations", self.poll_preview_animations());
                 timed!("wardrobe_tick", self.wardrobe_tick());
+                timed!("wardrobe_look_tick", self.wardrobe_look_tick());
                 timed!("show_imports", self.show_imports(&ctx, &p));
                 timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
                 timed!("show_blender_live", self.show_blender_live(&ctx, &p));
