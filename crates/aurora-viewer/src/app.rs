@@ -22005,6 +22005,7 @@ impl App {
                 self.poll_inventory_animation_stats();
                 self.poll_preview_animations();
                 self.wardrobe_tick();
+                self.wardrobe_look_tick();
                 self.show_imports(&ctx, &p);
                 self.show_blender_live(&ctx, &p);
                 let inventory_preferences = self.settings.inventory.clone();
