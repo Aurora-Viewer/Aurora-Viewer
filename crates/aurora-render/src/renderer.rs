@@ -13970,11 +13970,12 @@ impl Backend {
         {
             accum.release();
         }
-        if self.film_reads.busy() {
+        if self.film_reads.busy() || self.previews.capturing() {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
         stats.unshown = self.present_gate.holds();
+        self.previews.answer_captures();
         FrameResult {
             index,
             stats,
@@ -15441,6 +15442,8 @@ impl Backend {
             }
             cmds.push(encoder.finish());
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.into_iter().chain(cmds));
+            // a Wardrobe picture drawn by the interface pass maps too
+            self.previews.map_captures();
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
@@ -22815,6 +22818,7 @@ impl Backend {
             .and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
+        self.previews.map_captures();
 
         // Metal: this frame's slot waits for the GPU to finish it; on
         // Vulkan its copy is in this submission
