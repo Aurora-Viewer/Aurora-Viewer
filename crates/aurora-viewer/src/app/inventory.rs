@@ -978,7 +978,10 @@ impl App {
                 }
                 self.inventory_ui.watch_copy(request, &reply);
                 self.world.inventory.undo.created(request, &reply.created);
-                self.send(NetCommand::FinishInventoryCopies { request, reply });
+                self.send(NetCommand::FinishInventoryCopies {
+                    request,
+                    reply: Box::new(reply),
+                });
                 return;
             }
             result => result,
