@@ -48,6 +48,7 @@ pub(crate) mod place;
 pub mod side;
 pub(crate) mod sizing;
 pub(crate) mod top;
+pub(crate) mod torn;
 mod tp_list;
 
 use super::Panels;
@@ -2860,7 +2861,9 @@ pub fn top_bars(
                 toolbar.source(&response, p, &main_button, settings.locked);
                 toolbar.appearance_context(&response, p, &main_button, settings.locked);
                 menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                    menu::searchable(ui, p, |ui| {
+                        menu::tearable(ui, |ui| super::toolbar::commands::show(ui, p, toolbar, settings, ""))
+                    });
                 });
                 // Firestorm's notification well: the bell next to the wolf
                 if !bell.aurora {
@@ -4430,8 +4433,15 @@ pub(crate) fn toolbar_row(
                 egui::PopupCloseBehavior::CloseOnClickOutside,
                 Some((look(b).opens, 7.0)),
                 |ui| {
-                    let parent = if b.command == "aurora_menu" { "" } else { &b.command };
-                    menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, parent));
+                    if b.command == "aurora_menu" {
+                        // the whole wolf menu: its sub-menus tear off as
+                        // from the top bar's
+                        menu::searchable(ui, p, |ui| {
+                            menu::tearable(ui, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, ""))
+                        });
+                    } else {
+                        menu::searchable(ui, p, |ui| super::toolbar::commands::show(ui, p, toolbar, &settings, &b.command));
+                    }
                 },
             );
             continue;

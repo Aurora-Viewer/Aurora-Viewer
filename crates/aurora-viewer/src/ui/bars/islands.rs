@@ -400,7 +400,9 @@ pub fn top(
             egui::PopupCloseBehavior::CloseOnClickOutside,
             Some((egui::RectAlign::BOTTOM_START, 10.0)),
             |ui| {
-                menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                menu::searchable(ui, p, |ui| {
+                    menu::tearable(ui, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""))
+                });
             },
         );
     });
