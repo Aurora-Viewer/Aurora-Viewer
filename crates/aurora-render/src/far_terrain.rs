@@ -1141,7 +1141,7 @@ mod tests {
 
     fn picture() -> crate::bc7::Chain {
         let mips = crate::build_mips(PICTURE, PICTURE, vec![128; (PICTURE * PICTURE * 4) as usize], mips());
-        crate::bc7::encode_opaque(&mips)
+        crate::bc7::encode_opaque(&mips).expect("the encoder of the test builds")
     }
 
     #[test]
