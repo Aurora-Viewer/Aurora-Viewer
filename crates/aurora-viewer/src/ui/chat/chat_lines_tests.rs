@@ -177,6 +177,36 @@ fn the_lines_stand_by_the_chat_block_above_it_or_under_it() {
     assert_eq!(at.ceiling, 52.0);
 }
 
+/// On a short screen the touch stick waits in the corner the lines start
+/// from: nothing of them is left of it, wherever the chat block is.
+#[test]
+fn the_lines_keep_right_of_the_touch_stick() {
+    use crate::settings::ChatLinesDirection::Auto;
+    use crate::ui::bars::chrome::ChatPlace;
+    use crate::ui::toolbar::Bar;
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(844.0, 390.0));
+    let room = (40.0, 340.0);
+    let block = |x: f32| Rect::from_min_size(Pos2::new(x, 350.0), Vec2::new(300.0, 28.0));
+    const STICK: f32 = 150.0;
+
+    // no bar draws the chat block: from the stick, not the screen's edge
+    let corner = super::LinesPlace::above(340.0);
+    assert_eq!(corner.column(screen, 470.0), (8.0, false));
+    assert_eq!(corner.right_of(STICK).column(screen, 470.0), (STICK, false));
+    // a block left of the stick: from the stick too
+    let dock = super::LinesPlace::by(ChatPlace::at(block(12.0), Bar::Bottom, false), Auto, screen, room);
+    assert_eq!(dock.column(screen, 470.0), (8.0, false));
+    assert_eq!(dock.right_of(STICK).column(screen, 470.0), (STICK, false));
+    // a block right of the stick: where they stand without it
+    let centred = super::LinesPlace::by(ChatPlace::at(block(300.0), Bar::Bottom, false), Auto, screen, room);
+    assert_eq!(centred.column(screen, 470.0), (296.0, false));
+    assert_eq!(centred.right_of(STICK).column(screen, 470.0), (296.0, false));
+    // lines too wide for the room, which end on the block's right: kept
+    // off the stick as they are kept on the screen
+    assert_eq!(centred.column(screen, 700.0), (8.0, true));
+    assert_eq!(centred.right_of(STICK).column(screen, 700.0), (STICK, true));
+}
+
 /// Lines hung under a chat bar start under it; when they reach the bottom
 /// bar, the newest stay over it and the oldest go under the chat bar's
 /// edge, cut there.
@@ -194,6 +224,7 @@ fn lines_hung_under_the_chat_bar_start_there_and_stop_over_the_bottom_bar() {
             down: true,
             limit,
             ceiling: 0.0,
+            least: None,
         };
         let draw = |world: &World, limit: f32| {
             let mut drawn = None;

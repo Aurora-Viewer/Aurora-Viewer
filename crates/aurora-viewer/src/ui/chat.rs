@@ -5452,6 +5452,9 @@ pub struct LinesPlace {
     limit: f32,
     /// How high lines going up may go.
     ceiling: f32,
+    /// Nothing of them further left than this; None, 8 px from the
+    /// screen's left edge.
+    least: Option<f32>,
 }
 
 impl LinesPlace {
@@ -5471,6 +5474,7 @@ impl LinesPlace {
             down: false,
             limit: bottom - Self::GAP,
             ceiling: f32::NEG_INFINITY,
+            least: None,
         }
     }
 
@@ -5524,13 +5528,22 @@ impl LinesPlace {
             down: down_wanted,
             limit,
             ceiling,
+            least: None,
         }
+    }
+
+    /// The same place, with nothing of the lines left of `x`: beside the
+    /// touch stick on a short screen, which they would lie over
+    /// (`ui::touch::chat_lines_left`).
+    pub fn right_of(mut self, x: f32) -> Self {
+        self.least = Some(x);
+        self
     }
 
     /// The left of a column `width` wide for the lines, kept on the
     /// screen, and whether they are aligned on its right.
     fn column(&self, screen: egui::Rect, width: f32) -> (f32, bool) {
-        let least = screen.left() + 8.0;
+        let least = self.least.unwrap_or(screen.left() + 8.0);
         let most = (screen.right() - 8.0 - width).max(least);
         match (self.left, self.right) {
             (Some(left), _) if left <= most => (left.max(least), false),
