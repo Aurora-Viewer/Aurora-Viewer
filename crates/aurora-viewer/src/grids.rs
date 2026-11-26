@@ -188,6 +188,12 @@ impl Grid {
                 *field = mine;
             }
         }
+        // an encrypted login the user set is never traded for the plain one
+        // the grid publishes (most grids publish only http://host:8002/)
+        let encrypted = |login: &str| web_url(login).is_some_and(|url| url.scheme() == "https");
+        if encrypted(&self.login) && !encrypted(&retrieved.login) {
+            retrieved.login = self.login;
+        }
         retrieved
     }
 }
@@ -639,6 +645,24 @@ mod tests {
         // not published: the user's value
         assert_eq!(merged.search, "https://my.search.example/?q=[QUERY]");
         assert_eq!(merged.nickname, "mine");
+    }
+
+    #[test]
+    fn retrieve_keeps_an_encrypted_login_over_a_plain_one() {
+        let mut mine = Grid::manual("http://grid.example:8002").expect("grid");
+        mine.login = "https://grid.example/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(retrieved.login, "http://grid.example:8002/");
+        assert_eq!(mine.clone().refreshed(retrieved).login, "https://grid.example/");
+        // a plain login the user had follows the grid, and so does an
+        // encrypted one the grid publishes
+        let mut plain = Grid::manual("http://grid.example:8002").expect("grid");
+        plain.login = "http://old.example:8002/".into();
+        let retrieved = Grid::manual("http://grid.example:8002").expect("grid");
+        assert_eq!(plain.refreshed(retrieved).login, "http://grid.example:8002/");
+        let mut secure = Grid::manual("http://grid.example:8002").expect("grid");
+        secure.login = "https://other.example/".into();
+        assert_eq!(mine.refreshed(secure).login, "https://other.example/");
     }
 
     /// The login grid (with a gatekeeper) and a second saved grid, logged in
