@@ -158,6 +158,7 @@ mod voice;
 mod wayland_queue;
 mod wearable_editor;
 mod weather;
+mod webcam;
 #[cfg(any(windows, test))]
 mod wide_chars;
 mod window_display;
