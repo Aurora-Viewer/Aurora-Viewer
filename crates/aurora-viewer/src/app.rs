@@ -23599,7 +23599,7 @@ fn forced_window_size() -> Option<(u32, u32)> {
     *SIZE.get_or_init(|| {
         let v = std::env::var("AURORA_WINDOW_SIZE").ok()?;
         let (w, h) = v.split_once(',')?;
-        Some((w.trim().parse::<u32>().ok()?.max(800), h.trim().parse::<u32>().ok()?.max(560)))
+        Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
     })
 }
 
@@ -23702,12 +23702,13 @@ impl ApplicationHandler for App {
         }
         // captures keep a fixed, predictable window
         let capture = self.capture.is_some();
-        let (mut w, mut h) = (self.settings.window_width.max(800), self.settings.window_height.max(600));
+        let (min_w, min_h) = gpu_recovery::min_window_size(ui_scale(&self.settings));
+        let (mut w, mut h) = (self.settings.window_width.max(min_w), self.settings.window_height.max(min_h));
         // (a forced size is placed like a capture's window: not where the
         // last session was, not maximized)
         let forced = forced_window_size();
         if let Some(size) = forced {
-            (w, h) = size;
+            (w, h) = (size.0.max(min_w), size.1.max(min_h));
         }
         let capture = capture || forced.is_some();
         let mut pos = None;
