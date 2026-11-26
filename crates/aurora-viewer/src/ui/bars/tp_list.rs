@@ -83,7 +83,7 @@ pub(super) fn arrow(
         ctx.data_mut(|d| d.remove::<Press>(id));
     }
     let mut action = None;
-    menu::dropdown_held(resp, p, open, place, |ui| action = body(ui, p, st, released_held));
+    menu::dropdown_held(resp, p, open, place, |ui| action = body(ui, p, st, released_held, true));
     (resp.clicked() && !released_held, action)
 }
 
@@ -91,14 +91,18 @@ pub(super) fn arrow(
 /// order, just like in Firefox"), then the full Teleport history.
 /// `released_held`: the held button was released this frame, over the
 /// place to go to if any.
-fn body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, released_held: bool) -> Option<BarAction> {
+pub(super) fn body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, released_held: bool, heading: bool) -> Option<BarAction> {
     let session = st.tp_session;
     let mut action = None;
-    menu::heading(ui, p, aurora_i18n::tr!("ui-bars-tp-list-heading"));
+    if heading {
+        menu::heading(ui, p, aurora_i18n::tr!("ui-bars-tp-list-heading"));
+    }
     let release = released_held && ui.input(|i| i.pointer.any_released());
+    // a submenu in a short window keeps the rows above the bottom edge
+    let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 56.0).max(120.0);
     egui::ScrollArea::vertical()
         .id_salt("bars_tp_list")
-        .max_height(LIST_MAX_H)
+        .max_height(LIST_MAX_H.min(room))
         .show(ui, |ui| {
             for (i, e) in session.items.iter().enumerate().rev() {
                 // TYPE_BACKWARD / TYPE_CURRENT / TYPE_FORWARD
