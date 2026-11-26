@@ -512,13 +512,7 @@ impl App {
                     }
                 }
                 Action::Play(id, start) => {
-                    self.stop_import_sound();
-                    if let Some(previous) = self.imports.play_request.take() {
-                        self.world.preview_animation(previous, false);
-                    }
-                    if start {
-                        self.imports.play(id, &self.scene.jobs, ctx, self.scene.avatar_lib.rig.clone());
-                    }
+                    self.play_import_preview(ctx, start.then_some(id));
                 }
                 Action::SeekSound(id, position) => {
                     if self.imports.sound_playing == Some(id)
@@ -946,6 +940,16 @@ impl App {
                     modifiers: Default::default(),
                 },
             ]);
+        }
+    }
+
+    pub(super) fn play_import_preview(&mut self, ctx: &egui::Context, id: Option<uuid::Uuid>) {
+        self.stop_import_sound();
+        if let Some(previous) = self.imports.play_request.take() {
+            self.world.preview_animation(previous, false);
+        }
+        if let Some(id) = id {
+            self.imports.play(id, &self.scene.jobs, ctx, self.scene.avatar_lib.rig.clone());
         }
     }
 
