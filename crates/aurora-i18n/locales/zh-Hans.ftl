@@ -10118,7 +10118,6 @@ script-preproc-lsl-extension = switch 语句或惰性列表中的语法无效。
 script-debug-title = 脚本调试
 script-debug-all = 所有物件
 script-debug-clear = 清除
-script-help-forward = 下一项
 replace-button = 替换此基本体
 replace-button-short = 替换
 replace-link-label = 替换联结
