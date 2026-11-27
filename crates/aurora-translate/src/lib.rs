@@ -2,9 +2,17 @@
 //! (Qwen2.5, quantized GGUF) run on the CPU with candle, so that no chat line
 //! leaves the PC.
 //!
-//! Feasibility spike (phase 1): the library holds the prompt, the output
-//! cleaning, the language detection and the generation loop; the viewer does
-//! not use it yet. `examples/spike.rs` measures it.
+//! - `prompt.rs`: the chat template, the system prompt, the token budget,
+//!   the `/me` split and the parts of an outgoing line to translate;
+//! - `clean.rs`: the preambles and quotes the model adds;
+//! - `validate.rs`: the answers never shown (empty, unchanged, another
+//!   language, implausible length, a loop);
+//! - `lang.rs`: the Legacy Viewer's 16 languages and their detection
+//!   (whatlang), which skips a line already in the target language;
+//! - `engine.rs`: the model's load and greedy generation;
+//! - `worker.rs`: the model on a thread of its own, the bounded queue, the
+//!   status;
+//! - `threads.rs`: the threads a translation takes.
 //!
 //! The Legacy Viewer sends incoming nearby chat and IMs to a web service
 //! (`LLTranslate::translateMessage`, indra/newview/lltranslate.cpp) and
@@ -14,6 +22,10 @@ pub mod clean;
 pub mod engine;
 pub mod lang;
 pub mod prompt;
+pub mod threads;
+pub mod validate;
+pub mod worker;
 
 pub use engine::{Engine, Error, Translation};
 pub use lang::Language;
+pub use worker::{Config, Event, Kind, Outcome, Request, Status, Translator};
