@@ -2333,6 +2333,8 @@ pub struct FrameParams {
     /// included: the renderer keeps the pipelines and the captures'
     /// Ray Reconstruction state it began with until it is over.
     pub photo_job: bool,
+    /// The constellations over the real sky (constellations.rs); none: off.
+    pub constellations: Option<std::sync::Arc<crate::constellations::Overlay>>,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
