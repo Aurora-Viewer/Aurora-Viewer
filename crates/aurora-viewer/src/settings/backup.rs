@@ -71,8 +71,10 @@ const THIS_PC_AUDIO: &[&str] = &["output_device", "voice_output_device", "input_
 /// The same inside `gifs`: the user's own service keys, and this viewer's
 /// random id. A backup file is carried around and shared; keys are not.
 const THIS_PC_GIFS: &[&str] = &["giphy_key", "klipy_key", "customer_id"];
+/// The same inside `translate`: the model file, a path of this PC.
+const THIS_PC_TRANSLATE: &[&str] = &["model"];
 /// The nested sections that hold settings of this PC, and those settings.
-const THIS_PC_NESTED: &[(&str, &[&str])] = &[("audio", THIS_PC_AUDIO), ("gifs", THIS_PC_GIFS)];
+const THIS_PC_NESTED: &[(&str, &[&str])] = &[("audio", THIS_PC_AUDIO), ("gifs", THIS_PC_GIFS), ("translate", THIS_PC_TRANSLATE)];
 
 /// Whether the path of a setting (`gifs.giphy_key`) names a setting of the
 /// login or of this PC.

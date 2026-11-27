@@ -15,7 +15,8 @@
 //! the frame; the cache folder applies at the next start
 //! (cache_location.rs), the transcripts move at once with their files. The
 //! interface language file is picked the same way and is read at the next
-//! start too (language_file.rs).
+//! start too (language_file.rs), and so is the local translation's model
+//! file (translate.rs), loaded with the next line to translate.
 //!
 //! A transcripts' folder picked is first checked on the transcript thread
 //! (`ChatLog::check_folder`, answered on a later frame): another account's
@@ -59,20 +60,31 @@ impl App {
                     Folder::LegacyLogs => aurora_i18n::tr!("ui-options-chat-logs-import-choose"),
                     Folder::LegacyTeleports(_) => aurora_i18n::tr!("ui-places-legacy-history-folder"),
                     Folder::LanguageFile => aurora_i18n::tr!("language-file-choose"),
+                    Folder::TranslateModel => aurora_i18n::tr!("ui-options-translate-model-choose"),
                     _ => aurora_i18n::tr!("ui-options-change-folder"),
                 };
-                let file = (folder == Folder::LanguageFile).then(|| {
-                    let current = std::path::Path::new(self.settings.custom_language_file.trim());
-                    (
+                let file = match folder {
+                    Folder::LanguageFile => Some((
+                        self.settings.custom_language_file.trim(),
                         aurora_i18n::tr!("language-file-filter"),
-                        current.parent().map(std::path::Path::to_path_buf),
-                    )
+                        "ftl",
+                    )),
+                    Folder::TranslateModel => Some((
+                        self.settings.translate.model.trim(),
+                        aurora_i18n::tr!("ui-options-translate-model-filter"),
+                        "gguf",
+                    )),
+                    _ => None,
+                }
+                .map(|(current, filter, extension)| {
+                    let current = std::path::Path::new(current);
+                    (filter, extension, current.parent().map(std::path::Path::to_path_buf))
                 });
                 let _ = std::thread::Builder::new().name("aurora-folder-dialog".into()).spawn(move || {
                     let dialog = rfd::FileDialog::new().set_title(title);
                     let picked = match file {
-                        Some((filter, folder)) => {
-                            let dialog = dialog.add_filter(filter, &["ftl"]);
+                        Some((filter, extension, folder)) => {
+                            let dialog = dialog.add_filter(filter, &[extension]);
                             match folder.filter(|folder| folder.is_dir()) {
                                 Some(folder) => dialog.set_directory(folder),
                                 None => dialog,
@@ -132,6 +144,13 @@ impl App {
             Folder::LanguageFile => {
                 if self.settings.custom_language_file != location {
                     self.settings.custom_language_file = location;
+                    self.folders.settings_changed = true;
+                }
+            }
+            // the model is loaded with the next line to translate
+            Folder::TranslateModel => {
+                if self.settings.translate.model != location {
+                    self.settings.translate.model = location;
                     self.folders.settings_changed = true;
                 }
             }
