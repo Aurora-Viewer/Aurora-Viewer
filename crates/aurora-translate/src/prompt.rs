@@ -44,16 +44,45 @@ pub fn chat_prompt_parts(target: Language) -> (String, String) {
 /// Splits an IRC-style emote: `/me waves` → (`"/me "`, `"waves"`). Only the
 /// action is translated, the prefix goes back in front, as the Legacy Viewer
 /// does before it sends the line (`mesg.substr(4)`,
-/// indra/newview/llviewermessage.cpp, `process_chat_from_simulator`).
+/// indra/newview/llviewermessage.cpp, `process_chat_from_simulator`). The
+/// prefix is case-sensitive, as FSCommon::is_irc_me_prefix
+/// (indra/newview/fscommon.cpp) and the viewer's own emote lines read it.
 pub fn split_emote(text: &str) -> (&str, &str) {
-    for prefix in ["/me ", "/me'"] {
-        if text.len() >= prefix.len() && text.is_char_boundary(prefix.len()) && text[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            // "/me's" keeps its apostrophe with the action.
-            let cut = if prefix == "/me'" { 3 } else { 4 };
-            return (&text[..cut], &text[cut..]);
+    if let Some(action) = text.strip_prefix("/me ") {
+        ("/me ", action)
+    } else if text.starts_with("/me'") {
+        // "/me's" keeps its apostrophe with the action
+        text.split_at(3)
+    } else {
+        ("", text)
+    }
+}
+
+/// The part of an outgoing chat line to translate, and what stays in front
+/// of it untranslated: the leading spaces, a channel (`/5 `, `/-3 `) and an
+/// emote's `/me`. None for a line with nothing to translate: any other
+/// command (`/clear`, a gesture's `/wave`…) is left alone, and so is a line
+/// without a letter (a number, a smiley, emoji).
+pub fn outgoing_parts(text: &str) -> Option<(&str, &str)> {
+    let mut cut = text.len() - text.trim_start().len();
+    let rest = &text[cut..];
+    if let Some(after) = rest.strip_prefix('/') {
+        let sign = usize::from(after.starts_with('-'));
+        let digits = after[sign..].bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 {
+            // a channel, then the line said on it (`ui::chat::parse_channel`
+            // reads "/5hi" as "hi" on channel 5 too)
+            let line = &after[sign + digits..];
+            cut += 1 + sign + digits + (line.len() - line.trim_start().len());
+        }
+        let (emote, body) = split_emote(&text[cut..]);
+        cut += emote.len();
+        if body.starts_with('/') || (digits == 0 && emote.is_empty()) {
+            return None;
         }
     }
-    ("", text)
+    let body = &text[cut..];
+    body.chars().any(char::is_alphabetic).then(|| (&text[..cut], body))
 }
 
 #[cfg(test)]
@@ -70,11 +99,39 @@ mod tests {
     #[test]
     fn emote_prefix_is_split_off() {
         assert_eq!(split_emote("/me waves happily"), ("/me ", "waves happily"));
-        assert_eq!(split_emote("/ME waves"), ("/ME ", "waves"));
         assert_eq!(split_emote("/me's cat"), ("/me", "'s cat"));
+        // case-sensitive, as FSCommon::is_irc_me_prefix
+        assert_eq!(split_emote("/ME waves"), ("", "/ME waves"));
         assert_eq!(split_emote("hello /me"), ("", "hello /me"));
+        assert_eq!(split_emote("/me"), ("", "/me"));
         assert_eq!(split_emote("/m"), ("", "/m"));
         assert_eq!(split_emote("/mé"), ("", "/mé"));
+    }
+
+    #[test]
+    fn outgoing_keeps_the_channel_and_emote_in_front() {
+        assert_eq!(outgoing_parts("Hallo zusammen"), Some(("", "Hallo zusammen")));
+        assert_eq!(outgoing_parts("  Hallo"), Some(("  ", "Hallo")));
+        assert_eq!(outgoing_parts("/me winkt"), Some(("/me ", "winkt")));
+        assert_eq!(outgoing_parts("/me's Katze"), Some(("/me", "'s Katze")));
+        assert_eq!(outgoing_parts("/5 hallo"), Some(("/5 ", "hallo")));
+        assert_eq!(outgoing_parts("/-3  hallo"), Some(("/-3  ", "hallo")));
+        assert_eq!(outgoing_parts("/5hallo"), Some(("/5", "hallo")));
+        assert_eq!(outgoing_parts("/5 /me winkt"), Some(("/5 /me ", "winkt")));
+    }
+
+    #[test]
+    fn outgoing_commands_and_lines_without_words_are_not_translated() {
+        assert_eq!(outgoing_parts("/clear"), None);
+        assert_eq!(outgoing_parts("/wave"), None);
+        assert_eq!(outgoing_parts("/5 /clear"), None);
+        assert_eq!(outgoing_parts("/me"), None);
+        assert_eq!(outgoing_parts("/5"), None);
+        assert_eq!(outgoing_parts("/5 "), None);
+        assert_eq!(outgoing_parts(""), None);
+        assert_eq!(outgoing_parts("   "), None);
+        assert_eq!(outgoing_parts(":) 123"), None);
+        assert_eq!(outgoing_parts("😀🎉"), None);
     }
 
     #[test]

@@ -2,13 +2,12 @@
 //! CPU, one line at a time.
 //!
 //! Threads: candle runs the quantized matmuls on its own pool, sized once by
-//! the `CANDLE_NUM_THREADS` environment variable (else `RAYON_NUM_THREADS`,
-//! else the physical cores), and the f32 work on the current rayon pool. The
-//! caller sets the first and runs [`Engine::translate`] inside a rayon pool
-//! of its own (see examples/spike.rs).
+//! the `CANDLE_NUM_THREADS` environment variable (`threads.rs`), and the f32
+//! work on the current rayon pool: every call goes through a pool of the
+//! caller's (`worker.rs`, examples/spike.rs), the load included.
 
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use candle_core::quantized::gguf_file;
@@ -18,8 +17,9 @@ use candle_transformers::models::quantized_qwen2::ModelWeights;
 use tokenizers::Tokenizer;
 
 use crate::Language;
-use crate::clean::{clean_output, is_unchanged};
+use crate::clean::clean_output;
 use crate::prompt::{END_OF_TEXT, IM_END, chat_prompt_parts, max_new_tokens, split_emote};
+use crate::validate::{self, Discard};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -42,15 +42,19 @@ fn tokenizer_error(e: tokenizers::Error) -> Error {
 pub struct Translation {
     /// The cleaned translation, `/me ` put back in front.
     pub text: String,
+    /// The cleaned translation alone, without the emote prefix.
+    pub body: String,
     /// The model's answer as decoded.
     pub raw: String,
-    /// The answer only repeats the message (the Legacy Viewer then shows
-    /// nothing).
-    pub unchanged: bool,
+    /// Whether it may be shown (`validate::check`).
+    pub verdict: Result<(), Discard>,
     pub prompt_tokens: usize,
     pub generated_tokens: usize,
     /// The token budget ran out before the end-of-turn token.
     pub hit_limit: bool,
+    /// The caller asked to stop before the end (feature turned off, the
+    /// request cancelled): `text` is a part, never to be shown.
+    pub aborted: bool,
     /// Prompt processing and the first token.
     pub first_token: Duration,
     pub total: Duration,
@@ -61,15 +65,41 @@ pub struct Engine {
     tokenizer: Tokenizer,
     device: Device,
     stop: [u32; 2],
+    /// Where the tokenizer came from, for the log.
+    pub tokenizer_source: TokenizerSource,
+}
+
+/// The tokenizer used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TokenizerSource {
+    /// A `tokenizer.json`.
+    File(PathBuf),
+    /// Built by candle from the GGUF's own metadata (`tokenizer.ggml.*`):
+    /// the same ids as Qwen's `tokenizer.json` on whole prompts, special
+    /// tokens included (examples/spike.rs, "Tokenizer").
+    Gguf,
+}
+
+/// The `tokenizer.json` next to a model file, when there is one.
+pub fn tokenizer_beside(model_path: &Path) -> Option<PathBuf> {
+    let path = model_path.with_file_name("tokenizer.json");
+    path.is_file().then_some(path)
 }
 
 impl Engine {
-    /// Loads a Qwen2 GGUF model and its `tokenizer.json`.
-    pub fn load(model_path: &Path, tokenizer_path: &Path) -> Result<Self, Error> {
-        let tokenizer = Tokenizer::from_file(tokenizer_path).map_err(tokenizer_error)?;
+    /// Loads a Qwen2 GGUF model, with `tokenizer` or, without one, the
+    /// tokenizer of its own metadata. The file is read once for both.
+    pub fn load(model_path: &Path, tokenizer: Option<&Path>) -> Result<Self, Error> {
         let device = Device::Cpu;
         let mut file = open(model_path)?;
         let content = gguf_file::Content::read(&mut file)?;
+        let (tokenizer, tokenizer_source) = match tokenizer {
+            Some(path) => (
+                Tokenizer::from_file(path).map_err(tokenizer_error)?,
+                TokenizerSource::File(path.to_path_buf()),
+            ),
+            None => (Tokenizer::from_gguf(&content)?, TokenizerSource::Gguf),
+        };
         let model = ModelWeights::from_gguf(content, &mut file, &device)?;
         let stop = [
             tokenizer.token_to_id(IM_END).ok_or(Error::MissingToken(IM_END))?,
@@ -80,6 +110,7 @@ impl Engine {
             tokenizer,
             device,
             stop,
+            tokenizer_source,
         })
     }
 
@@ -90,26 +121,17 @@ impl Engine {
     /// The token ids of a chat message, special tokens read as plain text:
     /// a `<|im_end|>` typed in chat stays a few ordinary tokens.
     pub fn encode_message(&mut self, text: &str) -> Result<Vec<u32>, Error> {
-        self.tokenizer.set_encode_special_tokens(true);
-        let ids = self.tokenizer.encode(text, false).map(|e| e.get_ids().to_vec());
-        self.tokenizer.set_encode_special_tokens(false);
-        ids.map_err(tokenizer_error)
+        encode_message(&mut self.tokenizer, text)
     }
 
-    fn encode_template(&self, text: &str) -> Result<Vec<u32>, Error> {
-        Ok(self.tokenizer.encode(text, false).map_err(tokenizer_error)?.get_ids().to_vec())
-    }
-
-    /// Translates one chat line into `target`.
-    pub fn translate(&mut self, message: &str, target: Language) -> Result<Translation, Error> {
+    /// Translates one chat line into `target`, its `/me` kept out of the
+    /// translation. `keep_going` is asked before each token: false stops
+    /// the generation (`Translation::aborted`).
+    pub fn translate(&mut self, message: &str, target: Language, keep_going: &dyn Fn() -> bool) -> Result<Translation, Error> {
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
-        let (before, after) = chat_prompt_parts(target);
-        let message_ids = self.encode_message(body)?;
-        let mut prompt = self.encode_template(&before)?;
-        prompt.extend_from_slice(&message_ids);
-        prompt.extend(self.encode_template(&after)?);
-        let budget = max_new_tokens(message_ids.len());
+        let (prompt, message_tokens) = prompt_ids(&mut self.tokenizer, body, target)?;
+        let budget = max_new_tokens(message_tokens);
 
         self.model.clear_kv_cache();
         let input = Tensor::new(prompt.as_slice(), &self.device)?.unsqueeze(0)?;
@@ -117,11 +139,15 @@ impl Engine {
         let first_token = start.elapsed();
 
         let mut generated = Vec::with_capacity(budget);
-        let mut hit_limit = false;
+        let (mut hit_limit, mut aborted) = (false, false);
         while !self.stop.contains(&next) {
             generated.push(next);
             if generated.len() >= budget {
                 hit_limit = true;
+                break;
+            }
+            if !keep_going() {
+                aborted = true;
                 break;
             }
             let input = Tensor::new(&[next], &self.device)?.unsqueeze(0)?;
@@ -129,18 +155,41 @@ impl Engine {
         }
         let raw = self.tokenizer.decode(&generated, true).map_err(tokenizer_error)?;
         let cleaned = clean_output(&raw, body);
-        let unchanged = is_unchanged(&cleaned, body);
+        let verdict = validate::check(body, &cleaned, target, hit_limit);
         Ok(Translation {
             text: format!("{emote}{cleaned}"),
+            body: cleaned,
             raw,
-            unchanged,
+            verdict,
             prompt_tokens: prompt.len(),
             generated_tokens: generated.len(),
             hit_limit,
+            aborted,
             first_token,
             total: start.elapsed(),
         })
     }
+}
+
+/// A chat message's ids, special tokens read as plain text.
+fn encode_message(tokenizer: &mut Tokenizer, text: &str) -> Result<Vec<u32>, Error> {
+    tokenizer.set_encode_special_tokens(true);
+    let ids = tokenizer.encode(text, false).map(|e| e.get_ids().to_vec());
+    tokenizer.set_encode_special_tokens(false);
+    ids.map_err(tokenizer_error)
+}
+
+/// The ids of the whole prompt for `body` (the template's special tokens
+/// read as such, the message's as text), and how many are the message's.
+pub fn prompt_ids(tokenizer: &mut Tokenizer, body: &str, target: Language) -> Result<(Vec<u32>, usize), Error> {
+    let (before, after) = chat_prompt_parts(target);
+    let message = encode_message(tokenizer, body)?;
+    let template =
+        |text: &str| -> Result<Vec<u32>, Error> { Ok(tokenizer.encode(text, false).map_err(tokenizer_error)?.get_ids().to_vec()) };
+    let mut prompt = template(&before)?;
+    prompt.extend_from_slice(&message);
+    prompt.extend(template(&after)?);
+    Ok((prompt, message.len()))
 }
 
 fn open(path: &Path) -> Result<File, Error> {
@@ -155,7 +204,7 @@ fn argmax(logits: &Tensor) -> Result<u32, Error> {
 }
 
 /// The tokenizer candle builds from the GGUF's own metadata
-/// (`tokenizer.ggml.*`), to check whether the model file alone is enough.
+/// (`tokenizer.ggml.*`), to check it against `tokenizer.json`.
 pub fn tokenizer_from_gguf(model_path: &Path) -> Result<Tokenizer, Error> {
     let mut file = open(model_path)?;
     let content = gguf_file::Content::read(&mut file)?;

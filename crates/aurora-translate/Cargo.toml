@@ -1,6 +1,6 @@
 [package]
 name = "aurora-translate"
-description = "Local chat translation with a small language model on the CPU (feasibility spike)"
+description = "Local chat translation with a small language model on the CPU"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,9 @@ publish.workspace = true
 # CPU only (no cuda, metal or mkl feature).
 candle-core = "0.11.1"
 candle-transformers = "0.11.1"
+# The worker's own pool: candle runs its f32 work on the current rayon pool,
+# which must not be the viewer's (threads.rs).
+rayon = "1.12.0"
 thiserror = "2.0.21"
 # Without the defaults: `onig` builds Oniguruma (C) and `esaxx_fast` a C++
 # suffix array. `fancy-regex` is the pure Rust regex backend, the one
@@ -21,7 +24,6 @@ whatlang = "0.18.0"
 
 [dev-dependencies]
 anyhow = "1.0.104"
-rayon = "1.12.0"
 
 # The spike's peak working set and process CPU time.
 [target.'cfg(windows)'.dev-dependencies]
