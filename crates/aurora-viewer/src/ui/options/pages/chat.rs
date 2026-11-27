@@ -415,6 +415,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
             });
             link_previews(cx);
             gifs(cx);
+            translation(cx);
         }
         1 => notifications(cx),
         2 => keyword_alerts(cx),
@@ -846,6 +847,108 @@ fn videos(cx: &mut Cx) {
 /// Where a key is made, for each service.
 const GIPHY_KEYS: &str = "https://developers.giphy.com/dashboard/";
 const KLIPY_KEYS: &str = "https://partner.klipy.com/";
+
+/// The local translation of the chat (a POC, `translate.rs`): the Legacy
+/// Viewer's TranslateChat and TranslateLanguage (Chat › Translation,
+/// floater_translation_settings.xml) with a model file on this PC in place
+/// of its web services and their keys, and Aurora's language of the fields'
+/// translate button.
+fn translation(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    use aurora_translate::Language;
+    cx.group(tr!("ui-options-translation"), |cx| {
+        cx.note(tr!("ui-options-translation-note"));
+        cx.toggle(
+            tr!("ui-options-translate-incoming"),
+            tr!("ui-options-translate-incoming-hint"),
+            &field!(translate.incoming),
+        );
+        // the Legacy Viewer's 16 languages, by their own names; "default",
+        // the interface's (LLTranslate::getTranslateLanguage)
+        let names: Vec<(&'static str, String)> = Language::ALL
+            .iter()
+            .map(|l| (l.code(), format!("{} ({})", l.native_name(), l.code())))
+            .collect();
+        let interface = crate::translate::target(crate::translate::DEFAULT_LANGUAGE, aurora_i18n::grid_language());
+        let default = tr!("ui-options-translate-language-default", language = interface.native_name());
+        let mut incoming: Vec<(&'static str, &str)> = vec![(crate::translate::DEFAULT_LANGUAGE, default.as_str())];
+        incoming.extend(names.iter().map(|(code, name)| (*code, name.as_str())));
+        let outgoing = &incoming[1..];
+        let words: Vec<&str> = incoming.iter().map(|(_, n)| *n).collect();
+        let words = words.join(" ");
+        cx.keywords(&words).row(
+            tr!("ui-options-translate-language"),
+            tr!("ui-options-translate-language-hint"),
+            &field!(translate.language),
+            |ui, s| language_combo(ui, &mut s.translate.language, &incoming),
+        );
+        cx.keywords(&words).row(
+            tr!("ui-options-translate-outgoing"),
+            tr!("ui-options-translate-outgoing-hint"),
+            &field!(translate.outgoing_language),
+            |ui, s| language_combo(ui, &mut s.translate.outgoing_language, outgoing),
+        );
+        let p = cx.p;
+        cx.keywords("gguf qwen").below().row_with(
+            tr!("ui-options-translate-model"),
+            tr!("ui-options-translate-model-hint"),
+            &field!(translate.model),
+            |ui, s, st, r| {
+                use crate::ui::widgets::{ActionKind, action_button};
+                ui.vertical(|ui| {
+                    let set = s.translate.model.trim();
+                    if set.is_empty() {
+                        ui.label(RichText::new(tr!("ui-options-translate-model-none")).size(11.5).color(p.muted));
+                    } else {
+                        path_label(ui, &p, std::path::Path::new(set), ui.available_width());
+                    }
+                    if let Some(path) = &st.translate_model_env {
+                        let text = tr!("ui-options-translate-model-env", path = path.as_str());
+                        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
+                    }
+                    ui.horizontal(|ui| {
+                        let size = Vec2::new(0.0, 24.0);
+                        if action_button(
+                            ui,
+                            &p,
+                            "folder-open-filled",
+                            tr!("ui-options-translate-model-browse"),
+                            ActionKind::Flat,
+                            size,
+                        )
+                        .clicked()
+                        {
+                            r.folder = Some((Folder::TranslateModel, FolderChoice::Pick));
+                        }
+                        if !set.is_empty()
+                            && action_button(ui, &p, "x", tr!("ui-options-translate-model-clear"), ActionKind::Flat, size).clicked()
+                        {
+                            r.folder = Some((Folder::TranslateModel, FolderChoice::Default));
+                        }
+                    });
+                    // off, not loaded, loading, ready or the error
+                    let status = &st.translate_status;
+                    let color = if status.is_error() { p.warn } else { p.muted };
+                    ui.add(egui::Label::new(RichText::new(status.text()).size(11.5).color(color)).wrap());
+                });
+                false
+            },
+        );
+    });
+}
+
+/// A language among `choices` (codes and names) for a code setting.
+fn language_combo(ui: &mut egui::Ui, setting: &mut String, choices: &[(&'static str, &str)]) -> bool {
+    let mut code = choices
+        .iter()
+        .find(|(c, _)| *c == setting.as_str())
+        .map_or(choices[0].0, |(c, _)| *c);
+    let changed = super::super::combo(ui, &mut code, choices);
+    if changed {
+        code.clone_into(setting);
+    }
+    changed
+}
 
 /// The GIF button of the conversations' field and its picker (#932,
 /// `gif_search.rs`): each user brings their own free key, so the group

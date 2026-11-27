@@ -355,6 +355,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "spelling" => row(Page::Chat, 6, tr!("ui-options-spelling-on")),
         "auto-replace" => row(Page::Chat, 6, tr!("ui-options-auto-replace-on")),
         "gifs" => row(Page::Chat, 0, tr!("ui-options-gifs-show")),
+        "translation" => row(Page::Chat, 0, tr!("ui-options-translate-incoming")),
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),
         "history-fade" => row(Page::Chat, 3, tr!("ui-options-history-fade")),
@@ -628,6 +629,10 @@ pub struct OptionsUi {
     /// Folder of the conversation transcripts of the account logged in
     /// (set by the app; none on the login screen).
     pub chat_log_dir: Option<std::path::PathBuf>,
+    /// The local translation's model, as the app sees it (Chat ›
+    /// Translation), and the file `AURORA_TRANSLATE_MODEL` gives this run.
+    pub translate_status: crate::ui::chat::translation::Status,
+    pub translate_model_env: Option<String>,
     /// What the last folder pick, move or erasing of the transcripts did
     /// (set by the app).
     pub chat_log_status: String,
@@ -796,6 +801,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
     }
 
+    /// Opens Preferences › Chat on the local translation (the field's
+    /// translate button's menu).
+    pub fn open_translation(&mut self) {
+        self.open(Page::Chat, 0);
+        self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-translate-incoming")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
@@ -955,6 +967,8 @@ pub enum Folder {
     /// The interface language file (Language and updates): a file, asked
     /// for the same way.
     LanguageFile,
+    /// The local translation's model (Chat › Translation): a GGUF file.
+    TranslateModel,
 }
 
 /// The window that shows what will be imported.

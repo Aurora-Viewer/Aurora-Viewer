@@ -355,6 +355,7 @@ mod texture_library;
 mod texture_refresh;
 mod toolbar_items;
 mod toolbar_notecards;
+mod translate;
 mod ui_image_cache;
 mod uninstall;
 mod update_notice;
@@ -743,6 +744,9 @@ pub struct App {
     /// startup settings follow an open or a close only).
     startup_windows: ui::StartupWindows,
     chat_ui: ChatUi,
+    /// The local translation of the chat: its worker, the lines asked
+    /// (`translate.rs`).
+    translation: crate::translate::Service,
     toolbar_ui: ui::toolbar::ToolbarUi,
     /// The skin's toolbar as the dock of the islands has it by default.
     dock_layout: ui::bars::dock::DockLayout,
@@ -2379,6 +2383,7 @@ impl App {
             startup_windows: ui::StartupWindows::new(&panels),
             panels,
             chat_ui,
+            translation: Default::default(),
             toolbar_ui: Default::default(),
             dock_layout: Default::default(),
             favorites_access_applied: None,
@@ -15879,6 +15884,31 @@ impl App {
                 }
             }
         }
+        // AURORA_DEMO_TRANSLATE: foreign lines in the nearby chat and an IM
+        if self.demo && crate::demo::translate::active() {
+            let agent = self.world.agent_id;
+            for event in crate::demo::translate::events(self.frame_count, agent) {
+                if let Some(e) = self.world.apply(event) {
+                    self.on_app_event(e);
+                }
+            }
+            if let Some(window) = crate::demo::translate::window(self.frame_count) {
+                use crate::demo::translate::Window;
+                match window {
+                    Window::Conversations(selected) => {
+                        self.panels.chat = true;
+                        self.panels.perf = false;
+                        self.chat_ui.contacts = false;
+                        self.chat_ui.selected = selected;
+                        ui::widgets::place_floater(&self.egui_ctx, "conversations", egui::pos2(380.0, 150.0), egui::vec2(640.0, 560.0));
+                    }
+                    Window::Preferences => {
+                        ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                        self.options_ui.open_translation();
+                    }
+                }
+            }
+        }
         if self.demo && crate::demo::conv_button::mode().is_some() {
             let agent = self.world.agent_id;
             for event in crate::demo::conv_button::events(self.frame_count, agent) {
@@ -19476,6 +19506,7 @@ impl App {
         let mut open = self.panels.settings;
         self.options_ui.cache_usage = self.disk_cache.usage();
         self.options_ui.cache_clearing = self.disk_cache.is_clearing();
+        self.translate_options();
         self.options_ui.legacy_lists_ready = self.in_world() && self.world.login.is_some();
         // before a folder picked is taken: a change that failed puts the
         // settings back to the folder in use first
@@ -21708,6 +21739,15 @@ impl App {
                         }
                     }
                 }
+                // the lines' local translations and the fields' button
+                // (AURORA_TRANSLATE_MODEL and AURORA_DEMO_TRANSLATE over the
+                // settings, for the run alone)
+                let translate = translate::effective(&self.settings, self.demo, &self.translation);
+                self.translation
+                    .frame(&self.world, &mut self.chat_ui.translations, &translate, &ctx);
+                if self.demo {
+                    crate::demo::translate::frame(self.frame_count, &mut self.chat_ui);
+                }
                 // the cards under links, their videos played by the media
                 // plugins' browser
                 self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
@@ -22017,6 +22057,20 @@ impl App {
                     self.chat_ui.gif_open = false;
                     ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
                     self.options_ui.open_gifs();
+                }
+                // the translate button's menu: its language kept (in the
+                // demo for the session alone), its settings entry
+                if let Some(language) = self.chat_ui.translations.chosen.take() {
+                    if self.demo {
+                        self.translation.session_outgoing = Some(language);
+                    } else if self.settings.translate.outgoing_language != language.code() {
+                        language.code().clone_into(&mut self.settings.translate.outgoing_language);
+                        self.settings.save();
+                    }
+                }
+                if std::mem::take(&mut self.chat_ui.translations.open_settings) {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                    self.options_ui.open_translation();
                 } // a YouTube video playing in its window, or a card's that
                 // stopped being drawn
                 self.chat_ui.previews.player_window(&ctx, &p);

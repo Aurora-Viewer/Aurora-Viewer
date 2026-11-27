@@ -1774,6 +1774,10 @@ pub struct Settings {
     /// The GIF button of the Conversations field and its picker
     /// (Preferences › Chat; `gif_search.rs`).
     pub gifs: crate::gif_search::Settings,
+    /// Local chat translation (Preferences › Chat › Translation; the Legacy
+    /// Viewer's TranslateChat and TranslateLanguage, a model on this PC
+    /// instead of its web services; `translate.rs`).
+    pub translate: crate::translate::Settings,
     /// The Legacy Viewer's conversation options of Preferences › Chat: tab
     /// order and names, moderators, "(You)", brackets, history fade, opening
     /// on offline messages (`ui/chat/conversation_options.rs`).
@@ -3151,6 +3155,7 @@ impl Default for Settings {
             chat_column_collapsed: false,
             link_previews: Default::default(),
             gifs: Default::default(),
+            translate: Default::default(),
             conversation_options: Default::default(),
             notifications_style: NotificationsStyle::Aurora,
             world_map_style: WorldMapStyle::Aurora,
@@ -4338,6 +4343,7 @@ impl Settings {
         } else {
             10.0
         };
+        self.translate = self.translate.sanitized();
         self
     }
 

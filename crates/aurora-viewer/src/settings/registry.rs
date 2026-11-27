@@ -372,6 +372,7 @@ mod tests {
             "gifs.customer_id",
             "audio.output_device",
             "audio.input_device",
+            "translate.model",
         ] {
             assert!(!list.iter().any(|e| e.key == key), "{key} is listed");
             assert!(set(&mut s, key, json!("x")).is_err() || !hidden(key), "{key} can be set");
