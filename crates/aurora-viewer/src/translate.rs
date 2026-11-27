@@ -1,0 +1,671 @@
+//! Local chat translation (a POC): the settings, what a run uses
+//! (`AURORA_TRANSLATE_MODEL`, the demo), which lines are translated, and the
+//! worker of `aurora-translate` the app drives each frame. The interface is
+//! `ui/chat/translation.rs`.
+//!
+//! Incoming lines follow the Legacy Viewer (`TranslateChat`,
+//! process_chat_from_simulator in indra/newview/llviewermessage.cpp,
+//! LLIMModel::addMessage in llimview.cpp): the nearby chat of residents and
+//! objects, IMs, group chats and conferences, never the system's lines nor
+//! the announcements. Deliberate differences:
+//! - our own lines are not translated (the Legacy Viewer translates them
+//!   too): 1.5 to 3 s of CPU a line, for a text we wrote;
+//! - nor the lines detected as already in the target language (whatlang,
+//!   before the model), nor the scripts' error lines (machine text);
+//! - only the lines that arrive after translation is turned on, in this
+//!   session (an IM kept while we were offline is older);
+//! - the line shows at once, its translation under it when it comes
+//!   (`ui/chat/translation.rs`).
+//!
+//! The model is loaded with the first line or field translation after a
+//! model file is set, and dropped when "Translate incoming chat" goes off;
+//! with it off, the field's button keeps the model for `OUTGOING_KEEP`
+//! after its last use. Nothing is ever downloaded.
+
+use crate::ui::chat::translation::{Ask, LineKey, Status, Translations};
+use crate::world::{ChatKind, ChatLine, Origin, World};
+use aurora_net::ChatType;
+use aurora_translate::{Config, Event, Kind, Language, Outcome, Request, Translator};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+/// The `TranslateLanguage` value that follows the interface language.
+pub const DEFAULT_LANGUAGE: &str = "default";
+
+/// Preferences › Chat › Translation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    /// TranslateChat: incoming lines translated (off, as in the Legacy
+    /// Viewer).
+    pub incoming: bool,
+    /// TranslateLanguage: a language code, or "default", the interface's
+    /// (LLTranslate::getTranslateLanguage).
+    pub language: String,
+    /// The language the field's button translates into (Aurora's; the last
+    /// one chosen in its menu).
+    pub outgoing_language: String,
+    /// The model file (a Qwen2.5 instruct GGUF), on this PC; empty: none.
+    pub model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            incoming: false,
+            language: DEFAULT_LANGUAGE.to_owned(),
+            outgoing_language: Language::English.code().to_owned(),
+            model: String::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// An unknown language goes back to its default.
+    pub fn sanitized(mut self) -> Self {
+        if self.language != DEFAULT_LANGUAGE && Language::from_code(&self.language).is_none() {
+            self.language = DEFAULT_LANGUAGE.to_owned();
+        }
+        if Language::from_code(&self.outgoing_language).is_none() {
+            self.outgoing_language = Language::English.code().to_owned();
+        }
+        self
+    }
+}
+
+/// The language incoming lines go into: the setting's, or the interface's
+/// (`aurora_i18n::grid_language`, its first subtag), English for an
+/// interface language outside the 16.
+pub fn target(setting: &str, interface: &str) -> Language {
+    let code = if setting.is_empty() || setting == DEFAULT_LANGUAGE {
+        interface
+    } else {
+        setting
+    };
+    Language::from_code(code).unwrap_or(Language::English)
+}
+
+/// The variables of a run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Env {
+    /// `AURORA_TRANSLATE_MODEL`: the model file for this run.
+    pub model: Option<PathBuf>,
+    /// `AURORA_TRANSLATE_TOKENIZER`: a `tokenizer.json` for this run.
+    pub tokenizer: Option<PathBuf>,
+    /// `AURORA_DEMO_TRANSLATE`: the demo's scenario.
+    pub demo: Option<String>,
+}
+
+impl Env {
+    pub fn get() -> &'static Env {
+        static ENV: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
+        ENV.get_or_init(|| {
+            let path = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+            Env {
+                model: path("AURORA_TRANSLATE_MODEL"),
+                tokenizer: path("AURORA_TRANSLATE_TOKENIZER"),
+                demo: std::env::var("AURORA_DEMO_TRANSLATE").ok().filter(|v| !v.is_empty()),
+            }
+        })
+    }
+}
+
+/// What a run uses: the settings, with the variables of this launch over
+/// them (never written to the settings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Effective {
+    pub incoming: bool,
+    pub target: Language,
+    pub outgoing: Language,
+    pub model: Option<PathBuf>,
+    pub tokenizer: Option<PathBuf>,
+    /// The model comes from `AURORA_TRANSLATE_MODEL`.
+    pub model_from_env: bool,
+}
+
+pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effective {
+    let set = s.model.trim();
+    let model = env.model.clone().or_else(|| (!set.is_empty()).then(|| PathBuf::from(set)));
+    Effective {
+        // AURORA_DEMO_TRANSLATE turns it on for the demo's run alone
+        incoming: s.incoming || (demo && env.demo.is_some()),
+        target: target(&s.language, interface),
+        outgoing: Language::from_code(&s.outgoing_language).unwrap_or(Language::English),
+        model,
+        tokenizer: env.tokenizer.clone(),
+        model_from_env: env.model.is_some(),
+    }
+}
+
+/// Why a line is not translated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// Read back from a transcript or the chat server.
+    History,
+    Blocked,
+    Own,
+    /// The viewer's lines, the announcements, the cards.
+    Notice,
+    /// llInstantMessage: the Legacy Viewer shows it in the nearby chat
+    /// without translating it (IM_FROM_TASK, indra/newview/llimprocessing.cpp).
+    ObjectIm,
+    /// A script's error (DEBUG_CHANNEL): machine text.
+    ScriptError,
+    Empty,
+    /// Detected as the target language already.
+    InTarget,
+}
+
+/// Whether a line is translated into `target`, and why not.
+pub fn skip(line: &ChatLine, target: Language) -> Option<Skip> {
+    if line.origin != Origin::Live {
+        return Some(Skip::History);
+    }
+    if line.blocked {
+        return Some(Skip::Blocked);
+    }
+    match line.kind {
+        ChatKind::Own(_) => return Some(Skip::Own),
+        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_) => return Some(Skip::Notice),
+        ChatKind::ObjectIm => return Some(Skip::ObjectIm),
+        ChatKind::Object(ChatType::Debug) => return Some(Skip::ScriptError),
+        ChatKind::Local(_) | ChatKind::Object(_) | ChatKind::Im => {}
+    }
+    let (_, body) = aurora_translate::prompt::split_emote(line.text.trim_start());
+    if !body.chars().any(char::is_alphabetic) {
+        return Some(Skip::Empty);
+    }
+    aurora_translate::lang::already_in(&line.text, target).then_some(Skip::InTarget)
+}
+
+/// Where the reading of each conversation's lines stands: the lines are
+/// numbered by their `LineClock`, read once each, from when translation was
+/// turned on.
+#[derive(Debug, Default)]
+pub struct Scan {
+    since: Option<SystemTime>,
+    /// By conversation (None: the nearby chat): the clock's token and the
+    /// number of the next line to read.
+    read: HashMap<Option<uuid::Uuid>, (u64, u64)>,
+}
+
+impl Scan {
+    pub fn start(&mut self, now: SystemTime) {
+        if self.since.is_none() {
+            self.since = Some(now);
+            self.read.clear();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.since = None;
+        self.read.clear();
+    }
+
+    /// The lines of a conversation not read yet. A new conversation, or one
+    /// renumbered (history put in), is read from its start: the lines older
+    /// than the start of the scan are left, the ones read already are known
+    /// by their key (`Service::known`).
+    pub fn take<'a>(
+        &mut self,
+        conversation: Option<uuid::Uuid>,
+        lines: &'a VecDeque<ChatLine>,
+        clock: crate::world::transcripts::LineClock,
+    ) -> impl Iterator<Item = &'a ChatLine> + use<'a> {
+        let since = self.since;
+        let end = clock.first + lines.len() as u64;
+        let from = match (since, self.read.get(&conversation)) {
+            (None, _) => end,
+            (Some(_), Some(&(token, next))) if token == clock.token => next,
+            _ => clock.first,
+        };
+        if since.is_some() {
+            self.read.insert(conversation, (clock.token, end));
+        }
+        let skip = from.saturating_sub(clock.first).min(lines.len() as u64) as usize;
+        lines.iter().skip(skip).filter(move |l| since.is_some_and(|s| l.time >= s))
+    }
+
+    /// Forgets the conversations that closed.
+    pub fn retain(&mut self, open: impl Fn(&Option<uuid::Uuid>) -> bool) {
+        self.read.retain(|k, _| open(k));
+    }
+}
+
+/// Request ids, unique in the run (never 0).
+pub fn next_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// With "Translate incoming chat" off, the model stays this long after the
+/// field's button last used it.
+pub const OUTGOING_KEEP: Duration = Duration::from_secs(10 * 60);
+
+/// The lines asked or answered, so that none is asked twice.
+const MAX_KNOWN: usize = 4096;
+
+/// The working set and private bytes of the process, for the log.
+fn memory() -> String {
+    match crate::sys_probe::process_memory() {
+        Some(m) => format!(
+            "working set {} MiB, private {} MiB",
+            m.working_set / (1024 * 1024),
+            m.private / (1024 * 1024)
+        ),
+        None => "memory unknown".to_owned(),
+    }
+}
+
+/// The app's side of the translation.
+#[derive(Default)]
+pub struct Service {
+    translator: Option<Translator>,
+    scan: Scan,
+    /// Incoming requests under way: their line's key and text.
+    incoming: HashMap<u64, (LineKey, String)>,
+    /// Every line asked (answered or not), oldest first.
+    known: HashMap<LineKey, bool>,
+    order: VecDeque<LineKey>,
+    last_outgoing: Option<Instant>,
+    /// The memory before the model's load, and whether its first
+    /// translation (which packs the weights) was logged.
+    before_load: Option<String>,
+    first_logged: bool,
+    configured: Option<Config>,
+    /// The outgoing language chosen in the button's menu in the demo, for
+    /// the session alone (`app/translate.rs`).
+    pub session_outgoing: Option<Language>,
+}
+
+impl Service {
+    /// One frame: the worker follows the settings, new lines are asked,
+    /// answers are handed to the interface. Never waits.
+    pub fn frame(&mut self, world: &World, ui: &mut Translations, eff: &Effective, ctx: &egui::Context) {
+        let config = eff.model.as_ref().map(|model| Config {
+            model: model.clone(),
+            tokenizer: eff.tokenizer.clone(),
+        });
+        let outgoing = !ui.asks.is_empty() || ui.any_busy() || self.last_outgoing.is_some_and(|t| t.elapsed() < OUTGOING_KEEP);
+        let wanted = config.filter(|_| eff.incoming || outgoing);
+        if wanted.is_some() && self.translator.is_none() {
+            let wake = ctx.clone();
+            match Translator::start(move || wake.request_repaint()) {
+                Ok(t) => self.translator = Some(t),
+                Err(e) => log::warn!("translation: the worker thread cannot start ({e})"),
+            }
+        }
+        if self.configured != wanted {
+            match &wanted {
+                Some(c) => log::info!(
+                    "translation: model {} ({}), {}",
+                    c.model.display(),
+                    if eff.model_from_env {
+                        "AURORA_TRANSLATE_MODEL"
+                    } else {
+                        "Preferences"
+                    },
+                    memory()
+                ),
+                None if self.configured.is_some() => log::info!("translation: off"),
+                None => {}
+            }
+            self.before_load = None;
+            self.first_logged = false;
+            self.configured = wanted.clone();
+        }
+        if let Some(t) = &self.translator {
+            t.configure(wanted.clone());
+        }
+
+        // the lines come in
+        if eff.incoming && wanted.is_some() {
+            self.scan.start(SystemTime::now());
+            self.read_lines(world, ui, eff.target);
+        } else {
+            self.scan.stop();
+        }
+
+        // the fields' requests
+        let asks = std::mem::take(&mut ui.asks);
+        if asks.iter().any(|a| matches!(a, Ask::Translate { .. })) {
+            self.note_load();
+        }
+        for ask in asks {
+            match (ask, &self.translator) {
+                (Ask::Translate { id, text, target }, Some(t)) if wanted.is_some() => {
+                    self.last_outgoing = Some(Instant::now());
+                    t.submit(Request {
+                        id,
+                        kind: Kind::Outgoing,
+                        text,
+                        target,
+                    });
+                }
+                (Ask::Translate { id, .. }, _) => ui.outgoing_done(id, Err(())),
+                (Ask::Cancel(id), Some(t)) => t.cancel(id),
+                (Ask::Cancel(_), None) => {}
+            }
+        }
+
+        // the answers
+        if let Some(t) = &self.translator {
+            for event in t.poll() {
+                self.answer(event, ui);
+            }
+        }
+
+        ui.target = Some(eff.target);
+        ui.button = eff.model.is_some();
+        ui.outgoing = eff.outgoing;
+        ui.status = self.status(eff);
+    }
+
+    /// The memory before the model's load, when it loads now.
+    fn note_load(&mut self) {
+        if self.before_load.is_none()
+            && self
+                .translator
+                .as_ref()
+                .is_some_and(|t| t.status() == aurora_translate::Status::Idle)
+        {
+            self.before_load = Some(memory());
+        }
+    }
+
+    fn read_lines(&mut self, world: &World, ui: &mut Translations, target: Language) {
+        let mut ask = Vec::new();
+        {
+            let mut read = |conversation, lines, clock| {
+                for line in self.scan.take(conversation, lines, clock) {
+                    let key = LineKey::of(line, target);
+                    if ui.has(&key) || self.known.contains_key(&key) {
+                        continue;
+                    }
+                    match skip(line, target) {
+                        None => ask.push((key, line.text.clone())),
+                        Some(Skip::InTarget) => {
+                            self.known.insert(key, true);
+                            self.order.push_back(key);
+                        }
+                        Some(_) => {}
+                    }
+                }
+            };
+            read(None, &world.chat, world.chat_clock);
+            for s in &world.social.ims {
+                read(Some(s.other), &s.lines, s.clock);
+            }
+        }
+        self.scan
+            .retain(|c| c.is_none_or(|id| world.social.ims.iter().any(|s| s.other == id)));
+        if !ask.is_empty() {
+            self.note_load();
+        }
+        let Some(t) = &self.translator else {
+            return;
+        };
+        for (key, text) in ask {
+            if self.known.contains_key(&key) {
+                continue;
+            }
+            let id = next_id();
+            self.known.insert(key, false);
+            self.order.push_back(key);
+            self.incoming.insert(id, (key, text.clone()));
+            t.submit(Request {
+                id,
+                kind: Kind::Incoming,
+                text,
+                target,
+            });
+        }
+        while self.order.len() > MAX_KNOWN {
+            if let Some(old) = self.order.pop_front() {
+                self.known.remove(&old);
+            }
+        }
+    }
+
+    fn answer(&mut self, event: Event, ui: &mut Translations) {
+        match event {
+            Event::Loaded { elapsed, tokenizer } => {
+                log::info!(
+                    "translation: model loaded in {} ms (tokenizer: {}), {} (before: {})",
+                    elapsed.as_millis(),
+                    match tokenizer {
+                        aurora_translate::engine::TokenizerSource::File(p) => p.display().to_string(),
+                        aurora_translate::engine::TokenizerSource::Gguf => "the model file's own".to_owned(),
+                    },
+                    memory(),
+                    self.before_load.as_deref().unwrap_or("not measured")
+                );
+            }
+            Event::Unloaded => {
+                log::info!("translation: model dropped, {}", memory());
+                self.first_logged = false;
+                self.before_load = None;
+            }
+            Event::Done { id, kind, outcome, timing } => {
+                // (no chat text in the log: the outcome and the timings)
+                let timing = timing.map_or_else(String::new, |t| {
+                    format!(
+                        ", {} + {} tokens, first token {} ms, {} ms in all",
+                        t.prompt_tokens,
+                        t.generated_tokens,
+                        t.first_token.as_millis(),
+                        t.total.as_millis()
+                    )
+                });
+                let what = match kind {
+                    Kind::Incoming => "line",
+                    Kind::Outgoing => "field",
+                };
+                match &outcome {
+                    Outcome::Translated(_) => log::info!("translation {id} ({what}): shown{timing}"),
+                    Outcome::Discarded(why) => log::info!("translation {id} ({what}): not shown, {}{timing}", why.reason()),
+                    Outcome::Failed(why) => log::warn!("translation {id} ({what}): failed ({why})"),
+                    Outcome::Dropped => log::debug!("translation {id} ({what}): dropped"),
+                }
+                if !self.first_logged && matches!(outcome, Outcome::Translated(_) | Outcome::Discarded(_)) {
+                    self.first_logged = true;
+                    log::info!("translation: after the first line (weights packed), {}", memory());
+                }
+                match kind {
+                    Kind::Incoming => {
+                        let Some((key, original)) = self.incoming.remove(&id) else {
+                            return;
+                        };
+                        match outcome {
+                            Outcome::Translated(text) => ui.show(key, original, text),
+                            // asked again if it comes again
+                            Outcome::Dropped | Outcome::Failed(_) => {
+                                self.known.remove(&key);
+                            }
+                            Outcome::Discarded(_) => {}
+                        }
+                    }
+                    Kind::Outgoing => ui.outgoing_done(
+                        id,
+                        match outcome {
+                            Outcome::Translated(text) => Ok(text),
+                            _ => Err(()),
+                        },
+                    ),
+                }
+            }
+        }
+    }
+
+    /// What the button and the preferences say.
+    pub fn status(&self, eff: &Effective) -> Status {
+        let Some(model) = &eff.model else {
+            return Status::NoModel;
+        };
+        let worker = self.translator.as_ref().map(Translator::status);
+        match worker {
+            Some(aurora_translate::Status::Loading) => Status::Loading,
+            Some(aurora_translate::Status::Ready) => Status::Ready,
+            Some(aurora_translate::Status::Error(why)) => Status::Error(why),
+            Some(aurora_translate::Status::Idle) => Status::NotLoaded,
+            _ if !model.is_file() => Status::MissingFile,
+            _ if eff.incoming => Status::NotLoaded,
+            _ => Status::Off,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::transcripts::LineClock;
+
+    fn line(kind: ChatKind, text: &str) -> ChatLine {
+        ChatLine {
+            time: SystemTime::now(),
+            from: "Tess Touch".into(),
+            text: text.into(),
+            kind,
+            source: uuid::Uuid::from_u128(7),
+            origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_the_legacy_viewers() {
+        let s = Settings::default();
+        // TranslateChat = 0, TranslateLanguage = "default"
+        assert!(!s.incoming);
+        assert_eq!(s.language, "default");
+        assert_eq!(s.outgoing_language, "en");
+        assert!(s.model.is_empty());
+        assert_eq!(s.clone().sanitized(), s);
+    }
+
+    #[test]
+    fn unknown_languages_go_back_to_their_default() {
+        let s = Settings {
+            language: "xx".into(),
+            outgoing_language: "nb".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!((s.language.as_str(), s.outgoing_language.as_str()), ("default", "en"));
+        let s = Settings {
+            language: "ja".into(),
+            outgoing_language: "pt".into(),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!((s.language.as_str(), s.outgoing_language.as_str()), ("ja", "pt"));
+    }
+
+    #[test]
+    fn the_default_target_is_the_interface_language() {
+        assert_eq!(target("default", "de"), Language::German);
+        assert_eq!(target("", "fr"), Language::French);
+        assert_eq!(target("default", "pt"), Language::Portuguese);
+        // an interface language outside the 16
+        assert_eq!(target("default", "nb"), Language::English);
+        assert_eq!(target("ja", "de"), Language::Japanese);
+    }
+
+    #[test]
+    fn the_runs_variables_lie_over_the_settings() {
+        let s = Settings {
+            model: "C:/models/a.gguf".into(),
+            ..Settings::default()
+        };
+        let plain = effective(&s, false, &Env::default(), "en");
+        assert!(!plain.incoming && !plain.model_from_env);
+        assert_eq!(plain.model, Some(PathBuf::from("C:/models/a.gguf")));
+        let env = Env {
+            model: Some("D:/b.gguf".into()),
+            tokenizer: None,
+            demo: Some("1".into()),
+        };
+        let demo = effective(&s, true, &env, "en");
+        assert!(demo.incoming && demo.model_from_env);
+        assert_eq!(demo.model, Some(PathBuf::from("D:/b.gguf")));
+        // the demo's variable does nothing outside the demo
+        assert!(!effective(&s, false, &env, "en").incoming);
+        assert_eq!(effective(&Settings::default(), false, &Env::default(), "en").model, None);
+    }
+
+    #[test]
+    fn residents_objects_and_ims_are_translated_never_ours_nor_notices() {
+        let target = Language::English;
+        let text = "Hola, ¿me puedes mandar un tp?";
+        assert_eq!(skip(&line(ChatKind::Local(ChatType::Normal), text), target), None);
+        assert_eq!(skip(&line(ChatKind::Local(ChatType::Shout), text), target), None);
+        assert_eq!(skip(&line(ChatKind::Object(ChatType::Normal), text), target), None);
+        assert_eq!(skip(&line(ChatKind::Object(ChatType::OwnerSay), text), target), None);
+        assert_eq!(skip(&line(ChatKind::Im, text), target), None);
+        assert_eq!(skip(&line(ChatKind::Own(ChatType::Normal), text), target), Some(Skip::Own));
+        assert_eq!(skip(&line(ChatKind::System, text), target), Some(Skip::Notice));
+        assert_eq!(skip(&line(ChatKind::Invite(1), text), target), Some(Skip::Notice));
+        assert_eq!(skip(&line(ChatKind::ObjectIm, text), target), Some(Skip::ObjectIm));
+        assert_eq!(
+            skip(&line(ChatKind::Object(ChatType::Debug), text), target),
+            Some(Skip::ScriptError)
+        );
+        let mut history = line(ChatKind::Im, text);
+        history.origin = Origin::Log;
+        assert_eq!(skip(&history, target), Some(Skip::History));
+        let mut blocked = line(ChatKind::Local(ChatType::Normal), text);
+        blocked.blocked = true;
+        assert_eq!(skip(&blocked, target), Some(Skip::Blocked));
+    }
+
+    #[test]
+    fn lines_without_words_or_in_the_target_are_left() {
+        let im = |t| line(ChatKind::Im, t);
+        assert_eq!(skip(&im("😀 :) 123"), Language::English), Some(Skip::Empty));
+        assert_eq!(skip(&im("/me "), Language::English), Some(Skip::Empty));
+        let german = "Also ich hab heute den ganzen Nachmittag damit verbracht, mein neues Haus auf der Parzelle aufzubauen.";
+        assert_eq!(skip(&im(german), Language::German), Some(Skip::InTarget));
+        assert_eq!(skip(&im(german), Language::English), None);
+    }
+
+    #[test]
+    fn each_line_is_read_once_from_the_start_of_the_scan() {
+        let mut scan = Scan::default();
+        let mut lines = VecDeque::new();
+        let mut clock = LineClock::default();
+        let mut old = line(ChatKind::Im, "before");
+        old.time = SystemTime::now() - Duration::from_secs(60);
+        lines.push_back(old);
+        clock.pushed_back();
+        // not running: nothing
+        assert_eq!(scan.take(None, &lines, clock).count(), 0);
+        scan.start(SystemTime::now() - Duration::from_secs(1));
+        // the line older than the start is left
+        assert_eq!(scan.take(None, &lines, clock).count(), 0);
+        lines.push_back(line(ChatKind::Im, "one"));
+        lines.push_back(line(ChatKind::Im, "two"));
+        clock.pushed_back();
+        let texts: Vec<_> = scan.take(None, &lines, clock).map(|l| l.text.clone()).collect();
+        assert_eq!(texts, ["one", "two"]);
+        assert_eq!(scan.take(None, &lines, clock).count(), 0, "read once");
+        // the bound drops the oldest line: the numbers follow
+        lines.pop_front();
+        clock.popped_front();
+        lines.push_back(line(ChatKind::Im, "three"));
+        clock.pushed_back();
+        let texts: Vec<_> = scan.take(None, &lines, clock).map(|l| l.text.clone()).collect();
+        assert_eq!(texts, ["three"]);
+        // renumbered: read again from the start (the keys tell what was asked)
+        clock.renumbered();
+        assert_eq!(scan.take(None, &lines, clock).count(), 3);
+        // a new conversation: all its lines since the start
+        assert_eq!(scan.take(Some(uuid::Uuid::from_u128(1)), &lines, clock).count(), 3);
+        scan.stop();
+        assert_eq!(scan.take(None, &lines, clock).count(), 0);
+    }
+}

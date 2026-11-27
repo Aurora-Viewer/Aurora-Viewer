@@ -365,6 +365,7 @@ pub(super) mod tests {
                     bubbles: style,
                     previews: None,
                     moderators: None,
+                    translations: None,
                 };
                 super::super::draw_line(ui, &mut env, &said, look, None);
             },
@@ -502,6 +503,7 @@ pub(super) mod tests {
                                 bubbles: None,
                                 previews: None,
                                 moderators: None,
+                                translations: None,
                             };
                             let place = Place {
                                 icon_center: 14.0,
