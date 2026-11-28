@@ -1773,7 +1773,12 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         var lip_foam=0.0;
         if(water_fx_on(8u) && water_fine_on() && fine.fold>0.12) {
             let u=water_fx.sea.wind.z;
-            let start=mix(0.27,0.14,smoothstep(4.0,12.0,u));
+            // (the fold the lips take stays put as the wind rises: the
+            // short waves steepen with it, and their fold is what grows. It
+            // fell to 0.14 in a gale, and the tops of nearly every small
+            // wave went white, in stripes across the sea: "a zebra", the
+            // human, 2026-11-27)
+            let start=mix(0.27,0.2,smoothstep(4.0,12.0,u));
             let toward=water_fx.sea.wind.xy;
             let steep=length(fold_grad);
             let leading=smoothstep(-0.2,0.5,-dot(fold_grad,toward)/max(steep,1e-6));
@@ -1784,7 +1789,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let dash=smoothstep(0.32,0.62,water_fx_noise(crest_way*vec2<f32>(0.35,0.7)+vec2<f32>(0.0,frame.camera_pos.w*0.06)));
             // (the shelter is in the fold already: the maps are read at the
             // chop it leaves)
-            lip_foam=lip*dash*smoothstep(3.5,7.0,u)*0.9*min(water_fx.sea.look.x,1.5);
+            // From a strong breeze on, only on the larger waves' crests that
+            // are close to breaking white (the chop's fold nearing the
+            // whitecaps' veil: Monahan's share of the sea, water_cap_folds),
+            // as a rough sea's foam tips only its bigger waves (Sea of
+            // Thieves' wave-peak mask alike); in a breeze, where whitecaps
+            // are rare, the small waves' lips are the first white and stay.
+            let larger=smoothstep(veil_start-0.15,veil_start,swell.breakers);
+            let gated=mix(1.0,larger,smoothstep(7.0,12.0,u));
+            lip_foam=lip*dash*gated*smoothstep(3.5,7.0,u)*0.9*min(water_fx.sea.look.x,1.5);
         }
         // Fine breaking filaments already have a narrow, resolved footprint.
         // Applying the coarse accumulation threshold twice erased slow swimmers.
