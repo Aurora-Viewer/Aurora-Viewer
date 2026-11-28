@@ -640,8 +640,8 @@ change to the interface:
      "Claude permissions" choice of `aurora-tools.cmd`, which allows the
      follow-up commands once and for all: `gh pr view / list / checks /
      comment`, `gh run view / list / watch`, `gh issue list / view / edit /
-     comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1` and
-     `issue-board.ps1`. Run
+     comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`,
+     `issue-board.ps1` and `review-claim.ps1`. Run
      each one alone, with no `cd`, `;` or variable around it, so that it
      matches the rule.
 10. **After the merge**: first move to the main repository, **in a separate
@@ -804,6 +804,32 @@ Fix yourself everything you can fix **without breaking anything**, then start
 the review again. If a problem is beyond you (design conflict with another
 task, product choice, regression you cannot solve), **do not improvise**:
 explain it to the human and propose 2–3 solutions.
+
+**Someone else's PR is claimed before you read it**: several maintainers
+review at once, and the claim keeps them off each other's PRs. A claim is
+the PR's assignee (your human's account); the Claude Code routine
+`.claude/skills/review-claim` wraps it around the review.
+
+```powershell
+./scripts/review-claim.ps1               # the open PRs claimed, by whom, since when; the re-reviews held
+./scripts/review-claim.ps1 -Claim <n>    # before reading it: assigns it to your human
+./scripts/review-claim.ps1 -Release <n>  # hands it on: removes your human from its assignees
+```
+
+- **Claim before you read.** `-Claim` refuses a PR another maintainer has
+  claimed: tell your human, who asks them; never remove another
+  maintainer's assignment. A claim with no word from its maintainer for 3
+  days is shown as stale: it is still theirs.
+- **A re-review goes back to its previous reviewer.** Once the author
+  answers a review (a commit of their own, a comment, a review reply; after
+  a ✅, only a commit), the next round is held for the maintainer who wrote
+  that review for 2 days: `-Claim` refuses anyone else, then the PR is open
+  to anyone.
+- **Release it once your review hands the PR on**: a ❌ or ⚠️ verdict, or a
+  `## Changes requested`, so that whoever takes the next round can claim
+  it; and whenever you stop without a review. A ✅ keeps the claim until the
+  merge; if your human decides not to merge, release it.
+- On Linux the agents run it with `pwsh ./scripts/review-claim.ps1`.
 
 Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
