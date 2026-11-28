@@ -2796,6 +2796,10 @@ pub fn top_bars(
                     } else {
                         p.danger
                     };
+                    // frame generation's tag follows the frames shown
+                    if st.fg_rates.is_some() {
+                        super::perf::fg_tag(ui, p, 12.0, fps_col);
+                    }
                     // a click opens (or closes) the performance window
                     let fps = steady_label(ui, "fps", islands::fps_readout(st), fps_col, egui::Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);

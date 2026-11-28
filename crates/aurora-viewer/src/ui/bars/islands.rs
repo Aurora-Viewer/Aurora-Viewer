@@ -192,17 +192,15 @@ pub(super) fn shown_fps(st: &StatusInfo) -> f32 {
     st.fg_rates.map_or(st.fps, |(shown, _)| shown)
 }
 
-/// The frame rate's readout: the frames shown with frame generation's
-/// mark while it shows frames, so that turning it on shows in the bars.
+/// The frame rate's readout: the frames shown while frame generation
+/// shows frames, which its tag (`perf::fg_tag`) then follows, so that
+/// turning it on shows in the bars.
 pub(super) fn fps_readout(st: &StatusInfo) -> String {
-    match st.fg_rates {
-        Some((shown, _)) => {
-            let fps = fps_text(shown);
-            aurora_i18n::tr!("status-fps-fg", fps = fps.as_str())
-        }
-        None => fps_text(st.fps),
-    }
+    fps_text(shown_fps(st))
 }
+
+/// The room between the frame rate and frame generation's tag.
+pub(super) const FG_TAG_GAP: f32 = 4.0;
 
 /// The frames shown and drawn a second, for the hovers, while frame
 /// generation shows frames.
@@ -633,6 +631,8 @@ struct Readouts {
     clock: String,
     ping: String,
     fps: String,
+    /// Frame generation shows frames: its tag follows the frame rate.
+    fg: bool,
 }
 
 /// The readouts of the system island: clock, latency, frame rate.
@@ -642,6 +642,7 @@ fn readouts(st: &StatusInfo) -> Readouts {
         clock: clock::text(s),
         ping: ping_text(st.ping_ms),
         fps: fps_readout(st),
+        fg: st.fg_rates.is_some(),
     }
 }
 
@@ -692,7 +693,14 @@ fn item_width(ui: &egui::Ui, texts: &Readouts, item: Item) -> f32 {
     match item {
         Item::Clock => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.clock, READOUT)),
         Item::Ping => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.ping, READOUT)),
-        Item::Fps => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.fps, READOUT)),
+        Item::Fps => {
+            let tag = if texts.fg {
+                FG_TAG_GAP + crate::ui::perf::fg_tag_size(&crate::ui::perf::fg_tag_galley(ui, READOUT)).x
+            } else {
+                0.0
+            };
+            readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.fps, READOUT)) + tag
+        }
         Item::Net => readout_width(NET_W),
         Item::Media => AUDIO_W,
         Item::MediaButton | Item::Music | Item::Volume => SLOT,
@@ -833,6 +841,8 @@ pub(super) fn system_parts(
             }
             Item::Fps => {
                 let color = fps_color(p, shown_fps(st));
+                let galley = text(ui, texts.fps.clone(), SIZE, color);
+                let text_w = crate::ui::widgets::ink_rect(&galley).width();
                 let fps = readout(
                     ui,
                     p,
@@ -840,10 +850,18 @@ pub(super) fn system_parts(
                     rect,
                     Id::unique("bars_island_fps"),
                     "gauge-filled",
-                    text(ui, texts.fps.clone(), SIZE, color),
+                    galley,
                     color,
                     true,
                 );
+                if texts.fg {
+                    let tag = crate::ui::perf::fg_tag_galley(ui, READOUT);
+                    let size = crate::ui::perf::fg_tag_size(&tag);
+                    let left = rect.left() + SLOT_PAD + SYSTEM_ICON + SLOT_PAD + text_w + FG_TAG_GAP;
+                    let tag_rect = Rect::from_min_size(Pos2::new(left, rect.center().y - size.y / 2.0), size);
+                    let tag_rect = egui::emath::GuiRounding::round_to_pixels(tag_rect, ui.painter().pixels_per_point());
+                    crate::ui::perf::paint_fg_tag(ui, p, tag, tag_rect, color);
+                }
                 if fps.clicked() {
                     crate::ui::perf::place_under(ui.ctx(), island);
                     crate::ui::widgets::toggle_floater(ui.ctx(), "perf", &mut panels.perf);
