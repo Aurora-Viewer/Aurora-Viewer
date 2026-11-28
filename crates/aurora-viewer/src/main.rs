@@ -19,6 +19,7 @@ mod allocator;
 mod alt_codes;
 mod ao;
 mod app;
+mod arrival;
 mod atomic_file;
 mod autopilot;
 mod autoreplace;

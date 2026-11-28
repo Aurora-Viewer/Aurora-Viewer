@@ -174,6 +174,10 @@ pub mod destinations;
 /// An inside-out dome around the plaza (AURORA_DEMO_DOME).
 #[path = "demo_dome.rs"]
 pub mod dome;
+/// The teleport arrival effect's drop pod, in the open and under a roof
+/// (AURORA_DEMO_DROP_POD).
+#[path = "demo_drop_pod.rs"]
+pub mod drop_pod;
 #[path = "demo_eep.rs"]
 pub mod eep;
 /// A facial expression and a hand pose (AURORA_DEMO_EMOTE).

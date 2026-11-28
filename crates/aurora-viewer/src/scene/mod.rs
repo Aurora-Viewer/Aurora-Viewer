@@ -60,6 +60,7 @@ pub mod anim;
 mod anim_box;
 pub mod animesh;
 pub mod animesh_report;
+pub mod arrival;
 mod auto_hover;
 pub mod avatar;
 pub mod avatar_drip;
@@ -1139,6 +1140,8 @@ pub struct Scene {
     pub banlines: banlines::BanLines,
     /// The easter egg's cat and its circle (`crate::oiia`).
     pub spinning_cat: spinning_cat::SpinningCat,
+    /// The teleport arrival effects' drawers (`crate::arrival`, arrival/).
+    pub arrival_effects: arrival::Arrivals,
     pub portals: portals::Portals,
     pub particles: particles::ParticleManager,
     /// Bundled swimming fallback for our own rendering only. Its private ID
@@ -1375,6 +1378,10 @@ pub struct Scene {
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
     pub hide_loading: bool,
+    /// Our avatar (and what it wears) not drawn: the teleport arrival effect
+    /// keeps it hidden in its drop pod until the door opens (`crate::arrival`),
+    /// the way a loading avatar is (`avatar_state::LOADING`).
+    pub arrival_hidden: Option<usize>,
     /// Progress bars under the names of loading avatars.
     pub loading_bars: bool,
     /// Lights worn by avatars light the scene (LLPipeline::
@@ -2427,6 +2434,7 @@ impl Scene {
             water_effects: Default::default(),
             banlines: banlines::BanLines::default(),
             spinning_cat: Default::default(),
+            arrival_effects: Default::default(),
             portals: portals::Portals::default(),
             particles: particles::ParticleManager::default(),
             movement_preview: None,
@@ -2543,6 +2551,7 @@ impl Scene {
             lod_hold: lod_hold::LodHold::new(),
             shown_bakes: Default::default(),
             hide_loading: true,
+            arrival_hidden: None,
             loading_bars: true,
             attached_lights: true,
             sculpt_area: HashMap::new(),
@@ -3518,6 +3527,7 @@ impl Scene {
         self.debris_textures.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
+        self.arrival_effects.clear(renderer);
         self.portals.clear(renderer);
         self.creation_preview.clear(renderer);
         self.build_hologram.clear(renderer);
@@ -6809,7 +6819,7 @@ impl Scene {
             .filter(|(_, index)| !self.portals.planes.contains_key(index))
             .filter_map(|&(d, i)| {
                 let g = self.gpu.get(i)?;
-                let loading = self.loading.blocks(i, self.hide_loading);
+                let loading = self.loading.blocks(i, self.hide_loading) || self.arrival_hidden == Some(i);
                 (d < dd && !g.faces.is_empty() && !loading).then(|| impostors::Far {
                     idx: i,
                     record: if self.geometry_pressure > 0 && self.ready_for_focus(i) {
@@ -6890,6 +6900,9 @@ impl Scene {
             }
             if self.loading.blocks(i, self.hide_loading) {
                 self.stats.avatars.loading += 1;
+                st |= avatar_state::LOADING;
+            } else if self.arrival_hidden == Some(i) {
+                // (hidden the same way, not counted as loading)
                 st |= avatar_state::LOADING;
             }
             if avatar_ok[i] {
@@ -7266,7 +7279,7 @@ impl Scene {
                 &ctx,
                 |a| avatar_ok.get(a).copied().unwrap_or(true),
                 |a| self.too_complex.contains(&a),
-                |a| self.loading.blocks(a, self.hide_loading),
+                |a| self.arrival_hidden == Some(a) || self.loading.blocks(a, self.hide_loading),
             )
             else {
                 return;

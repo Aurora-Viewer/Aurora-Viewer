@@ -8588,6 +8588,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_BUTTON=1\|mute\|still\|menu` | The Conversations button flashing for nearby chat and an IM, nearby chat left out, Reduce motion, its right-click menu |
 | `AURORA_DEMO_CONV_OPTIONS=aurora\|compact\|bubbles\|legacy[:on][:group\|nova]` | The conversation options of Preferences › Chat: tabs ordered by type, tab names, group moderators, "(You)", system messages in brackets, faded history, opening on offline messages |
 | `AURORA_DEMO_OIIA=<seconds>` | The spinning cat's show, started without its warning from that second of its music, without the video |
+| `AURORA_DEMO_DROP_POD=1\|open\|roof` | The teleport arrival effect's drop pod: a local teleport into the open, then one under a canopy |
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |
 | `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
@@ -10289,6 +10290,24 @@ Viewer's upload window.
   bulge, no outlines and no flash. In a normal run the show
   only starts from its key sequence (`oiia/konami.rs`) and its warning, and
   Stop or Escape ends it.
+- **`AURORA_DEMO_DROP_POD=1|open|roof`**: the teleport arrival effect
+  (`crate::arrival`, Preferences › Just for fun), forced on for the launch.
+  A canopy stands on the plaza; at frame 700 our avatar teleports (a local
+  teleport, so no teleport screen) to an open spot and the drop pod falls
+  with its trail, lands with a dust burst and a short shake of the view
+  (none with Reduce motion), opens its door (our avatar shows by the rez
+  effect's line, about 1.7 s after the teleport), lingers and sinks into the
+  ground, about 3.5 s in all. At frame 1000 it teleports under the canopy:
+  no pod, the rez line alone. `open` and `roof` keep to one of them (at
+  frame 700). The log tells the site found (`arrival effect: site …`, with
+  `sky_open` and the feet's `ground_gap`) and when our avatar shows. To look
+  for: our avatar is never seen before the door opens, never undressed, and
+  a walk key pressed during the fall shows it at once while the pod goes on.
+  With `AURORA_CAPTURE` the effect's clock steps 1/30 s a frame (a
+  capture takes longer than a frame), so the frames captured are evenly
+  spaced in it: `AURORA_CAPTURE_FRAMES` 700 to 815, every frame, make a
+  30 fps clip. Capture around frames 725 (the fall), 740 (the impact),
+  760 (the open door).
 - **`AURORA_DEMO_DELIVERY=1|several|open|history`**: the Marketplace inbox
   (Received items) appears at frame 600 with an earlier purchase, which is
   not announced; at 700 a new delivery lands in it the way the server's
@@ -16183,6 +16202,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_LOD_FADE=0` or `1` | Overrides the "Smooth detail changes" setting (Graphics › Quality): 0 swaps the levels of detail at once, as the other viewers do |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
+| `AURORA_ARRIVAL_EFFECT=none\|drop-pod` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
@@ -16965,6 +16985,11 @@ What the inventory must show with these scenarios:
   AURORA_CAPTURE_FRAMES=600,1100`: the sky is tinted in the second capture
   only; break `object.wgsl` too and the second capture keeps the first's
   look, with the error in chat.
+- **`AURORA_ARRIVAL_EFFECT=none|drop-pod`** (`crate::arrival::Effect::for_launch`):
+  the teleport arrival effect of this launch only, whatever the setting
+  says, so that a test does not change the shared settings. `drop-pod` (or
+  `pod`) plays the drop pod after each teleport of our own avatar on a grid
+  or in the demo; `none` turns it off. Any other value leaves the setting.
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer
   statistics to the region's `ViewerStats` capability once the agent has
