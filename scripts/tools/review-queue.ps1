@@ -20,7 +20,8 @@
 #
 # What waits on you (-Pending), which the queue leaves out:
 #   - to merge: your ✅ is the last review and the author committed nothing
-#     since (a commit makes it a re-review);
+#     since (a commit makes it a re-review), claimed or not: an approval
+#     whose claim was dropped is still caught here;
 #   - on a decision: your ⚠️ is the last review and nobody answered since.
 #     Listed for you, still open to any maintainer.
 
@@ -204,11 +205,12 @@ function Get-OrderedReviewQueue($Entries) {
 }
 
 # What waits on $Me before anything new (-Pending), oldest first:
-#   Merge     their ✅ is the last review, no commit since, their claim
-#             still on it, not in the merge queue;
+#   Merge     their ✅ is the last review, no commit since, not in the
+#             merge queue, claimed or not (Mine tells which; one that is not
+#             claimed slipped by: claim it before taking it further);
 #   Decision  their ⚠️ is the last review, nobody answered since.
 function Get-PendingReviews($Entries, [string]$Me) {
-    $merge = @($Entries | Where-Object { $_.State -eq 'Approved' -and $_.Reviewer -eq $Me -and $_.Mine -and -not $_.Queued } | Sort-Object Since, Number)
+    $merge = @($Entries | Where-Object { $_.State -eq 'Approved' -and $_.Reviewer -eq $Me -and -not $_.Queued } | Sort-Object Since, Number)
     $decision = @($Entries | Where-Object { $_.State -eq 'Decision' -and $_.Reviewer -eq $Me } | Sort-Object Since, Number)
     [pscustomobject]@{ Merge = $merge; Decision = $decision }
 }

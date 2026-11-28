@@ -132,7 +132,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `fix(area):` title), then the rest; in each, crash before fix before the
   rest, then the longest waiting. A PR you claimed comes first. Below it,
   **what waits on you** (`-Pending` alone): your ✅ PRs nobody merged (no
-  commit since your review) and your ⚠️ PRs on a decision. `-All` lists
+  commit since your review; one you did not claim is marked) and your ⚠️ PRs on a decision. `-All` lists
   every PR left out with the reason. It never claims: you claim with
   `review-claim.ps1`. Your agents work through it with
   `.claude/skills/review-queue`, and review each PR you pick as above.

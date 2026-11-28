@@ -22,7 +22,8 @@
 .EXAMPLE
     ./scripts/review-queue.ps1 -Pending
     Only what waits on you before anything new: your ✅ PRs nobody merged yet
-    (no commit since your review) and your ⚠️ PRs waiting on a decision.
+    (no commit since your review; claimed or not, one not claimed is marked)
+    and your ⚠️ PRs waiting on a decision.
 
 .EXAMPLE
     ./scripts/review-queue.ps1 -Json -Top 8
@@ -127,7 +128,10 @@ function Format-State($Entry) {
 }
 function Write-Pending {
     Write-Host "Approved by you, to merge ($($pend.Merge.Count)):" -ForegroundColor Green
-    foreach ($e in $pend.Merge) { Write-Host (' {0,-6} {1}  ({2})' -f "#$($e.Number)", (Format-Cut $e.Title 60), (Format-State $e)) }
+    foreach ($e in $pend.Merge) {
+        $note = if ($e.Mine) { '' } else { ' · not claimed: claim it first' }
+        Write-Host (' {0,-6} {1}  ({2}{3})' -f "#$($e.Number)", (Format-Cut $e.Title 60), (Format-State $e), $note)
+    }
     if (-not $pend.Merge.Count) { Write-Host ' Nothing.' }
     Write-Host "Left by your review on a decision ($($pend.Decision.Count)):" -ForegroundColor Green
     foreach ($e in $pend.Decision) { Write-Host (' {0,-6} {1}  ({2})' -f "#$($e.Number)", (Format-Cut $e.Title 60), (Format-State $e)) }
@@ -139,7 +143,7 @@ if ($Pending) {
         $list = @(@($pend.Merge | ForEach-Object { , @('merge', $_) }) + @($pend.Decision | ForEach-Object { , @('decision', $_) }) | ForEach-Object {
             $kind, $e = $_
             [pscustomobject]@{ kind = $kind; number = $e.Number; title = $e.Title; author = $e.Author; url = $e.Url
-                reviewed_at = $e.Since.ToString('o'); ci = [string]$e.Ci; conflict = [bool]$e.Conflict }
+                reviewed_at = $e.Since.ToString('o'); claimed_by_you = [bool]$e.Mine; ci = [string]$e.Ci; conflict = [bool]$e.Conflict }
         })
         ConvertTo-Json -InputObject $list -Depth 3
         exit 0

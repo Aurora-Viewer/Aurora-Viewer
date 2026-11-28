@@ -25,7 +25,9 @@ pwsh ./scripts/review-queue.ps1 -Pending -Json
 
 - `kind: merge`: your human's ✅ is the last review, the author committed
   nothing since, and nobody merged it. The merge is your human's question
-  (AGENTS.md section 1, rule 5, and section 8, step 9).
+  (AGENTS.md section 1, rule 5, and section 8, step 9). With
+  `claimed_by_you: false` it slipped by: say so, and claim it
+  (`review-claim.ps1 -Claim <n>`) before taking it further.
 - `kind: decision`: your human's ⚠️ left a decision open (a hand or grid
   test, a product choice). Read what it waits for. Other maintainers may
   still claim these PRs.

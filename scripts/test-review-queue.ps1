@@ -157,7 +157,8 @@ $pendingItems = @(
 $pend = Get-PendingReviews @(Get-ReviewQueue $pendingItems 'maya' $now) 'maya'
 $merge = @($pend.Merge | ForEach-Object { $_.Number })
 $decision = @($pend.Decision | ForEach-Object { $_.Number })
-Assert-Queue (($merge -join ',') -eq '60') "to merge: your ✅ claim with no commit since, not queued (got $($merge -join ','))"
+Assert-Queue (($merge -join ',') -eq '60,63') "to merge: your ✅ with no commit since, not queued, claimed or not (got $($merge -join ','))"
+Assert-Queue ((@($pend.Merge | Where-Object { $_.Number -eq 60 })[0].Mine) -and -not (@($pend.Merge | Where-Object { $_.Number -eq 63 })[0].Mine)) 'an approval not claimed is told apart'
 Assert-Queue (($decision -join ',') -eq '65') "on a decision: your ⚠️ with no answer since (got $($decision -join ','))"
 $e = Get-Entry (New-Node 67 -Comments @(, @('tom', 'MEMBER', 100, $warn)))
 Assert-Queue ($e.SkipKind -eq 'Decision' -and -not (Get-ClaimRefusal (ConvertTo-ClaimItem (New-Node 67 -Comments @(, @('tom', 'MEMBER', 100, $warn)))) 'maya' $now)) 'another reviewer''s ⚠️ stays open to claim'
