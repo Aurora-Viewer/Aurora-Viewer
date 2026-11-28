@@ -203,12 +203,16 @@ Actual grid login and teleporting are performed by the human.
 `AURORA_TRANSLATE_MODEL` names the model file of the local chat translation
 (Preferences › Chat › Translation) for this launch, over the setting, which it
 does not change; Preferences says so under the model row. The model is a
-Qwen2.5 Instruct GGUF (`qwen2.5-1.5b-instruct-q4_k_m.gguf` is the one
-measured); the viewer downloads one only when the user picks it in
-Preferences (below). `AURORA_TRANSLATE_TOKENIZER` names
+Qwen2.5 or Qwen3 Instruct GGUF (`qwen2.5-1.5b-instruct-q4_k_m.gguf` and
+`Qwen3-4B-Instruct-2507-Q4_K_M.gguf` are the ones measured); the viewer
+downloads one only when the user picks it in Preferences (below).
+`AURORA_TRANSLATE_TOKENIZER` names
 its `tokenizer.json`; without it the one next to the model is used, else the
 model file's own (the same ids on every prompt, checked by
-`examples/spike.rs`). The model loads with the first line to translate, so a
+`examples/spike.rs`). A `tokenizer.json` whose added tokens are not the
+model's (Qwen2.5's beside a Qwen3 file, as in a folder that holds both) is
+left out for the model file's own, and the load line of the log says so
+(`left out, another model's`). The model loads with the first line to translate, so a
 launch with "Translate incoming chat" off and no use of the translate button
 loads nothing. The log tells the model chosen (`translation: model …`), its
 load with the working set before and after (`translation: model loaded in …`),
