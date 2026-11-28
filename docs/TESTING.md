@@ -6648,6 +6648,14 @@ locked layouts, and the native versus ordinary button.
 again at the same position at frame 500: the context must be closed at frame 620,
 without executing a button action or reopening in the same input frame.
 
+`AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
+saved bars, whatever the settings say; the demo never shows it otherwise. Its
+answer is real and saved to the shared settings: "Try the Aurora interface"
+replaces the saved bars and keeps them for "Previous interface" (Customize
+interface, after the built-in interfaces), which puts them back. A capture only
+draws it and changes nothing. `notice-previous` opens Customize interface at
+frame 300 with "Previous interface" shown, even with no bars kept.
+
 `AURORA_DEMO_TOOLBAR=defaults` shows the restored layout without an SLURL toggle,
 with one information block, a separate media/music/volume block, and the
 notification bell alone in the rightmost block. The chat block starts at the left.

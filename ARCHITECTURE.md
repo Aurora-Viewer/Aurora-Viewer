@@ -103,6 +103,13 @@ block, then adds graphics/environment controls at the top and camera tools
 not already placed at the left. Snapshot/camera controls therefore keep their
 Aurora bottom positions; photo roll and immersive mode stay on the left.
 Typed import commands open the existing per-type windows and stay in Advanced.
+`ui/toolbar/notice.rs` is the modular interface's one-time notice: whether a profile's
+bars come from before the interfaces (no interface chosen, not a built-in one; a new
+profile is settled by `Settings::migrate_toolbar`), its modal, and the bars its offer of
+the Aurora interface replaces, kept in `Settings::toolbar_previous` for the editor's
+"Previous interface". `app/interface_notice.rs` shows it once in the world, never in
+the demo outside `AURORA_DEMO_TOOLBAR=notice`.
+
 `ui/toolbar/selection.rs` persists the selected built-in or personal preset identity
 and its confirmed portable snapshot separately from toolbar exports. The editor caches
 normalized presentation, highlights that identity and reports unsaved edits until a
