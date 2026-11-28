@@ -192,7 +192,10 @@ impl App {
                 };
                 // saved like the switch of the graphics menu (BarAction::FpsCap)
                 self.settings.save();
-                self.report_command(report);
+                // Aurora's own command sends nothing to the grid: its report
+                // stays in the local chat, never whispered on the announce
+                // channel of the ported commands (report_command).
+                self.world.system_message(report);
             }
             Command::Bandwidth(kbps) => {
                 self.settings.bandwidth_kbps = kbps;
