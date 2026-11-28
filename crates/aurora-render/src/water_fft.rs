@@ -284,6 +284,13 @@ pub struct Ocean {
     foam_time: Option<f64>,
     fine: std::sync::Arc<FineSpectrum>,
     pub maps: std::sync::Arc<OceanMaps>,
+    /// The fold (of the maps as they are, unscaled) a crest must pass to
+    /// leave foam behind: the whitecaps' (`SeaDriver`, from
+    /// `whitecap_folds`). The foam a crest leaves is the foam of a crest
+    /// that broke white; remembering every crest's fold, the foam drawn
+    /// behind the crests as they thin (env.wgsl `left`) whitened a gale's
+    /// whole sea in a milky sheet. 0 keeps every fold.
+    pub foam_from: f32,
 }
 
 impl Default for Ocean {
@@ -333,6 +340,7 @@ impl Ocean {
             foam_time: None,
             fine: std::sync::Arc::default(),
             maps: std::sync::Arc::new(OceanMaps::default()),
+            foam_from: 0.0,
         }
     }
 
@@ -601,6 +609,8 @@ impl Ocean {
                 let d = texels[base + i];
                 let s = texels[base + n * n + i];
                 let fold = 1.0 - ((1.0 + s[2]) * (1.0 + s[3]) - d[3] * d[3]);
+                // (only a crest that breaks white leaves foam: `foam_from`)
+                let fold = if fold >= self.foam_from { fold } else { 0.0 };
                 *f = fold.max(spread[i] * fade).max(0.0);
                 ride[i] = fold.max(carried[i] * ride_fade).max(0.0);
                 texels[base + 2 * n * n + i] = [f.max(ride[i]), 0.0, 0.0, 0.0];
@@ -853,6 +863,28 @@ mod tests {
             ocean.linger(&mut texels, t, toward, 16.0, true);
         }
         assert!(foam(&texels, 40, 40) < 0.01);
+    }
+
+    #[test]
+    fn only_a_crest_that_breaks_white_leaves_foam() {
+        let mut ocean = Ocean::new();
+        let toward = Vec2::X;
+        ocean.update(10.0, toward, 16.0, Spectrum::Jonswap, 1.0, FETCH, 1.0, true);
+        let n = OCEAN_N;
+        let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
+        // two folds on the long cascade: 0.3 and 0.6, the whitecaps' from 0.45
+        texels[n * n + 40 * n + 40][2] = -0.3;
+        texels[n * n + 80 * n + 80][2] = -0.6;
+        ocean.foam_from = 0.45;
+        ocean.foam_time = None;
+        ocean.linger(&mut texels, 0.0, toward, 16.0, true);
+        let foam = |t: &[[f32; 4]], x: usize, y: usize| t[2 * n * n + y * n + x][0];
+        assert_eq!(foam(&texels, 40, 40), 0.0, "a crest short of breaking white");
+        assert!((foam(&texels, 80, 80) - 0.6).abs() < 1e-5, "{}", foam(&texels, 80, 80));
+        // the whitecap moves on: its foam stays a while
+        texels[n * n + 80 * n + 80][2] = 0.0;
+        ocean.linger(&mut texels, 0.5, toward, 16.0, true);
+        assert!(foam(&texels, 80, 80) > 0.3, "{}", foam(&texels, 80, 80));
     }
 
     #[test]

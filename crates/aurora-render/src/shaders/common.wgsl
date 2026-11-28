@@ -3811,6 +3811,25 @@ fn water_foam_lace_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     let footprint=sqrt(mean*max(length(gx),length(gy)));
     return vec3<f32>(max(a.r,b.r*0.85),max(a.a,b.a*0.85),1.0-smoothstep(0.02,0.07,footprint));
 }
+// The lace as old foam has it (water_foam_lace_grad's x, y, z), stretched
+// three times along the wind on a 2.2 m tile: as foam left behind a crest
+// thins it is drawn out downwind into streaks and lines, where fresh foam
+// is a round-celled lace. One read, through the anisotropic sampler along
+// the pixel's span turned the same way.
+fn water_foam_streak_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
+    let slot=u32(water_fx.fine.w);
+    let w=water_fx.sea.wind.xy;
+    let drift=p-w*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
+    let q=drift+warp*1.4;
+    // (into the wind's frame: along it a third as fast, so three times as long)
+    let a=vec2<f32>(w.x/3.0,-w.y);let b=vec2<f32>(w.y/3.0,w.x);
+    let turn=mat2x2<f32>(a,b)*(1.0/2.2);
+    let s=sample_tex_grad(slot,turn*q,turn*gx,turn*gy);
+    let mean=sqrt(max(length(gx)*length(gy),1e-10));
+    let footprint=sqrt(mean*max(length(gx),length(gy)));
+    return vec3<f32>(s.r,s.a,1.0-smoothstep(0.02,0.07,footprint));
+}
 // How much of the lace `amount` of foam shows (0..1): thick foam fills its
 // cells, thin foam leaves only its strands, and fades as it thins (foam
 // left behind by a crest dissolves as it lingers, water_fft.rs `linger`,

@@ -1604,7 +1604,10 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // maps, jagged, as calm as the sea here (the shelter); the foam
         // their folds leave joins the long chop's
         fine=water_fx_fine(flow,fine_dx,fine_dy,swell.chop*shelter,open);
-        swell.linger=max(swell.linger,fine.foam);
+        // (the foam the crests leave is the CPU maps' alone, whose folds
+        // the whitecaps' are measured on: the finer maps' short waves,
+        // drawn in more detail, fold far past them, and taking their foam
+        // too covered a gale's sea in pale streaks)
         // (dpdx = g·∂p/∂x and dpdy = g·∂p/∂y, solved for g)
         let fold_x=dpdx(fine.fold);let fold_y=dpdy(fine.fold);
         let fold_det=fine_dx.x*fine_dy.y-fine_dx.y*fine_dy.x;
@@ -1650,6 +1653,11 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // they weigh on the whole shader, the plain water included), and before
     // the sun's shadow, looked up only where the glint or the foam shows it.
     var foam = 0.0;
+    // the whitecaps' foam before its lace, how old it is (0 fresh, 1 old)
+    // and the lace's thickness where it shows (the foam's look, below)
+    var foam_body = 0.0;
+    var foam_age = 0.0;
+    var foam_thick = 0.6;
     if((water_fx.counts.z &14u)!=0u) {
         let p=in.world_pos.xy;let depth=max(in.level-bed.x,0.0);
         // Shore depth always comes from terrain, never an avatar or submerged
@@ -1728,10 +1736,22 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         let folds=water_cap_folds(water_fx.sea);
         let cap_start=folds.x;
         let veil_start=folds.y;
-        // (the veil also takes the foam the crests left in the last
-        // seconds, fading and drawn out downwind (water_fft.rs): thinner,
-        // from deeper folds only, so a gale's sea is streaked, not grey)
-        if(water_fx_on(8u) && max(swell.breakers,swell.linger-0.14)>veil_start-0.04) {
+        // Foam has a life (Beaufort 6 to 8: "foam from breaking waves
+        // begins to be blown in streaks along the direction of the wind"):
+        // a burst where a crest breaks, then what it leaves, stretched out
+        // downwind behind the wave as it thins, then a lace of strands
+        // that dissolves. The maps keep each crest's fold where it broke,
+        // fading over some 4.5 s and spread along the wind (water_fft.rs
+        // `linger`); `left` is it against the fold a whitecap starts at:
+        // 1 as the crest breaks, falling to nothing some 10 s after. It
+        // showed only while still past that fold, a second or so, so every
+        // patch on the sea was a fresh one and no crest left a trail ("all
+        // the foam is the same age", 2026-11-27). `foam_age` (0 fresh, 1
+        // old) draws the old foam's lace streaked along the wind, thinner
+        // and greyer; `foam_body`, the foam before its lace, the bubbles
+        // the breaking drove under the surface (the glow below).
+        let left=clamp(swell.linger/max(cap_start,0.06),0.0,1.5);
+        if(water_fx_on(8u) && (swell.breakers>veil_start-0.04 || left>0.12)) {
             let toward=water_fx.sea.wind.xy;
             let along=vec2<f32>(dot(p,toward),dot(p,vec2<f32>(-toward.y,toward.x)));
             let drift=vec2<f32>(frame.camera_pos.w*(0.3+0.04*water_fx.sea.wind.z),0.0);
@@ -1749,12 +1769,18 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             // bare: "the old foam is completely gone from the chops", the
             // human, 2026-11-27)
             let core=smoothstep(cap_start-0.06,cap_start+0.12,swell.breakers);
-            let veil=max(smoothstep(veil_start-0.04,veil_start+0.08,swell.breakers),smoothstep(cap_start+0.02,cap_start+0.3,swell.linger)*0.75);
+            let veil=smoothstep(veil_start-0.04,veil_start+0.08,swell.breakers);
+            // what the crests left: thick at first, thinning as it fades
+            let trail=smoothstep(0.12,0.9,left)*(1.0-core);
             // (the Sea panel's foam: more or less of it)
             // (past 100 %, more of the dense core only: the veil and what
             // lingers, turned up with it, spread the faint foam behind every
             // crest into a grey haze)
-            foam+=(core*(0.5+0.35*rough)*water_fx.sea.look.x+veil*0.28*min(water_fx.sea.look.x,1.0))*gusty;
+            let capped=(core*(0.5+0.35*rough)*water_fx.sea.look.x+max(veil*0.28,trail*0.42)*min(water_fx.sea.look.x,1.0))*gusty;
+            foam+=capped;
+            // (fresh where it breaks now, old as what it left thins)
+            let fresh=max(core,smoothstep(0.9,1.2,left));
+            foam_age=select(0.0,(1.0-fresh)*smoothstep(0.0,0.05,capped),capped>0.0);
         }
         // The crests of the small wind waves: a young wind sea's short waves
         // are steep however small, and from a gentle breeze on (Beaufort 3,
@@ -1811,6 +1837,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // neither the field (under 0.08) nor a wake has foam to tear.
         var wake_foam=0.0;
         if(water_fx_on(4u)){wake_foam=smoothstep(0.018,0.18,wake.w);}
+        foam_body=foam;
         if(foam>=0.08 || wake_foam>0.0) {
             if(water_foam_textured()) {
                 // the foam texture's lace, filtered along the pixel's own
@@ -1818,8 +1845,18 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 // the pixel, its mean or its longest side, it either
                 // stepped from pixel to pixel along the view, or gave way
                 // to its smooth average close in)
-                let lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
-                foam=water_foam_lace_cover(foam,lace)+wake_foam*water_foam_lace_cover(0.7,lace)*0.7;
+                var lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
+                // (old foam's lace streaked along the wind: water_foam_streak_grad)
+                if(foam_age>0.02){lace=mix(lace,water_foam_streak_grad(rest,fine_dx,fine_dy),foam_age);}
+                foam_thick=lace.y;
+                foam=water_foam_lace_cover(foam,lace);
+                // (old foam keeps the lace's strands only, thin lines
+                // drawn out along the wind: with the soft veil under its
+                // lace, the trails read as broad pale ribbons)
+                // (and where its strands are too fine to draw, it fades
+                // rather than turning into its average, a pale wash)
+                foam*=mix(1.0,smoothstep(0.35,0.7,lace.x)*lace.z,foam_age);
+                foam+=wake_foam*water_foam_lace_cover(0.7,lace)*0.7;
             } else {
                 let pattern=water_foam_pattern(p,footprint);
                 foam=water_foam_coverage(foam,pattern)+wake_foam*water_foam_coverage(1.0,pattern)*0.55;
@@ -2126,13 +2163,19 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     }
     var color = mix(fb, radiance, reflectance) + glint;
     color = mix(fb, color, min(1.0, fade * 60.0));
-    if(foam>0.0) {
-        let nl=max(frame.sun_dir.z,0.0);
+    if(foam>0.0 || foam_body>0.02) {
+        // Foam lies on the waves: lit by the slope of the wave under it, a
+        // little wrapped (a heap of bubbles, not a flat sheet), so the
+        // foam on a face turned to the sun is brighter than on the back of
+        // the crest. (Lit as if lying flat, every patch was the same white
+        // and read as a paper cut-out on the sea.)
+        let foam_n=normalize(mix(vec3<f32>(0.0,0.0,1.0),n,0.75));
+        let nl=clamp((dot(foam_n,l)+0.1)/1.1,0.0,1.0)*smoothstep(-0.05,0.1,l.z);
         // (foam is a near-white diffuser under the whole sky: out of the
         // sun it gives back most of the sky's light, as pale bluish white.
         // With a third of it, foam in the shade of a wall or a crest drew
         // grey, darker than the water round it.)
-        var foam_light=(frame.sky_horizon.rgb*0.6+frame.sun_color.rgb*nl*shadow/PI)*0.75;
+        var foam_light=(frame.sky_horizon.rgb*0.6*(0.75+0.25*foam_n.z)+frame.sun_color.rgb*nl*shadow/PI)*0.75;
         if(is_classic_sky()) {
             // Classic water uses the sky's radiance units. Limit highlights
             // without shifting their hue or inheriting the seabed's GTAO.
@@ -2140,10 +2183,26 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let peak=max(lit.r,max(lit.g,lit.b));
             foam_light=lit/max(1.0,peak/1.15);
         }
+        foam_light=max(foam_light,vec3<f32>(0.0));
+        // The bubbles a breaking crest drives under the surface scatter the
+        // light back up through the water: a pale glow round and under the
+        // foam, in the water's own hue lifted toward white (the turquoise
+        // round a real whitecap and in its wake). Taken on the foam before
+        // its lace, which is smooth and reaches a little past it, and
+        // fainter as the foam ages and its bubbles rise out.
+        let fog_hue=frame.water_fog.rgb*vec3<f32>(1.0,0.8,1.0);
+        let hue=fog_hue/max(max(fog_hue.r,fog_hue.g),max(fog_hue.b,0.001));
+        let aerated=foam_light*mix(hue,vec3<f32>(1.0),0.45)*0.55;
+        let cloud=smoothstep(0.25,0.8,foam_body)*0.25*(1.0-foam_age);
+        color=mix(color,aerated,cloud);
         // foam is aerated water: lit like the sky and the sun, but keeping
-        // some of the water's own colour, and never quite opaque
-        let tinted=mix(max(foam_light,vec3<f32>(0.0)),color*1.15+foam_light*0.35,0.3);
-        color=mix(color,tinted,foam*0.78);
+        // some of the water's own colour, and never quite opaque. Thin
+        // lace lets more of the water through than a thick heap, and old
+        // foam, thinning, more than fresh.
+        let heap=clamp(foam_thick,0.0,1.0);
+        let heaped=mix(0.8,1.06,heap);
+        let tinted=mix(foam_light*heaped,color*1.15+foam_light*0.35,mix(0.42,0.22,heap));
+        color=mix(color,tinted,foam*mix(0.82,0.62,foam_age));
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The

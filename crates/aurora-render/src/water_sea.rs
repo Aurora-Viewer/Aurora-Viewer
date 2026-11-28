@@ -921,8 +921,13 @@ impl SeaDriver {
                 idle => idle,
             };
             let next = f64::from(time) + f64::from(dt.clamp(0.0, 0.1));
+            // the fold the whitecaps' dense core starts at, for the foam the
+            // crests leave (`Ocean::foam_from`): measured on the maps scaled
+            // as drawn, and the maps themselves are unscaled
+            let foam_from = (self.foam_aim[0] / sea.look[1].max(0.05)).max(0.0);
             let job = match job {
                 OceanJob::Idle(mut ocean) => OceanJob::Busy(std::thread::spawn(move || {
+                    ocean.foam_from = foam_from;
                     let maps = ocean.update(next, heading, speed, kind, chop, fetch, 1.0, lakes);
                     (ocean, maps)
                 })),
