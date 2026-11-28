@@ -11928,6 +11928,8 @@ impl App {
         if self.plugin_pack.poll(plugins_wanted, self.net.runtime()) {
             self.media.set_pack_dir(self.plugin_pack.dir());
         }
+        // the download of a translation model, whatever the screen
+        self.translate_download();
         self.options_ui.media_pack = self.plugin_pack.state();
         ui::web_view::set_plugins_status(&self.egui_ctx, self.plugin_pack.state());
         // the media filter's list in the preferences: the account's while
@@ -15905,6 +15907,10 @@ impl App {
                     Window::Preferences => {
                         ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
                         self.options_ui.open_translation();
+                    }
+                    Window::Download => {
+                        ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                        self.options_ui.open_translation_download();
                     }
                 }
             }
@@ -19931,6 +19937,7 @@ impl App {
             self.busy_pause_notice(&ctx, &p);
             self.video_memory_notice(&ctx, &p);
             self.media_pack_card(&ctx, &p);
+            self.translate_offer_card(&ctx, &p);
         }
         // the far avatars posed for Inspect's 3D view, named again while it
         // is drawn (not with the interface off)

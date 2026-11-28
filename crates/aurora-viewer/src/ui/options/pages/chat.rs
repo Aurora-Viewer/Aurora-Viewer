@@ -889,7 +889,7 @@ fn translation(cx: &mut Cx) {
             |ui, s| language_combo(ui, &mut s.translate.outgoing_language, outgoing),
         );
         let p = cx.p;
-        cx.keywords("gguf qwen").below().row_with(
+        cx.keywords("gguf qwen download hugging face").below().row_with(
             tr!("ui-options-translate-model"),
             tr!("ui-options-translate-model-hint"),
             &field!(translate.model),
@@ -904,6 +904,9 @@ fn translation(cx: &mut Cx) {
                     }
                     if let Some(path) = &st.translate_model_env {
                         let text = tr!("ui-options-translate-model-env", path = path.as_str());
+                        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
+                    } else if let Some(path) = &st.translate_model_session {
+                        let text = tr!("ui-options-translate-model-session", path = path.as_str());
                         ui.add(egui::Label::new(RichText::new(text).size(11.5).color(p.muted)).wrap());
                     }
                     ui.horizontal(|ui| {
@@ -920,20 +923,44 @@ fn translation(cx: &mut Cx) {
                         {
                             r.folder = Some((Folder::TranslateModel, FolderChoice::Pick));
                         }
+                        // a model of the catalogue (translate_download.rs)
+                        if action_button(
+                            ui,
+                            &p,
+                            "download-filled",
+                            tr!("ui-options-translate-model-download"),
+                            ActionKind::Flat,
+                            size,
+                        )
+                        .clicked()
+                        {
+                            let dl = &mut st.translate_download;
+                            dl.open = !dl.open;
+                            if !dl.open {
+                                dl.ask = Some(crate::ui::options::translate_download::Ask::Close);
+                            }
+                        }
                         if !set.is_empty()
                             && action_button(ui, &p, "x", tr!("ui-options-translate-model-clear"), ActionKind::Flat, size).clicked()
                         {
                             r.folder = Some((Folder::TranslateModel, FolderChoice::Default));
                         }
                     });
-                    // off, not loaded, loading, ready or the error
-                    let status = &st.translate_status;
-                    let color = if status.is_error() { p.warn } else { p.muted };
-                    ui.add(egui::Label::new(RichText::new(status.text()).size(11.5).color(color)).wrap());
+                    crate::ui::options::translate_download::panel(ui, &p, &mut st.translate_download);
+                    // off, not loaded, loading, ready or the error; a
+                    // download's failure while it is the last word
+                    let (text, error) = match st.translate_download.failure() {
+                        Some(failure) => (failure.text(), !matches!(failure, crate::translate::download::Failure::Cancelled)),
+                        None => (st.translate_status.text(), st.translate_status.is_error()),
+                    };
+                    let color = if error { p.warn } else { p.muted };
+                    ui.add(egui::Label::new(RichText::new(text).size(11.5).color(color)).wrap());
                 });
                 false
             },
         );
+        // the card that offers a model, answered once
+        cx.track(&field!(translate.download_offered));
     });
 }
 

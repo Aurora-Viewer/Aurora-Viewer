@@ -3485,6 +3485,23 @@ pub fn media_plugins_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("media-plugins"))
 }
 
+/// Where the local chat translation's models are downloaded
+/// (`translate/download.rs`), one folder per model: next to the media
+/// plugins, outside the cache (a model is no cache asset) and shared by the
+/// demo and the real sessions, as a model weighs up to some GB.
+/// `AURORA_TRANSLATE_MODELS_DIR` names another folder for a launch.
+pub fn translate_models_dir() -> PathBuf {
+    if let Some(root) = unit_test_root() {
+        return root.join("models");
+    }
+    if let Some(test) = aurora_updater::test_environment() {
+        return test.root.join("models");
+    }
+    directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
+        .map(|d| d.data_local_dir().join("models"))
+        .unwrap_or_else(|| PathBuf::from("models"))
+}
+
 /// What a settings file says of the viewer window: (its maximized state,
 /// whether it gives a size).
 fn saved_window_state(file: &serde_json::Value) -> (Option<bool>, bool) {
