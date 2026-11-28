@@ -153,23 +153,29 @@ when it leaves the same bars). A change becomes a step on the first settled
 frame that changes nothing, so the next frame's composition (top bar, chat and
 import controls) belongs to it. A floating block that moves is a step only
 while a pointer pressed on it is down or released that frame; one moved by the
-window (a resize, a clamp, the interface's scale) is followed, not recorded, and carried into the older steps
-that had it at its old place, so no undo puts it back. An interface loaded
-while editing (`ToolbarUi::interface_loaded`) also records the preferences it
-wrote (`Load`): its undo puts back each of them that still has the loaded
-value, and the selected interface, and its redo writes again only what the
-undo put back (`Load::take_back`); a load that wrote only bars is still undone
-as one; a change still under way when an interface is loaded (a name being typed), or when a pointer is pressed with no other button held, on a frame that changes nothing (a field such as the editor's search keeps the keyboard through a drag), is sealed as a step first. The chat thumbnails' slot follows the Conversations button except on
-the frame such an undo restores the bars; the slot it sets is recorded with
-the button's edit as a load's (`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so
-that edit's undo puts back the choice the thumbnails had. The lock, the migration flags and the
-shown blocks change outside editing too, so a restored step keeps their current
-values, except a block the live layout no longer has, or whose shortcut it
-lost, which comes back as the step had it; a block the restored layout gives
-no shortcut shows. Ctrl+Z is left to a window with its
-own history (Build and its tool windows, the poser) in front of the
-editor or focused in its own native window, and to a web page, a media face or
-the Director holding the keyboard, wherever its window stands (a click on any window laid over the
+window (a resize, a clamp, the interface's scale) is followed, not recorded,
+and carried into the older steps that had it at its old place, so no undo puts
+it back. An interface loaded while editing (`ToolbarUi::interface_loaded`) also
+records the preferences it wrote (`Load`): its undo puts back each of them that
+still has the loaded value, and the selected interface, and its redo writes
+again only what the undo put back (`Load::take_back`); a load that wrote only
+bars is still undone as one. The notice's offer and the editor's "Previous
+interface" (`notice`) are such loads: their undo also puts back the bars kept
+for that button. A change still under way when an interface is loaded (a name
+being typed), or when a pointer is pressed with no other button held, on a
+frame that changes nothing (a field such as the editor's search keeps the
+keyboard through a drag), is sealed as a step first. The chat thumbnails' slot
+follows the Conversations button except on the frame such an undo restores the
+bars; the slot it sets is recorded with the button's edit as a load's
+(`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so that
+edit's undo puts back the choice the thumbnails had. The lock, the migration
+flags and the shown blocks change outside editing too, so a restored step keeps
+their current values, except a block the live layout no longer has, or whose
+shortcut it lost, which comes back as the step had it; a block the restored
+layout gives no shortcut shows. Ctrl+Z is left to a window with its own history
+(Build and its tool windows, the poser) in front of the editor or focused in
+its own native window, and to a web page, a media face or the Director holding
+the keyboard, wherever its window stands (a click on any window laid over the
 Director, the editor's foreground windows included, does not give it the
 keyboard; a click in a menu itself changes nothing; while a window popped
 out with the system's focus, whose keys the viewer's handling also hears,
@@ -3537,6 +3543,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `ui/voice_controls.rs`, `demo_voice_controls.rs` | The toolbar's Voice controls window (FSFloaterVoiceControls, FSParticipantList): the title by voice channel, our row, the participants joined / invited / left (left ones removed after 10 s), sort by name or recent speakers, Leave call, the RLV restriction |
 | `grid_status.rs`, `grid_status/tests.rs`, `ui/grid_status.rs`, `app/grid_status.rs`, `demo_grid_status.rs` | Help › Grid status and the toolbar's Grid status command (LLFloaterGridStatus): the grid's status feed (Second Life's Atom feed, an OpenSim grid's `OpenSimExtras` `GridStatusRSS`), fetched off the frame every 60 s while the command stands on a toolbar or the window is open, read as entries and updates (Atom or RSS 2.0, the status page's HTML), and the new or changed entries that flash the button (`grid_status.rs`); the native window listing them (`ui/grid_status.rs`); the polling, the flash and the window in the frame (`app/grid_status.rs`); the demo feed (`AURORA_DEMO_GRID_STATUS`) |
 | `pose_stand.rs`, `ui/pose_stand.rs`, `app/pose_stand.rs`, `demo_pose_stand.rs` | The toolbar's pose stand (FSFloaterPoseStand, FSPose): the eleven poses of posestand.xml, the opening and closing rules as ordered effects (the AO paused, the optional ground lock, every animation stopped, the pose started and stopped through AgentAnimation), the FSPoseStandLock / FSPoseStandLastSelectedPose settings (`pose_stand.rs`); the window, a list of poses and the lock (`ui/pose_stand.rs`); the effects sent and the window's opening / closing followed each frame (`app/pose_stand.rs`); the offline scenario (`AURORA_DEMO_POSE_STAND`) |
+| `settings/autoresponse_account.rs` | The automatic responses of each account (#5024, the Legacy Viewer's settings_per_account.xml): the modes, rejections and texts of `Settings::autoresponse` are bound at login to `accounts/<id>/autoresponse.json`, written only by the viewer logged in to that account, while settings.json keeps the values of before the login; the first account takes the former shared values, the next ones their texts with every mode off |
 | `settings/registry.rs` | The settings by name (`camera.fov`), read from their serialised form so that the list cannot drift: kind, value, default, and a change that goes back through the settings' deserialisation and `sanitized`. Keeps out the login, this PC's values, service keys and any text holding a UUID; `Locks` is the rule for what RLVa holds |
 | `ui/camera_position.rs` | The camera position window (LLFloaterPreferenceViewAdvanced) of the Controls window's Position button: the live camera and focus offsets and the distance, Reset angles, save as a camera position; its offset fields are also Preferences › Camera's, and keep a value set past their range |
 | `ui/debug_settings.rs`, `app/debug_settings.rs` | The Debug Settings window (LLFloaterSettingsDebug) over `settings/registry.rs`: search, changed only, the editor of each kind, Copy name, Reset, the warning; a setting's comment is what Preferences says of it (`options::describe_settings`) |
