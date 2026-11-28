@@ -53,7 +53,8 @@ pub struct Settings {
     /// The language the field's button translates into (Aurora's; the last
     /// one chosen in its menu).
     pub outgoing_language: String,
-    /// The model file (a Qwen2.5 instruct GGUF), on this PC; empty: none.
+    /// The model file (a Qwen2.5 or Qwen3 instruct GGUF), on this PC; empty:
+    /// none.
     pub model: String,
     /// The card that offers to download a model was shown and answered:
     /// it never comes again (Preferences keeps its Download button).
