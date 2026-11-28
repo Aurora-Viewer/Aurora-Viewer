@@ -63,6 +63,8 @@ pub struct Request {
     /// back in front of the translation.
     pub text: String,
     pub target: Language,
+    /// Additional languages to leave unchanged (incoming chat only).
+    pub skip: Vec<Language>,
 }
 
 /// What the worker is doing, for the interface.
@@ -455,7 +457,8 @@ fn translate(
     let id = r.id;
     let keep_going = || shared.abort.load(Ordering::Relaxed) != id;
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        l.pool.install(|| l.engine.translate(&r.text, r.target, &keep_going))
+        l.pool
+            .install(|| l.engine.translate_skipping(&r.text, r.target, &r.skip, &keep_going))
     }));
     match result {
         Ok(Ok(t)) => {
@@ -494,6 +497,7 @@ mod tests {
             kind,
             text: format!("line {id}"),
             target: Language::English,
+            skip: Vec::new(),
         }
     }
 

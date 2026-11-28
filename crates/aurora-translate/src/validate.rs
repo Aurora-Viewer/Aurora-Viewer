@@ -148,10 +148,11 @@ fn words(text: &str) -> Vec<String> {
 }
 
 /// Whether the translation is mostly the original's own words: the model
-/// rephrased or punctuated a line already in `target` instead of
-/// translating it. A translation keeps names, chat abbreviations and the
-/// words of the line already in `target` (a mixed line), not the rest.
-fn near_copy(original: &str, translation: &str, target: Language) -> bool {
+/// rephrased or punctuated a line already in `target` (or a language in
+/// `skip`) instead of translating it. A translation keeps names, chat
+/// abbreviations and the words of the line already in `target` (a mixed
+/// line), not the rest.
+fn near_copy(original: &str, translation: &str, target: Language, skip: &[Language]) -> bool {
     let (source, answer) = (words(original), words(translation));
     let counted: Vec<&str> = source.iter().map(String::as_str).filter(|w| !KEPT_WORDS.contains(w)).collect();
     if counted.len() < NEAR_COPY_MIN_WORDS {
@@ -170,26 +171,28 @@ fn near_copy(original: &str, translation: &str, target: Language) -> bool {
         }
     }
     let share = (counted.len() - replaced.len()) as f64 / counted.len() as f64;
-    let bar = if crate::lang::leans_to(original, target) {
+    let bar = if crate::lang::leans_to_any(original, target, skip) {
         NEAR_COPY_SHARE_STRICT
     } else {
         NEAR_COPY_SHARE
     };
-    share >= bar && !translated_passage(&replaced, target)
+    share >= bar && !translated_passage(&replaced, target, skip)
 }
 
 /// Whether the words a translation replaced are a passage in another
 /// language: the model translated the part of a mixed line that was not in
-/// `target`.
-fn translated_passage(replaced: &[&str], target: Language) -> bool {
+/// `target` or `skip`.
+fn translated_passage(replaced: &[&str], target: Language, skip: &[Language]) -> bool {
     replaced.len() >= PASSAGE_MIN_WORDS
-        && crate::lang::detect_among(&replaced.join(" "), &Language::ALL)
-            .is_some_and(|d| d.language != Some(target) && d.confidence >= WRONG_LANGUAGE_CONFIDENCE)
+        && crate::lang::detect_among(&replaced.join(" "), &Language::ALL).is_some_and(|d| {
+            d.language.is_none_or(|lang| lang != target && !skip.contains(&lang)) && d.confidence >= WRONG_LANGUAGE_CONFIDENCE
+        })
 }
 
 /// Whether `translation` (cleaned, without the emote prefix) may be shown
-/// for `original` (the text translated, without it).
-pub fn check(original: &str, translation: &str, target: Language, hit_limit: bool) -> Result<(), Discard> {
+/// for `original` (the text translated, without it), leaving `skip`
+/// languages untranslated as well as `target`.
+pub fn check_with_skip(original: &str, translation: &str, target: Language, skip: &[Language], hit_limit: bool) -> Result<(), Discard> {
     if hit_limit {
         return Err(Discard::TokenLimit);
     }
@@ -199,7 +202,7 @@ pub fn check(original: &str, translation: &str, target: Language, hit_limit: boo
     if is_unchanged(translation, original) {
         return Err(Discard::Unchanged);
     }
-    if near_copy(original, translation, target) {
+    if near_copy(original, translation, target, skip) {
         return Err(Discard::NearCopy);
     }
     if !plausible_length(original, translation) {
@@ -209,6 +212,12 @@ pub fn check(original: &str, translation: &str, target: Language, hit_limit: boo
         return Err(Discard::WrongLanguage(code));
     }
     Ok(())
+}
+
+/// Whether `translation` (cleaned, without the emote prefix) may be shown
+/// for `original` (the text translated, without it).
+pub fn check(original: &str, translation: &str, target: Language, hit_limit: bool) -> Result<(), Discard> {
+    check_with_skip(original, translation, target, &[], hit_limit)
 }
 
 #[cfg(test)]
@@ -454,5 +463,29 @@ mod tests {
         // one word of two kept: a translation
         assert_eq!(check("Hallo Mike", "Hello Mike", Language::English, false), Ok(()));
         assert_eq!(check("brb", "Be right back", Language::English, false), Ok(()));
+    }
+
+    #[test]
+    fn skipped_language_rephrases_are_discarded() {
+        assert_eq!(
+            check_with_skip(
+                "okay werde mir die mal anschauen",
+                "Okay, hole mir die mal an.",
+                Language::English,
+                &[Language::German],
+                false
+            ),
+            Err(Discard::NearCopy)
+        );
+        assert_eq!(
+            check_with_skip(
+                "can u send me a tp pls",
+                "Can you send me a teleportation (TP) please?",
+                Language::German,
+                &[Language::English],
+                false
+            ),
+            Err(Discard::NearCopy)
+        );
     }
 }

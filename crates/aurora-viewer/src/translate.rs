@@ -50,6 +50,13 @@ pub struct Settings {
     /// TranslateLanguage: a language code, or "default", the interface's
     /// (LLTranslate::getTranslateLanguage).
     pub language: String,
+    /// Incoming languages left untranslated in addition to `language`
+    /// (ISO 639-1 codes).
+    pub skip_languages: Vec<String>,
+    /// Show the translate button beside the conversations' fields and allow
+    /// outgoing field translations (Aurora's; on by default when a model is
+    /// set).
+    pub outgoing: bool,
     /// The language the field's button translates into (Aurora's; the last
     /// one chosen in its menu).
     pub outgoing_language: String,
@@ -66,6 +73,8 @@ impl Default for Settings {
         Settings {
             incoming: false,
             language: DEFAULT_LANGUAGE.to_owned(),
+            skip_languages: Vec::new(),
+            outgoing: true,
             outgoing_language: Language::English.code().to_owned(),
             model: String::new(),
             download_offered: false,
@@ -74,11 +83,22 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// An unknown language goes back to its default.
+    /// An unknown language goes back to its default; skipped languages are
+    /// normalized to canonical codes and deduplicated.
     pub fn sanitized(mut self) -> Self {
         if self.language != DEFAULT_LANGUAGE && Language::from_code(&self.language).is_none() {
             self.language = DEFAULT_LANGUAGE.to_owned();
         }
+        let mut skip = Vec::with_capacity(self.skip_languages.len());
+        for code in self.skip_languages {
+            if let Some(lang) = Language::from_code(&code) {
+                let canonical = lang.code().to_owned();
+                if !skip.contains(&canonical) {
+                    skip.push(canonical);
+                }
+            }
+        }
+        self.skip_languages = skip;
         if Language::from_code(&self.outgoing_language).is_none() {
             self.outgoing_language = Language::English.code().to_owned();
         }
@@ -146,7 +166,9 @@ pub fn models_dir(env: &Env) -> PathBuf {
 pub struct Effective {
     pub incoming: bool,
     pub target: Language,
-    pub outgoing: Language,
+    pub skip_languages: Vec<Language>,
+    pub outgoing: bool,
+    pub outgoing_language: Language,
     pub model: Option<PathBuf>,
     pub tokenizer: Option<PathBuf>,
     /// The model comes from `AURORA_TRANSLATE_MODEL`.
@@ -156,11 +178,24 @@ pub struct Effective {
 pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effective {
     let set = s.model.trim();
     let model = env.model.clone().or_else(|| (!set.is_empty()).then(|| PathBuf::from(set)));
+    let target = target(&s.language, interface);
+    let mut skip_languages = Vec::with_capacity(s.skip_languages.len());
+    for code in &s.skip_languages {
+        if let Some(lang) = Language::from_code(code)
+            && lang != target
+            && !skip_languages.contains(&lang)
+        {
+            skip_languages.push(lang);
+        }
+    }
     Effective {
-        // AURORA_DEMO_TRANSLATE turns it on for the demo's run alone
+        // AURORA_DEMO_TRANSLATE turns incoming and outgoing on for the demo's
+        // run alone
         incoming: s.incoming || (demo && env.demo.is_some()),
-        target: target(&s.language, interface),
-        outgoing: Language::from_code(&s.outgoing_language).unwrap_or(Language::English),
+        target,
+        skip_languages,
+        outgoing: s.outgoing || (demo && env.demo.is_some()),
+        outgoing_language: Language::from_code(&s.outgoing_language).unwrap_or(Language::English),
         model,
         tokenizer: env.tokenizer.clone(),
         model_from_env: env.model.is_some(),
@@ -184,10 +219,12 @@ pub enum Skip {
     Empty,
     /// Detected as the target language already.
     InTarget,
+    /// Detected as a language the user chose not to translate.
+    IgnoredLanguage,
 }
 
 /// Whether a line is translated into `target`, and why not.
-pub fn skip(line: &ChatLine, target: Language) -> Option<Skip> {
+pub fn skip(line: &ChatLine, target: Language, ignored: &[Language]) -> Option<Skip> {
     if line.origin != Origin::Live {
         return Some(Skip::History);
     }
@@ -205,7 +242,11 @@ pub fn skip(line: &ChatLine, target: Language) -> Option<Skip> {
     if !body.chars().any(char::is_alphabetic) {
         return Some(Skip::Empty);
     }
-    aurora_translate::lang::already_in(&line.text, target).then_some(Skip::InTarget)
+    match aurora_translate::lang::confident(&line.text) {
+        Some(lang) if lang == target => Some(Skip::InTarget),
+        Some(lang) if ignored.contains(&lang) => Some(Skip::IgnoredLanguage),
+        _ => None,
+    }
 }
 
 /// Where the reading of each conversation's lines stands: the lines are
@@ -348,11 +389,17 @@ impl Service {
     /// One frame: the worker follows the settings, new lines are asked,
     /// answers are handed to the interface. Never waits.
     pub fn frame(&mut self, world: &World, ui: &mut Translations, eff: &Effective, ctx: &egui::Context) {
+        if !eff.outgoing {
+            self.last_outgoing = None;
+            ui.cancel_outgoing();
+        }
         let config = eff.model.as_ref().map(|model| Config {
             model: model.clone(),
             tokenizer: eff.tokenizer.clone(),
         });
-        let outgoing = !ui.asks.is_empty() || ui.any_busy() || self.last_outgoing.is_some_and(|t| t.elapsed() < OUTGOING_KEEP);
+        let has_outgoing_ask = eff.outgoing && ui.asks.iter().any(|a| matches!(a, Ask::Translate { .. }));
+        let outgoing =
+            eff.outgoing && (has_outgoing_ask || ui.any_busy() || self.last_outgoing.is_some_and(|t| t.elapsed() < OUTGOING_KEEP));
         let wanted = config.filter(|_| eff.incoming || outgoing);
         if wanted.is_some() && self.translator.is_none() {
             let wake = ctx.clone();
@@ -391,14 +438,14 @@ impl Service {
         // the lines come in
         if eff.incoming && wanted.is_some() {
             self.scan.start(SystemTime::now());
-            self.read_lines(world, ui, eff.target);
+            self.read_lines(world, ui, eff.target, &eff.skip_languages);
         } else {
             self.scan.stop();
         }
 
         // the fields' requests
         let asks = std::mem::take(&mut ui.asks);
-        let asked = asks.iter().any(|a| matches!(a, Ask::Translate { .. }));
+        let asked = eff.outgoing && asks.iter().any(|a| matches!(a, Ask::Translate { .. }));
         if asked {
             self.note_load();
         }
@@ -408,13 +455,14 @@ impl Service {
         });
         for ask in asks {
             match (ask, &self.translator) {
-                (Ask::Translate { id, text, target }, Some(t)) if wanted.is_some() => {
+                (Ask::Translate { id, text, target }, Some(t)) if eff.outgoing && wanted.is_some() => {
                     self.last_outgoing = Some(Instant::now());
                     t.submit(Request {
                         id,
                         kind: Kind::Outgoing,
                         text,
                         target,
+                        skip: Vec::new(),
                     });
                 }
                 (Ask::Translate { id, .. }, _) => ui.outgoing_done(id, Err(())),
@@ -437,8 +485,8 @@ impl Service {
         }
 
         ui.target = Some(eff.target);
-        ui.button = eff.model.is_some();
-        ui.outgoing = eff.outgoing;
+        ui.button = eff.outgoing && eff.model.is_some();
+        ui.outgoing = eff.outgoing_language;
     }
 
     /// The memory before the model's load, when it loads now.
@@ -453,7 +501,7 @@ impl Service {
         }
     }
 
-    fn read_lines(&mut self, world: &World, ui: &mut Translations, target: Language) {
+    fn read_lines(&mut self, world: &World, ui: &mut Translations, target: Language, skip_languages: &[Language]) {
         let mut ask = Vec::new();
         {
             let mut read = |conversation, lines, clock| {
@@ -462,9 +510,9 @@ impl Service {
                     if ui.has(&key) || self.known.contains_key(&key) {
                         continue;
                     }
-                    match skip(line, target) {
+                    match skip(line, target, skip_languages) {
                         None => ask.push((key, line.text.clone())),
-                        Some(Skip::InTarget) => {
+                        Some(Skip::InTarget | Skip::IgnoredLanguage) => {
                             self.known.insert(key, true);
                             self.order.push_back(key);
                         }
@@ -498,6 +546,7 @@ impl Service {
                 kind: Kind::Incoming,
                 text,
                 target,
+                skip: skip_languages.to_vec(),
             });
         }
         while self.order.len() > MAX_KNOWN {
@@ -643,6 +692,8 @@ mod tests {
         // TranslateChat = 0, TranslateLanguage = "default"
         assert!(!s.incoming);
         assert_eq!(s.language, "default");
+        assert!(s.skip_languages.is_empty());
+        assert!(s.outgoing);
         assert_eq!(s.outgoing_language, "en");
         assert!(s.model.is_empty());
         assert!(!s.download_offered, "the card has not been answered");
@@ -653,11 +704,13 @@ mod tests {
     fn unknown_languages_go_back_to_their_default() {
         let s = Settings {
             language: "xx".into(),
+            skip_languages: vec!["EN_gb".into(), "xx".into(), "en".into(), "pt-BR".into()],
             outgoing_language: "nb".into(),
             ..Settings::default()
         }
         .sanitized();
         assert_eq!((s.language.as_str(), s.outgoing_language.as_str()), ("default", "en"));
+        assert_eq!(s.skip_languages, ["en", "pt"]);
         let s = Settings {
             language: "ja".into(),
             outgoing_language: "pt".into(),
@@ -681,10 +734,13 @@ mod tests {
     fn the_runs_variables_lie_over_the_settings() {
         let s = Settings {
             model: "C:/models/a.gguf".into(),
+            outgoing: false,
+            skip_languages: vec!["en".into(), "de".into(), "fr".into(), "de".into()],
             ..Settings::default()
         };
         let plain = effective(&s, false, &Env::default(), "en");
-        assert!(!plain.incoming && !plain.model_from_env);
+        assert!(!plain.incoming && !plain.outgoing && !plain.model_from_env);
+        assert_eq!(plain.skip_languages, [Language::German, Language::French]);
         assert_eq!(plain.model, Some(PathBuf::from("C:/models/a.gguf")));
         let env = Env {
             model: Some("D:/b.gguf".into()),
@@ -692,10 +748,11 @@ mod tests {
             ..Env::default()
         };
         let demo = effective(&s, true, &env, "en");
-        assert!(demo.incoming && demo.model_from_env);
+        assert!(demo.incoming && demo.outgoing && demo.model_from_env);
         assert_eq!(demo.model, Some(PathBuf::from("D:/b.gguf")));
         // the demo's variable does nothing outside the demo
-        assert!(!effective(&s, false, &env, "en").incoming);
+        let outside = effective(&s, false, &env, "en");
+        assert!(!outside.incoming && !outside.outgoing);
         assert_eq!(effective(&Settings::default(), false, &Env::default(), "en").model, None);
     }
 
@@ -703,35 +760,40 @@ mod tests {
     fn residents_objects_and_ims_are_translated_never_ours_nor_notices() {
         let target = Language::English;
         let text = "Hola, ¿me puedes mandar un tp?";
-        assert_eq!(skip(&line(ChatKind::Local(ChatType::Normal), text), target), None);
-        assert_eq!(skip(&line(ChatKind::Local(ChatType::Shout), text), target), None);
-        assert_eq!(skip(&line(ChatKind::Object(ChatType::Normal), text), target), None);
-        assert_eq!(skip(&line(ChatKind::Object(ChatType::OwnerSay), text), target), None);
-        assert_eq!(skip(&line(ChatKind::Im, text), target), None);
-        assert_eq!(skip(&line(ChatKind::Own(ChatType::Normal), text), target), Some(Skip::Own));
-        assert_eq!(skip(&line(ChatKind::System, text), target), Some(Skip::Notice));
-        assert_eq!(skip(&line(ChatKind::Invite(1), text), target), Some(Skip::Notice));
-        assert_eq!(skip(&line(ChatKind::ObjectIm, text), target), Some(Skip::ObjectIm));
+        assert_eq!(skip(&line(ChatKind::Local(ChatType::Normal), text), target, &[]), None);
+        assert_eq!(skip(&line(ChatKind::Local(ChatType::Shout), text), target, &[]), None);
+        assert_eq!(skip(&line(ChatKind::Object(ChatType::Normal), text), target, &[]), None);
+        assert_eq!(skip(&line(ChatKind::Object(ChatType::OwnerSay), text), target, &[]), None);
+        assert_eq!(skip(&line(ChatKind::Im, text), target, &[]), None);
+        assert_eq!(skip(&line(ChatKind::Own(ChatType::Normal), text), target, &[]), Some(Skip::Own));
+        assert_eq!(skip(&line(ChatKind::System, text), target, &[]), Some(Skip::Notice));
+        assert_eq!(skip(&line(ChatKind::Invite(1), text), target, &[]), Some(Skip::Notice));
+        assert_eq!(skip(&line(ChatKind::ObjectIm, text), target, &[]), Some(Skip::ObjectIm));
         assert_eq!(
-            skip(&line(ChatKind::Object(ChatType::Debug), text), target),
+            skip(&line(ChatKind::Object(ChatType::Debug), text), target, &[]),
             Some(Skip::ScriptError)
         );
         let mut history = line(ChatKind::Im, text);
         history.origin = Origin::Log;
-        assert_eq!(skip(&history, target), Some(Skip::History));
+        assert_eq!(skip(&history, target, &[]), Some(Skip::History));
         let mut blocked = line(ChatKind::Local(ChatType::Normal), text);
         blocked.blocked = true;
-        assert_eq!(skip(&blocked, target), Some(Skip::Blocked));
+        assert_eq!(skip(&blocked, target, &[]), Some(Skip::Blocked));
     }
 
     #[test]
     fn lines_without_words_or_in_the_target_are_left() {
         let im = |t| line(ChatKind::Im, t);
-        assert_eq!(skip(&im("😀 :) 123"), Language::English), Some(Skip::Empty));
-        assert_eq!(skip(&im("/me "), Language::English), Some(Skip::Empty));
+        assert_eq!(skip(&im("😀 :) 123"), Language::English, &[]), Some(Skip::Empty));
+        assert_eq!(skip(&im("/me "), Language::English, &[]), Some(Skip::Empty));
         let german = "Also ich hab heute den ganzen Nachmittag damit verbracht, mein neues Haus auf der Parzelle aufzubauen.";
-        assert_eq!(skip(&im(german), Language::German), Some(Skip::InTarget));
-        assert_eq!(skip(&im(german), Language::English), None);
+        assert_eq!(skip(&im(german), Language::German, &[]), Some(Skip::InTarget));
+        assert_eq!(skip(&im(german), Language::English, &[]), None);
+        assert_eq!(
+            skip(&im(german), Language::English, &[Language::German]),
+            Some(Skip::IgnoredLanguage)
+        );
+        assert_eq!(skip(&im(german), Language::English, &[Language::French]), None);
     }
 
     #[test]

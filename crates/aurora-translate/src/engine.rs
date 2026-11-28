@@ -19,7 +19,12 @@ use tokenizers::Tokenizer;
 
 use crate::Language;
 use crate::clean::clean_output;
-use crate::prompt::{END_OF_TEXT, IM_END, THINK, THINK_END, chat_prompt_parts, max_new_tokens, split_emote};
+use crate::gemma3;
+use crate::prompt::{
+    END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, IM_END, THINK, THINK_END, Template, chat_prompt_parts_with_skip, max_new_tokens,
+    prompt_parts_for, split_emote,
+};
+use crate::spm::SpmTokenizer;
 use crate::validate::{self, Discard};
 
 #[derive(Debug, thiserror::Error)]
@@ -41,7 +46,7 @@ pub enum Error {
 /// The model families the engine loads, told by the GGUF's
 /// `general.architecture`: each is a candle loader, a chat template and its
 /// stop tokens (`prompt.rs`). A file chosen by hand is read the same way as
-/// a downloaded one. Both take the same ChatML template and stop tokens.
+/// a downloaded one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Architecture {
     /// Qwen2 and Qwen2.5 (candle's `quantized_qwen2`).
@@ -49,16 +54,19 @@ pub enum Architecture {
     /// Qwen3 (candle's `quantized_qwen3`): Qwen3-4B-Instruct-2507, which
     /// answers without a thinking block.
     Qwen3,
+    /// Gemma 3 and TranslateGemma (`gemma3.rs`).
+    Gemma3,
 }
 
 impl Architecture {
-    pub const ALL: [Architecture; 2] = [Architecture::Qwen2, Architecture::Qwen3];
+    pub const ALL: [Architecture; 3] = [Architecture::Qwen2, Architecture::Qwen3, Architecture::Gemma3];
 
     /// The value of `general.architecture`.
     pub fn gguf_name(self) -> &'static str {
         match self {
             Architecture::Qwen2 => "qwen2",
             Architecture::Qwen3 => "qwen3",
+            Architecture::Gemma3 => "gemma3",
         }
     }
 
@@ -74,6 +82,26 @@ impl Architecture {
             None => Ok(Architecture::Qwen2),
         }
     }
+}
+
+/// Whether a Gemma 3 GGUF is TranslateGemma (fine-tuned for the structured
+/// source-to-target translation prompt).
+fn is_translate_gemma(content: &gguf_file::Content, model_path: &Path) -> bool {
+    let mentions = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("translategemma") || lower.contains("source_lang_code")
+    };
+    for key in ["general.name", "general.basename", "tokenizer.chat_template"] {
+        if content
+            .metadata
+            .get(key)
+            .and_then(|v| v.to_string().ok())
+            .is_some_and(|s| mentions(s))
+        {
+            return true;
+        }
+    }
+    model_path.file_name().and_then(|n| n.to_str()).is_some_and(mentions)
 }
 
 /// The positions a Qwen3 model is loaded for. Its GGUF says 262144, and
@@ -103,6 +131,7 @@ fn prepare_qwen3(metadata: &mut HashMap<String, Value>) -> usize {
 enum Model {
     Qwen2(quantized_qwen2::ModelWeights),
     Qwen3(quantized_qwen3::ModelWeights),
+    Gemma3(gemma3::ModelWeights),
 }
 
 impl Model {
@@ -111,6 +140,7 @@ impl Model {
         match self {
             Model::Qwen2(m) => m.forward(input, offset),
             Model::Qwen3(m) => m.forward(input, offset),
+            Model::Gemma3(m) => m.forward(input, offset),
         }
     }
 
@@ -118,6 +148,59 @@ impl Model {
         match self {
             Model::Qwen2(m) => m.clear_kv_cache(),
             Model::Qwen3(m) => m.clear_kv_cache(),
+            Model::Gemma3(m) => m.clear_kv_cache(),
+        }
+    }
+}
+
+/// Tokenizer used by [`Engine`]: Hugging Face `tokenizers::Tokenizer` for
+/// `tokenizer.json` and `"gpt2"` GGUFs (Qwen), or [`SpmTokenizer`] for
+/// `"llama"` SentencePiece GGUFs (Gemma 3 / TranslateGemma).
+enum TextTokenizer {
+    Hf(Box<Tokenizer>),
+    Spm(Box<SpmTokenizer>),
+}
+
+impl TextTokenizer {
+    fn from_gguf(content: &gguf_file::Content) -> Result<Self, Error> {
+        let model_kind = content
+            .metadata
+            .get("tokenizer.ggml.model")
+            .and_then(|v| v.to_string().ok())
+            .map(|s| s.to_ascii_lowercase());
+        match model_kind.as_deref() {
+            Some("llama") => Ok(TextTokenizer::Spm(Box::new(
+                SpmTokenizer::from_gguf(content).map_err(Error::Tokenizer)?,
+            ))),
+            _ => Ok(TextTokenizer::Hf(Box::new(Tokenizer::from_gguf(content)?))),
+        }
+    }
+
+    fn token_to_id(&self, token: &str) -> Option<u32> {
+        match self {
+            TextTokenizer::Hf(t) => t.token_to_id(token),
+            TextTokenizer::Spm(t) => t.token_to_id(token),
+        }
+    }
+
+    fn encode_template(&self, text: &str) -> Result<Vec<u32>, Error> {
+        match self {
+            TextTokenizer::Hf(t) => Ok(t.encode(text, false).map_err(tokenizer_error)?.get_ids().to_vec()),
+            TextTokenizer::Spm(t) => Ok(t.encode(text, true)),
+        }
+    }
+
+    fn encode_message(&mut self, text: &str) -> Result<Vec<u32>, Error> {
+        match self {
+            TextTokenizer::Hf(t) => encode_message(t, text),
+            TextTokenizer::Spm(t) => Ok(t.encode(text, false)),
+        }
+    }
+
+    fn decode(&self, ids: &[u32], skip_special: bool) -> Result<String, Error> {
+        match self {
+            TextTokenizer::Hf(t) => t.decode(ids, skip_special).map_err(tokenizer_error),
+            TextTokenizer::Spm(t) => Ok(t.decode(ids, skip_special)),
         }
     }
 }
@@ -215,11 +298,13 @@ pub struct Translation {
 
 pub struct Engine {
     model: Model,
-    tokenizer: Tokenizer,
+    tokenizer: TextTokenizer,
     device: Device,
-    stop: [u32; 2],
+    stop: Vec<u32>,
     /// `<think>` and `</think>`, when the tokenizer has them (Qwen3).
     think: Option<(u32, u32)>,
+    /// Chat template used by this model.
+    template: Template,
     /// The positions the model is loaded for: prompt and answer together.
     context: usize,
     /// The family of the file.
@@ -249,25 +334,39 @@ pub fn tokenizer_beside(model_path: &Path) -> Option<PathBuf> {
 }
 
 impl Engine {
-    /// Loads a Qwen2 or Qwen3 GGUF model, with `tokenizer` or, without one
-    /// or with another model's, the tokenizer of its own metadata. The file
-    /// is read once for both.
+    /// Loads a Qwen2, Qwen3 or Gemma 3 GGUF model, with `tokenizer` or,
+    /// without one or with another model's, the tokenizer of its own
+    /// metadata. The file is read once for both.
     pub fn load(model_path: &Path, tokenizer: Option<&Path>) -> Result<Self, Error> {
         let device = Device::Cpu;
         let mut file = open(model_path)?;
         let mut content = gguf_file::Content::read(&mut file)?;
         let architecture = Architecture::of(&content)?;
+        let template = match architecture {
+            Architecture::Qwen2 | Architecture::Qwen3 => Template::ChatMl,
+            Architecture::Gemma3 => {
+                if is_translate_gemma(&content, model_path) {
+                    Template::TranslateGemma
+                } else {
+                    Template::Gemma3
+                }
+            }
+        };
         let (tokenizer, tokenizer_source) = match tokenizer {
             Some(path) => {
                 let json = Tokenizer::from_file(path).map_err(tokenizer_error)?;
                 if tokenizer_fits(&json, &content) {
-                    (json, TokenizerSource::File(path.to_path_buf()))
+                    (TextTokenizer::Hf(Box::new(json)), TokenizerSource::File(path.to_path_buf()))
                 } else {
-                    (Tokenizer::from_gguf(&content)?, TokenizerSource::GgufInsteadOf(path.to_path_buf()))
+                    (
+                        TextTokenizer::from_gguf(&content)?,
+                        TokenizerSource::GgufInsteadOf(path.to_path_buf()),
+                    )
                 }
             }
-            None => (Tokenizer::from_gguf(&content)?, TokenizerSource::Gguf),
+            None => (TextTokenizer::from_gguf(&content)?, TokenizerSource::Gguf),
         };
+        let gguf_eos = content.metadata.get("tokenizer.ggml.eos_token_id").and_then(|v| v.to_u32().ok());
         // (another family: its loader here, its template in prompt.rs)
         let (model, context) = match architecture {
             Architecture::Qwen2 => {
@@ -280,11 +379,37 @@ impl Engine {
                 let model = quantized_qwen3::ModelWeights::from_gguf(content, &mut file, &device)?;
                 (Model::Qwen3(model), context)
             }
+            Architecture::Gemma3 => {
+                let model = gemma3::ModelWeights::from_gguf(&content, &mut file, &device)?;
+                let context = model.context();
+                (Model::Gemma3(model), context)
+            }
         };
-        let stop = [
-            tokenizer.token_to_id(IM_END).ok_or(Error::MissingToken(IM_END))?,
-            tokenizer.token_to_id(END_OF_TEXT).ok_or(Error::MissingToken(END_OF_TEXT))?,
-        ];
+        let stop = match template {
+            Template::ChatMl => vec![
+                tokenizer.token_to_id(IM_END).ok_or(Error::MissingToken(IM_END))?,
+                tokenizer.token_to_id(END_OF_TEXT).ok_or(Error::MissingToken(END_OF_TEXT))?,
+            ],
+            Template::Gemma3 | Template::TranslateGemma => {
+                let mut ids = Vec::new();
+                for tok in [GEMMA_END_OF_TURN, GEMMA_EOS] {
+                    if let Some(id) = tokenizer.token_to_id(tok)
+                        && !ids.contains(&id)
+                    {
+                        ids.push(id);
+                    }
+                }
+                if let Some(id) = gguf_eos
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                if ids.is_empty() {
+                    return Err(Error::MissingToken(GEMMA_END_OF_TURN));
+                }
+                ids
+            }
+        };
         let think = tokenizer.token_to_id(THINK).zip(tokenizer.token_to_id(THINK_END));
         Ok(Self {
             model,
@@ -292,29 +417,52 @@ impl Engine {
             device,
             stop,
             think,
+            template,
             context,
             architecture,
             tokenizer_source,
         })
     }
 
-    pub fn tokenizer(&self) -> &Tokenizer {
-        &self.tokenizer
+    /// The Hugging Face tokenizer when loaded from `tokenizer.json` or a
+    /// `"gpt2"` GGUF; None when using the built-in SentencePiece tokenizer.
+    pub fn tokenizer(&self) -> Option<&Tokenizer> {
+        match &self.tokenizer {
+            TextTokenizer::Hf(t) => Some(t),
+            TextTokenizer::Spm(_) => None,
+        }
     }
 
     /// The token ids of a chat message, special tokens read as plain text:
-    /// a `<|im_end|>` typed in chat stays a few ordinary tokens.
+    /// a `<|im_end|>` or `<end_of_turn>` typed in chat stays ordinary tokens.
     pub fn encode_message(&mut self, text: &str) -> Result<Vec<u32>, Error> {
-        encode_message(&mut self.tokenizer, text)
+        self.tokenizer.encode_message(text)
     }
 
     /// Translates one chat line into `target`, its `/me` kept out of the
     /// translation. `keep_going` is asked before each token: false stops
     /// the generation (`Translation::aborted`).
     pub fn translate(&mut self, message: &str, target: Language, keep_going: &dyn Fn() -> bool) -> Result<Translation, Error> {
+        self.translate_skipping(message, target, &[], keep_going)
+    }
+
+    /// Translates one chat line into `target`, asking the model and validator
+    /// to leave lines already in `skip` unchanged too.
+    pub fn translate_skipping(
+        &mut self,
+        message: &str,
+        target: Language,
+        skip: &[Language],
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Translation, Error> {
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
-        let (prompt, message_tokens) = prompt_ids(&mut self.tokenizer, body, target)?;
+        let (before, after) = prompt_parts_for(self.template, body, target, skip);
+        let message_ids = self.tokenizer.encode_message(body)?;
+        let message_tokens = message_ids.len();
+        let mut prompt = self.tokenizer.encode_template(&before)?;
+        prompt.extend_from_slice(&message_ids);
+        prompt.extend(self.tokenizer.encode_template(&after)?);
         let room = self.context.saturating_sub(prompt.len());
         if room == 0 {
             return Err(Error::TooLong(prompt.len()));
@@ -343,13 +491,10 @@ impl Engine {
         }
         // a chat line that writes the tags itself keeps them in its answer
         let think = if body.contains(THINK) { None } else { self.think };
-        let raw = self.tokenizer.decode(&generated, false).map_err(tokenizer_error)?;
-        let answer = self
-            .tokenizer
-            .decode(&without_thinking(&generated, think), true)
-            .map_err(tokenizer_error)?;
+        let raw = self.tokenizer.decode(&generated, false)?;
+        let answer = self.tokenizer.decode(&without_thinking(&generated, think), true)?;
         let cleaned = clean_output(&answer, body);
-        let verdict = validate::check(body, &cleaned, target, hit_limit);
+        let verdict = validate::check_with_skip(body, &cleaned, target, skip, hit_limit);
         Ok(Translation {
             text: format!("{emote}{cleaned}"),
             body: cleaned,
@@ -376,7 +521,17 @@ fn encode_message(tokenizer: &mut Tokenizer, text: &str) -> Result<Vec<u32>, Err
 /// The ids of the whole prompt for `body` (the template's special tokens
 /// read as such, the message's as text), and how many are the message's.
 pub fn prompt_ids(tokenizer: &mut Tokenizer, body: &str, target: Language) -> Result<(Vec<u32>, usize), Error> {
-    let (before, after) = chat_prompt_parts(target);
+    prompt_ids_with_skip(tokenizer, body, target, &[])
+}
+
+/// [`prompt_ids`] with additional languages to leave unchanged.
+pub fn prompt_ids_with_skip(
+    tokenizer: &mut Tokenizer,
+    body: &str,
+    target: Language,
+    skip: &[Language],
+) -> Result<(Vec<u32>, usize), Error> {
+    let (before, after) = chat_prompt_parts_with_skip(target, skip);
     let message = encode_message(tokenizer, body)?;
     let template =
         |text: &str| -> Result<Vec<u32>, Error> { Ok(tokenizer.encode(text, false).map_err(tokenizer_error)?.get_ids().to_vec()) };
@@ -416,6 +571,7 @@ mod tests {
         }
         assert_eq!(Architecture::from_gguf_name("qwen2"), Some(Architecture::Qwen2));
         assert_eq!(Architecture::from_gguf_name("qwen3"), Some(Architecture::Qwen3));
+        assert_eq!(Architecture::from_gguf_name("gemma3"), Some(Architecture::Gemma3));
         assert_eq!(Architecture::from_gguf_name("llama"), None);
         assert_eq!(Architecture::from_gguf_name("Qwen2"), None);
         assert_eq!(Architecture::from_gguf_name("qwen3moe"), None);
