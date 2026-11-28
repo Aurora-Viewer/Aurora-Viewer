@@ -21742,6 +21742,9 @@ impl App {
                 // the lines' local translations and the fields' button
                 // (AURORA_TRANSLATE_MODEL and AURORA_DEMO_TRANSLATE over the
                 // settings, for the run alone)
+                if self.demo {
+                    self.translation.demo_off = crate::demo::translate::off(self.frame_count);
+                }
                 let translate = translate::effective(&self.settings, self.demo, &self.translation);
                 self.translation
                     .frame(&self.world, &mut self.chat_ui.translations, &translate, &ctx);

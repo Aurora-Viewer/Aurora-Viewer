@@ -244,6 +244,11 @@ pub fn next_id() -> u64 {
 /// field's button last used it.
 pub const OUTGOING_KEEP: Duration = Duration::from_secs(10 * 60);
 
+/// A dropped model's pool threads end on their own: their heaps are given
+/// back (`allocator::collect`, which takes the heaps of the threads that
+/// ended) this long after.
+const RELEASE_AFTER: Duration = Duration::from_secs(1);
+
 /// The lines asked or answered, so that none is asked twice.
 const MAX_KNOWN: usize = 4096;
 
@@ -278,6 +283,16 @@ pub struct Service {
     /// The outgoing language chosen in the button's menu in the demo, for
     /// the session alone (`app/translate.rs`).
     pub session_outgoing: Option<Language>,
+    /// `AURORA_DEMO_TRANSLATE=…:off`: "Translate incoming chat" off from a
+    /// frame of the scenario, for the run (the model is dropped).
+    pub demo_off: bool,
+    /// Whether the model file is there, and when that was last asked: the
+    /// file system is read at most once a second (a share or a sleeping
+    /// disk must not hold the frame).
+    file_check: Option<(PathBuf, Instant, bool)>,
+    /// When the memory of a dropped model is given back to the system
+    /// from this thread (`RELEASE_AFTER`).
+    release_at: Option<Instant>,
 }
 
 impl Service {
@@ -292,7 +307,9 @@ impl Service {
         let wanted = config.filter(|_| eff.incoming || outgoing);
         if wanted.is_some() && self.translator.is_none() {
             let wake = ctx.clone();
-            match Translator::start(move || wake.request_repaint()) {
+            // (the memory the model leaves goes back to the system: the
+            // worker's own heap, and those of its pool's ended threads)
+            match Translator::start(move || wake.request_repaint(), crate::allocator::collect) {
                 Ok(t) => self.translator = Some(t),
                 Err(e) => log::warn!("translation: the worker thread cannot start ({e})"),
             }
@@ -356,11 +373,16 @@ impl Service {
                 self.answer(event, ui);
             }
         }
+        // the memory of the pool's threads that ended with the model
+        if self.release_at.is_some_and(|at| Instant::now() >= at) {
+            self.release_at = None;
+            crate::allocator::collect();
+            log::info!("translation: memory given back, {}", memory());
+        }
 
         ui.target = Some(eff.target);
         ui.button = eff.model.is_some();
         ui.outgoing = eff.outgoing;
-        ui.status = self.status(eff);
     }
 
     /// The memory before the model's load, when it loads now.
@@ -447,6 +469,7 @@ impl Service {
                 log::info!("translation: model dropped, {}", memory());
                 self.first_logged = false;
                 self.before_load = None;
+                self.release_at = Some(Instant::now() + RELEASE_AFTER);
             }
             Event::Done { id, kind, outcome, timing } => {
                 // (no chat text in the log: the outcome and the timings)
@@ -499,8 +522,8 @@ impl Service {
         }
     }
 
-    /// What the button and the preferences say.
-    pub fn status(&self, eff: &Effective) -> Status {
+    /// What Preferences says, while it is open.
+    pub fn status(&mut self, eff: &Effective) -> Status {
         let Some(model) = &eff.model else {
             return Status::NoModel;
         };
@@ -510,9 +533,21 @@ impl Service {
             Some(aurora_translate::Status::Ready) => Status::Ready,
             Some(aurora_translate::Status::Error(why)) => Status::Error(why),
             Some(aurora_translate::Status::Idle) => Status::NotLoaded,
-            _ if !model.is_file() => Status::MissingFile,
+            _ if !self.model_exists(model) => Status::MissingFile,
             _ if eff.incoming => Status::NotLoaded,
             _ => Status::Off,
+        }
+    }
+
+    /// Whether the model file is there, asked again at most once a second.
+    fn model_exists(&mut self, path: &std::path::Path) -> bool {
+        match &self.file_check {
+            Some((p, at, there)) if p == path && at.elapsed() < Duration::from_secs(1) => *there,
+            _ => {
+                let there = path.is_file();
+                self.file_check = Some((path.to_path_buf(), Instant::now(), there));
+                there
+            }
         }
     }
 }

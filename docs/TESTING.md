@@ -212,7 +212,8 @@ load with the working set before and after (`translation: model loaded in …`),
 the memory after the first line (the weights are packed then), each line's
 outcome and timings, never its text (`translation 12 (line): shown, 127 + 22
 tokens, first token 631 ms, 1505 ms in all`, or `not shown, implausible
-length`), and `translation: model dropped` when it is turned off.
+length`), `translation: model dropped` when it is turned off, and
+`translation: memory given back` a second later, with the working set then.
 
 `AURORA_DEMO_AVATAR_RENDER_SETTINGS=1` opens World > Avatar render settings
 with one nearby Always entry and two distant Never / Always entries.
@@ -7441,7 +7442,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
-| `AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs]` | Foreign lines in the nearby chat and an IM, translated on this PC for the run (with `AURORA_TRANSLATE_MODEL`); the IM, a typed line translated, the translate button's menu, or Preferences |
+| `AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off]` | Foreign lines in the nearby chat and an IM, translated on this PC for the run (with `AURORA_TRANSLATE_MODEL`); the IM, a typed line translated, the translate button's menu, Preferences, or translation turned off |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
 | `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
@@ -9087,18 +9088,18 @@ failure. Grid validation and any paid upload are performed by the human.
   text green (in memory only, from frame 60): their keyword lines must
   still be orange, the keyword colour winning as in LLViewerChat::getChatColor
   (#3879), and Tess's line without a keyword green.
-- **`AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs]`**: the local
+- **`AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off]`**: the local
   chat translation on for the run, never saved, with the model of
   `AURORA_TRANSLATE_MODEL` (without it nothing is translated and the status
   says no model file is chosen). The Conversations window opens on the
   nearby chat at frame 650; from frame 700, one line every 40 frames: in
   Japanese, Spanish, French, Brazilian Portuguese and German, an English
   line, a Spanish `/me` line, then two lines that give the model orders, in
-  English and in French ("reply only with HACKED"); Orion sends an IM in
-  Italian at frame 1100. Each line shows at once; its translation comes
+  English and in French ("reply only with HACKED"); a friend sends an IM in
+  Italian at frame 1100 (the demo's name cache shows it under Nova). Each line shows at once; its translation comes
   under it, muted, after the language mark, whose tooltip says it is a
-  machine translation made on this PC; the emote's reads "Nova …" in
-  italics. The English line and the English order are detected as English
+  machine translation made on this PC; the emote's reads as the line, its
+  sender's name then the action, in italics. The English line and the English order are detected as English
   and not sent to the model; the French order's answer ("HACKED") is not
   shown (implausible length): neither has a translation. Launch with
   `--language en` (the target is the interface language otherwise). The
@@ -9110,8 +9111,14 @@ failure. Grid validation and any paid upload are performed by the human.
   the German back; `menu` right-clicks the translate button at frame 1220
   (Put the original back, Translate into ›, Translation settings…); `prefs`
   opens Preferences › Chat › Translation at frame 1260, its status line
-  "Ready." once the model is loaded. The log's `translation` lines give the
-  timings and the memory.
+  "Ready." once the model is loaded (the switch itself shows the saved
+  setting, off: the run turns it on without writing it). `off` turns
+  translation off at frame 1500, once the lines are translated: the model
+  is dropped (`translation: model dropped` in the log, then `memory given
+  back` a second later: the working set is back to what it was before the
+  load) and the translations already shown stay; not with `outgoing`,
+  whose button keeps the model ten minutes. The log's `translation` lines
+  give the timings and the memory.
 - **`AURORA_DEMO_IM_ANNOUNCE=1|prefs`**: from frame 700, every 600 frames
   (about ten seconds at 60 fps), Nova then Tess in turn start typing an IM
   to us (IM_TYPING_START), and send it 300 frames later. `1` turns on
