@@ -21804,6 +21804,8 @@ impl App {
                 self.world.record_notification_history();
                 t = self.ui_parts.lap(Part::UiMenus, t);
                 // RlvUIEnabler::filterFloaterShowLoc, asked again for what the window shows
+                self.land_ui.buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
+                let was_waiting = self.land_gate.waiting();
                 let land_view = self.land_gate.step(
                     "About Land",
                     self.panels.about_land,
@@ -21812,20 +21814,25 @@ impl App {
                     || self.world.rlva_parcel_verdict(),
                     std::time::Instant::now(),
                 );
-                if land_view == GateView::Refused {
+                // a request withdrawn while its parcel loaded (the top bar's button
+                // pressed again) leaves that parcel like a refused one
+                let withdrawn = was_waiting && land_view == GateView::Closed;
+                if land_view == GateView::Refused || withdrawn {
                     self.panels.about_land = false;
                     // the parcel picked for a refused window (the ground menu's) must
                     // not stay selected: the next request would be judged on it.
                     // The Buy access question and the Buy Land window keep the one
                     // they use, as the floater's close does (EXT-6464).
-                    let buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
-                    if !self.land_ui.keeps_selection() && !buy_land_holds {
+                    if !self.land_ui.keeps_selection() {
                         self.world.land.deselect();
                     }
                 }
                 // a hidden window keeps its request while the parcel arrives, and is
                 // neither drawn nor closed (a close would drop the selection it waits on)
                 let mut open = land_view == GateView::Shown;
+                if land_view == GateView::Hidden {
+                    self.land_ui.pass_while_hidden(&ctx, &p, &mut self.world);
+                }
                 // the layouts the bars' buttons expand, every frame
                 self.sync_layout_mirrors();
                 if land_view != GateView::Hidden {

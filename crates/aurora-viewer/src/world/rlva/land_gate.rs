@@ -132,6 +132,8 @@ pub struct LandGate {
     /// window with no parcel shows nothing of it), so that its parcel can
     /// change without a flicker.
     shown: Option<Option<u64>>,
+    /// The window was hidden on the last frame, waiting for its answer.
+    waiting: bool,
 }
 
 impl LandGate {
@@ -149,7 +151,14 @@ impl LandGate {
     ) -> GateView {
         let view = self.decide(name, requested, restricted, region, verdict, now);
         self.shown = (view == GateView::Shown).then_some(region);
+        self.waiting = view == GateView::Hidden;
         view
+    }
+
+    /// The last frame was [`GateView::Hidden`]: a request withdrawn now
+    /// (`Closed`) leaves a parcel that was never shown nor refused.
+    pub fn waiting(&self) -> bool {
+        self.waiting
     }
 
     fn decide(
@@ -409,6 +418,20 @@ mod tests {
             frame_in(&mut gate, t0, 3, NEIGHBOUR, LandVerdict::Unknown, true, true),
             GateView::Shown
         );
+    }
+
+    #[test]
+    fn a_request_withdrawn_while_waiting_is_told_apart() {
+        let (mut gate, t0) = (LandGate::default(), Instant::now());
+        assert!(!gate.waiting());
+        assert_eq!(frame(&mut gate, t0, 0, true, true, LandVerdict::Unknown), GateView::Hidden);
+        assert!(gate.waiting());
+        // the button pressed again before the parcel arrived
+        assert_eq!(frame(&mut gate, t0, 1, false, true, LandVerdict::Unknown), GateView::Closed);
+        assert!(!gate.waiting());
+        // a window shown, then closed, was not waiting
+        assert_eq!(frame(&mut gate, t0, 2, true, true, LandVerdict::Allowed), GateView::Shown);
+        assert!(!gate.waiting());
     }
 
     #[test]
