@@ -196,7 +196,8 @@ impl History {
     /// One edited frame's layout. `settled`: no pointer is down and no
     /// field has the keyboard. `by_hand`: a block is in the hand (`in_hand`), so a floating
     /// block that moves is being dragged. The change under way is one step
-    /// on the first settled frame that changes nothing.
+    /// on the first settled frame that changes nothing, or on a frame that
+    /// changes nothing after a fresh press (`pressed`).
     pub(super) fn observe(&mut self, settings: &ToolbarSettings, places: &Places, settled: bool, by_hand: bool) {
         let resumed = !std::mem::replace(&mut self.editing, true);
         let pressed = std::mem::take(&mut self.pressed);
@@ -431,7 +432,7 @@ impl ToolbarUi {
             return false;
         }
         let settled = !down && !ctx.egui_wants_keyboard_input() && !Self::dragging(ctx);
-        if pressed_at.is_some() {
+        if ctx.input(|i| fresh_press(&i.pointer)) {
             self.history.pressed();
         }
         self.history.observe(settings, &now, settled, by_hand);
@@ -570,6 +571,16 @@ fn pressed_history(ctx: &egui::Context) -> Option<(EditHistory, (egui::Key, egui
 }
 
 /// Removes every Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z pressed this frame.
+/// A pointer pressed with no other button already held: a second button
+/// pressed in the middle of a drag does not end its step.
+fn fresh_press(pointer: &egui::PointerState) -> bool {
+    use egui::PointerButton as B;
+    pointer.any_pressed()
+        && [B::Primary, B::Secondary, B::Middle, B::Extra1, B::Extra2]
+            .into_iter()
+            .all(|b| !pointer.button_down(b) || pointer.button_pressed(b))
+}
+
 fn consume_history_keys(ctx: &egui::Context) {
     ctx.input_mut(|i| {
         i.events.retain(|e| match *e {
@@ -1367,6 +1378,38 @@ mod tests {
             left,
             vec![(egui::Key::Z, egui::Modifiers::NONE), (egui::Key::Delete, egui::Modifiers::NONE)]
         );
+    }
+
+    /// A press seals a step only when no other button is held: a right
+    /// click in the middle of a drag leaves the drag one step.
+    #[test]
+    fn only_a_press_with_no_button_held_is_fresh() {
+        let at = egui::pos2(10.0, 10.0);
+        let button = |button, pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let ctx = egui::Context::default();
+        let mut fresh = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(at), button(egui::PointerButton::Primary, true)],
+            vec![],
+            vec![button(egui::PointerButton::Secondary, true)],
+            vec![
+                button(egui::PointerButton::Secondary, false),
+                button(egui::PointerButton::Primary, false),
+            ],
+            vec![button(egui::PointerButton::Secondary, true)],
+        ] {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| fresh.push(ui.ctx().input(|i| fresh_press(&i.pointer))));
+        }
+        assert_eq!(fresh, vec![true, false, false, false, true]);
     }
 
     /// Popped out, the editor leaves Ctrl+Z alone while a dialog waits in

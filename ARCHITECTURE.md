@@ -152,7 +152,7 @@ while editing (`ToolbarUi::interface_loaded`) also records the preferences it
 wrote (`Load`): its undo puts back each of them that still has the loaded
 value, and the selected interface, and its redo writes again only what the
 undo put back (`Load::take_back`); a load that wrote only bars is still undone
-as one; a change still under way when an interface is loaded (a name being typed), or when a pointer is pressed (a field such as the editor's search keeps the keyboard through a drag), is sealed as a step first. The chat thumbnails' slot follows the Conversations button except on
+as one; a change still under way when an interface is loaded (a name being typed), or when a pointer is pressed with no other button held, on a frame that changes nothing (a field such as the editor's search keeps the keyboard through a drag), is sealed as a step first. The chat thumbnails' slot follows the Conversations button except on
 the frame such an undo restores the bars; the slot it sets is recorded with
 the button's edit as a load's (`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so
 that edit's undo puts back the choice the thumbnails had. The lock, the migration flags and the
