@@ -170,6 +170,7 @@ pub mod search;
 pub mod second_camera;
 pub mod shader_notice;
 pub mod shape;
+pub mod shape_handles;
 pub mod sheet;
 pub mod signup;
 pub mod sim_console;
