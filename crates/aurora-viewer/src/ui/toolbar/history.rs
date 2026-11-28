@@ -1323,7 +1323,7 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(input, |ui| {
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                     for (window, x) in [(editor, 10.0), (land, 300.0)] {
                         egui::Area::new(egui::Id::unique(window))
                             .fixed_pos(egui::pos2(x, 10.0))
@@ -1334,7 +1334,7 @@ mod tests {
                     if frame == 2 {
                         seen = toolbar.history_key(ui.ctx()).map(|(request, _)| request);
                     }
-                });
+                }));
             }
             assert_eq!(seen, expected, "{front} in front");
         }
@@ -1363,7 +1363,7 @@ mod tests {
             ..Default::default()
         };
         let mut left = Vec::new();
-        let _ = ctx.run_ui(input, |ui| {
+        let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
             consume_history_keys(ui.ctx());
             left = ui.ctx().input(|i| {
                 i.events
@@ -1374,7 +1374,7 @@ mod tests {
                     })
                     .collect()
             });
-        });
+        }));
         assert_eq!(
             left,
             vec![(egui::Key::Z, egui::Modifiers::NONE), (egui::Key::Delete, egui::Modifiers::NONE)]
@@ -1408,7 +1408,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| fresh.push(ui.ctx().input(|i| fresh_press(&i.pointer))));
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| fresh.push(ui.ctx().input(|i| fresh_press(&i.pointer)))));
         }
         assert_eq!(fresh, vec![true, false, false, false, true]);
     }
@@ -1431,7 +1431,7 @@ mod tests {
                 }],
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| seen = toolbar.outside_key(ui.ctx(), viewer_modal));
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| seen = toolbar.outside_key(ui.ctx(), viewer_modal)));
             assert_eq!(seen, expected, "dialog: {viewer_modal}");
         }
     }

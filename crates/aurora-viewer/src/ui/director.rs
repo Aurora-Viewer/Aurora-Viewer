@@ -2510,7 +2510,7 @@ mod tests {
                     events,
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(input, |ui| {
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                     egui::Area::new(Id::unique(WINDOW))
                         .fixed_pos(egui::Pos2::ZERO)
                         .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
@@ -2524,7 +2524,7 @@ mod tests {
                     if frame == 2 {
                         got = Some(keys(ui.ctx(), had, 0));
                     }
-                });
+                }));
             }
             assert_eq!(got, Some(expected), "{order:?}");
         }
@@ -2536,7 +2536,7 @@ mod tests {
     #[test]
     fn a_window_outside_keeps_the_last_click_and_a_press_beside_a_menu_takes_the_keyboard() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {}));
         // a window outside in front leaves the viewer's last click as it was
         crate::outside::set_front_for_test(&ctx, Some(Id::unique("toolbar_editor_window")));
         assert!(keys(&ctx, true, 0), "the editor outside in front, the Director's before");
@@ -2565,7 +2565,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 // a menu open elsewhere, the press on another window
                 egui::Popup::open_id(ui.ctx(), Id::unique("director_menu"));
                 egui::Area::new(cover)
@@ -2574,7 +2574,7 @@ mod tests {
                 if frame == 2 {
                     got = Some(keys(ui.ctx(), true, 0));
                 }
-            });
+            }));
         }
         assert_eq!(got, Some(false), "a press beside the menu");
     }
