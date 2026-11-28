@@ -382,7 +382,7 @@ fn root_row(ui: &mut egui::Ui, p: &Palette, world: &World, object_id: Uuid, item
     }
 }
 
-/// `AURORA_DEMO_CONTENTS_DROP=panelâ€¦` carries inventory onto the list.
+/// `AURORA_DEMO_CONTENTS_DROP=panel…` carries inventory onto the list.
 fn demo_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_DEMO").as_deref() == Ok("1") && std::env::var_os("AURORA_DEMO_CONTENTS_DROP").is_some())

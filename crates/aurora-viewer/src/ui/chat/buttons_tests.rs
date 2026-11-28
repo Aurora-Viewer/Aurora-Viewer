@@ -44,6 +44,12 @@ fn chat_header_username_follows_preferences_and_saved_names_stay_frozen() {
     );
     message.origin = Origin::Log;
     assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    // a private conversation's history line: its name resolves, its header
+    // keeps the short form
+    message.private_history = true;
+    assert!(super::cached_line_sender(&h.world, &message).is_some());
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    message.private_history = false;
     message.origin = Origin::Live;
     h.world.social.avatar_names.options.show_usernames = false;
     assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
@@ -97,6 +103,7 @@ fn line(from: &str, source: Uuid, kind: ChatKind, text: &str) -> ChatLine {
         blocked: false,
         beyond_range: false,
         speaker: Default::default(),
+        private_history: false,
     }
 }
 
@@ -907,6 +914,90 @@ fn an_objects_full_size_line_offers_to_ignore_it_in_every_style() {
                 ),
                 "{style:?} {on_name}: ignore"
             );
+        }
+    }
+}
+
+/// The sender's name keeps its own input when the message's text wraps under
+/// it (#3137: in Compact the text starts after the name on the same row and
+/// comes back under it): the pointing hand over the name, its click opening
+/// the profile, its right click the author's menu; and a drag across the text
+/// copies the message as the transcript writes it, nothing of the name's
+/// widgets added. Aurora, whose text sits under its head, for comparison.
+#[test]
+fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
+    let said = "this message is long enough to wrap onto several rows of the thread, \
+                so that its text goes on under the sender's name and past it, \
+                in the Compact layout as in the Aurora one, for every row it takes";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let fresh = || {
+                let mut h = H::new(style);
+                let message = line("Jane", JANE, ChatKind::Im, said);
+                if let Some(id) = conversation {
+                    h.world.social.session_mut(id).lines = [message].into();
+                } else {
+                    h.world.chat = [message].into();
+                }
+                h.open(conversation);
+                h
+            };
+            let case = format!("{style:?}, {conversation:?}");
+            let mut h = fresh();
+            let text = h.text_rect(said);
+            assert!(text.height() > 30.0, "{case}: the message wraps ({text:?})");
+            let name = h
+                .texts
+                .iter()
+                .rev()
+                .find(|t| t.source == "Jane")
+                .unwrap_or_else(|| panic!("{case}: the name is painted"))
+                .rect;
+            if style == ChatStyle::Compact {
+                assert!(
+                    (name.center().y - text.top()).abs() < 12.0,
+                    "{case}: the name leads the text's first row"
+                );
+                assert!(name.right() <= text.left(), "{case}: the text starts after the name");
+            }
+            // the pointing hand, then a click to the profile
+            h.frame(vec![egui::Event::PointerMoved(name.center())]);
+            let out = h.frame_out(Vec::new());
+            assert_eq!(out.cursor_icon, egui::CursorIcon::PointingHand, "{case}: the hand over the name");
+            h.at(name.center());
+            assert_eq!(
+                crate::ui::profile::take_open_request(&h.frames.ctx),
+                Some(JANE),
+                "{case}: the name's click opens the profile"
+            );
+            // the author's menu
+            let mut h = fresh();
+            h.right_click(name.center());
+            assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{case}: the name's menu");
+            // a drag across the whole text: the transcript's line, no more
+            let mut h = fresh();
+            let message = line("Jane", JANE, ChatKind::Im, said);
+            let expected = format!("{}{said}", super::copy_prefix(&message, &message.from));
+            let (from, to) = (
+                egui::pos2(text.left() + 1.0, text.top() + 6.0),
+                egui::pos2(text.right() + 2.0, text.bottom() - 4.0),
+            );
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for k in 1..=4 {
+                h.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))]);
+            }
+            h.frame(vec![button(to, false)]);
+            let copied = h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            });
+            assert_eq!(copied, Some(expected), "{case}: the drag copies the message");
         }
     }
 }
@@ -3114,6 +3205,95 @@ fn ooc_shortcut_keeps_bar_channel_focus_and_event_volume() {
             assert_eq!(h.st.input, "/5 brb");
         } else {
             assert!(h.st.input.is_empty());
+        }
+    }
+}
+
+/// An emote's sender is clickable like a header's name in every style
+/// (#4757): clicking the name in "/me waves" opens their profile.
+#[test]
+fn an_emotes_sender_opens_their_profile_in_every_style() {
+    for style in ALL {
+        let mut h = H::new(style);
+        h.world
+            .conversation_line(GROUP, line("Jane", JANE, ChatKind::Im, "/me waves at everyone"));
+        h.open(Some(GROUP));
+        h.settle();
+        // the conversation's line, not the sidebar's preview of it
+        let body = h
+            .texts
+            .iter()
+            .rfind(|t| t.rect.left() > 150.0 && t.source.ends_with("waves at everyone"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{style:?}: the emote's action is painted: {:?}",
+                    h.texts.iter().map(|t| &t.source).collect::<Vec<_>>()
+                )
+            });
+        // the sender's name, drawn on the action's own line
+        let name = h
+            .texts
+            .iter()
+            .filter(|t| t.source == "Jane")
+            .min_by(|a, b| {
+                (a.rect.center().y - body.rect.center().y)
+                    .abs()
+                    .total_cmp(&(b.rect.center().y - body.rect.center().y).abs())
+            })
+            .filter(|t| (t.rect.center().y - body.rect.center().y).abs() <= 3.0);
+        assert!(name.is_some(), "{style:?}: the emote's sender sits on its line");
+        let at = name.map_or(egui::pos2(body.rect.left() + 4.0, body.rect.center().y), |t| t.rect.center());
+        h.at(at);
+        assert_eq!(
+            crate::ui::profile::take_open_request(&h.frames.ctx),
+            Some(JANE),
+            "{style:?}: clicking the emote's sender opens the profile"
+        );
+    }
+}
+
+/// The emote's sender leads where its header's name does and no further.
+/// In the nearby chat the profile is asked for as the world names people,
+/// the scope `@shownames` rules (`ProfileUi::open_in` refuses a resident it
+/// hides, as for the header's name); an object's emote asks for no profile.
+#[test]
+fn an_emotes_sender_follows_its_headers_link_in_the_nearby_chat() {
+    const THING: Uuid = Uuid::from_u128(0x0b1ec7);
+    for style in ALL {
+        for (from, source, kind) in [
+            ("Jane", JANE, ChatKind::Local(aurora_net::ChatType::Normal)),
+            ("Worn Thing", THING, ChatKind::Object(aurora_net::ChatType::Normal)),
+        ] {
+            let mut h = H::new(style);
+            h.world.chat.push_back(line(from, source, kind, "/me waves at everyone"));
+            h.open(None);
+            h.settle();
+            let body = h
+                .texts
+                .iter()
+                .rfind(|t| t.rect.left() > 150.0 && t.source.ends_with("waves at everyone"))
+                .unwrap_or_else(|| panic!("{style:?} {from}: the emote's action is painted"))
+                .rect;
+            // the name before the action, on its line (the action's rows
+            // start at the line's left, as the name does)
+            let name = h
+                .texts
+                .iter()
+                .filter(|t| t.source == from && (t.rect.center().y - body.center().y).abs() <= 3.0 && t.rect.left() <= body.left())
+                .max_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+                .unwrap_or_else(|| panic!("{style:?} {from}: the emote's sender sits on its line"))
+                .rect;
+            h.at(name.center());
+            let asked = crate::ui::profile::take_open_request_in(&h.frames.ctx);
+            if source == JANE {
+                assert_eq!(
+                    asked,
+                    Some((crate::world::names::NameScope::World, JANE)),
+                    "{style:?}: the nearby chat asks as the world names people"
+                );
+            } else {
+                assert_eq!(asked, None, "{style:?}: an object has no profile");
+            }
         }
     }
 }
