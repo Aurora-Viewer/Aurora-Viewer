@@ -857,7 +857,7 @@ fn translation(cx: &mut Cx) {
     use aurora_i18n::tr;
     use aurora_translate::Language;
     cx.group(tr!("ui-options-translation"), |cx| {
-        cx.note(tr!("ui-options-translation-note"));
+        cx.note(tr!("ui-options-translation-note-per-model"));
         cx.toggle(
             tr!("ui-options-translate-incoming"),
             tr!("ui-options-translate-incoming-hint"),
@@ -891,7 +891,7 @@ fn translation(cx: &mut Cx) {
         let p = cx.p;
         cx.keywords("gguf qwen download hugging face").below().row_with(
             tr!("ui-options-translate-model"),
-            tr!("ui-options-translate-model-hint"),
+            tr!("ui-options-translate-model-hint-families"),
             &field!(translate.model),
             |ui, s, st, r| {
                 use crate::ui::widgets::{ActionKind, action_button};
