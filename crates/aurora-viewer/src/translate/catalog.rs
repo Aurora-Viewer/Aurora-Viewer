@@ -51,7 +51,7 @@ pub const MODELS: &[Model] = &[
         license: "Apache-2.0",
         architecture: Architecture::Qwen2,
         recommended: true,
-        description: "ui-options-translate-model-qwen25-1-5b",
+        description: "ui-options-translate-model-qwen25-1-5b-memory",
     },
     // (mostly Q5_0, its width not being a multiple of 256: in this engine
     // its first token comes later than the 1.5B's, not sooner)
@@ -67,6 +67,24 @@ pub const MODELS: &[Model] = &[
         architecture: Architecture::Qwen2,
         recommended: false,
         description: "ui-options-translate-model-qwen25-0-5b",
+    },
+    // Unsloth's quantization of Qwen/Qwen3-4B-Instruct-2507 (Qwen publishes
+    // no GGUF of the 2507 instruct): the non-thinking instruct, ChatML.
+    // Better translations than the 1.5B (examples/spike.rs, 30 chat lines
+    // into German and English: 37 of 45 right against 27), at 2.5 times the
+    // time a line and about 7 GB of working set against 3.
+    Model {
+        id: "qwen3-4b-instruct-2507-q4_k_m",
+        name: "Qwen3 4B Instruct 2507",
+        file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        size: 2_497_281_120,
+        sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+        url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+        repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+        license: "Apache-2.0",
+        architecture: Architecture::Qwen3,
+        recommended: false,
+        description: "ui-options-translate-model-qwen3-4b",
     },
 ];
 
