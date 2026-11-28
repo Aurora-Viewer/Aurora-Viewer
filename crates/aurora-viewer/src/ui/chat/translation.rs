@@ -51,7 +51,7 @@ impl LineKey {
     }
 }
 
-/// What the field's button and the preferences say of the model.
+/// What Preferences › Chat › Translation says of the model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Status {
     /// Translation off and no model loaded.
@@ -131,7 +131,6 @@ pub struct Translations {
     /// The language the button translates into (Preferences, and the
     /// button's menu).
     pub outgoing: Language,
-    pub status: Status,
     fields: HashMap<Option<uuid::Uuid>, Field>,
     /// Taken by the app each frame.
     pub asks: Vec<Ask>,
@@ -155,7 +154,6 @@ impl Default for Translations {
             target: None,
             button: false,
             outgoing: Language::English,
-            status: Status::Off,
             fields: HashMap::new(),
             asks: Vec::new(),
             chosen: None,
