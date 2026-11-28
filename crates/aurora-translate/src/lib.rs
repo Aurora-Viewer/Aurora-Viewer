@@ -27,6 +27,6 @@ pub mod threads;
 pub mod validate;
 pub mod worker;
 
-pub use engine::{Engine, Error, Translation};
+pub use engine::{Architecture, Engine, Error, Translation};
 pub use lang::Language;
 pub use worker::{Config, Event, Kind, Outcome, Request, Status, Translator};
