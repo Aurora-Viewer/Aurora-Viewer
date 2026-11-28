@@ -151,8 +151,10 @@ mod tests {
     #[test]
     fn the_long_lines_wrap_in_a_narrow_window_and_one_is_an_emote() {
         let lines = lines();
-        // longer than a row of a 400-point-wide window at the chat's size
-        assert!(lines.iter().filter(|l| l.2.chars().count() > 120).count() >= 2);
+        // longer than a row of a 400-point-wide window at the chat's size, in
+        // the language of the system the test runs on: about 57 Latin
+        // letters, half as many Japanese characters
+        assert!(lines.iter().filter(|l| l.2.chars().count() > 60).count() >= 2);
         assert!(lines.iter().any(|l| l.2.starts_with("/me ")));
         assert!(lines.iter().any(|l| l.4 == ChatType::Shout));
     }
