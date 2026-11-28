@@ -2007,9 +2007,9 @@ impl Renderer {
     /// runs on sl-ngx's presenter (Linux): the presenter's pace, until it
     /// has taken the last frame handed over for the window (dlss.rs
     /// `present_pace`, counted in the profile's pace), then Reflex's
-    /// sleep, with Reflex (dlss.rs `reflex_sleep`). The time it took;
-    /// nothing without them, on a lost device, or while the render thread
-    /// holds a frame.
+    /// sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
+    /// (Windows): Reflex's sleep. The time it took; nothing without them,
+    /// on a lost device, or while the render thread holds a frame.
     pub fn reflex_sleep(&mut self) -> Duration {
         self.present_paced = Duration::ZERO;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -2022,6 +2022,15 @@ impl Renderer {
             }
             crate::dlss::reflex_sleep();
             return t.elapsed();
+        }
+        // Windows: Streamline's, with the next frame's index (dlss.rs
+        // `win_reflex_sleep`)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if crate::dlss::win_reflex_sleep(self.frames as u32) {
+                return t.elapsed();
+            }
         }
         Duration::ZERO
     }

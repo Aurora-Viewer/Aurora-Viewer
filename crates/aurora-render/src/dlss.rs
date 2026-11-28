@@ -2503,6 +2503,12 @@ mod imp {
     /// `slShutdown`, when `slInit` is in effect: the next call that needs
     /// the library initialises it again ([`ensure_init`]). Under the lock.
     fn shut_down(lib: &sl::Lib) {
+        // Windows: not under a sleep of the main thread's
+        #[cfg(windows)]
+        if INITED.load(Ordering::Relaxed) && !win_sleep_stop() {
+            log::error!("DLSS: Reflex's sleep has not returned after {END_WAIT:?}: Streamline is left started");
+            return;
+        }
         if INITED.swap(false, Ordering::Relaxed) {
             // SAFETY: as sl.h declares it, under the lock
             if let Err(e) = sl::check(unsafe { (lib.shutdown)() }) {
@@ -3699,7 +3705,6 @@ mod imp {
         held.as_mut().map(f)
     }
 
-    #[cfg(target_os = "linux")]
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -3742,6 +3747,80 @@ mod imp {
             *lock(&SLEEP_FAILED) = Some(format!("slReflexSleep: {e}"));
         }
         true
+    }
+
+    /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
+    /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
+    /// while frame generation runs, and the main thread's calls under way,
+    /// which [`shut_down`] waits for before slShutdown.
+    #[cfg(windows)]
+    struct WinSleep {
+        fns: Option<(
+            unsafe extern "C" fn(*mut sl::FrameToken, *const u32) -> i32,
+            unsafe extern "C" fn(sl::FrameToken) -> i32,
+        )>,
+        busy: u32,
+    }
+
+    #[cfg(windows)]
+    static WIN_SLEEP: Mutex<WinSleep> = Mutex::new(WinSleep { fns: None, busy: 0 });
+    #[cfg(windows)]
+    static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// Windows: what failed in the main thread's sleep, for the next
+    /// [`Dlss::fg_begin`], where frame generation then reports it.
+    #[cfg(windows)]
+    static WIN_SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Windows, frame generation by Streamline: Reflex's sleep, on the main
+    /// thread before the frame `frame` (its packet's index) reads its
+    /// input, Reflex's place for it (the simulation's start); on the
+    /// render thread, at the frame's start, it came after the input was
+    /// read and added to its latency. The token is asked with `frame` as
+    /// its value, as [`Dlss::fg_begin`] asks it again for the markers:
+    /// both name one frame. False when frame generation is not running.
+    ///
+    /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
+    /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
+    /// under way, so the render thread's calls for the frame before do not
+    /// queue behind the sleep.
+    #[cfg(windows)]
+    pub(crate) fn win_reflex_sleep(frame: u32) -> bool {
+        let (token_of, sleep) = {
+            let mut held = lock(&WIN_SLEEP);
+            let Some(fns) = held.fns else {
+                return false;
+            };
+            held.busy += 1;
+            fns
+        };
+        let mut token: sl::FrameToken = std::ptr::null_mut();
+        // SAFETY: the functions Streamline gave, while slInit is in effect
+        // (`shut_down` waits for `busy`); `token` and `frame` live through
+        // the calls, the token is the library's own
+        let r = sl::check(unsafe { token_of(&mut token, &frame) })
+            .map_err(|e| format!("slGetNewFrameToken: {e}"))
+            .and_then(|()| sl::check(unsafe { sleep(token) }).map_err(|e| format!("slReflexSleep: {e}")));
+        let mut held = lock(&WIN_SLEEP);
+        held.busy -= 1;
+        if let Err(e) = r {
+            held.fns = None;
+            *lock(&WIN_SLEEP_FAILED) = Some(e);
+        }
+        drop(held);
+        WIN_SLEEP_DONE.notify_all();
+        true
+    }
+
+    /// Windows: the main thread sleeps no more, once a sleep under way has
+    /// returned (within [`END_WAIT`]); false when one has not.
+    #[cfg(windows)]
+    fn win_sleep_stop() -> bool {
+        let mut held = lock(&WIN_SLEEP);
+        held.fns = None;
+        WIN_SLEEP_DONE
+            .wait_timeout_while(held, END_WAIT, |h| h.busy > 0)
+            .is_ok_and(|(h, _)| h.busy == 0)
     }
 
     /// Linux: the presenter's pace for the main thread ([`present_pace`]):
@@ -5940,8 +6019,9 @@ mod imp {
         }
 
         /// Windows' frame generation, at the frame's start (renderer.rs,
-        /// before the window image is acquired): the frame's token,
-        /// Reflex's sleep, and the PCL markers up to the submit's start.
+        /// before the window image is acquired): the frame's token, with
+        /// `index` (its packet's) as its value, and the PCL markers up to
+        /// the submit's start.
         /// Linux: this frame's token from sl-ngx's presenter
         /// ([`Presenter::token`]), for `evaluate`, or None without one.
         #[cfg(target_os = "linux")]
@@ -5952,13 +6032,25 @@ mod imp {
         /// Every frame while Streamline has frame generation loaded
         /// ([`fg_ready`]), on or off: its markers name the frame each
         /// present shows, and `evaluate` uses the token.
+        ///
+        /// Reflex's sleep is not here: this frame's input was read on the
+        /// main thread before the frame was handed over, so a sleep here
+        /// added to its latency. Streamline's functions are left for the
+        /// main thread, which sleeps before it reads the next frame's
+        /// input ([`win_reflex_sleep`]); a sleep that failed there is
+        /// reported here.
         #[cfg(windows)]
-        pub fn fg_begin(&mut self) {
+        pub fn fg_begin(&mut self, index: u64) {
             self.fg_win.token = None;
+            if let Some(e) = lock(&WIN_SLEEP_FAILED).take() {
+                self.fg_failed(&e);
+            }
             if !fg_ready() || !self.on() || self.lost.get() {
+                lock(&WIN_SLEEP).fns = None;
                 return;
             }
             let lib = self.lib;
+            let frame = index as u32;
             // SAFETY: under the lock, for the start that made the viewport;
             // the token is the library's own, kept by it for some frames
             let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
@@ -5968,18 +6060,25 @@ mod imp {
                 Some((|| {
                     let f = lib.dlssg()?;
                     let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, std::ptr::null())).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    sl::check((f.reflex_sleep)(token)).map_err(|e| format!("slReflexSleep: {e}"))?;
+                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
                     for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
                         sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
                     }
-                    Ok::<_, String>(token as usize)
+                    Ok::<_, String>((token as usize, f.reflex_sleep))
                 })())
             })
             .flatten();
+            let mut left = lock(&WIN_SLEEP);
+            left.fns = None;
             match r {
-                Some(Ok(token)) => self.fg_win.token = Some(token),
-                Some(Err(e)) => self.fg_failed(&e),
+                Some(Ok((token, sleep))) => {
+                    self.fg_win.token = Some(token);
+                    left.fns = Some((lib.new_frame_token, sleep));
+                }
+                Some(Err(e)) => {
+                    drop(left);
+                    self.fg_failed(&e);
+                }
                 None => {}
             }
         }
@@ -6841,7 +6940,7 @@ mod imp {
         }
 
         #[cfg(windows)]
-        pub fn fg_begin(&mut self) {
+        pub fn fg_begin(&mut self, _: u64) {
             match self.0 {}
         }
 
@@ -6928,6 +7027,8 @@ fn fg_retry_due(since: Option<std::time::Instant>, retried: bool, now: std::time
     !retried && since.is_some_and(|since| now.saturating_duration_since(since) >= FG_RETRY)
 }
 
+#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
     Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,

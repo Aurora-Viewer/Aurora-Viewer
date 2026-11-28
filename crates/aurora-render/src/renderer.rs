@@ -11087,13 +11087,15 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
-            // Windows' frame generation: the frame's token, Reflex's
-            // sleep and its first markers, before the acquire
+            // Windows' frame generation: the frame's token and its first
+            // markers, before the acquire (Reflex's sleep is the main
+            // thread's, before it reads the next frame's input:
+            // `MainThread::reflex_sleep`)
             #[cfg(windows)]
             if !self.external
                 && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
             {
-                dlss.fg_begin();
+                dlss.fg_begin(index);
             }
         }
         // (frame generation's state is the window's own frames' alone)
