@@ -1459,6 +1459,67 @@ fn image(cx: &mut Cx) {
                 cx.note(&line);
             }
         });
+        // NVIDIA Reflex (dlss.rs): Off, On, On + Boost, with or without
+        // frame generation, which keeps it at least On (NVIDIA requires
+        // it). Windows' Streamline loads it at its start (a change from
+        // Off says it waits for a restart); Linux's sl-ngx runs it on its
+        // presenter's swapchain only, so without frame generation the
+        // presenter runs for real frames alone, and when it cannot, a line
+        // says why Reflex is off (`reflex_alone_line`). The list shows what
+        // runs under `AURORA_DLSS_REFLEX`, as the frame generation switch
+        // does; a pick saves the setting, which the variable still overrides.
+        // While frame generation runs with Reflex, the list shows On for Off
+        // and greys Off, the reason on hover (`reflex_shown`)
+        cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
+            let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
+            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready();
+            let choices = [
+                (0u8, tr!("ui-options-dlss-reflex-off")),
+                (1, tr!("ui-options-dlss-reflex-on")),
+                (2, tr!("ui-options-dlss-reflex-boost")),
+            ];
+            // (DLSS too: a search for DLSS finds its neighbours by their help)
+            let mut words: Vec<&str> = choices.iter().map(|(_, l)| *l).collect();
+            words.push("DLSS");
+            cx.keywords(&words.join(" "));
+            let ready = aurora_render::dlss_reflex_ready();
+            let off_why = tr!("ui-options-dlss-reflex-kept-on");
+            cx.experimental().row(
+                tr!("ui-options-dlss-reflex"),
+                tr!("ui-options-dlss-reflex-help"),
+                &field!(dlss_reflex),
+                |ui, s| {
+                    let wanted = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(s.dlss_reflex));
+                    let (shown, off_blocked) = reflex_shown(wanted, fg, ready);
+                    let mut v = shown.index();
+                    let list: Vec<(u8, &str, Option<&str>)> = choices
+                        .iter()
+                        .map(|(i, l)| (*i, *l, (off_blocked && *i == 0).then_some(off_why)))
+                        .collect();
+                    let changed = crate::ui::options::combo_blocked(ui, &mut v, &list);
+                    if changed {
+                        s.dlss_reflex = v;
+                    }
+                    changed
+                },
+            );
+            match reflex_note(chosen, fg, ready, aurora_render::dlss_reflex_restart(chosen)) {
+                Some(ReflexNote::Restart) => cx.note(tr!("ui-options-dlss-fg-restart")),
+                // (Linux: sl-ngx's presenter, which runs it, needs its own
+                // queue and an sl-ngx that has it, besides the driver's
+                // extension)
+                Some(ReflexNote::Unavailable) if cfg!(target_os = "linux") => cx.note(tr!("ui-options-dlss-reflex-unavailable-linux")),
+                Some(ReflexNote::Unavailable) => cx.note(tr!("ui-options-dlss-reflex-unavailable")),
+                // (Linux, without frame generation: sl-ngx's presenter for
+                // it, or why Reflex is off)
+                None if chosen != aurora_render::DlssReflex::Off && !fg => {
+                    if let Some(line) = reflex_alone_line(aurora_render::dlss_reflex_alone().as_ref()) {
+                        cx.note(&line);
+                    }
+                }
+                None => {}
+            }
+        });
         // FSR's sharpening, hidden under DLSS, which the CAS below
         // sharpens instead
         cx.conditional(!dlss, |cx| {
@@ -1850,6 +1911,71 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
     remove
 }
 
+/// What Preferences says under the Reflex list, if anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReflexNote {
+    /// Windows: Streamline started without Reflex; it loads at the restart
+    Restart,
+    /// Wanted, but the card, driver or library has none
+    Unavailable,
+}
+
+/// What the Reflex list shows for the mode `wanted`, and whether its Off
+/// is greyed: while frame generation runs (`fg`) with Reflex (`ready`),
+/// Off cannot be had (NVIDIA requires Reflex), so Off shows On.
+fn reflex_shown(wanted: aurora_render::DlssReflex, fg: bool, ready: bool) -> (aurora_render::DlssReflex, bool) {
+    let forced = fg && ready;
+    (wanted.with_fg(forced), forced)
+}
+
+/// The note under the Reflex list, from the mode `chosen` (the setting, or
+/// `AURORA_DLSS_REFLEX`), whether frame generation is on and can run
+/// (`fg`), Reflex can run in this start (`ready`) and the choice waits
+/// for a restart (`restart`, Windows).
+fn reflex_note(chosen: aurora_render::DlssReflex, fg: bool, ready: bool, restart: bool) -> Option<ReflexNote> {
+    use aurora_render::DlssReflex as R;
+    if restart {
+        Some(ReflexNote::Restart)
+    } else if (chosen != R::Off || fg) && !ready {
+        Some(ReflexNote::Unavailable)
+    } else {
+        None
+    }
+}
+
+/// Linux: the line under the Reflex list while Reflex runs without frame
+/// generation, on sl-ngx's presenter (`aurora_render::dlss_reflex_alone`):
+/// nothing while it runs, else why Reflex is off.
+fn reflex_alone_line(status: Option<&aurora_render::DlssReflexAlone>) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::{DlssFgRefusal, DlssReflexAlone as A};
+    match status? {
+        A::Running => None,
+        A::Failed => Some(tr!("ui-options-dlss-fg-status-reflex-failed").to_owned()),
+        A::Refused(DlssFgRefusal::PresentMode) => Some(tr!("ui-options-dlss-reflex-present-mode").to_owned()),
+        A::Refused(why) => {
+            let why = refusal_why(Some(why));
+            Some(tr!("ui-options-dlss-reflex-refused", why = why.as_str()))
+        }
+    }
+}
+
+/// Why sl-ngx's presenter does not run (`None`: this build has none), in
+/// the words frame generation's fallback line uses.
+fn refusal_why(why: Option<&aurora_render::DlssFgRefusal>) -> String {
+    use aurora_i18n::tr;
+    use aurora_render::DlssFgRefusal as R;
+    match why {
+        Some(R::OldSlNgx) => tr!("ui-options-dlss-fg-why-old-sl-ngx").to_owned(),
+        Some(R::NoQueue) => tr!("ui-options-dlss-fg-why-no-queue").to_owned(),
+        Some(R::SecondCamera) => tr!("ui-options-dlss-fg-why-second-camera").to_owned(),
+        Some(R::Stalled) => tr!("ui-options-dlss-fg-why-stalled").to_owned(),
+        Some(R::Failed(detail)) => tr!("ui-options-dlss-fg-why-failed", detail = detail.as_str()),
+        // (said by a line of its own where it can happen)
+        Some(R::PresentMode) | None => tr!("ui-options-dlss-fg-why-none").to_owned(),
+    }
+}
+
 /// Why DLSS frame generation cannot be chosen: what Streamline said when
 /// the user can act on it (Windows' GPU scheduling or version, the driver,
 /// the DLSS folder) or its answer by name, else the general reason (no
@@ -1897,12 +2023,7 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
                 // (a forced mode is not paced at half the refresh rate:
                 // a line of its own, not the fallback's)
                 Some(DlssFgRefusal::PresentMode) => None,
-                Some(DlssFgRefusal::OldSlNgx) => Some(tr!("ui-options-dlss-fg-why-old-sl-ngx").to_owned()),
-                Some(DlssFgRefusal::NoQueue) => Some(tr!("ui-options-dlss-fg-why-no-queue").to_owned()),
-                Some(DlssFgRefusal::SecondCamera) => Some(tr!("ui-options-dlss-fg-why-second-camera").to_owned()),
-                Some(DlssFgRefusal::Stalled) => Some(tr!("ui-options-dlss-fg-why-stalled").to_owned()),
-                Some(DlssFgRefusal::Failed(detail)) => Some(tr!("ui-options-dlss-fg-why-failed", detail = detail.as_str())),
-                None => Some(tr!("ui-options-dlss-fg-why-none").to_owned()),
+                other => Some(refusal_why(other.as_ref())),
             };
             // (the fallback's line already says Reflex is off)
             return match why {
@@ -2064,5 +2185,71 @@ mod fg_status_tests {
         );
         assert!(text_in("en", "ui-options-dlss-update-done").to_lowercase().contains("restart"));
         assert!(dlss_update_line(&DlssUpdate::Licence).is_some_and(|l| l.contains(aurora_render::DLSS_SETUP)));
+    }
+}
+
+#[cfg(test)]
+mod reflex_note_tests {
+    use super::{ReflexNote, reflex_alone_line, reflex_note, reflex_shown};
+    use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
+
+    #[test]
+    fn nothing_is_said_while_reflex_runs_as_chosen() {
+        assert_eq!(reflex_note(R::On, true, true, false), None);
+        assert_eq!(reflex_note(R::Boost, true, true, false), None);
+        assert_eq!(reflex_note(R::On, false, true, false), None);
+        assert_eq!(reflex_note(R::Off, false, true, false), None);
+        assert_eq!(reflex_note(R::Off, false, false, false), None);
+    }
+
+    #[test]
+    fn frame_generation_greys_off_and_shows_on() {
+        assert_eq!(reflex_shown(R::Off, true, true), (R::On, true));
+        assert_eq!(reflex_shown(R::On, true, true), (R::On, true));
+        assert_eq!(reflex_shown(R::Boost, true, true), (R::Boost, true));
+        // the greyed Off says why on hover: no note under the list
+        assert_eq!(reflex_note(R::Off, true, true, false), None);
+    }
+
+    #[test]
+    fn off_stays_free_without_frame_generation_or_without_reflex() {
+        for mode in [R::Off, R::On, R::Boost] {
+            assert_eq!(reflex_shown(mode, false, true), (mode, false));
+            assert_eq!(reflex_shown(mode, false, false), (mode, false));
+            // frame generation without Reflex (Linux's fallback): the
+            // list keeps the choice and the note says Reflex is not here
+            assert_eq!(reflex_shown(mode, true, false), (mode, false));
+        }
+    }
+
+    #[test]
+    fn a_windows_start_without_reflex_waits_for_the_restart() {
+        assert_eq!(reflex_note(R::On, false, false, true), Some(ReflexNote::Restart));
+        assert_eq!(reflex_note(R::Boost, false, false, true), Some(ReflexNote::Restart));
+    }
+
+    #[test]
+    fn reflex_wanted_where_the_card_has_none_is_said_unavailable() {
+        assert_eq!(reflex_note(R::On, false, false, false), Some(ReflexNote::Unavailable));
+        assert_eq!(reflex_note(R::Off, true, false, false), Some(ReflexNote::Unavailable));
+        assert_eq!(reflex_note(R::Boost, true, false, false), Some(ReflexNote::Unavailable));
+    }
+
+    #[test]
+    fn linux_says_why_reflex_alone_is_off_and_nothing_while_it_runs() {
+        assert_eq!(reflex_alone_line(None), None);
+        assert_eq!(reflex_alone_line(Some(&A::Running)), None);
+        let failed = reflex_alone_line(Some(&A::Failed)).unwrap_or_default();
+        assert!(failed.contains("Reflex"), "{failed}");
+        let forced = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::PresentMode))).unwrap_or_default();
+        assert!(forced.contains("AURORA_PRESENT_MODE"), "{forced}");
+        let refused =
+            reflex_alone_line(Some(&A::Refused(DlssFgRefusal::Failed(String::from("slngxPresenterCreate: -3"))))).unwrap_or_default();
+        assert!(
+            refused.contains("Reflex") && refused.contains("slngxPresenterCreate: -3"),
+            "{refused}"
+        );
+        let camera = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::SecondCamera))).unwrap_or_default();
+        assert!(camera.contains("second camera"), "{camera}");
     }
 }

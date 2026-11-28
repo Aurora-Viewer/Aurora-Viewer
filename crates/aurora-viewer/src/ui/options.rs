@@ -332,6 +332,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "occlusion" => row(Page::Graphics, 1, tr!("ui-options-screen-indirect-light")),
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
+        "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),

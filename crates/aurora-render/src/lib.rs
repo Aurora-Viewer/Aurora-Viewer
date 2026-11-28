@@ -219,6 +219,30 @@ pub fn dlss_fg_at_start(setting: bool) {
 pub fn dlss_fg_restart(setting: bool) -> bool {
     dlss::fg_restart(setting)
 }
+/// NVIDIA Reflex as it is asked for, for the setting given
+/// (`RenderSettings::dlss_reflex`): `AURORA_DLSS_REFLEX` wins over it, so
+/// that Preferences shows what runs. Frame generation raises it to On
+/// ([`DlssReflex::with_fg`]).
+pub fn dlss_reflex_wanted(setting: DlssReflex) -> DlssReflex {
+    dlss::reflex_wanted(setting)
+}
+/// Reflex runs, and its setting takes effect, in this start: Windows'
+/// Streamline with Reflex loaded and supported, Linux's sl-ngx while its
+/// frame generation presenter has the window (dlss.rs).
+pub fn dlss_reflex_ready() -> bool {
+    dlss::reflex_ready()
+}
+/// The Reflex setting as the renderer is about to be made (before
+/// `Renderer::new`): on Windows, Streamline loads Reflex at its start only
+/// when it, or frame generation, is wanted then.
+pub fn dlss_reflex_at_start(setting: DlssReflex) {
+    dlss::set_reflex_at_start(setting);
+}
+/// The Reflex setting `setting` takes effect only after a restart: on
+/// Windows, Streamline started without Reflex loaded.
+pub fn dlss_reflex_restart(setting: DlssReflex) -> bool {
+    dlss::reflex_restart(setting)
+}
 /// DLSS frame generation runs in the window, under Fifo: the frame cap
 /// stands aside (dlss_fg.rs; Linux only, Windows' Streamline paces its
 /// own presents).
@@ -227,7 +251,8 @@ pub use dlss_fg::running as dlss_fg_running;
 /// what shows its frames, Reflex, frames shown per frame drawn and both
 /// rates (dlss_fg.rs), for Preferences.
 pub use dlss_fg::{
-    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, status as dlss_fg_status,
+    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
+    reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
 };
 
 /// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one

@@ -143,6 +143,34 @@ pub(crate) fn set_status(status: Option<FgStatus>) {
     }
 }
 
+/// Linux: Reflex without frame generation, which runs on sl-ngx's
+/// presenter (renderer.rs `reflex_alone`), for Preferences
+/// ([`reflex_alone`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReflexAlone {
+    /// the presenter runs, and Reflex on its swapchain
+    Running,
+    /// the presenter runs, but Reflex is off: one of its calls failed (the
+    /// log says which)
+    Failed,
+    /// the presenter cannot run, so Reflex is off; why
+    Refused(FgRefusal),
+}
+
+static REFLEX_ALONE: std::sync::Mutex<Option<ReflexAlone>> = std::sync::Mutex::new(None);
+
+/// Reflex without frame generation as it runs in the window (Linux);
+/// None while it is not wanted there.
+pub fn reflex_alone() -> Option<ReflexAlone> {
+    REFLEX_ALONE.lock().ok().and_then(|s| s.clone())
+}
+
+pub(crate) fn set_reflex_alone(status: Option<ReflexAlone>) {
+    if let Ok(mut s) = REFLEX_ALONE.lock() {
+        *s = status;
+    }
+}
+
 /// Frame generation's frames counted over about a second, for [`status`].
 pub(crate) struct Meter {
     since: std::time::Instant,

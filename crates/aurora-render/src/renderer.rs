@@ -2582,6 +2582,8 @@ pub(crate) struct Backend {
     /// is tried again once, `FG_STALL_RETRY` later
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fg_stalls: (u32, Option<Instant>),
+    /// Linux: Reflex alone as last published (`dlss_fg::reflex_alone`)
+    reflex_alone_shown: Option<crate::dlss_fg::ReflexAlone>,
     /// frame generation's frames counted over a second, while it runs,
     /// for Preferences (`dlss_fg::status`)
     fg_meter: Option<crate::dlss_fg::Meter>,
@@ -5631,6 +5633,7 @@ impl Backend {
             fg_presenter_left: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
+            reflex_alone_shown: None,
             fg_meter: None,
             #[cfg(windows)]
             fg_hudless: None,
@@ -9465,6 +9468,22 @@ impl Backend {
         self.fg_allowed && self.settings.frame_generation() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
     }
 
+    /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
+    /// (no frame generated, the hand-over's first frame left empty): Reflex
+    /// On or On + Boost (`RenderSettings::dlss_reflex`, `AURORA_DLSS_REFLEX`)
+    /// without frame generation, DLSS drawing, the window in front as for
+    /// frame generation (`fg_allowed`), and a device with
+    /// `VK_NV_low_latency2`. sl-ngx runs Reflex on its presenter's
+    /// swapchain only, which is Fifo whatever the vsync setting.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn reflex_alone(&self) -> bool {
+        !self.fg_on()
+            && self.fg_allowed
+            && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+            && crate::dlss::reflex_wanted(self.settings.dlss_reflex) != crate::DlssReflex::Off
+            && crate::dlss::reflex_ready()
+    }
+
     /// The presentation mode for the vsync setting, or Fifo while Linux's
     /// frame generation runs (`fg`): its two presents a frame are paced by
     /// the screen, the drawn frames at half its rate (dlss_fg.rs).
@@ -9604,11 +9623,12 @@ impl Backend {
         crate::present::configure(&self.surface, &self.device, &self.config);
     }
 
-    /// Linux: sl-ngx's presenter started while frame generation runs, on
-    /// a window surface made afresh, and stopped when it ends; before the
-    /// presentation mode is set. Once it could not run, frame generation
-    /// presents the prototype's way until the setting is next off (a first
-    /// stall is tried again once, `FG_STALL_RETRY` later).
+    /// Linux: sl-ngx's presenter started while frame generation runs, or
+    /// Reflex alone ([`Renderer::reflex_alone`]), on a window surface made
+    /// afresh, and stopped when neither does; before the presentation mode
+    /// is set. Once it could not run, frame generation presents the
+    /// prototype's way, and Reflex alone stays off, until neither is
+    /// wanted (a first stall is tried again once, `FG_STALL_RETRY` later).
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn sync_fg_presenter(&mut self) {
         use crate::dlss_fg::FgRefusal;
@@ -9616,7 +9636,14 @@ impl Backend {
         if !self.fg_presenter_left_ended() {
             return;
         }
-        let want = !self.external && self.fg_on();
+        let alone = self.reflex_alone();
+        let want = !self.external && (self.fg_on() || alone);
+        // (what the presenter's refusal leaves running, for the log)
+        let fallback = if alone {
+            "Reflex stays off"
+        } else {
+            "frame generation presents the prototype's way"
+        };
         // (the second camera's hold on the surface ends: tried again)
         if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(&self.surface) == 1) {
             self.fg_present_refused = None;
@@ -9630,7 +9657,7 @@ impl Backend {
             && let (1, Some(at)) = self.fg_stalls
             && at.elapsed() >= FG_STALL_RETRY
         {
-            log::info!("DLSS frame generation: sl-ngx's presenter tried once more after its stall");
+            log::info!("DLSS: sl-ngx's presenter tried once more after its stall");
             self.fg_present_refused = None;
             self.fg_stalls.1 = None;
         }
@@ -9640,7 +9667,7 @@ impl Backend {
             && self.fg_present_refused.is_none()
             && crate::present::forced().is_some_and(|m| m != wgpu::PresentMode::Fifo && self.present_modes.contains(&m))
         {
-            log::info!("DLSS frame generation: AURORA_PRESENT_MODE forces another mode than Fifo: sl-ngx's presenter does not start");
+            log::info!("DLSS: AURORA_PRESENT_MODE forces another mode than Fifo: sl-ngx's presenter does not start ({fallback})");
             self.fg_present_refused = Some(FgRefusal::PresentMode);
         }
         let want = want && self.fg_present_refused.is_none();
@@ -9657,21 +9684,20 @@ impl Backend {
             } else {
                 FgRefusal::Failed(why.to_string())
             });
-            log::info!(
-                "DLSS frame generation: sl-ngx's presenter cannot have the window ({why}): frame generation presents the prototype's way"
-            );
+            log::info!("DLSS: sl-ngx's presenter cannot have the window ({why}): {fallback}");
             return;
         }
         match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config) {
             Ok(presenter) => {
+                if alone {
+                    log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
+                }
                 self.fg_presenter = Some(presenter);
                 // (the ring made at the next frame)
                 self.fg = None;
             }
             Err(why) => {
-                log::warn!(
-                    "DLSS frame generation: sl-ngx's presenter did not start ({why:?}): frame generation presents the prototype's way"
-                );
+                log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
                 crate::present::configure(&self.surface, &self.device, &self.config);
             }
@@ -9683,7 +9709,7 @@ impl Backend {
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn stop_fg_presenter(&mut self, failed: Option<crate::dlss_fg::FgRefusal>) {
         if let Some(why) = failed {
-            log::error!("DLSS frame generation: sl-ngx's presenter stops: {why:?}; frame generation presents the prototype's way");
+            log::error!("DLSS: sl-ngx's presenter stops: {why:?}; frame generation presents the prototype's way, Reflex alone stays off");
             if why == crate::dlss_fg::FgRefusal::Stalled {
                 self.fg_stalls = (self.fg_stalls.0 + 1, Some(Instant::now()));
             }
@@ -9900,6 +9926,30 @@ impl Backend {
             status.reflex = true;
         }
         crate::dlss_fg::set_status(Some(status));
+    }
+
+    /// Linux: Reflex alone as it runs, for Preferences
+    /// (`dlss_fg::reflex_alone`), published when it changes.
+    fn publish_reflex_alone(&mut self) {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let now = if !self.external && self.reflex_alone() {
+            use crate::dlss_fg::ReflexAlone;
+            Some(match (&self.fg_presenter, &self.fg_present_refused) {
+                (Some(p), _) if p.reflex() => ReflexAlone::Running,
+                (Some(_), _) => ReflexAlone::Failed,
+                (None, Some(why)) => ReflexAlone::Refused(why.clone()),
+                // (not started yet: the next frame's)
+                (None, None) => return,
+            })
+        } else {
+            None
+        };
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let now = None;
+        if now != self.reflex_alone_shown {
+            crate::dlss_fg::set_reflex_alone(now.clone());
+            self.reflex_alone_shown = now;
+        }
     }
 
     /// Frame generation's running totals of frames shown and of real
@@ -11226,6 +11276,15 @@ impl Backend {
         // own presents). Not on a lost device: the frame is retired below,
         // and neither the surface, the presenter nor Streamline is touched
         if !self.lost.get() && output.is_none() && snapshot.is_none() {
+            // the Reflex mode the frame start gives Streamline when it
+            // changed: the setting's, at least On while frame generation runs
+            // (frame generation wanted, not only running this frame: it
+            // pauses with the window behind, and Windows' may still be on
+            // from the last present; the window's alone, not a second
+            // camera's or an outside frame's renderer)
+            if !self.external {
+                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.settings.frame_generation()));
+            }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
             // its frame's token and first markers (Reflex's sleep is the
             // main thread's, before it reads the next frame's input:
@@ -11401,7 +11460,8 @@ impl Backend {
         // its ring maybe still read by the presenter; the second camera
         // never runs it, nor speaks for the window's frame cap)
         let fg_linux = cfg!(target_os = "linux") && fg_on && window_frame;
-        if window_frame && !fg_linux && self.fg.take().is_some() {
+        // (sl-ngx's presenter for Reflex alone keeps its ring: `fg_presented`)
+        if window_frame && !fg_linux && !fg_presented && self.fg.take().is_some() {
             log::info!("DLSS frame generation: stopped, images let go");
         }
         #[cfg(windows)]
@@ -16031,7 +16091,9 @@ impl Backend {
         // before the interface. Only for a frame DLSS drew,
         // and not under a modal's blur (the image before the interface is
         // not blurred: all of it would differ, as if interface)
-        let fg_frame = (fg_held.is_some() || fg_presented) && dlss_cmds.is_some() && self.ui_blur.is_none();
+        // (sl-ngx's presenter for Reflex alone is handed the real frames
+        // only: nothing is generated, `fg_on` false)
+        let fg_frame = (fg_held.is_some() || (fg_presented && fg_on)) && dlss_cmds.is_some() && self.ui_blur.is_none();
         if fg_frame {
             if let Some(fg) = &self.fg {
                 fg.copy_hudless(&self.device, &mut encoder, &surface_view);
@@ -16503,24 +16565,8 @@ impl Backend {
                         );
                         // (sl-ngx's presenter's own numbers)
                         #[cfg(all(feature = "dlss", target_os = "linux"))]
-                        if let Some(st) = self.fg_presenter.as_ref().and_then(|p| p.stats()) {
-                            log::info!(
-                                "DLSS frame generation: the presenter took {}, skipped {}, presented {} generated and {} real, \
-                                 {} swapchains at {}x{}, copies {:.2} ms on the GPU, {:.1} ms between frames, {:.1} ms between \
-                                 the two presents, low latency {}, last error {}",
-                                st.frames_accepted,
-                                st.frames_skipped,
-                                st.generated_presented,
-                                st.real_presented,
-                                st.swapchains_made,
-                                st.width,
-                                st.height,
-                                st.copy_gpu_ms,
-                                st.interval_ms,
-                                st.present_half_ms,
-                                st.low_latency != 0,
-                                st.last_error
-                            );
+                        if let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line()) {
+                            log::info!("DLSS frame generation: {line}");
                         }
                         // (and its pace before the input: dlss.rs `present_pace`)
                         #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -16702,6 +16748,19 @@ impl Backend {
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             {
                 stats.presented = self.fg_hand_over(fg_generated);
+                // (Reflex alone, real frames only: the presenter's numbers
+                // at the first frame and each 600th, as frame generation's)
+                if !fg_on
+                    && let Some(fg) = &self.fg
+                    && (fg.presented_real == 1 || fg.presented_real.is_multiple_of(600))
+                    && let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line())
+                {
+                    log::info!(
+                        "DLSS Reflex alone: {} frames handed over, {} not taken; {line}",
+                        fg.presented_real,
+                        fg.not_taken
+                    );
+                }
             }
             prof.mark("fg hand over");
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
@@ -16759,6 +16818,7 @@ impl Backend {
         }
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
+            self.publish_reflex_alone();
         }
         self.lost.poll(&self.device);
         // a click answered by now goes back with this frame's result
