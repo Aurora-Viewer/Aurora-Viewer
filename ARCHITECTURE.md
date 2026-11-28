@@ -153,23 +153,29 @@ when it leaves the same bars). A change becomes a step on the first settled
 frame that changes nothing, so the next frame's composition (top bar, chat and
 import controls) belongs to it. A floating block that moves is a step only
 while a pointer pressed on it is down or released that frame; one moved by the
-window (a resize, a clamp, the interface's scale) is followed, not recorded, and carried into the older steps
-that had it at its old place, so no undo puts it back. An interface loaded
-while editing (`ToolbarUi::interface_loaded`) also records the preferences it
-wrote (`Load`): its undo puts back each of them that still has the loaded
-value, and the selected interface, and its redo writes again only what the
-undo put back (`Load::take_back`); a load that wrote only bars is still undone
-as one; a change still under way when an interface is loaded (a name being typed), or when a pointer is pressed with no other button held, on a frame that changes nothing (a field such as the editor's search keeps the keyboard through a drag), is sealed as a step first. The chat thumbnails' slot follows the Conversations button except on
-the frame such an undo restores the bars; the slot it sets is recorded with
-the button's edit as a load's (`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so
-that edit's undo puts back the choice the thumbnails had. The lock, the migration flags and the
-shown blocks change outside editing too, so a restored step keeps their current
-values, except a block the live layout no longer has, or whose shortcut it
-lost, which comes back as the step had it; a block the restored layout gives
-no shortcut shows. Ctrl+Z is left to a window with its
-own history (Build and its tool windows, the poser) in front of the
-editor or focused in its own native window, and to a web page, a media face or
-the Director holding the keyboard, wherever its window stands (a click on any window laid over the
+window (a resize, a clamp, the interface's scale) is followed, not recorded,
+and carried into the older steps that had it at its old place, so no undo puts
+it back. An interface loaded while editing (`ToolbarUi::interface_loaded`) also
+records the preferences it wrote (`Load`): its undo puts back each of them that
+still has the loaded value, and the selected interface, and its redo writes
+again only what the undo put back (`Load::take_back`); a load that wrote only
+bars is still undone as one. The notice's offer and the editor's "Previous
+interface" (`notice`) are such loads: their undo also puts back the bars kept
+for that button. A change still under way when an interface is loaded (a name
+being typed), or when a pointer is pressed with no other button held, on a
+frame that changes nothing (a field such as the editor's search keeps the
+keyboard through a drag), is sealed as a step first. The chat thumbnails' slot
+follows the Conversations button except on the frame such an undo restores the
+bars; the slot it sets is recorded with the button's edit as a load's
+(`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so that
+edit's undo puts back the choice the thumbnails had. The lock, the migration
+flags and the shown blocks change outside editing too, so a restored step keeps
+their current values, except a block the live layout no longer has, or whose
+shortcut it lost, which comes back as the step had it; a block the restored
+layout gives no shortcut shows. Ctrl+Z is left to a window with its own history
+(Build and its tool windows, the poser) in front of the editor or focused in
+its own native window, and to a web page, a media face or the Director holding
+the keyboard, wherever its window stands (a click on any window laid over the
 Director, the editor's foreground windows included, does not give it the
 keyboard; a click in a menu itself changes nothing; while a window popped
 out with the system's focus, whose keys the viewer's handling also hears,

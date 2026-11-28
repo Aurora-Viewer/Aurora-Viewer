@@ -23,7 +23,8 @@
 //! shortcut it lost, comes back shown or hidden as the step had it; one the
 //! restored layout gives no shortcut shows.
 //! An interface loaded also writes the bars' look and the other Aurora or
-//! Legacy styles, and which interface is chosen (`Load`): those go back and
+//! Legacy styles, which interface is chosen and, for the notice's offer and
+//! "Previous interface" (`notice`), the bars kept (`Load`): those go back and
 //! forth with its step, each preference only while it keeps what the load
 //! gave it, and a redo writes again only what the undo put back. The chat
 //! thumbnails the app sets when the Conversations button leaves the bars or
@@ -56,8 +57,9 @@ pub(super) struct Snapshot {
 }
 
 /// What an interface loaded wrote beside the bars (`Preset::apply`,
-/// `profile::apply`): the preferences as they `was` and as the load `made`
-/// them. Only the fields of `loaded_fields!` are read.
+/// `profile::apply`, the notice's offer and "Previous interface" of
+/// `notice`): the preferences as they `was` and as the load `made` them.
+/// Only the fields of `loaded_fields!` are read.
 #[derive(Clone, Debug)]
 pub(crate) struct Load {
     was: Box<Settings>,
@@ -67,9 +69,11 @@ pub(crate) struct Load {
 /// Every preference an interface loaded writes besides the bars:
 /// `options::set_look` (Preferences › Aurora's looks, through
 /// `Preset::apply`), the chosen interface, the bug button and the
-/// conversations' thumbnails (`Preset::apply`) and the bars' base
-/// (`profile::apply`). `a_load_takes_back_every_preference_it_wrote` fails
-/// on one written there and missing here.
+/// conversations' thumbnails (`Preset::apply`), the bars' base
+/// (`profile::apply`) and the bars kept for "Previous interface"
+/// (`notice::answer`, `notice::restore`): undone, that button and its bars
+/// are back. `a_load_takes_back_every_preference_it_wrote` fails on one
+/// written there and missing here.
 macro_rules! loaded_fields {
     ($($($field:ident).+),* $(,)?) => {
         impl Load {
@@ -131,6 +135,7 @@ loaded_fields!(
     toolbar_selection,
     show_bug_report,
     chat_thumbnails,
+    toolbar_previous,
 );
 
 impl Load {
@@ -202,13 +207,22 @@ impl History {
         let resumed = !std::mem::replace(&mut self.editing, true);
         let pressed = std::mem::take(&mut self.pressed);
         let changed_outside = std::mem::take(&mut self.changed_outside);
-        let key = layout_only(settings);
+        // the usual frame has the very settings last seen: their comparable
+        // form is the one kept (None), and nothing is copied
+        let same = self.seen.as_ref().is_some_and(|(seen, _)| seen.settings == *settings);
+        let key = (!same).then(|| layout_only(settings));
         match self.seen.as_mut() {
-            Some((seen, seen_key)) if *seen_key == key && !(by_hand && moved(&seen.places, places)) && !(resumed && changed_outside) => {
+            Some((seen, seen_key))
+                if key.as_ref().is_none_or(|key| key == seen_key)
+                    && !(by_hand && moved(&seen.places, places))
+                    && !(resumed && changed_outside) =>
+            {
                 // nothing edited: what changes outside editing, and the
                 // blocks drawn for the first time or moved by the window,
                 // follow
-                seen.settings.clone_from(settings);
+                if !same {
+                    seen.settings.clone_from(settings);
+                }
                 self.follow(places);
                 if settled || pressed {
                     self.settle();
@@ -219,15 +233,15 @@ impl History {
                 self.redo.clear();
                 self.before = None;
                 self.load = None;
-                self.seen = Some((snapshot(settings, places), key));
+                self.seen = Some(seen_now(settings, places, key));
             }
             Some(_) => {
                 if let Some((seen, _)) = self.seen.take() {
                     self.before.get_or_insert(seen);
                 }
-                self.seen = Some((snapshot(settings, places), key));
+                self.seen = Some(seen_now(settings, places, key));
             }
-            None => self.seen = Some((snapshot(settings, places), key)),
+            None => self.seen = Some(seen_now(settings, places, key)),
         }
     }
 
@@ -611,6 +625,12 @@ fn snapshot(settings: &ToolbarSettings, places: &Places) -> Snapshot {
     }
 }
 
+/// The layout seen this frame with its comparable form: `key` when the
+/// frame worked it out, `layout_only` otherwise.
+fn seen_now(settings: &ToolbarSettings, places: &Places, key: Option<ToolbarSettings>) -> (Snapshot, ToolbarSettings) {
+    (snapshot(settings, places), key.unwrap_or_else(|| layout_only(settings)))
+}
+
 fn push(steps: &mut Vec<Step>, step: Step) {
     steps.push(step);
     if steps.len() > DEPTH {
@@ -704,6 +724,7 @@ mod tests {
     use super::*;
     use crate::ui::skin::{Layout, ToolButton};
     use crate::ui::toolbar::drawers::{Drawer, Floating};
+    use crate::ui::toolbar::notice;
     use crate::ui::toolbar::presets::Preset;
 
     fn layout(commands: &[&str]) -> ToolbarSettings {
@@ -1293,6 +1314,62 @@ mod tests {
             Load::new(&was, &settings).take_back(&mut settings);
             assert_eq!(json(&settings), json(&was), "{to:?} over {from:?}");
         }
+        // the notice's offer over bars from before the interfaces, on the
+        // Legacy base, then "Previous interface" (`notice`)
+        let mut settings = Settings {
+            toolbar: Some(layout(&["a"])),
+            classic_bars: true,
+            ..Default::default()
+        };
+        let was = settings.clone();
+        notice::answer(&mut settings, &skin, notice::Answer::Try);
+        let tried = settings.clone();
+        Load::new(&was, &settings).take_back(&mut settings);
+        settings.toolbar = was.toolbar.clone();
+        assert!(settings.interface_notice_seen, "the notice stays answered");
+        settings.interface_notice_seen = was.interface_notice_seen;
+        assert_eq!(json(&settings), json(&was), "the notice's offer");
+        let mut settings = tried.clone();
+        assert!(notice::restore(&mut settings));
+        Load::new(&tried, &settings).take_back(&mut settings);
+        settings.toolbar = tried.toolbar.clone();
+        assert_eq!(json(&settings), json(&tried), "\"Previous interface\"");
+    }
+
+    /// "Previous interface" pressed while editing, recorded as
+    /// `App::interface_notice` does, is an interface loaded: its undo puts
+    /// back the Aurora interface with its base, its name and the kept bars
+    /// (the button is there again), and its redo the bars kept.
+    #[test]
+    fn previous_interface_is_undone_and_redone_as_a_load() {
+        let skin = Layout::default();
+        let none = Places::new();
+        let mut settings = Settings {
+            toolbar: Some(layout(&["a"])),
+            classic_bars: true,
+            ..Default::default()
+        };
+        notice::answer(&mut settings, &skin, notice::Answer::Try);
+        let mut history = History::default();
+        edit(&mut history, settings.toolbar.as_ref().expect("bars"), &none);
+        let tried = settings.clone();
+        assert!(!tried.classic_bars && tried.toolbar_selection.is_some() && tried.toolbar_previous.is_some());
+        assert!(notice::restore(&mut settings));
+        history.loaded(Load::new(&tried, &settings));
+        edit(&mut history, settings.toolbar.as_ref().expect("bars"), &none);
+        assert_eq!(history.depth(), (1, 0));
+        let previous = settings.clone();
+        assert!(previous.classic_bars && previous.toolbar_selection.is_none() && previous.toolbar_previous.is_none());
+        apply(&mut history, &mut settings, EditHistory::Undo);
+        assert!(!settings.classic_bars, "the Aurora interface's base");
+        assert_eq!(settings.toolbar_selection, tried.toolbar_selection, "its name");
+        assert_eq!(settings.toolbar_previous, tried.toolbar_previous, "the kept bars");
+        let bars = |settings: &Settings| layout_only(settings.toolbar.as_ref().expect("bars"));
+        assert_eq!(bars(&settings), bars(&tried));
+        edit(&mut history, settings.toolbar.as_ref().expect("bars"), &none);
+        apply(&mut history, &mut settings, EditHistory::Redo);
+        assert!(settings.classic_bars && settings.toolbar_selection.is_none() && settings.toolbar_previous.is_none());
+        assert_eq!(bars(&settings), bars(&previous));
     }
 
     /// Ctrl+Z belongs to the window with a history of its own in front of
