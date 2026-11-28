@@ -19,11 +19,14 @@
 //! a hand on it (the viewer's window resized, a block kept on the screen,
 //! a pointer pressed elsewhere): the older steps that had it at its old
 //! place take its new one. A block the live layout no longer has, or whose
-//! shortcut it lost, comes back shown or hidden as the step had it.
+//! shortcut it lost, comes back shown or hidden as the step had it; one the
+//! restored layout gives no shortcut shows.
 //! An interface loaded also writes the bars' look and the other Aurora or
 //! Legacy styles, and which interface is chosen (`Load`): those go back and
 //! forth with its step, each preference only while it keeps what the load
-//! gave it, and a redo writes again only what the undo put back. The history
+//! gave it, and a redo writes again only what the undo put back. The chat
+//! thumbnails the app sets when the Conversations button leaves the bars or
+//! comes back go with that edit's step the same way. The history
 //! lasts while the viewer runs; a layout changed while the editor was closed
 //! (an interface loaded from its block, even onto the same bars, a floating
 //! block dragged) starts it again.
@@ -457,11 +460,13 @@ impl ToolbarUi {
     /// Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z in the editor popped out in its own
     /// window, whose keys the viewer's window never gets: from inside it
     /// (`ctx` is its own). None while a field has the keyboard, a menu is
-    /// open, a button is dragged, a shortcut is being recorded, or Restore
-    /// defaults' or Clear all's confirmation waits in the viewer's window.
+    /// open, a button is dragged, a shortcut is being recorded, or a dialog
+    /// waits in the viewer's window (`viewer_modal`: Restore defaults' or
+    /// Clear all's confirmation, an interface's Save or Delete).
     /// Taken even with nothing to undo: nothing else in that window wants it.
-    pub(super) fn outside_key(&self, ctx: &egui::Context) -> Option<EditHistory> {
-        if self.confirm.is_some()
+    pub(super) fn outside_key(&self, ctx: &egui::Context, viewer_modal: bool) -> Option<EditHistory> {
+        if viewer_modal
+            || self.confirm.is_some()
             || self.shortcut_editing()
             || Self::dragging(ctx)
             || ctx.egui_wants_keyboard_input()
@@ -554,7 +559,8 @@ fn layout_only(settings: &ToolbarSettings) -> ToolbarSettings {
 /// What changes outside editing, taken from `live` into a restored layout.
 /// A floating block `live` does not have keeps the restored state, and so
 /// does a fixed block whose shortcut `live` lost (Restore defaults, Clear
-/// all): hidden by it then, it comes back hidden.
+/// all): hidden by it then, it comes back hidden. A block the restored
+/// layout gives no shortcut shows, as `shortcuts::forget_removed` has it.
 pub(super) fn carry_live(restored: &mut ToolbarSettings, live: &ToolbarSettings) {
     restored.locked = live.locked;
     restored.vr_button_migrated = live.vr_button_migrated;
@@ -567,6 +573,8 @@ pub(super) fn carry_live(restored: &mut ToolbarSettings, live: &ToolbarSettings)
     restored
         .hidden_blocks
         .extend(hidden.into_iter().filter(|key| !live.shortcuts.contains_key(key)));
+    let shortcuts = &restored.shortcuts;
+    restored.hidden_blocks.retain(|key| shortcuts.contains_key(key));
     for (id, drawer) in &mut restored.drawers {
         if let (Some(floating), Some(shown)) = (
             drawer.floating.as_mut(),
@@ -741,24 +749,35 @@ mod tests {
 
     #[test]
     fn the_lock_and_hidden_blocks_are_no_step_and_stay_on_undo() {
+        use crate::keybinds::{Binding, Input};
         let mut history = History::default();
         let none = Places::new();
-        let first = layout(&["a"]);
+        // a block hides only by its shortcut
+        let key = super::super::shortcuts::block_key("a");
+        let mut first = layout(&["a"]);
+        first.shortcuts.insert(
+            key.clone(),
+            Binding {
+                input: Input::Key("KeyH".into()),
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
+        );
         edit(&mut history, &first, &none);
         let mut locked = first.clone();
         locked.locked = true;
-        locked.hidden_blocks.insert("a".into());
+        locked.hidden_blocks.insert(key.clone());
         edit(&mut history, &locked, &none);
         assert_eq!(history.depth(), (0, 0), "the lock is no step");
-        let mut edited = layout(&["a", "b"]);
-        edited.locked = true;
-        edited.hidden_blocks.insert("a".into());
+        let mut edited = locked.clone();
+        edited.top = layout(&["a", "b"]).top;
         edit(&mut history, &edited, &none);
         let mut back = history.step(EditHistory::Undo).expect("a step").0.settings;
         carry_live(&mut back, &edited);
         assert_eq!(commands(&back), ["a"]);
         assert!(back.locked, "the lock stays as it is");
-        assert!(back.hidden_blocks.contains("a"));
+        assert!(back.hidden_blocks.contains(&key));
     }
 
     #[test]
@@ -794,6 +813,11 @@ mod tests {
         let mut back = hidden.clone();
         carry_live(&mut back, &shown);
         assert!(back.hidden_blocks.is_empty());
+        // hidden while closed, then the shortcut's assignment undone: the
+        // block shows, and a shortcut given again later does not hide it
+        let mut back = layout(&["a", "b"]);
+        carry_live(&mut back, &hidden);
+        assert!(back.hidden_blocks.is_empty(), "no shortcut, not hidden");
     }
 
     #[test]
@@ -1006,6 +1030,37 @@ mod tests {
         assert_eq!(settings.classic_bars, was.classic_bars);
     }
 
+    /// The thumbnails the app sets when the Conversations button leaves the
+    /// bars (or comes back) go with that edit, noted after it on its frame:
+    /// its undo puts back the choice made in Preferences, not one from the
+    /// placement.
+    #[test]
+    fn the_thumbnails_a_button_edit_set_come_back_with_its_undo() {
+        use crate::settings::ChatThumbnails;
+        let none = Places::new();
+        let mut settings = Settings {
+            chat_thumbnails: ChatThumbnails::ChatBar,
+            ..Default::default()
+        };
+        let mut history = History::default();
+        edit(&mut history, &layout(&["a", "conversations"]), &none);
+        // the button dropped out of the bars: its frame, released
+        history.observe(&layout(&["a"]), &none, false, false);
+        let was = settings.clone();
+        settings.chat_thumbnails = ChatThumbnails::Off;
+        history.loaded(Load::new(&was, &settings));
+        history.observe(&layout(&["a"]), &none, true, false);
+        assert_eq!(history.depth(), (1, 0));
+        let (back, load) = history.step(EditHistory::Undo).expect("a step");
+        assert_eq!(commands(&back.settings), ["a", "conversations"]);
+        let again = load.expect("undone as a load").take_back(&mut settings);
+        assert_eq!(settings.chat_thumbnails, ChatThumbnails::ChatBar);
+        history.taken_back(again);
+        let (_, load) = history.step(EditHistory::Redo).expect("a step");
+        load.expect("redone as a load").take_back(&mut settings);
+        assert_eq!(settings.chat_thumbnails, ChatThumbnails::Off);
+    }
+
     #[test]
     fn an_interface_loaded_that_writes_only_bars_is_still_a_load() {
         let none = Places::new();
@@ -1157,6 +1212,29 @@ mod tests {
                 });
             }
             assert_eq!(seen, expected, "{front} in front");
+        }
+    }
+
+    /// Popped out, the editor leaves Ctrl+Z alone while a dialog waits in
+    /// the viewer's window (an interface's Save or Delete).
+    #[test]
+    fn the_popped_out_editor_waits_for_a_dialog_in_the_viewer_s_window() {
+        for (viewer_modal, expected) in [(true, None), (false, Some(EditHistory::Undo))] {
+            let ctx = egui::Context::default();
+            let toolbar = ToolbarUi::default();
+            let mut seen = None;
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Z,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| seen = toolbar.outside_key(ui.ctx(), viewer_modal));
+            assert_eq!(seen, expected, "dialog: {viewer_modal}");
         }
     }
 }

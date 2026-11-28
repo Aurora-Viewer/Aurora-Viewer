@@ -177,9 +177,11 @@ impl ToolbarUi {
         .steady_size();
         window.min_size = Vec2::new(560.0, 360.0);
         let mut outside_key = None;
+        // a dialog in the viewer's window (an interface's Save or Delete)
+        let viewer_modal = ctx.memory(|m| m.top_modal_layer()).is_some();
         window.show(ctx, p, &mut open, |ui| {
             if crate::outside::native(ui.ctx(), egui::Id::unique(WINDOW)) {
-                outside_key = self.outside_key(ui.ctx());
+                outside_key = self.outside_key(ui.ctx(), viewer_modal);
             }
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);

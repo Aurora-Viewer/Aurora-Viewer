@@ -20300,7 +20300,9 @@ impl App {
                 toolbar_changed |= self.toolbar_ui.track_history(ui.ctx(), toolbar_settings, history_keys);
                 // an interface loaded, undone or redone, takes its own
                 // thumbnails back (`take_load_back`)
+                let mut thumbnails_were = None;
                 if toolbar_changed && !self.toolbar_ui.load_pending() && previous_conversations != conversation_slot(toolbar_settings) {
+                    thumbnails_were = Some(self.settings.chat_thumbnails);
                     self.settings.chat_thumbnails = if conversation_slot(toolbar_settings).is_some() {
                         crate::settings::ChatThumbnails::TopRight
                     } else {
@@ -20313,6 +20315,13 @@ impl App {
                         self.settings.show_bug_report = toolbar_settings.placed("report_bug", bar_layout);
                     }
                     self.settings.save();
+                }
+                // the thumbnails go with the button's edit, as a load's: its
+                // undo puts back the choice they had, not the placement's
+                if let Some(were) = thumbnails_were {
+                    let mut was = self.settings.clone();
+                    was.chat_thumbnails = were;
+                    self.toolbar_ui.interface_loaded(&was, &self.settings);
                 }
                 // the Favorites button's right click: where the favourites live
                 if let Some(access) = self.toolbar_ui.access_choice.take() {
