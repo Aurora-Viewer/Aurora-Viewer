@@ -3,7 +3,8 @@
 // Motion vectors, one per render pixel, in uv: where the pixel was last
 // frame minus where it is, without the jitter. The same source and fallback
 // as FSR's (fsr/prepare_inputs.wgsl, load_input_motion_vector), without its
-// 3x3 dilation: DLSS dilates itself.
+// 3x3 dilation (DLSS dilates itself), and with the normal telling what the
+// prepass drew rather than a motion of 0.
 //
 // The scene's colour made safe as FSR's is (fsr/common.wgsl safe_color,
 // #1380): DLSS keeps what it is given in its history.
@@ -20,8 +21,10 @@ struct U {
     pad: f32,
 };
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
-// zw: the pixel's screen motion since the last frame in uv (object.wgsl
-// depth_normal); 0 where the prepass drew nothing
+// xy: the encoded normal (object.wgsl depth_normal, oct_encode in [0, 1]
+// plus 0 or 2 on x), never (0, 0) where the prepass drew: the clear's value
+// tells what it left; zw: the pixel's screen motion since the last frame in
+// uv, 0 where the prepass drew nothing
 @group(0) @binding(1) var motion_tex: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> u: U;
 // the scene, HDR, at the render size
@@ -60,10 +63,14 @@ struct Inputs {
 
 fn motion_at(pos: vec4<f32>) -> vec4<f32> {
     let p = vec2<i32>(pos.xy);
-    let motion = textureLoad(motion_tex, p, 0).zw;
+    let m = textureLoad(motion_tex, p, 0);
     let depth = textureLoad(depth_tex, p, 0);
-    if (u.motion_on > 0.5 && depth > 0.0 && any(motion != vec2<f32>(0.0))) {
-        return vec4<f32>(-motion, 0.0, 0.0);
+    // what the prepass drew keeps its own motion, an exact 0 included (a
+    // face moving with the camera): FSR's test of the motion alone would
+    // give it the camera's
+    let drawn = any(m.xy != vec2<f32>(0.0));
+    if (u.motion_on > 0.5 && depth > 0.0 && drawn) {
+        return vec4<f32>(-m.zw, 0.0, 0.0);
     }
     // the camera alone moved the pixel, through its depth
     let uv = pos.xy / vec2<f32>(textureDimensions(depth_tex));
