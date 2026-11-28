@@ -13,8 +13,14 @@ use std::process::Command;
 
 const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16";
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
-/// sl-ngx at the commit scripts/dlss-setup.sh builds.
-const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/4016e7cbd5d05dd07b5c0d7743d76b1a3d248380";
+/// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
+/// which a test keeps the same).
+const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/9d4aa47441b81b8e07059cc18ab71071345ff0a2";
+/// The same library by its commit's first 12 digits, as the script installs
+/// it: the viewer loads it before `libsl_ngx.so` and, when it is missing,
+/// runs the script with `--update` at start (aurora-render's dlss.rs,
+/// `versioned_shim`).
+const SL_NGX_LIB: &str = "libsl_ngx.9d4aa47441b8.so";
 
 const LICENCE: Remote = remote(
     "LICENSE.txt",
@@ -52,7 +58,7 @@ const FG_SNIPPET: Remote = remote(
     "574839cae01c835de4d5845c36ca9cf75361f8160bd52397142c36a24e29e6f7",
 );
 
-pub const INSTALLED: [&str; 4] = [SNIPPET.name, RR_SNIPPET.name, FG_SNIPPET.name, "libsl_ngx.so"];
+pub const INSTALLED: [&str; 5] = [SNIPPET.name, RR_SNIPPET.name, FG_SNIPPET.name, "libsl_ngx.so", SL_NGX_LIB];
 
 const SDK_HEADERS: [Remote; 23] = [
     remote(
@@ -286,7 +292,7 @@ const VULKAN_HEADERS: [Remote; 15] = [
         "be6d2495d19e96aca6aa5c11e5c418d1cd72beac23fe19eb9169c06e2843f0af",
     ),
 ];
-const SL_NGX_FILES: [Remote; 16] = [
+const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "LICENSE",
         "sl-ngx/LICENSE",
@@ -302,8 +308,20 @@ const SL_NGX_FILES: [Remote; 16] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        48437,
-        "b75b66db5ad2289853aa1882170fa66d84f521b5875c2e2073e439ea9cc844e1",
+        63074,
+        "792f6627ed74ed9b6b6960628dd67ce3f38a7146d60ee01fdd1f7ca6e7140021",
+    ),
+    remote(
+        "src/presenter.cpp",
+        "sl-ngx/src/presenter.cpp",
+        69670,
+        "cf02d07c8bcb38a939e932775a9c0f54bc352cccd01ad648c158118d4609f5aa",
+    ),
+    remote(
+        "src/internal.h",
+        "sl-ngx/src/internal.h",
+        1288,
+        "134db1705af904f2e38e0783cb8b1f5a6a84badd88db6fad458be66012b08e2c",
     ),
     remote(
         "include/sl/LICENSE-Streamline.txt",
@@ -366,6 +384,18 @@ const SL_NGX_FILES: [Remote; 16] = [
         "82604567d239d00ac0ac2270cec744f6f11266e1d9d5187a95d4954f76d8c41c",
     ),
     remote(
+        "include/sl/sl_pcl.h",
+        "sl-ngx/include/sl/sl_pcl.h",
+        5726,
+        "f43c5135fc8d5349ccd345e424f8cf1f61953a9f17e9897204b0741a3ab7b0fb",
+    ),
+    remote(
+        "include/sl/sl_reflex.h",
+        "sl-ngx/include/sl/sl_reflex.h",
+        10565,
+        "3b623a1189e04a686384d224a58c4ad9974c4e6e3204077676f6ec529475164c",
+    ),
+    remote(
         "include/sl/sl_result.h",
         "sl-ngx/include/sl/sl_result.h",
         2535,
@@ -382,6 +412,12 @@ const SL_NGX_FILES: [Remote; 16] = [
         "sl-ngx/include/sl/sl_version.h",
         3641,
         "2a43f565b45a07d4a4259dc61038ec93a7fb8ce7cb3509ea1fbeeb217f9a1ce8",
+    ),
+    remote(
+        "include/sl_ngx/present.h",
+        "sl-ngx/include/sl_ngx/present.h",
+        13238,
+        "177a0126b8636bdc56adda3743636297cf8cc53e351d6160e6f233a2c77fd3ca",
     ),
 ];
 
@@ -432,10 +468,12 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
             "-fvisibility=hidden",
             "-Wno-deprecated-declarations",
             "-shared",
+            "-pthread",
             "-Isl-ngx/include",
             "-Isdk/include",
             "-Ivk",
             "sl-ngx/src/sl_ngx.cpp",
+            "sl-ngx/src/presenter.cpp",
             "sdk/libnvsdk_ngx.a",
             "-Wl,--exclude-libs,ALL",
             "-Wl,--version-script=sl-ngx/exports.map",
@@ -451,6 +489,7 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
         log::warn!("DLSS install: g++ said:\n{text}");
         return Err(format!("sl-ngx did not build: {}", first.join(" / ")));
     }
+    std::fs::copy(work.join("libsl_ngx.so"), work.join(SL_NGX_LIB)).map_err(|e| format!("{SL_NGX_LIB}: {e}"))?;
     Ok(())
 }
 
@@ -500,4 +539,22 @@ fn system_library(name: &str) -> Option<PathBuf> {
             .map(|d| Path::new(d).join(name))
             .find(|p| p.is_file())
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SL_NGX, SL_NGX_LIB};
+
+    #[test]
+    fn the_installer_builds_the_sl_ngx_of_the_setup_script() {
+        // the viewer loads the sl-ngx the script names; an installer behind
+        // it leaves a library the viewer replaces with --update at start
+        let script = include_str!("../../../../scripts/dlss-setup.sh");
+        let commit = script
+            .lines()
+            .find_map(|l| l.strip_prefix("SL_NGX_COMMIT="))
+            .expect("the script names its sl-ngx commit");
+        assert!(SL_NGX.ends_with(&format!("/{commit}")), "{SL_NGX} is not at {commit}");
+        assert_eq!(SL_NGX_LIB, format!("libsl_ngx.{}.so", &commit[..12]));
+    }
 }
