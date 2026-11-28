@@ -333,6 +333,18 @@ impl Previews {
         self.lightbox.is_some()
     }
 
+    /// Escape pressed in the window `pressed_in` (`None`: the viewer's own)
+    /// is the enlarged picture's, which closes on it: the key does nothing
+    /// else. The picture is in the window Conversations is drawn in; Escape
+    /// pressed in another window keeps its own use (with Conversations
+    /// outside, it did nothing at all in the viewer's window while a
+    /// picture was enlarged).
+    pub fn takes_escape(&self, ctx: &egui::Context, pressed_in: Option<egui::ViewportId>) -> bool {
+        let owner = egui::Id::unique("conversations");
+        let shown_in = crate::ui::widgets::floater_outside(ctx, owner).then(|| crate::outside::viewport(owner));
+        self.enlarged() && pressed_in == shown_in
+    }
+
     pub fn image_window_open(&self) -> bool {
         self.image_window.is_some()
     }

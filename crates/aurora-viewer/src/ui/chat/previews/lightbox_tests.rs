@@ -210,6 +210,34 @@ fn closing_drops_pending_detail_and_hidden_windows_dismiss_the_image() {
 }
 
 #[test]
+fn escape_is_the_enlarged_picture_s_only_in_the_window_it_is_shown_in() {
+    let ctx = Context::default();
+    let owner = Id::unique("conversations");
+    let outside = Some(crate::outside::viewport(owner));
+    let other = Some(crate::outside::viewport(Id::unique("inventory")));
+    let mut pv = Previews {
+        demo_zoom: None,
+        ..Default::default()
+    };
+    // no picture: the key is never taken
+    assert!(!pv.takes_escape(&ctx, None));
+    pv.lightbox = Some(Lightbox::new(&ctx, String::new(), shown(&ctx)));
+    // Conversations inside the viewer's window
+    assert!(pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // Conversations in its window outside: Escape in the viewer's own
+    // window keeps its use there
+    crate::outside::want(&ctx, owner, true);
+    crate::outside::set_native(&ctx, owner, true);
+    assert!(pv.takes_escape(&ctx, outside));
+    assert!(!pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // asked outside, its window not there yet: still drawn inside
+    crate::outside::set_native(&ctx, owner, false);
+    assert!(pv.takes_escape(&ctx, None));
+}
+
+#[test]
 fn close_accelerator_dismisses_the_image_before_its_conversation() {
     let ctx = Context::default();
     let owner = Id::unique("conversations");

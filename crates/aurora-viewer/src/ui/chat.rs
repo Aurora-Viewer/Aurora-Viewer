@@ -2901,13 +2901,25 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     let k = super::colors::get();
     link_badge(ui, p, url, size);
     let behind = select::atom_begin(ui);
-    let r = ui.add(egui::Link::new(emphasis.rich_text(
-        ui.ctx(),
-        text,
-        size,
-        super::colors::text(k.chat_urls),
-    )));
-    select::atom_end(ui, behind, text, r.rect);
+    // `egui::Link` (widgets/hyperlink.rs, egui 0.37), laid out by
+    // `select::wrapping_label`: a link that wraps is known row by row, for
+    // its selection and for the clicks of what stands before it on its
+    // first row (a compact row's name, #3137)
+    let label = emphasis.rich_text(ui.ctx(), text, size, super::colors::text(k.chat_urls));
+    let (origin, galley, r) = select::wrapping_label(ui, label.into(), ui.wrap_mode(), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), text));
+    if ui.is_rect_visible(r.rect) {
+        let color = ui.visuals().hyperlink_color;
+        let underline = if r.hovered() || r.has_focus() {
+            egui::Stroke::new(ui.style().interact(&r).fg_stroke.width, color)
+        } else {
+            egui::Stroke::NONE
+        };
+        ui.painter()
+            .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
+    }
+    select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);
     }

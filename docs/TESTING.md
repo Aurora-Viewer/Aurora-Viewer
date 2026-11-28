@@ -10203,18 +10203,22 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   chat bar a far line gets its own card, the card's glass undimmed.
 
 - **`AURORA_DEMO_COMPACT_WRAP=1|compact|aurora|bubbles|legacy`** (#3137):
-  six nearby chat lines at the arrival, one every 0.3 s from 2 s in world:
+  seven nearby chat lines at the arrival, one every 0.3 s from 2 s in world:
   the demo's long-named resident (`DEMO_LONG_NAME`) shouts a long line (the
   SHOUTS tag), the resident of `DEMO_NOVA` says a paragraph and emotes a
-  long action, the long name sends a line with a long link and emoji,
-  `DEMO_NOVA` says "Thanks!", and an object says a long line; the names are
+  long action, the long name sends a line with a long link and emoji, then
+  a paragraph in Arabic, `DEMO_NOVA` says "Thanks!", and an object says a
+  long line; the names are
   those the demo's name service gives these ids. The Conversations window
   (560 points wide) shows the nearby chat in the style named (`1` is
   `compact`), for this launch only: the style saved in Preferences does not
   change what it shows. In Compact, the name and its tags lead the first row
   of a message, and its next rows come back under the name, using the whole
   width: no narrow column after a long name, and the time column stays
-  clear. With `AURORA_DEMO_STAFF=1` the `DEMO_NOVA` resident's name carries
+  clear. The Arabic paragraph, read from right to left, does the same from
+  the right edge: its first row ends there, after the name, and its next
+  rows use the whole width under the name. Select the line with the link:
+  the selection is under each row of the link, not over the name. With `AURORA_DEMO_STAFF=1` the `DEMO_NOVA` resident's name carries
   the Aurora team's mark too. Narrow the window: the rows wrap again under
   the name.
 

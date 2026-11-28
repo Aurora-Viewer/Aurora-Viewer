@@ -470,14 +470,41 @@ fn compact_row(
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));
             let visible = super::previews::text(env.previews.as_deref(), line, &text, ui.available_width());
-            let size = env.emoji.message_size(&visible, chat_size(ui.ctx(), TEXT));
+            let text_size = chat_size(ui.ctx(), TEXT);
+            let size = env.emoji.message_size(&visible, text_size);
+            // the first row (the name, its tags and the text) in the middle
+            // of the time's line, where the name's own 20-point block was
+            // before the text went on after it (#3137): left at the top of
+            // the column, the name stood 2.5 points above the time
+            let first_row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(text_size)));
+            ui.add_space(((20.0 * chat_size(ui.ctx(), 1.0) - first_row) / 2.0).max(0.0));
             crate::ui::emoji::text_rows_continued(ui, size, |ui| {
                 if !emote {
                     let name_color = name_color(env, th, line, who);
                     let max = (ui.available_width() * 0.35).max(60.0);
+                    // (set here, not in `lead`: the same gap after the name
+                    // and its tags on either path below)
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    name_label(ui, env, line, name, name_color, who, max);
-                    tags(ui, p, th, line, who);
+                    let lead = |ui: &mut egui::Ui| {
+                        name_label(ui, env, line, name, name_color, who, max);
+                        tags(ui, p, th, line, who);
+                    };
+                    if size > text_size {
+                        // a message of emoji alone has rows as tall as its
+                        // large pictures: the name and its tags keep the
+                        // row of a line of text, at the top with the time,
+                        // instead of the middle of the pictures (9 points
+                        // lower than the time)
+                        let (tall, row) = (ui.spacing().interact_size.y, first_row);
+                        let room = egui::vec2(ui.available_size_before_wrap().x, tall);
+                        ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                            ui.spacing_mut().interact_size.y = row;
+                            let line_room = egui::vec2(ui.available_width(), row);
+                            ui.allocate_ui_with_layout(line_room, egui::Layout::left_to_right(egui::Align::Center), lead);
+                        });
+                    } else {
+                        lead(ui);
+                    }
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(1.0);
                 }
