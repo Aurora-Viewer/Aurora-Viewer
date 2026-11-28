@@ -5,10 +5,11 @@
 //! - `prompt.rs`: the chat template, the system prompt, the token budget,
 //!   the `/me` split and the parts of an outgoing line to translate;
 //! - `clean.rs`: the preambles and quotes the model adds;
-//! - `validate.rs`: the answers never shown (empty, unchanged, another
-//!   language, implausible length, a loop);
+//! - `validate.rs`: the answers never shown (empty, unchanged, mostly the
+//!   original's words, another language, implausible length, a loop);
 //! - `lang.rs`: the Legacy Viewer's 16 languages and their detection
-//!   (whatlang), which skips a line already in the target language;
+//!   (whatlang), which skips a line already in the target language and
+//!   checks more strictly the answer to a line that leans to it;
 //! - `engine.rs`: the model's load and greedy generation;
 //! - `worker.rs`: the model on a thread of its own, the bounded queue, the
 //!   status;

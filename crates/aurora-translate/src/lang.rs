@@ -201,11 +201,25 @@ pub fn detect_among(text: &str, among: &[Language]) -> Option<Detection> {
 
 /// The confidence from which a line detected among our languages stays
 /// untranslated. whatlang's own `is_reliable` refuses half of the spike's
-/// chat lines, short and long; among the 16 languages, the 25 lines of the
-/// spike at 0.8 or more were all detected right (the close pairs da / nl /
-/// de, es / pt and ru / uk included), the mixed German / English one at
-/// 0.19 (examples/spike.rs, "Language detection").
+/// chat lines, short and long; among the 16 languages, the spike's lines at
+/// 0.8 or more were all detected right (the close pairs da / nl / de, es /
+/// pt and ru / uk included), the mixed German / English one at 0.19
+/// (examples/spike.rs, "Language detection"). Its casual lines mostly stay
+/// under: the right guesses from 0.05 to 0.70, the wrong ones at 0.20 or
+/// less. That margin is not taken: 41 lines are too few to skip a foreign
+/// line of a close language on it, and the answer to a line in the target
+/// language is caught after (`validate`, [`leans_to`]).
 pub const SKIP_CONFIDENCE: f64 = 0.8;
+
+/// Whether whatlang's best guess among our languages is `target`, at any
+/// confidence. On a short casual line the guess is under
+/// [`SKIP_CONFIDENCE`] but, when it names the target, the line was in it
+/// (10 of the spike's 16 casual German and English lines, from 0.05 to
+/// 0.70), or partly (the mixed line at 0.19): such a line is translated, and
+/// the answer checked more strictly for a rephrase of it (`validate::check`).
+pub fn leans_to(text: &str, target: Language) -> bool {
+    detect_among(text, &Language::ALL).is_some_and(|d| d.language == Some(target))
+}
 
 /// Whether a line can stay untranslated: detected as the target, among our
 /// languages, with [`SKIP_CONFIDENCE`]. A doubtful guess translates (the
@@ -263,6 +277,19 @@ mod tests {
         // model's unchanged answer is not shown
         let doubt = "I have been building my house all afternoon and now I am really tired.";
         assert!(!already_in(doubt, Language::English), "{:?}", detect_among(doubt, &Language::ALL));
+    }
+
+    #[test]
+    fn a_casual_target_line_is_translated_but_leans_to_the_target() {
+        // the reported line: German at 0.51 among the 16
+        let de = "okay werde mir die mal anschauen";
+        assert!(!already_in(de, Language::German), "{:?}", detect_among(de, &Language::ALL));
+        assert!(leans_to(de, Language::German));
+        assert!(!leans_to(de, Language::English));
+        // the mixed line leans to English, at 0.19
+        let mixed = "Ich hab grad voll das lag, the sim is crashing again, sorry guys";
+        assert!(leans_to(mixed, Language::English));
+        assert!(!leans_to(mixed, Language::German));
     }
 
     #[test]
