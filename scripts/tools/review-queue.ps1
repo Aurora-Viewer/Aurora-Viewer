@@ -1,50 +1,41 @@
-﻿# Rules of the review queue (HUMANS.md "Review queue", AGENTS.md section 11):
-# which open pull requests of other people a maintainer reviews next, in
-# what order, and how two maintainers stay off each other's PRs. Pure
+﻿# Rules of the review queue (AGENTS.md section 11, HUMANS.md "Review
+# queue"): which open pull requests of other people a maintainer reviews
+# next, in what order, and what already waits on them. It works with the
+# review claims and changes none of their rules: what is claimed or held for
+# someone else comes from scripts/tools/review-claim.ps1, so the queue
+# never offers a PR that review-claim.ps1 -Claim would refuse. Pure
 # functions, no GitHub call: scripts/review-queue.ps1 reads GitHub and
 # applies them, scripts/test-review-queue.ps1 tests them.
 #
 # Order, highest first:
 #   1. re-review: a maintainer reviewed it and its author answered since (a
 #      commit of their own, a comment, a review reply; after an approval,
-#      only a new commit);
+#      only a commit);
 #   2. crash: not reviewed yet, and tied to a crash (a linked issue that the
 #      crash triage signed, or whose title or the PR's says crash or panic);
 #   3. fix: not reviewed yet, with the fix label or a "fix(area):" title;
 #   4. the rest not reviewed yet.
 # Inside a tier: crash before fix before the rest, then the longest waiting.
+# A PR you claimed comes before all of them.
 #
-# No overlap between maintainers:
-#   - a claim is the PR's assignee: a maintainer assigns themselves when they
-#     start (review-queue.ps1 -Claim), and every other maintainer's queue
-#     leaves the PR out until that maintainer posts a review (or releases
-#     it); a claim with no word from its maintainer for
-#     $ReviewQueueStaleClaimDays days is shown as stale, still respected;
-#   - a re-review belongs to the maintainer who wrote the last review, for
-#     $ReviewQueueHandOverDays after the author's answer; then anyone may
-#     take it (they claim it first).
+# What waits on you (-Pending), which the queue leaves out:
+#   - to merge: your ✅ is the last review and the author committed nothing
+#     since (a commit makes it a re-review), claimed or not: an approval
+#     whose claim was dropped is still caught here;
+#   - on a decision: your ⚠️ is the last review and nobody answered since.
+#     Listed for you, still open to any maintainer.
 
-. "$PSScriptRoot/pr-slots.ps1"
+. "$PSScriptRoot/review-claim.ps1"
 
-# The days a re-review waits for its previous reviewer before anyone may
-# take it, and after which a claim with no word from its maintainer is
-# reported as stale (still respected: the human asks the claimer).
-$ReviewQueueHandOverDays = 2
-$ReviewQueueStaleClaimDays = 3
-
-# Labels that keep a PR out of every queue: put on hold by a human, waiting
+# Labels that keep a PR out of the queue: put on hold by a human, waiting
 # for a review slot (Review slots workflow), description incomplete (PR
 # description workflow).
 $ReviewQueueSkipLabels = @('on-hold', 'waiting-for-slot', 'needs-description')
 
-# A maintainer's review comment: its heading opens the comment. "Relecture"
-# is the French heading of the PRs reviewed before the switch to English.
-$ReviewHeading = '^\s*## (Review|Relecture|Maintainer review|Changes requested)\b'
-
-# What a maintainer's review comment says: Approved, Changes (the author has
-# work to do) or Decision (reviewed, waiting on the team: a hand test, a
-# product choice, or no verdict line).
-function Get-ReviewCommentKind([string]$Body) {
+# What a maintainer's review comment asks: Approved (✅), Changes (the author
+# has work to do: Changes requested, ❌, a "Maintainer review") or Decision
+# (⚠️, or no verdict line: waiting on the team). $null for any other comment.
+function Get-QueueReviewKind([string]$Body) {
     if (-not ($Body -match $ReviewHeading)) { return $null }
     $heading = $Matches[1]
     if ($heading -eq 'Changes requested') { return 'Changes' }
@@ -68,8 +59,7 @@ function Test-FixPr([string[]]$Labels, [string]$Title) {
 
 # An issue tied to a crash: signed by the crash triage, or a crash title.
 function Test-CrashIssue($Issue) {
-    $labels = @($Issue.Labels)
-    ($labels -contains 'crash-triaged') -or (Test-CrashTitle ([string]$Issue.Title))
+    (@($Issue.Labels) -contains 'crash-triaged') -or (Test-CrashTitle ([string]$Issue.Title))
 }
 
 # The issue numbers a PR body names on its issue lines (AGENTS.md section 9:
@@ -79,59 +69,36 @@ function Get-BodyIssueNumbers([string]$Body) {
     @($found | ForEach-Object { [int]$_.Groups[1].Value } | Sort-Object -Unique)
 }
 
-# A GitHub time as UTC: ConvertFrom-Json of PowerShell 7 turns ISO strings
-# into local times, 5.1 leaves them as strings.
-function ConvertTo-UtcTime($Value) {
-    if ($Value -is [datetime]) {
-        if ($Value.Kind -eq [DateTimeKind]::Unspecified) { return [datetime]::SpecifyKind($Value, [DateTimeKind]::Utc) }
-        return $Value.ToUniversalTime()
-    }
-    [datetime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AdjustToUniversal, AssumeUniversal')
-}
-
 # One pull request, from the fields review-queue.ps1 reads, to what the
-# rules need. $Node: a pullRequest node of the GraphQL query; $Issues: a
-# hashtable issue number -> @{ Title; Labels } for the issues its body names.
-function ConvertTo-ReviewItem($Node, $Issues) {
-    $author = [string]$Node.author.login
+# rules need: the claim item of review-claim.ps1 (Claim), its review events
+# by kind, CI, labels and crash links. $Issues: a hashtable issue number ->
+# @{ Title; Labels } for the issues its body names.
+function ConvertTo-QueueItem($Node, $Issues) {
+    $claim = ConvertTo-ClaimItem $Node
+    $author = $claim.Author
     $labels = @($Node.labels.nodes | ForEach-Object { [string]$_.name })
-    # events of the conversation, oldest first: maintainers' reviews, the
-    # author's answers, the author's own commits (a merge of main is no answer)
-    $events = @()
-    # every comment and review, by anyone: a claim stays fresh while its
-    # maintainer speaks on the PR
-    $said = @()
+    # the maintainers' reviews by kind, and the author's answers (the claim
+    # item's events tell only an approval from the rest)
+    $events = @($claim.Events | Where-Object { $_.Kind -in 'Answer', 'Commit' })
     foreach ($c in $Node.comments.nodes) {
         $by = [string]$c.author.login
-        $said += [pscustomobject]@{ By = $by; At = (ConvertTo-UtcTime $c.createdAt) }
-        if ($by -eq $author) {
-            $events += [pscustomobject]@{ Kind = 'Answer'; By = $by; At = (ConvertTo-UtcTime $c.createdAt) }
-        } elseif ($by -and $by -ne 'github-actions' -and (Test-PrSlotTeam ([string]$c.authorAssociation))) {
-            $kind = Get-ReviewCommentKind ([string]$c.body)
-            if ($kind) { $events += [pscustomobject]@{ Kind = $kind; By = $by; At = (ConvertTo-UtcTime $c.createdAt) } }
-        }
+        if (-not $by -or -not $c.createdAt -or $by -eq $author -or $by -eq 'github-actions') { continue }
+        if (-not (Test-PrSlotTeam ([string]$c.authorAssociation))) { continue }
+        $kind = Get-QueueReviewKind ([string]$c.body)
+        if ($kind) { $events += [pscustomobject]@{ Kind = $kind; By = $by; At = (ConvertTo-UtcTime $c.createdAt) } }
     }
     foreach ($r in $Node.reviews.nodes) {
-        if (-not $r.submittedAt) { continue }
         $by = [string]$r.author.login
-        $said += [pscustomobject]@{ By = $by; At = (ConvertTo-UtcTime $r.submittedAt) }
-        if ($by -eq $author) {
-            $events += [pscustomobject]@{ Kind = 'Answer'; By = $by; At = (ConvertTo-UtcTime $r.submittedAt) }
-        } elseif ($by -and (Test-PrSlotTeam ([string]$r.authorAssociation))) {
-            $kind = switch ([string]$r.state) { 'APPROVED' { 'Approved' } 'CHANGES_REQUESTED' { 'Changes' } default { $null } }
-            if ($kind) { $events += [pscustomobject]@{ Kind = $kind; By = $by; At = (ConvertTo-UtcTime $r.submittedAt) } }
-        }
-    }
-    foreach ($c in $Node.authored.nodes) {
-        if ($c.commit.parents.totalCount -lt 2) {
-            $events += [pscustomobject]@{ Kind = 'Commit'; By = $author; At = (ConvertTo-UtcTime $c.commit.committedDate) }
-        }
+        if (-not $by -or -not $r.submittedAt -or $by -eq $author) { continue }
+        if (-not (Test-PrSlotTeam ([string]$r.authorAssociation))) { continue }
+        $kind = switch ([string]$r.state) { 'APPROVED' { 'Approved' } 'CHANGES_REQUESTED' { 'Changes' } default { $null } }
+        if ($kind) { $events += [pscustomobject]@{ Kind = $kind; By = $by; At = (ConvertTo-UtcTime $r.submittedAt) } }
     }
     # CI: Fail (red), Approval (an outside contributor's run waits for "Approve
     # and run"), Run, Ok, or None (nothing ran yet)
-    $commit = $Node.commits.nodes[0].commit
-    $rollup = if ($commit.statusCheckRollup) { [string]$commit.statusCheckRollup.state } else { '' }
-    $waitsApproval = [bool]@($commit.checkSuites.nodes | Where-Object { $_.conclusion -eq 'ACTION_REQUIRED' }).Count
+    $commit = @($Node.commits.nodes)[0].commit
+    $rollup = if ($commit -and $commit.statusCheckRollup) { [string]$commit.statusCheckRollup.state } else { '' }
+    $waitsApproval = $commit -and [bool]@($commit.checkSuites.nodes | Where-Object { $_.conclusion -eq 'ACTION_REQUIRED' }).Count
     $ci = if ($rollup -in 'FAILURE', 'ERROR') { 'Fail' }
         elseif ($waitsApproval) { 'Approval' }
         elseif ($rollup -in 'PENDING', 'EXPECTED') { 'Run' }
@@ -146,47 +113,34 @@ function ConvertTo-ReviewItem($Node, $Issues) {
         if (-not $linked.ContainsKey($n) -and $Issues -and $Issues.ContainsKey($n)) { $linked[$n] = $Issues[$n] }
     }
     $crashIssues = @($linked.Keys | Where-Object { Test-CrashIssue $linked[$_] } | Sort-Object)
-    # claims: who is assigned, and since when (the last assignment event);
-    # the PR's author assigned to it claims nothing
-    $claims = @()
-    foreach ($a in $Node.assignees.nodes) {
-        $login = [string]$a.login
-        if ($login -eq $author) { continue }
-        $since = $null
-        foreach ($e in $Node.timelineItems.nodes) {
-            if ($e.assignee.login -eq $login -and $e.createdAt) { $since = (ConvertTo-UtcTime $e.createdAt) }
-        }
-        $claims += [pscustomobject]@{ Login = $login; Since = $since }
-    }
     [pscustomobject]@{
-        Number = [int]$Node.number; Title = [string]$Node.title; Url = [string]$Node.url
-        Author = $author; Bot = ([string]$Node.author.__typename -eq 'Bot') -or $author.EndsWith('[bot]') -or $author.StartsWith('app/')
+        Claim = $claim
+        Number = $claim.Number; Title = $claim.Title; Url = $claim.Url; Author = $author
+        Bot = ([string]$Node.author.__typename -eq 'Bot') -or $author.EndsWith('[bot]') -or $author.StartsWith('app/')
         Draft = [bool]$Node.isDraft; Labels = $labels
         Queued = [bool]$Node.mergeQueueEntry -or [bool]$Node.autoMergeRequest
         Conflict = [string]$Node.mergeable -eq 'CONFLICTING'
         Ci = $ci; Created = (ConvertTo-UtcTime $Node.createdAt)
-        Crash = [bool]$crashIssues.Count -or (Test-CrashTitle ([string]$Node.title))
+        Crash = [bool]$crashIssues.Count -or (Test-CrashTitle $claim.Title)
         CrashIssues = $crashIssues
-        Fix = Test-FixPr $labels ([string]$Node.title)
+        Fix = Test-FixPr $labels $claim.Title
         Events = @($events | Sort-Object At)
-        Said = $said
-        Claims = $claims
     }
 }
 
 # Where a PR stands in the review cycle, from its events:
-#   Unreviewed  no maintainer review yet
+#   Unreviewed  no maintainer review yet (Since: its creation)
 #   ReReview    reviewed, and the author answered since (Since: their first
-#               answer after the review)
+#               answer; after an approval, only a commit is an answer)
 #   WaitAuthor  changes asked, no answer yet
-#   Decision    reviewed, waiting on the team (hand test, product choice)
-#   Approved    approved, nothing new since: to merge, not to review
-# Reviewer: who wrote the last review.
+#   Decision    a ⚠️ review, no answer yet: waiting on the team
+#   Approved    a ✅, no commit since: to merge, not to review
+# Reviewer: who wrote the last review. The same answers as the claims' hold
+# (Get-ReReviewHold).
 function Get-ReviewState($Item) {
     $reviews = @($Item.Events | Where-Object { $_.Kind -in 'Approved', 'Changes', 'Decision' })
     if (-not $reviews.Count) { return [pscustomobject]@{ State = 'Unreviewed'; Reviewer = $null; Since = $Item.Created } }
     $last = $reviews[-1]
-    # after an approval only a new commit reopens the review: a "thanks" does not
     $answers = @($Item.Events | Where-Object {
         $_.At -gt $last.At -and ($_.Kind -eq 'Commit' -or ($_.Kind -eq 'Answer' -and $last.Kind -ne 'Approved'))
     })
@@ -195,56 +149,29 @@ function Get-ReviewState($Item) {
     [pscustomobject]@{ State = $state; Reviewer = $last.By; Since = $last.At }
 }
 
-# The claims that hold, oldest first: a claim holds until its maintainer
-# posts a review after taking it; the review ends it, whether or not they
-# unassigned themselves. A claim whose time is unknown is ended by any
-# review of theirs.
-function Get-ActiveClaims($Item) {
-    @($Item.Claims | Where-Object {
-        $c = $_
-        -not @($Item.Events | Where-Object {
-            $_.By -eq $c.Login -and $_.Kind -in 'Approved', 'Changes', 'Decision' -and (-not $c.Since -or $_.At -gt $c.Since)
-        }).Count
-    } | Sort-Object @{ Expression = { $null -eq $_.Since } }, @{ Expression = { $_.Since } }, @{ Expression = { $_.Login } })
-}
-
-# The queue of maintainer $Me: every PR with its Tier (1 to 4, 0 when it is
-# not in the queue), why it is out (Skip), whose it is (Owner) and notes.
-# $Now: the time the rules compare with (a fixed one in the tests).
+# Every PR as maintainer $Me sees it at $Now: its Tier (1 to 4, 0 when it is
+# not in the queue), why it is out (Skip, SkipKind) and notes.
 function Get-ReviewQueue($Items, [string]$Me, [datetime]$Now) {
     foreach ($item in $Items) {
         $review = Get-ReviewState $item
-        $skip = $null; $kind = $null; $owner = $null; $notes = @()
-        $claims = Get-ActiveClaims $item
-        $others = @($claims | Where-Object { $_.Login -ne $Me })
-        $mine = [bool]@($claims | Where-Object { $_.Login -eq $Me }).Count
+        $mine = Test-ClaimedBy $item.Claim $Me
+        # whose it is comes first, through the claims' own rule: a PR that
+        # -Claim refuses is never offered
+        $refusal = Get-ClaimRefusal $item.Claim $Me $Now
         $held = @($item.Labels | Where-Object { $ReviewQueueSkipLabels -contains $_ })
-        # whose it is comes first: a PR another maintainer holds is theirs,
-        # whatever else it waits for, so that -Claim refuses it
+        $kind = $null; $skip = $null
         if ($item.Author -eq $Me) { $kind = 'Own'; $skip = 'your own PR' }
-        elseif ($item.Bot) { $kind = 'Bot'; $skip = 'bot (dependency update: needs the human''s agreement)' }
-        elseif ($others.Count -and -not $mine) {
-            $owner = $others[0].Login
-            $kind = 'Claimed'
-            $skip = "claimed by $owner"
-            $last = @($item.Said | Where-Object { $_.By -eq $owner } | ForEach-Object { $_.At }) + @($others[0].Since) | Where-Object { $_ } | Sort-Object | Select-Object -Last 1
-            if ($last -and ($Now - $last).TotalDays -ge $ReviewQueueStaleClaimDays) { $kind = 'StaleClaim'; $skip += " (stale: nothing from them for $([int]($Now - $last).TotalDays) days)" }
-        }
-        elseif ($review.State -eq 'ReReview' -and $review.Reviewer -ne $Me -and -not $mine -and
-            ($Now - $review.Since).TotalDays -lt $ReviewQueueHandOverDays) {
-            $owner = $review.Reviewer
-            $kind = 'Held'
-            $hours = [int][Math]::Ceiling($ReviewQueueHandOverDays * 24 - ($Now - $review.Since).TotalHours)
-            $skip = "re-review for $owner, open to anyone in $hours h"
-        }
+        elseif ($refusal) { $kind = 'Taken'; $skip = $refusal }
+        elseif ($item.Bot) { $kind = 'Bot'; $skip = 'bot (dependency update: AGENTS.md section 13)' }
         elseif ($item.Draft) { $kind = 'Draft'; $skip = 'draft' }
         elseif ($held.Count) { $kind = 'Label'; $skip = $held -join ', ' }
         elseif ($item.Queued) { $kind = 'Queued'; $skip = 'in the merge queue' }
         elseif ($review.State -eq 'Approved') { $kind = 'Approved'; $skip = "approved by $($review.Reviewer), to merge" }
         elseif ($review.State -eq 'WaitAuthor') { $kind = 'WaitAuthor'; $skip = "changes asked by $($review.Reviewer), waiting on its author" }
-        elseif ($review.State -eq 'Decision') { $kind = 'Decision'; $skip = "waiting on a decision ($($review.Reviewer)'s review)"; $owner = $review.Reviewer }
+        elseif ($review.State -eq 'Decision') { $kind = 'Decision'; $skip = "waiting on a decision ($($review.Reviewer)'s review)" }
         elseif ($item.Ci -eq 'Fail') { $kind = 'CiRed'; $skip = 'CI red: waiting on its author' }
         $tier = 0
+        $notes = @()
         if (-not $skip) {
             $tier = if ($review.State -eq 'ReReview') { 1 } elseif ($item.Crash) { 2 } elseif ($item.Fix) { 3 } else { 4 }
             if ($mine) { $notes += 'claimed by you' }
@@ -260,33 +187,13 @@ function Get-ReviewQueue($Items, [string]$Me, [datetime]$Now) {
             Tier = $tier; Kind = @('', 're-review', 'crash', 'fix', 'new')[$tier]
             Rank = $(if ($item.Crash) { 0 } elseif ($item.Fix) { 1 } else { 2 })
             Since = $review.Since; State = $review.State; Reviewer = $review.Reviewer
-            Mine = $mine; Owner = $owner; Skip = $skip; SkipKind = $kind; Notes = $notes
+            Mine = $mine; Queued = $item.Queued; Skip = $skip; SkipKind = $kind; Notes = $notes
+            Ci = $item.Ci; Conflict = $item.Conflict
         }
     }
 }
 
-# Why $Me may not claim a PR ($Entry: its line of Get-ReviewQueue), or
-# $null: their own PR, or a PR another maintainer holds (a claim, a fresh
-# re-review of theirs, a decision their review left open).
-function Get-ClaimRefusal($Entry, [string]$Me) {
-    if ($Entry.Mine) { return $null }
-    if ($Entry.SkipKind -eq 'Own') { return 'it is your own PR' }
-    if ($Entry.Owner -and $Entry.Owner -ne $Me) { return "$($Entry.Skip); ask $($Entry.Owner) before taking it" }
-    $null
-}
-
-# After $Me assigned themselves: the maintainer whose claim came first, if
-# another claim holds and is older (two claims a few seconds apart: the
-# later one backs off), else $null.
-function Get-EarlierClaim($Item, [string]$Me) {
-    foreach ($c in Get-ActiveClaims $Item) {
-        if ($c.Login -eq $Me) { return $null }
-        return $c.Login
-    }
-    $null
-}
-
-# The queue in order: the PRs already claimed by $Me first (finish what you
+# The queue in order: the PRs $Me already claimed first (finish what you
 # started), then tier, crash / fix / rest, longest waiting, oldest number.
 function Get-OrderedReviewQueue($Entries) {
     @($Entries | Where-Object { $_.Tier -gt 0 } | Sort-Object `
@@ -295,4 +202,15 @@ function Get-OrderedReviewQueue($Entries) {
         @{ Expression = { $_.Rank } }, `
         @{ Expression = { $_.Since } }, `
         @{ Expression = { $_.Number } })
+}
+
+# What waits on $Me before anything new (-Pending), oldest first:
+#   Merge     their ✅ is the last review, no commit since, not in the
+#             merge queue, claimed or not (Mine tells which; one that is not
+#             claimed slipped by: claim it before taking it further);
+#   Decision  their ⚠️ is the last review, nobody answered since.
+function Get-PendingReviews($Entries, [string]$Me) {
+    $merge = @($Entries | Where-Object { $_.State -eq 'Approved' -and $_.Reviewer -eq $Me -and -not $_.Queued } | Sort-Object Since, Number)
+    $decision = @($Entries | Where-Object { $_.State -eq 'Decision' -and $_.Reviewer -eq $Me } | Sort-Object Since, Number)
+    [pscustomobject]@{ Merge = $merge; Decision = $decision }
 }

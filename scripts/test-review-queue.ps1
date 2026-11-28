@@ -11,17 +11,18 @@ function Assert-Queue([bool]$Condition, [string]$Message) {
 $now = [datetime]::SpecifyKind([datetime]'2026-11-27T12:00:00', [DateTimeKind]::Utc)
 function At([double]$HoursAgo) { $now.AddHours(-$HoursAgo).ToString('yyyy-MM-ddTHH:mm:ssZ') }
 
-# A GraphQL pullRequest node. -Comments / -Reviews / -Commits: lists of
-# @(login, association, hours ago, body or state); commits: @(hours ago,
-# parents). Defaults: an outside contributor's PR, green CI, nothing said.
+# A GraphQL pullRequest node. -Comments: @(login, association, hours ago,
+# body); -Reviews: @(login, association, hours ago, state); -Commits:
+# @(hours ago, parents); -Assigned: @(login, hours ago); -Closing: @(number,
+# title, labels). Defaults: an outside contributor's PR, green CI, nothing said.
 function New-Node([int]$Number, [string]$Title = 'feat(ui): something', [string]$Author = 'alice',
     [string[]]$Labels = @(), [object[]]$Comments = @(), [object[]]$Reviews = @(), [object[]]$Commits = @(, @(200, 1)),
     [string]$Rollup = 'SUCCESS', [string[]]$Suites = @('SUCCESS'), [string]$Body = 'No issue',
     [object[]]$Closing = @(), [string[]]$Assignees = @(), [object[]]$Assigned = @(),
-    [switch]$Draft, [switch]$Queued, [switch]$Bot, [double]$CreatedHoursAgo = 300) {
+    [switch]$Draft, [switch]$Queued, [switch]$Bot, [switch]$Conflict, [double]$CreatedHoursAgo = 300) {
     [pscustomobject]@{
-        number = $Number; title = $Title; url = "https://example.invalid/pull/$Number"; body = $Body
-        isDraft = [bool]$Draft; createdAt = (At $CreatedHoursAgo); mergeable = 'MERGEABLE'
+        number = $Number; title = $Title; url = "https://example.invalid/pull/$Number"; body = $Body; state = 'OPEN'
+        isDraft = [bool]$Draft; createdAt = (At $CreatedHoursAgo); mergeable = $(if ($Conflict) { 'CONFLICTING' } else { 'MERGEABLE' })
         author = [pscustomobject]@{ __typename = $(if ($Bot) { 'Bot' } else { 'User' }); login = $Author }
         labels = [pscustomobject]@{ nodes = @($Labels | ForEach-Object { [pscustomobject]@{ name = $_ } }) }
         mergeQueueEntry = $(if ($Queued) { [pscustomobject]@{ id = 'q' } } else { $null }); autoMergeRequest = $null
@@ -38,18 +39,20 @@ function New-Node([int]$Number, [string]$Title = 'feat(ui): something', [string]
     }
 }
 function Get-Entry($Node, [string]$Me = 'maya', $Issues = @{}) {
-    $item = ConvertTo-ReviewItem $Node $Issues
-    Get-ReviewQueue @($item) $Me $now
+    Get-ReviewQueue @(ConvertTo-QueueItem $Node $Issues) $Me $now
 }
 $changes = "## Changes requested`n`nTwo points."
 $approved = "## Review`n`n**Verdict: ✅ ready to merge**`n`n| Check | Result |`n|---|---|`n| CI | ✅ |"
 $warn = "## Review`n`n**Verdict: ⚠️ needs the macOS hand test**`n`n| CI | ✅ |"
+$blocked = "## Review`n`n**Verdict: ❌ blocked**"
 
 # --- the four tiers --------------------------------------------------------
 $e = Get-Entry (New-Node 1)
 Assert-Queue ($e.Tier -eq 4 -and $e.Kind -eq 'new') 'an untouched PR is new (tier 4)'
 $e = Get-Entry (New-Node 2 -Labels 'fix')
 Assert-Queue ($e.Tier -eq 3) 'the fix label is tier 3'
+$e = Get-Entry (New-Node 2 -Title 'fix(chat): keep the tab')
+Assert-Queue ($e.Tier -eq 3) 'a fix(area): title is tier 3'
 $e = Get-Entry (New-Node 3 -Title 'fix(render): no crash when the GPU is lost' -Labels 'fix')
 Assert-Queue ($e.Tier -eq 2) 'a crash in the title is tier 2, before fix'
 $e = Get-Entry (New-Node 4 -Body 'Closes #900' -Closing @(, @(900, 'Viewer stops at login', @('crash-triaged'))))
@@ -61,135 +64,104 @@ Assert-Queue ($e.Tier -eq 2) 'a Refs to a crash issue is tier 2'
 $e = Get-Entry (New-Node 6 -Title 'feat(ui): a crash window with more details')
 Assert-Queue ($e.Tier -eq 4) 'the crash window is no crash'
 $e = Get-Entry (New-Node 7 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(50, 1)))
-Assert-Queue ($e.Tier -eq 1 -and $e.Kind -eq 're-review') 'a commit of the author after changes asked is a re-review (tier 1)'
+Assert-Queue ($e.Tier -eq 1 -and $e.Kind -eq 're-review') 'your own re-review: a commit of the author after your changes asked (tier 1)'
 
 # --- what counts as a review and as an answer ------------------------------
 $e = Get-Entry (New-Node 10 -Comments @(, @('maya', 'MEMBER', 100, $changes)))
-Assert-Queue ($e.Tier -eq 0 -and $e.SkipKind -eq 'WaitAuthor') 'changes asked with no answer: waiting on the author'
+Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'changes asked with no answer: waiting on the author'
+$e = Get-Entry (New-Node 10 -Comments @(, @('maya', 'MEMBER', 100, $blocked)))
+Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'a ❌ verdict waits on the author'
 $e = Get-Entry (New-Node 11 -Comments @(@('maya', 'MEMBER', 100, $changes), @('alice', 'CONTRIBUTOR', 20, 'Thanks, done.')))
 Assert-Queue ($e.Tier -eq 1) 'an author comment after changes asked is an answer'
 $e = Get-Entry (New-Node 12 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(50, 2)))
 Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'a merge of main is no answer'
-$e = Get-Entry (New-Node 13 -Comments @(, @('alice', 'CONTRIBUTOR', 100, "## Review`n`n**Verdict: ✅ ready to merge**")))
+$e = Get-Entry (New-Node 13 -Comments @(, @('alice', 'CONTRIBUTOR', 100, $approved)))
 Assert-Queue ($e.Tier -eq 4) 'the author''s own review comment is not a maintainer review'
 $e = Get-Entry (New-Node 14 -Comments @(, @('github-actions', 'NONE', 100, "## Changes requested`n`nThe description misses…")))
 Assert-Queue ($e.Tier -eq 4) 'the description workflow''s comment is not a review'
 $e = Get-Entry (New-Node 15 -Comments @(, @('bob', 'CONTRIBUTOR', 100, $changes)))
 Assert-Queue ($e.Tier -eq 4) 'an outsider''s review comment is not a maintainer review'
-$e = Get-Entry (New-Node 16 -Reviews @(, @('maya', 'MEMBER', 100, 'CHANGES_REQUESTED')) -Commits @(@(200, 1), @(10, 1)))
-Assert-Queue ($e.Tier -eq 1) 'a GitHub review asking changes, then a commit: re-review'
-$e = Get-Entry (New-Node 17 -Comments @(, @('maya', 'MEMBER', 100, $approved)))
-Assert-Queue ($e.SkipKind -eq 'Approved') 'approved and nothing new: to merge, not to review'
-$e = Get-Entry (New-Node 18 -Comments @(@('maya', 'MEMBER', 100, $approved), @('alice', 'CONTRIBUTOR', 90, 'Thanks!')))
-Assert-Queue ($e.SkipKind -eq 'Approved') 'a thanks after an approval reopens nothing'
-$e = Get-Entry (New-Node 19 -Comments @(, @('maya', 'MEMBER', 100, $approved)) -Commits @(@(200, 1), @(30, 1)))
-Assert-Queue ($e.Tier -eq 1) 'a commit after an approval needs a re-review'
-$e = Get-Entry (New-Node 20 -Comments @(, @('maya', 'MEMBER', 100, $warn)))
-Assert-Queue ($e.SkipKind -eq 'Decision' -and $e.Owner -eq 'maya') 'a ⚠️ verdict waits on the team, owned by its reviewer'
-$e = Get-Entry (New-Node 21 -Comments @(@('maya', 'MEMBER', 100, $changes), @('maya', 'MEMBER', 50, $approved)) -Commits @(@(200, 1), @(70, 1)))
-Assert-Queue ($e.SkipKind -eq 'Approved') 'the last review decides: a commit before the approval is answered already'
-$e = Get-Entry (New-Node 22 -Comments @(, @('maya', 'MEMBER', 100, "## Maintainer review`n`nPlease rename the setting.")) -Commits @(@(200, 1), @(10, 1)))
-Assert-Queue ($e.Tier -eq 1) 'a "## Maintainer review" without ✅ asks for changes'
+$e = Get-Entry (New-Node 16 -Reviews @(, @('maya', 'MEMBER', 100, 'CHANGES_REQUESTED')))
+Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'a GitHub review asking for changes is a review'
+$e = Get-Entry (New-Node 17 -Comments @(@('maya', 'MEMBER', 100, $approved), @('alice', 'CONTRIBUTOR', 20, 'Thanks!')))
+Assert-Queue ($e.SkipKind -eq 'Approved') 'after an approval a comment is no answer'
+$e = Get-Entry (New-Node 18 -Comments @(, @('maya', 'MEMBER', 100, $approved)) -Commits @(@(200, 1), @(20, 1)))
+Assert-Queue ($e.Tier -eq 1) 'after an approval a new commit makes a re-review'
 
-# --- left out --------------------------------------------------------------
-Assert-Queue ((Get-Entry (New-Node 30 -Author 'maya')).SkipKind -eq 'Own') 'your own PR'
-Assert-Queue ((Get-Entry (New-Node 31 -Author 'dependabot' -Bot)).SkipKind -eq 'Bot') 'a bot''s PR'
-Assert-Queue ((Get-Entry (New-Node 32 -Author 'carrot')).SkipKind -ne 'Bot') 'a login ending in t is no bot'
-Assert-Queue ((Get-Entry (New-Node 33 -Draft)).SkipKind -eq 'Draft') 'a draft'
+# --- left out ----------------------------------------------------------------
+$e = Get-Entry (New-Node 20 -Author 'maya')
+Assert-Queue ($e.SkipKind -eq 'Own') 'your own PR is left out'
+$e = Get-Entry (New-Node 21 -Author 'dependabot[bot]' -Bot)
+Assert-Queue ($e.SkipKind -eq 'Bot') 'a bot''s PR is left out'
+$e = Get-Entry (New-Node 22 -Draft)
+Assert-Queue ($e.SkipKind -eq 'Draft') 'a draft is left out'
 foreach ($l in 'on-hold', 'waiting-for-slot', 'needs-description') {
-    Assert-Queue ((Get-Entry (New-Node 34 -Labels $l, 'fix')).SkipKind -eq 'Label') "the $l label"
+    $e = Get-Entry (New-Node 23 -Labels $l)
+    Assert-Queue ($e.SkipKind -eq 'Label') "the $l label is left out"
 }
-Assert-Queue ((Get-Entry (New-Node 35 -Queued)).SkipKind -eq 'Queued') 'in the merge queue'
-Assert-Queue ((Get-Entry (New-Node 36 -Rollup 'FAILURE')).SkipKind -eq 'CiRed') 'a red CI waits on its author'
-$e = Get-Entry (New-Node 37 -Suites 'SUCCESS', 'ACTION_REQUIRED')
-Assert-Queue ($e.Tier -eq 4 -and ($e.Notes -join ' ') -match 'Approve and run') 'a run waiting for approval stays in, with a note'
+$e = Get-Entry (New-Node 24 -Queued)
+Assert-Queue ($e.SkipKind -eq 'Queued') 'a PR in the merge queue is left out'
+$e = Get-Entry (New-Node 25 -Rollup 'FAILURE')
+Assert-Queue ($e.SkipKind -eq 'CiRed') 'red CI is left out'
+$e = Get-Entry (New-Node 26 -Comments @(, @('tom', 'MEMBER', 100, $warn)))
+Assert-Queue ($e.SkipKind -eq 'Decision') 'a ⚠️ review with no answer waits on a decision'
+$e = Get-Entry (New-Node 27 -Rollup 'PENDING' -Suites 'ACTION_REQUIRED')
+Assert-Queue ($e.Tier -eq 4 -and ($e.Notes -join ' ') -match 'Approve and run') 'CI waiting for Approve and run stays in, with a note'
+$e = Get-Entry (New-Node 28 -Conflict)
+Assert-Queue ($e.Tier -eq 4 -and ($e.Notes -join ' ') -match 'conflict') 'a conflict stays in, with a note'
 
-# --- no overlap between maintainers ----------------------------------------
-$e = Get-Entry (New-Node 40 -Labels 'fix' -Assignees 'odessa' -Assigned @(, @('odessa', 5)))
-Assert-Queue ($e.SkipKind -eq 'Claimed' -and $e.Owner -eq 'odessa') 'a PR assigned to another maintainer is theirs'
-$e = Get-Entry (New-Node 41 -Assignees 'odessa' -Assigned @(, @('odessa', 120)))
-Assert-Queue ($e.SkipKind -eq 'StaleClaim') 'a claim with no word for days is reported stale, still left out'
-$e = Get-Entry (New-Node 42 -Assignees 'odessa' -Assigned @(, @('odessa', 120)) -Comments @(, @('odessa', 'MEMBER', 10, 'Looking at the shader part now.')))
-Assert-Queue ($e.SkipKind -eq 'Claimed') 'a claim whose maintainer spoke recently is not stale'
-$e = Get-Entry (New-Node 43 -Assignees 'maya' -Assigned @(, @('maya', 5)))
-Assert-Queue ($e.Tier -eq 4 -and $e.Mine) 'your own claim stays in your queue'
-$e = Get-Entry (New-Node 44 -Comments @(, @('odessa', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(10, 1)))
-Assert-Queue ($e.SkipKind -eq 'Held' -and $e.Owner -eq 'odessa') 'a fresh re-review belongs to its previous reviewer'
-$e = Get-Entry (New-Node 44 -Comments @(, @('odessa', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(10, 1))) 'odessa'
-Assert-Queue ($e.Tier -eq 1) '…and is in that reviewer''s queue'
-$e = Get-Entry (New-Node 45 -Comments @(, @('odessa', 'MEMBER', 200, $changes)) -Commits @(@(300, 1), @(60, 1)))
-Assert-Queue ($e.Tier -eq 1 -and ($e.Notes -join ' ') -match 'odessa') 'after the hand-over days anyone may take it, with its reviewer named'
-$e = Get-Entry (New-Node 46 -Comments @(, @('odessa', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(10, 1)) -Assignees 'maya' -Assigned @(, @('maya', 1)))
-Assert-Queue ($e.Tier -eq 1) 'a re-review you claimed (handed over) is yours'
-$e = Get-Entry (New-Node 47 -Assignees 'odessa' -Assigned @(, @('odessa', 100)) -Comments @(, @('odessa', 'MEMBER', 50, $changes)))
-Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'a claim ends with its maintainer''s review, even left assigned'
-$e = Get-Entry (New-Node 48 -Assignees 'odessa' -Assigned @(, @('odessa', 100)) -Comments @(, @('odessa', 'MEMBER', 50, $changes)) -Commits @(@(200, 1), @(10, 1)))
-Assert-Queue ($e.SkipKind -eq 'Held') '…and the re-review then follows the hand-over rule'
-$e = Get-Entry (New-Node 49 -Assignees 'odessa' -Assigned @(, @('odessa', 10)) -Comments @(, @('odessa', 'MEMBER', 50, $changes)) -Commits @(@(200, 1), @(20, 1)))
-Assert-Queue ($e.SkipKind -eq 'Claimed') 'a claim taken after their last review holds (the re-review in progress)'
+# --- with the claims (review-claim.ps1's own rules) ---------------------------
+$e = Get-Entry (New-Node 30 -Assignees 'tom' -Assigned @(, @('tom', 10)))
+Assert-Queue ($e.SkipKind -eq 'Taken' -and $e.Skip -match 'tom') 'another maintainer''s claim is left out, naming them'
+$e = Get-Entry (New-Node 31 -Assignees 'maya' -Assigned @(, @('maya', 10)))
+Assert-Queue ($e.Mine -and $e.Tier -gt 0 -and ($e.Notes -join ' ') -match 'claimed by you') 'your claim stays in, noted'
+$e = Get-Entry (New-Node 32 -Comments @(, @('tom', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(10, 1)))
+Assert-Queue ($e.SkipKind -eq 'Taken' -and $e.Skip -match 're-review for tom') 'a re-review held for another reviewer is left out'
+$e = Get-Entry (New-Node 33 -Comments @(, @('tom', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(60, 1)))
+Assert-Queue ($e.Tier -eq 1 -and ($e.Notes -join ' ') -match 'last reviewed by tom') 'after the hold, anyone''s re-review, naming the last reviewer'
+$e = Get-Entry (New-Node 34 -Comments @(, @('tom', 'MEMBER', 100, $warn)) -Commits @(@(200, 1), @(10, 1)))
+Assert-Queue ($e.SkipKind -eq 'Taken') 'an answer to a ⚠️ is held for its reviewer, as the claims say'
+$e = Get-Entry (New-Node 35 -Author 'alice' -Assignees 'alice')
+Assert-Queue ($e.Tier -eq 4) 'the author assigned to their own PR claims nothing'
 
-# a claim comes before what else the PR waits for (-Claim refuses it)
-$e = Get-Entry (New-Node 60 -Rollup 'FAILURE' -Assignees 'odessa' -Assigned @(, @('odessa', 5)))
-Assert-Queue ($e.SkipKind -eq 'Claimed' -and (Get-ClaimRefusal $e 'maya')) 'a claimed PR whose CI turned red stays theirs'
-$e = Get-Entry (New-Node 61 -Draft -Assignees 'odessa' -Assigned @(, @('odessa', 5)))
-Assert-Queue ($e.SkipKind -eq 'Claimed') 'a claimed PR turned draft stays theirs'
-$e = Get-Entry (New-Node 62 -Rollup 'FAILURE' -Comments @(, @('odessa', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(10, 1)))
-Assert-Queue ($e.SkipKind -eq 'Held' -and (Get-ClaimRefusal $e 'maya')) 'a fresh re-review with a red CI stays with its reviewer'
-$e = Get-Entry (New-Node 63 -Comments @(, @('odessa', 'MEMBER', 100, $warn)))
-Assert-Queue ((Get-ClaimRefusal $e 'maya') -and -not (Get-ClaimRefusal $e 'odessa')) 'a decision left by a review: only its reviewer may claim it'
-Assert-Queue ((Get-ClaimRefusal (Get-Entry (New-Node 64 -Author 'maya')) 'maya') -match 'own') 'your own PR cannot be claimed'
-Assert-Queue (-not (Get-ClaimRefusal (Get-Entry (New-Node 65 -Rollup 'FAILURE')) 'maya')) 'a free PR can be claimed, whatever it waits for'
-$e = Get-Entry (New-Node 66 -Assignees 'alice' -Assigned @(, @('alice', 5)))
-Assert-Queue ($e.Tier -eq 4) 'the PR''s author assigned to it claims nothing'
-$e = Get-Entry (New-Node 67 -Assignees 'odessa' -Comments @(, @('odessa', 'MEMBER', 50, $changes)))
-Assert-Queue ($e.SkipKind -eq 'WaitAuthor') 'a claim of unknown time is ended by any review of its maintainer'
-$e = Get-Entry (New-Node 68 -Assignees 'odessa', 'tom' -Assigned @(@('tom', 2), @('odessa', 9)))
-Assert-Queue ($e.Owner -eq 'odessa') 'with two claims, the oldest is the owner'
-# two claims seconds apart: the later one backs off
-$item = ConvertTo-ReviewItem (New-Node 69 -Assignees 'maya', 'odessa' -Assigned @(@('odessa', 0.002), @('maya', 0.001))) @{}
-Assert-Queue ((Get-EarlierClaim $item 'maya') -eq 'odessa' -and -not (Get-EarlierClaim $item 'odessa')) 'the later of two claims backs off'
-# a reviewer claiming their re-review again: the new assignment holds
-$e = Get-Entry (New-Node 70 -Assignees 'odessa' -Assigned @(, @('odessa', 1)) -Comments @(, @('odessa', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(60, 1)))
-Assert-Queue ($e.SkipKind -eq 'Claimed') 'a reviewer who claims again holds their re-review past the hand-over'
+# --- order ---------------------------------------------------------------------
+$items = @(
+    (New-Node 40 -CreatedHoursAgo 500),
+    (New-Node 41 -Labels 'fix' -CreatedHoursAgo 100),
+    (New-Node 42 -Title 'fix(net): crash on teleport' -CreatedHoursAgo 50),
+    (New-Node 43 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(5, 1))),
+    (New-Node 44 -Assignees 'maya' -Assigned @(, @('maya', 1)) -CreatedHoursAgo 10),
+    (New-Node 45 -CreatedHoursAgo 900)
+) | ForEach-Object { ConvertTo-QueueItem $_ @{} }
+$order = @(Get-OrderedReviewQueue @(Get-ReviewQueue $items 'maya' $now) | ForEach-Object { $_.Number })
+Assert-Queue (($order -join ',') -eq '44,43,42,41,45,40') "order: claimed, re-review, crash, fix, then the longest waiting (got $($order -join ','))"
+$rr = @(
+    (New-Node 50 -Title 'feat(ui): a' -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(5, 1))),
+    (New-Node 51 -Title 'fix(ui): b' -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(4, 1)))
+) | ForEach-Object { ConvertTo-QueueItem $_ @{} }
+$order = @(Get-OrderedReviewQueue @(Get-ReviewQueue $rr 'maya' $now) | ForEach-Object { $_.Number })
+Assert-Queue (($order -join ',') -eq '51,50') 'inside a tier, a fix before the rest'
 
-# --- more on reviews and answers ------------------------------------------
-$e = Get-Entry (New-Node 71 -Comments @(@('odessa', 'MEMBER', 100, $warn), @('alice', 'CONTRIBUTOR', 70, 'Tested on macOS, it works.'))) 'odessa'
-Assert-Queue ($e.Tier -eq 1) 'an answer after a decision is a re-review'
-$e = Get-Entry (New-Node 72 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Reviews @(, @('alice', 'CONTRIBUTOR', 20, 'COMMENTED')))
-Assert-Queue ($e.Tier -eq 1) 'a review reply of the author is an answer'
-$e = Get-Entry (New-Node 73 -Comments @(, @('odessa', 'MEMBER', 100, 'Nice idea, will look later.')))
-Assert-Queue ($e.Tier -eq 4) 'a maintainer comment without a review heading is no review'
-$e = Get-Entry (New-Node 74 -Title 'fix(ui): the field keeps its focus')
-Assert-Queue ($e.Tier -eq 3) 'a fix(area): title without the label is tier 3'
-$e = Get-Entry (New-Node 75 -Title 'feat(ui): fixes for the crash triage page')
-Assert-Queue ($e.Tier -eq 4) 'crash triage is no crash, a feat title no fix'
-
-# --- order -----------------------------------------------------------------
-$nodes = @(
-    (New-Node 50 -CreatedHoursAgo 900)                                                      # new, oldest
-    (New-Node 51 -Labels 'fix' -CreatedHoursAgo 100)                                        # fix
-    (New-Node 52 -Title 'fix(ui): crash on start' -CreatedHoursAgo 50)                      # crash
-    (New-Node 53 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(5, 1)))      # re-review, recent
-    (New-Node 54 -Labels 'fix' -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(4, 1)))  # re-review of a fix
-    (New-Node 55 -Comments @(, @('maya', 'MEMBER', 100, $changes)) -Commits @(@(200, 1), @(40, 1)))     # re-review, older answer
-    (New-Node 56 -CreatedHoursAgo 20 -Assignees 'maya' -Assigned @(, @('maya', 2)))       # new, claimed by maya
-    (New-Node 57 -Labels 'fix' -CreatedHoursAgo 400)                                        # fix, older
-)
-$items = @($nodes | ForEach-Object { ConvertTo-ReviewItem $_ @{} })
-$order = (Get-OrderedReviewQueue (Get-ReviewQueue $items 'maya' $now) | ForEach-Object { $_.Number }) -join ','
-Assert-Queue ($order -eq '56,54,55,53,52,57,51,50') "order: claimed, re-reviews (fix first, then longest waiting), crash, fix (oldest first), new; got $order"
-
-# --- helpers ---------------------------------------------------------------
-$n = (Get-BodyIssueNumbers "Closes #12`nRefs #34`nrefs: #56`nFixes #12`nSee #78") -join ','
-Assert-Queue ($n -eq '12,34,56') "issue lines of a body; got $n"
-Assert-Queue ((Get-ReviewCommentKind "Some text`n## Changes requested") -eq $null) 'a heading further down is no review'
-Assert-Queue ((ConvertTo-UtcTime '2026-11-27T10:00:00Z').Hour -eq 10) 'GitHub times are read as UTC'
-$local = [datetime]::SpecifyKind([datetime]'2026-11-27T10:00:00', [DateTimeKind]::Utc).ToLocalTime()
-Assert-Queue ((ConvertTo-UtcTime $local).Hour -eq 10 -and (ConvertTo-UtcTime $local).Kind -eq 'Utc') 'a time PowerShell 7 already made local is put back in UTC'
-$n = @(Get-BodyIssueNumbers 'Refs #123456789012').Count
-Assert-Queue ($n -eq 0) 'a number too long for an issue is ignored'
-$one = @(Get-OrderedReviewQueue (Get-ReviewQueue @(ConvertTo-ReviewItem (New-Node 80) @{}) 'maya' $now))
-Assert-Queue ($one.Count -eq 1) 'a queue of one PR counts one'
+# --- what waits on you (-Pending) ------------------------------------------------
+$pendingItems = @(
+    (New-Node 60 -Comments @(, @('maya', 'MEMBER', 100, $approved)) -Assignees 'maya' -Assigned @(, @('maya', 120))),
+    (New-Node 61 -Comments @(, @('maya', 'MEMBER', 100, $approved)) -Assignees 'maya' -Assigned @(, @('maya', 120)) -Commits @(@(200, 1), @(20, 1))),
+    (New-Node 62 -Comments @(, @('maya', 'MEMBER', 100, $approved)) -Assignees 'maya' -Assigned @(, @('maya', 120)) -Queued),
+    (New-Node 63 -Comments @(, @('maya', 'MEMBER', 100, $approved))),
+    (New-Node 64 -Comments @(, @('tom', 'MEMBER', 100, $approved)) -Assignees 'tom' -Assigned @(, @('tom', 120))),
+    (New-Node 65 -Comments @(, @('maya', 'MEMBER', 100, $warn))),
+    (New-Node 66 -Comments @(@('maya', 'MEMBER', 100, $warn), @('alice', 'CONTRIBUTOR', 20, 'Tested, it works.'))),
+    (New-Node 67 -Comments @(, @('tom', 'MEMBER', 100, $warn))),
+    (New-Node 68 -Comments @(, @('maya', 'MEMBER', 100, $changes)))
+) | ForEach-Object { ConvertTo-QueueItem $_ @{} }
+$pend = Get-PendingReviews @(Get-ReviewQueue $pendingItems 'maya' $now) 'maya'
+$merge = @($pend.Merge | ForEach-Object { $_.Number })
+$decision = @($pend.Decision | ForEach-Object { $_.Number })
+Assert-Queue (($merge -join ',') -eq '60,63') "to merge: your ✅ with no commit since, not queued, claimed or not (got $($merge -join ','))"
+Assert-Queue ((@($pend.Merge | Where-Object { $_.Number -eq 60 })[0].Mine) -and -not (@($pend.Merge | Where-Object { $_.Number -eq 63 })[0].Mine)) 'an approval not claimed is told apart'
+Assert-Queue (($decision -join ',') -eq '65') "on a decision: your ⚠️ with no answer since (got $($decision -join ','))"
+$e = Get-Entry (New-Node 67 -Comments @(, @('tom', 'MEMBER', 100, $warn)))
+Assert-Queue ($e.SkipKind -eq 'Decision' -and -not (Get-ClaimRefusal (ConvertTo-ClaimItem (New-Node 67 -Comments @(, @('tom', 'MEMBER', 100, $warn)))) 'maya' $now)) 'another reviewer''s ⚠️ stays open to claim'
 
 if ($failures) { Write-Host "$failures review queue test(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'Review queue rules: all tests pass.' -ForegroundColor Green

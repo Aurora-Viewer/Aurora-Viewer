@@ -21,8 +21,10 @@ mod drop_preview;
 pub(crate) mod edit_mode;
 mod editor;
 pub(crate) mod floating;
+mod history;
 pub(crate) mod native_context;
 pub(crate) mod notecards;
+pub(crate) mod notice;
 pub(crate) mod presets;
 pub(crate) mod profile;
 pub(crate) mod selection;
@@ -820,6 +822,7 @@ pub struct ToolbarUi {
     pub preset_request: Option<presets::Preset>,
     pub(crate) inferred_preset: Option<presets::Preset>,
     pub(crate) notecards: notecards::State,
+    pub(crate) notice: notice::State,
     pub ao_quick: super::ao::quick::Quick,
     pub voice_options: bool,
     pub movelock_options: bool,
@@ -901,6 +904,12 @@ pub struct ToolbarUi {
     /// The Preferences shortcuts (given by the app while the shortcut window
     /// is open), for its warnings.
     pub keybinds: Option<crate::keybinds::KeyBindings>,
+    /// Undo and redo while the interface is edited (`history`), and the
+    /// one asked for by the editor's title buttons this frame, and the
+    /// preferences of an interface loaded that an undo or redo takes back.
+    history: history::History,
+    history_request: Option<crate::keybinds::EditHistory>,
+    load_back: Option<history::Load>,
 }
 
 impl ToolbarUi {

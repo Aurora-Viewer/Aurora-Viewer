@@ -689,14 +689,35 @@ impl App {
         false
     }
 
+    /// The Director has the keyboard: its window open, no track playing,
+    /// and, while a window popped out into its own has the system's focus
+    /// (whose keys the viewer's handling also hears), that window being the
+    /// Director's; otherwise the last click in the viewer's window on it,
+    /// the timeline or a keyframe (`ui::director::keys`).
+    pub(super) fn director_has_keys(&self) -> bool {
+        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
+    }
+
+    /// `director_has_keys` for a key that came from `from`, the window
+    /// popped out it was pressed in (None: the viewer's own), which the
+    /// last frame's focus may not show yet.
+    fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
+            None => self.director.keys,
+        };
+        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
+    }
+
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
     /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
     /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
-    /// True when the key was the Director's.
-    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods) -> bool {
-        if !self.panels.director || !self.director.keys || self.director.d.playing() || self.director_montage_on() {
+    /// True when the key was the Director's. `from`: the window popped out
+    /// it was pressed in, None for the viewer's own.
+    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
+        if !self.director_keys_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
@@ -1178,6 +1199,17 @@ impl App {
             }
             self.director.demo_record = true;
             log::info!("director demo: recording a second of the track");
+        }
+        // AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>: the Director's motion blur
+        // on at that shutter (its live view, and a render's true shutter)
+        if let Some(angle) = std::env::var("AURORA_DEMO_DIRECTOR_SHUTTER")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|a| a.is_finite())
+        {
+            let range = director::SHUTTER_RANGE;
+            self.director.d.motion_blur = Some(angle.clamp(*range.start(), *range.end()));
+            log::info!("director demo: motion blur, shutter {angle}°");
         }
         self.director_render_demo(&mode);
         if mode == "green" {

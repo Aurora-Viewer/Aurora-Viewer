@@ -2129,6 +2129,13 @@ pub(crate) struct Backend {
     equirect_reads: crate::equirect::Readbacks,
     /// The Director's film frames on their way back (film_readback.rs).
     film_reads: crate::film_readback::FilmReads,
+    /// The Director's shutter (shutter.rs), made the first time a render
+    /// uses it.
+    shutter: Option<crate::shutter::ShutterAccum>,
+    /// This frame's sub-frame of an offline frame with a shutter.
+    shutter_now: Option<crate::Shutter>,
+    /// Frames drawn since the last film frame (`SHUTTER_KEPT_FRAMES`).
+    shutter_idle: u32,
     /// The six faces of a 360° capture are drawn one after the other: the
     /// snapshot size stays (the render targets are made once, not twice per
     /// face) from the first face to the frame after the last.
@@ -3563,6 +3570,33 @@ fn motion_blur_targets(
     let (_, refused) = crate::gpu_alloc::scoped(device, || b.ensure_targets(device, size, HDR_FORMAT, post));
     if first_use(oom, "motion blur", false, refused && !lost) {
         b.release();
+        return false;
+    }
+    true
+}
+
+/// Frames without a film frame after which the shutter's sum is let go.
+const SHUTTER_KEPT_FRAMES: u32 = 600;
+
+/// The shutter's sum for `size` is made, checked: false while refused or
+/// waiting (the frame is its last sub-frame alone).
+fn shutter_target(
+    oom: &mut crate::gpu_alloc::Refusals,
+    accum: &mut Option<crate::shutter::ShutterAccum>,
+    device: &wgpu::Device,
+    size: (u32, u32),
+    lost: bool,
+) -> bool {
+    let a = accum.get_or_insert_with(|| crate::shutter::ShutterAccum::new(device));
+    if a.has_target(size) {
+        return true;
+    }
+    if !oom.extras_ready(Instant::now()) {
+        return false;
+    }
+    let (_, refused) = crate::gpu_alloc::scoped(device, || a.ensure_target(device, size));
+    if first_use(oom, "shutter", false, refused && !lost) {
+        a.release();
         return false;
     }
     true
@@ -5037,6 +5071,9 @@ impl Backend {
             cube: None,
             equirect_reads: Default::default(),
             film_reads: Default::default(),
+            shutter: None,
+            shutter_now: None,
+            shutter_idle: 0,
             cube_hold: false,
             cube_keep: false,
             cube_step: None,
@@ -7745,6 +7782,9 @@ impl Backend {
             blur.release();
         }
         self.blur_motion = None;
+        if let Some(accum) = &mut self.shutter {
+            accum.release();
+        }
         if let Some(looks) = &mut self.looks {
             looks.release();
         }
@@ -8739,7 +8779,9 @@ impl Backend {
         });
         let mut cmds = Vec::new();
         let mut screen = None;
-        let mut ui = ui;
+        // (none on a device lost since the frame began; one lost later is
+        // taken at the upload below, #3844)
+        let mut ui = ui.filter(|_| !self.lost.get());
         if let Some(ui) = &mut ui {
             crate::ui_world::take_end(&mut ui.primitives);
             crate::ui_blur::take_boundary(&mut ui.primitives);
@@ -8762,10 +8804,17 @@ impl Backend {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
             };
-            cmds = self
-                .egui
-                .update_buffers(&self.device, &self.queue, &mut encoder, &ui.primitives, &sd);
-            screen = Some(sd);
+            // checked again after the previews, the upload guarded (#3844):
+            // without it, no screen and no interface drawn
+            let (egui, device, queue) = (&mut self.egui, &self.device, &self.queue);
+            if !self.lost.get()
+                && let Some(uploaded) = crate::device_lost::ui_upload_guarded(&self.lost, || {
+                    egui.update_buffers(device, queue, &mut encoder, &ui.primitives, &sd)
+                })
+            {
+                cmds = uploaded;
+                screen = Some(sd);
+            }
         }
         {
             let mut pass = encoder
@@ -8802,7 +8851,21 @@ impl Backend {
         // (a film frame drawn at its size is no photo: its pixels come back
         // in `films`, a later frame's result once the GPU is done)
         let film = self.film_reads.end_frame();
-        let snapshot = self.end_snapshot() && !cube_face && !film;
+        // (nor is a sub-frame of a shutter: nothing answers it)
+        let sub_frame = self.shutter_now.take().is_some_and(|s| !s.last());
+        let snapshot = self.end_snapshot() && !cube_face && !film && !sub_frame;
+        // the shutter's sum goes some frames after the last render's
+        // (the window's own frames come between a render's sub-frames)
+        self.shutter_idle = if film || sub_frame {
+            0
+        } else {
+            self.shutter_idle.saturating_add(1)
+        };
+        if self.shutter_idle > SHUTTER_KEPT_FRAMES
+            && let Some(accum) = &mut self.shutter
+        {
+            accum.release();
+        }
         if self.film_reads.busy() {
             self.lost.poll(&self.device);
         }
@@ -8917,9 +8980,10 @@ impl Backend {
         self.rebuild_targets();
     }
 
-    /// End of a frame that cannot be drawn (no swapchain image, or its
-    /// encoding failed). Its writes were replayed and its copies are still
-    /// submitted: the scene's mirrors count them as sent.
+    /// End of a frame that cannot be drawn (no swapchain image, its
+    /// encoding failed, or the device is lost). Its writes were replayed and
+    /// its copies are still submitted: the scene's mirrors count them as
+    /// sent.
     fn skip(
         &mut self,
         index: u64,
@@ -9162,7 +9226,10 @@ impl Backend {
             &sources[0],
             (mirror_size.0, mirror_size.1),
             &mut self.egui,
-            mirror_ui.as_ref(),
+            // (no interface on a device lost during the eyes' frames; the
+            // mirror checks again at its upload, #3844)
+            mirror_ui.as_ref().filter(|_| !self.lost.get()),
+            &self.lost,
         );
         if let Err(e) = world.session.end(grade) {
             log::error!("XR world submission failed: {e}");
@@ -9263,8 +9330,11 @@ impl Backend {
         if !self.vr.wanted() && self.xr_world.is_none() {
             self.xr_retry = (0, None);
         }
+        // a lost device draws nothing until the app replaces the renderer
+        // (app/gpu_recovery.rs): the frame goes to `render_view`, which
+        // retires it as a skipped one, not to the headset's eyes and mirror
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let packet = if self.xr_seed.is_some() && (self.vr.wanted() || self.xr_world.is_some()) {
+        let packet = if !self.lost.get() && self.xr_seed.is_some() && (self.vr.wanted() || self.xr_world.is_some()) {
             match self.render_xr(packet) {
                 Ok(result) => return result,
                 Err(packet) => *packet,
@@ -9492,10 +9562,16 @@ impl Backend {
             rt: rt_faces,
         } = packet;
         let external_output = output.is_some();
+        // (a sub-frame before its shutter's last carries no film frame:
+        // only the last is read back, shutter.rs)
         self.film_reads.begin(match wanted {
-            Some(Capture::Film(tag, _)) => Some(tag),
+            Some(Capture::Film(tag, _, shutter)) if shutter.is_none_or(|s| s.last()) => Some(tag),
             _ => None,
         });
+        self.shutter_now = match wanted {
+            Some(Capture::Film(_, Some(_), Some(shutter))) => Some(shutter),
+            _ => None,
+        };
         self.motion_cut |= motion_cut;
         self.shift_weather(world_shift);
         let mut stats = RenderStats::default();
@@ -9576,7 +9652,7 @@ impl Backend {
             self.rebuild_targets();
         }
         let snapshot = match wanted {
-            Some(Capture::Snapshot(s) | Capture::Film(_, Some(s))) if s.width > 0 && s.height > 0 => Some(s),
+            Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0 => Some(s),
             _ => None,
         };
         if let Some(s) = snapshot {
@@ -9654,7 +9730,20 @@ impl Backend {
             );
         }
         let t_acquire = Instant::now();
-        let surface_tex = if let Some(texture) = output {
+        let surface_tex = if self.lost.get() {
+            // a lost device: nothing is drawn or presented until the app
+            // replaces the renderer, and the frame is retired as a skipped
+            // one: its interface texture changes are applied above (harmless:
+            // the recovery's replay comes from the main thread's EguiShadow,
+            // app.rs), its upload commands still submitted, which wgpu drops
+            // with an error on the lost device, its picks abandoned. Its
+            // frames still queued after the loss reached
+            // egui-wgpu's buffer upload, which panics when the lost queue
+            // refuses its staging write (#3844). (A frame or two: the main
+            // thread builds none once it sees the loss.)
+            log::info!("render: frame {index} on a lost device, retired without drawing");
+            None
+        } else if let Some(texture) = output {
             // The render pipelines and persistent targets belong to this view's
             // output configuration. Reject mismatches before recording GPU work.
             if snapshot.is_some()
@@ -14123,6 +14212,13 @@ impl Backend {
         let mut extra_cmds = Vec::new();
         let mut window_glass = false;
         let mut meshes_uploaded = false;
+        // a loss reported since the frame began: the interface waits for
+        // the new renderer (no glass, previews or labels made for it); one
+        // that comes later is taken at the upload below (#3844)
+        if self.lost.get() {
+            ui = None;
+        }
+        let mut ui_lost = false;
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],
             pixels_per_point: ui.as_ref().map_or(1.0, |ui| ui.pixels_per_point),
@@ -14218,10 +14314,34 @@ impl Backend {
                 scale,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
-            extra_cmds = self
-                .egui
-                .update_buffers(&self.device, &self.queue, &mut encoder, &ui.primitives, &sd);
-            meshes_uploaded = crate::ui_frame::meshes_uploaded(&ui.primitives);
+            // right before the upload, after the glass, labels and previews
+            // that can find a loss first; and the upload itself guarded, as
+            // its staging writes can be the call that finds it (#3844)
+            let (egui, device, queue, lost) = (&mut self.egui, &self.device, &self.queue, &self.lost);
+            let demo_loss = crate::device_lost::demo_upload_loss(index);
+            let uploaded = (!lost.get())
+                .then(|| {
+                    crate::device_lost::ui_upload_guarded(lost, || {
+                        if demo_loss {
+                            // AURORA_DEMO_GPU_LOST_UPLOAD: lost here, after the checks
+                            log::error!("GPU device lost (Unknown): AURORA_DEMO_GPU_LOST_UPLOAD at frame {index}");
+                            lost.set_by("demo");
+                            device.destroy();
+                        }
+                        egui.update_buffers(device, queue, &mut encoder, &ui.primitives, &sd)
+                    })
+                })
+                .flatten();
+            match uploaded {
+                Some(cmds) => {
+                    extra_cmds = cmds;
+                    meshes_uploaded = crate::ui_frame::meshes_uploaded(&ui.primitives);
+                }
+                None => ui_lost = true,
+            }
+        }
+        if ui_lost {
+            ui = None;
         }
         let draw_ui = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, primitives: &[egui::ClippedPrimitive]| {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -14288,7 +14408,7 @@ impl Backend {
         if wanted == Some(Capture::Scene) {
             let source = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
             capture = self.encode_capture(&mut encoder, source, false);
-        } else if matches!(wanted, Some(Capture::Film(_, None))) && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+        } else if matches!(wanted, Some(Capture::Film(_, None, _))) && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
             // a live film's frame: the same view, read back without a wait
             let source = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
             let bgra = matches!(
@@ -14421,6 +14541,27 @@ impl Backend {
             }
             if let Some(cube) = &mut self.cube {
                 cube.add_face(&mut encoder, surface_tex.texture(), step);
+            }
+        } else if let (Some(_), Some(shutter)) = (snapshot, self.shutter_now) {
+            // a sub-frame of an offline frame with a shutter: added to the
+            // sum; the last writes the average and is read back as below
+            let texture = surface_tex.texture();
+            if shutter_target(
+                &mut self.oom,
+                &mut self.shutter,
+                &self.device,
+                (texture.width(), texture.height()),
+                self.lost.get(),
+            ) {
+                let accum = self.shutter.as_mut().expect("made by shutter_target");
+                accum.encode(&self.device, &self.queue, &mut encoder, texture, shutter);
+            }
+            if shutter.last() {
+                let bgra = matches!(
+                    texture.format(),
+                    wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+                );
+                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
             }
         } else if snapshot.is_some() && self.film_reads.carried() {
             // an offline render's frame, drawn at its size: read back
