@@ -295,7 +295,13 @@ fn whole(size: egui::Vec2, zoom: f32) -> winit::dpi::LogicalSize<f32> {
 /// The window `window` is in its window outside and that one has the
 /// system's focus: it is the front window, and the keyboard is its own.
 pub(crate) fn in_focus(ctx: &egui::Context, window: egui::Id) -> bool {
-    ctx.data(|d| d.get_temp::<egui::Id>(front_id())) == Some(window)
+    front_window(ctx) == Some(window)
+}
+
+/// The window of the interface whose window outside has the system's
+/// focus, if one has it.
+pub(crate) fn front_window(ctx: &egui::Context) -> Option<egui::Id> {
+    ctx.data(|d| d.get_temp::<egui::Id>(front_id()))
 }
 
 /// The window of the viewer that has the system's focus: one of its
@@ -334,6 +340,13 @@ pub(crate) fn shows_in_front(ctx: &egui::Context, window: egui::Id) -> bool {
         || ctx
             .data(|d| d.get_temp::<(egui::Id, f64)>(left_id()))
             .is_some_and(|(left, at)| left == window && ctx.input(|i| i.time) - at <= LEFT_FOR)
+}
+
+/// A window outside with the system's focus, as the host publishes it, for
+/// tests elsewhere.
+#[cfg(test)]
+pub(crate) fn set_front_for_test(ctx: &egui::Context, front: Option<egui::Id>) {
+    publish_front(ctx, front);
 }
 
 /// The window outside with the focus at this frame, for [`in_focus`], and

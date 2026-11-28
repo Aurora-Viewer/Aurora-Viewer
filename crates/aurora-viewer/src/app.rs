@@ -20297,12 +20297,16 @@ impl App {
                     }
                 }
                 // after every edit of the frame, before what follows one
-                toolbar_changed |= self.toolbar_ui.track_history(ui.ctx(), toolbar_settings, history_keys);
+                let stepped = self.toolbar_ui.track_history(ui.ctx(), toolbar_settings, history_keys);
+                toolbar_changed |= stepped;
                 // an interface loaded, undone or redone, takes its own
                 // thumbnails back (`take_load_back`)
                 let mut thumbnails_were = None;
                 if toolbar_changed && !self.toolbar_ui.load_pending() && previous_conversations != conversation_slot(toolbar_settings) {
-                    thumbnails_were = Some(self.settings.chat_thumbnails);
+                    // an edit's, not an undo's or a redo's, which is no edit
+                    if !stepped {
+                        thumbnails_were = Some(self.settings.chat_thumbnails);
+                    }
                     self.settings.chat_thumbnails = if conversation_slot(toolbar_settings).is_some() {
                         crate::settings::ChatThumbnails::TopRight
                     } else {

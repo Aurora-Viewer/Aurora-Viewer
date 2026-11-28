@@ -1411,9 +1411,15 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// timeline strip, on the window or on a keyframe's camera in the world,
 /// and takes it away anywhere else, another window laid over them included
 /// (the interface editor and its Edit block, Edit button, Shortcut and
-/// confirmation windows, whose Ctrl+Z is the editor's). A press in an open
-/// menu or a tooltip changes nothing. `had`: what it was before this frame.
+/// confirmation windows, whose Ctrl+Z is the editor's), or in another
+/// window popped out into its own, whose keys the viewer's handling also
+/// hears: while one has the system's focus, the keyboard is its own. A
+/// press in an open menu or a tooltip changes nothing. `had`: what it was
+/// before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
+    if crate::outside::front_window(ctx).is_some_and(|front| front != Id::unique(WINDOW)) {
+        return false;
+    }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
     };
@@ -1437,8 +1443,9 @@ pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
         // the pointer, so their rectangles decide
         None => under(),
         Some(top) if top.order == egui::Order::Background => under(),
-        // a menu or a tooltip above the windows
-        Some(top) if top.order == egui::Order::Tooltip || egui::Popup::is_any_open(ctx) => had,
+        // a menu or a tooltip above the windows, itself: a press beside an
+        // open menu closes it and goes where it lands
+        Some(top) if top.order == egui::Order::Tooltip || egui::Popup::is_id_open(ctx, top.id) => had,
         // any other window
         Some(_) => false,
     }
@@ -2520,5 +2527,52 @@ mod tests {
             }
             assert_eq!(got, Some(expected), "{order:?}");
         }
+    }
+
+    /// Another window popped out with the system's focus has the keyboard
+    /// (its keys also reach the viewer's handling); the Director's own
+    /// popped out keeps it. A press beside an open menu goes where it lands.
+    #[test]
+    fn a_window_outside_or_beside_a_menu_takes_the_keyboard() {
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique("toolbar_editor_window")));
+        assert!(!keys(&ctx, true, 0), "the editor outside in front");
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique(WINDOW)));
+        assert!(keys(&ctx, true, 0), "the Director outside in front");
+        crate::outside::set_front_for_test(&ctx, None);
+        let cover = Id::unique("cover_window");
+        let mut got = None;
+        for frame in 0..3 {
+            let events = if frame == 2 {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(50.0, 50.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                // a menu open elsewhere, the press on another window
+                egui::Popup::open_id(ui.ctx(), Id::unique("director_menu"));
+                egui::Area::new(cover)
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
+                if frame == 2 {
+                    got = Some(keys(ui.ctx(), true, 0));
+                }
+            });
+        }
+        assert_eq!(got, Some(false), "a press beside the menu");
     }
 }

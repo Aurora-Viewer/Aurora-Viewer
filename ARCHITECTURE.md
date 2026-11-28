@@ -154,8 +154,8 @@ value, and the selected interface, and its redo writes again only what the
 undo put back (`Load::take_back`); a load that wrote only bars is still undone
 as one. The chat thumbnails' slot follows the Conversations button except on
 the frame such an undo restores the bars; the slot it sets is recorded with
-the button's edit as a load's, so that edit's undo puts back the choice the
-thumbnails had. The lock, the migration flags and the
+the button's edit as a load's (never on the frame of an undo or redo), so
+that edit's undo puts back the choice the thumbnails had. The lock, the migration flags and the
 shown blocks change outside editing too, so a restored step keeps their current
 values, except a block the live layout no longer has, or whose shortcut it
 lost, which comes back as the step had it; a block the restored layout gives
@@ -164,7 +164,9 @@ own history (Build and its tool windows, the poser, Director) in front of the
 editor or focused in its own native window, and to a web page, a media face or
 Director's timeline holding the keyboard (a click on any window laid over the
 Director, the editor's foreground windows included, does not give it the
-keyboard; one in a menu changes nothing); while the editor is open no gesture
+keyboard, nor does another window popped out with the system's focus,
+whose keys the viewer's handling also hears; a click in a menu itself
+changes nothing); while the editor is open no gesture
 plays on it. The editor popped out into its own native window takes its keys
 there only (`ToolbarUi::outside_key`), not while a dialog waits in the
 viewer's window.

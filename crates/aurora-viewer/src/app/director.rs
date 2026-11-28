@@ -689,18 +689,24 @@ impl App {
         false
     }
 
+    /// The Director has the keyboard: its window open, the last click on
+    /// it, the timeline or a keyframe, no track playing, and no other
+    /// window popped out into its own with the system's focus (whose keys
+    /// the viewer's handling also hears).
+    pub(super) fn director_has_keys(&self) -> bool {
+        self.panels.director
+            && self.director.keys
+            && !self.director.d.playing()
+            && !self.director_montage_on()
+            && crate::outside::front_window(&self.egui_ctx).is_none_or(|front| front == egui::Id::unique(ui::director::WINDOW))
+    }
+
     /// A key while the Director has the keyboard (the last click was on its
     /// timeline, its window or a keyframe in the world) and no field is being
     /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
     /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
     /// True when the key was the Director's.
-    /// The Director has the keyboard: its window open, the last click on
-    /// it, the timeline or a keyframe, and no track playing.
-    pub(super) fn director_has_keys(&self) -> bool {
-        self.panels.director && self.director.keys && !self.director.d.playing() && !self.director_montage_on()
-    }
-
     pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods) -> bool {
         if !self.director_has_keys() {
             return false;
