@@ -6,19 +6,20 @@
 //! work on the current rayon pool: every call goes through a pool of the
 //! caller's (`worker.rs`, examples/spike.rs), the load included.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use candle_core::quantized::gguf_file;
+use candle_core::quantized::gguf_file::{self, Value};
 use candle_core::quantized::tokenizer::TokenizerFromGguf;
 use candle_core::{D, DType, Device, Tensor};
-use candle_transformers::models::quantized_qwen2::ModelWeights;
+use candle_transformers::models::{quantized_qwen2, quantized_qwen3};
 use tokenizers::Tokenizer;
 
 use crate::Language;
 use crate::clean::clean_output;
-use crate::prompt::{END_OF_TEXT, IM_END, chat_prompt_parts, max_new_tokens, split_emote};
+use crate::prompt::{END_OF_TEXT, IM_END, THINK, THINK_END, chat_prompt_parts, max_new_tokens, split_emote};
 use crate::validate::{self, Discard};
 
 #[derive(Debug, thiserror::Error)]
@@ -33,25 +34,31 @@ pub enum Error {
     MissingToken(&'static str),
     #[error("this model's architecture ({0}) is not supported")]
     Unsupported(String),
+    #[error("the line takes {0} tokens, more than the model is loaded for")]
+    TooLong(usize),
 }
 
 /// The model families the engine loads, told by the GGUF's
 /// `general.architecture`: each is a candle loader, a chat template and its
 /// stop tokens (`prompt.rs`). A file chosen by hand is read the same way as
-/// a downloaded one.
+/// a downloaded one. Both take the same ChatML template and stop tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Architecture {
     /// Qwen2 and Qwen2.5 (candle's `quantized_qwen2`).
     Qwen2,
+    /// Qwen3 (candle's `quantized_qwen3`): Qwen3-4B-Instruct-2507, which
+    /// answers without a thinking block.
+    Qwen3,
 }
 
 impl Architecture {
-    pub const ALL: [Architecture; 1] = [Architecture::Qwen2];
+    pub const ALL: [Architecture; 2] = [Architecture::Qwen2, Architecture::Qwen3];
 
     /// The value of `general.architecture`.
     pub fn gguf_name(self) -> &'static str {
         match self {
             Architecture::Qwen2 => "qwen2",
+            Architecture::Qwen3 => "qwen3",
         }
     }
 
@@ -69,6 +76,116 @@ impl Architecture {
     }
 }
 
+/// The positions a Qwen3 model is loaded for. Its GGUF says 262144, and
+/// candle computes its rotary tables for that many; a chat line's prompt
+/// and answer take at most about 1,700 (a 1023-byte line at a token a byte,
+/// the system prompt, `prompt::MAX_NEW_TOKENS_CAP`). candle's decode cache
+/// holds 4096 positions a layer from the load whatever this says
+/// (`RawInterleavedKvCache` in `quantized_qwen3`: 32 MiB a layer, 1.1 GiB of
+/// commit for the 4B's 36 layers), so a smaller number would save nothing.
+pub const QWEN3_CONTEXT: u32 = 4096;
+
+/// Sets the metadata `quantized_qwen3::ModelWeights::from_gguf` reads for
+/// this engine, and returns the positions it is loaded for:
+/// - `general.dtype` 0: rotary tables in F32. Without it candle makes them
+///   F16, which holds positions exactly only up to 2048 and loses the
+///   angles' precision;
+/// - `qwen3.context_length` at most [`QWEN3_CONTEXT`].
+fn prepare_qwen3(metadata: &mut HashMap<String, Value>) -> usize {
+    metadata.insert("general.dtype".to_owned(), Value::U32(0));
+    let declared = metadata.get("qwen3.context_length").and_then(|v| v.to_u64().ok());
+    let context = declared.map_or(QWEN3_CONTEXT, |n| n.min(u64::from(QWEN3_CONTEXT)) as u32);
+    metadata.insert("qwen3.context_length".to_owned(), Value::U32(context));
+    context as usize
+}
+
+/// The weights of one family, behind the two calls of the generation.
+enum Model {
+    Qwen2(quantized_qwen2::ModelWeights),
+    Qwen3(quantized_qwen3::ModelWeights),
+}
+
+impl Model {
+    /// The logits of the last position, `(1, vocabulary)`.
+    fn forward(&mut self, input: &Tensor, offset: usize) -> candle_core::Result<Tensor> {
+        match self {
+            Model::Qwen2(m) => m.forward(input, offset),
+            Model::Qwen3(m) => m.forward(input, offset),
+        }
+    }
+
+    fn clear_kv_cache(&mut self) {
+        match self {
+            Model::Qwen2(m) => m.clear_kv_cache(),
+            Model::Qwen3(m) => m.clear_kv_cache(),
+        }
+    }
+}
+
+/// The GGUF's added tokens: its control and user-defined ones (types 3 and
+/// 4 of `tokenizer.ggml.token_type`), by id. None when it does not type its
+/// tokens.
+fn gguf_added_tokens(content: &gguf_file::Content) -> Option<Vec<(u32, String)>> {
+    let tokens = content.metadata.get("tokenizer.ggml.tokens")?.to_vec().ok()?;
+    let types = content.metadata.get("tokenizer.ggml.token_type")?.to_vec().ok()?;
+    let mut added = Vec::new();
+    for (id, (token, kind)) in tokens.iter().zip(types).enumerate() {
+        let kind = match kind {
+            Value::I32(k) => i64::from(*k),
+            Value::U32(k) => i64::from(*k),
+            _ => return None,
+        };
+        if matches!(kind, 3 | 4) {
+            added.push((u32::try_from(id).ok()?, token.to_string().ok()?.clone()));
+        }
+    }
+    Some(added)
+}
+
+/// Whether a `tokenizer.json`'s added tokens are the GGUF's, at the same
+/// ids. Qwen2.5's and Qwen3's tokenizers share their vocabulary and merges
+/// but for four ids (Qwen3's `<tool_response>`, `</tool_response>`,
+/// `<think>`, `</think>`, padding in Qwen2.5's): neither the size nor the
+/// merges tell them apart, the added tokens do.
+fn added_tokens_agree(mut gguf: Vec<(u32, String)>, mut json: Vec<(u32, String)>) -> bool {
+    gguf.sort_unstable();
+    json.sort_unstable();
+    gguf == json
+}
+
+/// Whether `tokenizer` (a `tokenizer.json`) is this GGUF's own; a GGUF that
+/// does not type its tokens cannot tell, and keeps it.
+fn tokenizer_fits(tokenizer: &Tokenizer, content: &gguf_file::Content) -> bool {
+    let Some(gguf) = gguf_added_tokens(content) else {
+        return true;
+    };
+    let json = tokenizer
+        .get_added_tokens_decoder()
+        .into_iter()
+        .map(|(id, token)| (id, token.content))
+        .collect();
+    added_tokens_agree(gguf, json)
+}
+
+/// The answer's ids without a thinking block (`<think>` … `</think>`, the
+/// tokenizer's ids of the two tags; one never closed takes the rest).
+/// Qwen3's hybrid models open their answer with one (the 2507 instruct
+/// never does), and candle's GGUF tokenizer decodes the tags as special
+/// tokens, to nothing, which would leave the thinking in the text.
+pub fn without_thinking(ids: &[u32], think: Option<(u32, u32)>) -> Vec<u32> {
+    let Some((open, close)) = think else {
+        return ids.to_vec();
+    };
+    let Some(start) = ids.iter().position(|&id| id == open) else {
+        return ids.to_vec();
+    };
+    let mut answer = ids[..start].to_vec();
+    if let Some(end) = ids[start..].iter().position(|&id| id == close) {
+        answer.extend_from_slice(&ids[start + end + 1..]);
+    }
+    answer
+}
+
 fn tokenizer_error(e: tokenizers::Error) -> Error {
     Error::Tokenizer(e.to_string())
 }
@@ -80,7 +197,7 @@ pub struct Translation {
     pub text: String,
     /// The cleaned translation alone, without the emote prefix.
     pub body: String,
-    /// The model's answer as decoded.
+    /// The model's answer as decoded, its special tokens written out.
     pub raw: String,
     /// Whether it may be shown (`validate::check`).
     pub verdict: Result<(), Discard>,
@@ -97,10 +214,16 @@ pub struct Translation {
 }
 
 pub struct Engine {
-    model: ModelWeights,
+    model: Model,
     tokenizer: Tokenizer,
     device: Device,
     stop: [u32; 2],
+    /// `<think>` and `</think>`, when the tokenizer has them (Qwen3).
+    think: Option<(u32, u32)>,
+    /// The positions the model is loaded for: prompt and answer together.
+    context: usize,
+    /// The family of the file.
+    pub architecture: Architecture,
     /// Where the tokenizer came from, for the log.
     pub tokenizer_source: TokenizerSource,
 }
@@ -114,6 +237,9 @@ pub enum TokenizerSource {
     /// the same ids as Qwen's `tokenizer.json` on whole prompts, special
     /// tokens included (examples/spike.rs, "Tokenizer").
     Gguf,
+    /// The GGUF's own, the `tokenizer.json` given being another model's:
+    /// its added tokens are not the GGUF's (Qwen2.5's beside a Qwen3 file).
+    GgufInsteadOf(PathBuf),
 }
 
 /// The `tokenizer.json` next to a model file, when there is one.
@@ -123,33 +249,51 @@ pub fn tokenizer_beside(model_path: &Path) -> Option<PathBuf> {
 }
 
 impl Engine {
-    /// Loads a Qwen2 GGUF model, with `tokenizer` or, without one, the
-    /// tokenizer of its own metadata. The file is read once for both.
+    /// Loads a Qwen2 or Qwen3 GGUF model, with `tokenizer` or, without one
+    /// or with another model's, the tokenizer of its own metadata. The file
+    /// is read once for both.
     pub fn load(model_path: &Path, tokenizer: Option<&Path>) -> Result<Self, Error> {
         let device = Device::Cpu;
         let mut file = open(model_path)?;
-        let content = gguf_file::Content::read(&mut file)?;
-        // (another family: its loader here, its template in prompt.rs)
-        match Architecture::of(&content)? {
-            Architecture::Qwen2 => {}
-        }
+        let mut content = gguf_file::Content::read(&mut file)?;
+        let architecture = Architecture::of(&content)?;
         let (tokenizer, tokenizer_source) = match tokenizer {
-            Some(path) => (
-                Tokenizer::from_file(path).map_err(tokenizer_error)?,
-                TokenizerSource::File(path.to_path_buf()),
-            ),
+            Some(path) => {
+                let json = Tokenizer::from_file(path).map_err(tokenizer_error)?;
+                if tokenizer_fits(&json, &content) {
+                    (json, TokenizerSource::File(path.to_path_buf()))
+                } else {
+                    (Tokenizer::from_gguf(&content)?, TokenizerSource::GgufInsteadOf(path.to_path_buf()))
+                }
+            }
             None => (Tokenizer::from_gguf(&content)?, TokenizerSource::Gguf),
         };
-        let model = ModelWeights::from_gguf(content, &mut file, &device)?;
+        // (another family: its loader here, its template in prompt.rs)
+        let (model, context) = match architecture {
+            Architecture::Qwen2 => {
+                let context = content.metadata.get("qwen2.context_length").and_then(|v| v.to_u64().ok());
+                let model = quantized_qwen2::ModelWeights::from_gguf(content, &mut file, &device)?;
+                (Model::Qwen2(model), context.unwrap_or(0) as usize)
+            }
+            Architecture::Qwen3 => {
+                let context = prepare_qwen3(&mut content.metadata);
+                let model = quantized_qwen3::ModelWeights::from_gguf(content, &mut file, &device)?;
+                (Model::Qwen3(model), context)
+            }
+        };
         let stop = [
             tokenizer.token_to_id(IM_END).ok_or(Error::MissingToken(IM_END))?,
             tokenizer.token_to_id(END_OF_TEXT).ok_or(Error::MissingToken(END_OF_TEXT))?,
         ];
+        let think = tokenizer.token_to_id(THINK).zip(tokenizer.token_to_id(THINK_END));
         Ok(Self {
             model,
             tokenizer,
             device,
             stop,
+            think,
+            context,
+            architecture,
             tokenizer_source,
         })
     }
@@ -171,7 +315,11 @@ impl Engine {
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
         let (prompt, message_tokens) = prompt_ids(&mut self.tokenizer, body, target)?;
-        let budget = max_new_tokens(message_tokens);
+        let room = self.context.saturating_sub(prompt.len());
+        if room == 0 {
+            return Err(Error::TooLong(prompt.len()));
+        }
+        let budget = max_new_tokens(message_tokens).min(room);
 
         self.model.clear_kv_cache();
         let input = Tensor::new(prompt.as_slice(), &self.device)?.unsqueeze(0)?;
@@ -193,8 +341,14 @@ impl Engine {
             let input = Tensor::new(&[next], &self.device)?.unsqueeze(0)?;
             next = argmax(&self.model.forward(&input, prompt.len() + generated.len() - 1)?)?;
         }
-        let raw = self.tokenizer.decode(&generated, true).map_err(tokenizer_error)?;
-        let cleaned = clean_output(&raw, body);
+        // a chat line that writes the tags itself keeps them in its answer
+        let think = if body.contains(THINK) { None } else { self.think };
+        let raw = self.tokenizer.decode(&generated, false).map_err(tokenizer_error)?;
+        let answer = self
+            .tokenizer
+            .decode(&without_thinking(&generated, think), true)
+            .map_err(tokenizer_error)?;
+        let cleaned = clean_output(&answer, body);
         let verdict = validate::check(body, &cleaned, target, hit_limit);
         Ok(Translation {
             text: format!("{emote}{cleaned}"),
@@ -261,7 +415,70 @@ mod tests {
             assert_eq!(Architecture::from_gguf_name(a.gguf_name()), Some(a));
         }
         assert_eq!(Architecture::from_gguf_name("qwen2"), Some(Architecture::Qwen2));
+        assert_eq!(Architecture::from_gguf_name("qwen3"), Some(Architecture::Qwen3));
         assert_eq!(Architecture::from_gguf_name("llama"), None);
         assert_eq!(Architecture::from_gguf_name("Qwen2"), None);
+        assert_eq!(Architecture::from_gguf_name("qwen3moe"), None);
+    }
+
+    #[test]
+    fn qwen3_loads_with_f32_rotary_tables_for_a_chat_line() {
+        let mut metadata = HashMap::from([("qwen3.context_length".to_owned(), Value::U32(262_144))]);
+        assert_eq!(prepare_qwen3(&mut metadata), QWEN3_CONTEXT as usize);
+        // as quantized_qwen3 reads them: `to_u32`, which takes only U32
+        assert_eq!(metadata["general.dtype"].to_u32().ok(), Some(0));
+        assert_eq!(metadata["qwen3.context_length"].to_u32().ok(), Some(QWEN3_CONTEXT));
+
+        // a smaller context stays; another integer type is written as U32
+        let mut metadata = HashMap::from([("qwen3.context_length".to_owned(), Value::U64(2048))]);
+        assert_eq!(prepare_qwen3(&mut metadata), 2048);
+        assert_eq!(metadata["qwen3.context_length"].to_u32().ok(), Some(2048));
+    }
+
+    fn tokens(list: &[(u32, &str)]) -> Vec<(u32, String)> {
+        list.iter().map(|&(id, t)| (id, t.to_owned())).collect()
+    }
+
+    #[test]
+    fn another_models_tokenizer_json_is_told_by_its_added_tokens() {
+        // the end of Qwen2.5's and Qwen3's lists (the GGUFs' types 3 and 4,
+        // the tokenizer.json's added tokens)
+        let qwen25 = [
+            (151_643, "<|endoftext|>"),
+            (151_644, "<|im_start|>"),
+            (151_645, "<|im_end|>"),
+            (151_664, "<|file_sep|>"),
+        ];
+        let mut qwen3 = qwen25.to_vec();
+        qwen3.extend([
+            (151_665, "<tool_response>"),
+            (151_666, "</tool_response>"),
+            (151_667, "<think>"),
+            (151_668, "</think>"),
+        ]);
+        assert!(added_tokens_agree(tokens(&qwen25), tokens(&qwen25)));
+        assert!(added_tokens_agree(tokens(&qwen3), tokens(&qwen3)));
+        // in any order
+        let mut shuffled = tokens(&qwen3);
+        shuffled.reverse();
+        assert!(added_tokens_agree(tokens(&qwen3), shuffled));
+        // Qwen2.5's tokenizer.json beside a Qwen3 file, and the reverse
+        assert!(!added_tokens_agree(tokens(&qwen3), tokens(&qwen25)));
+        assert!(!added_tokens_agree(tokens(&qwen25), tokens(&qwen3)));
+        // the same tokens at other ids
+        let moved = [(1, "<|endoftext|>"), (2, "<|im_start|>"), (3, "<|im_end|>"), (4, "<|file_sep|>")];
+        assert!(!added_tokens_agree(tokens(&qwen25), tokens(&moved)));
+    }
+
+    #[test]
+    fn a_thinking_block_is_left_out_of_the_answer() {
+        let think = Some((151_667, 151_668));
+        // <think> \n reasoning \n </think> \n\n answer
+        assert_eq!(without_thinking(&[151_667, 198, 42, 198, 151_668, 271, 7, 8], think), [271, 7, 8]);
+        assert_eq!(without_thinking(&[7, 8], think), [7, 8]);
+        // never closed: all thinking
+        assert_eq!(without_thinking(&[151_667, 42, 43], think), Vec::<u32>::new());
+        // a tokenizer without the tags (Qwen2.5)
+        assert_eq!(without_thinking(&[151_667, 42, 151_668, 7], None), [151_667, 42, 151_668, 7]);
     }
 }

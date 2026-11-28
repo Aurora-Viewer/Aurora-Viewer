@@ -515,6 +515,9 @@ impl Service {
                     match tokenizer {
                         aurora_translate::engine::TokenizerSource::File(p) => p.display().to_string(),
                         aurora_translate::engine::TokenizerSource::Gguf => "the model file's own".to_owned(),
+                        aurora_translate::engine::TokenizerSource::GgufInsteadOf(p) => {
+                            format!("the model file's own; {} left out, another model's", p.display())
+                        }
                     },
                     memory(),
                     self.before_load.as_deref().unwrap_or("not measured")

@@ -33,7 +33,9 @@ pub const INCOMING_CAP: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub model: PathBuf,
-    /// None: the `tokenizer.json` next to the model, else the GGUF's own.
+    /// None: the `tokenizer.json` next to the model, else the GGUF's own
+    /// (also when the file given or found is another model's,
+    /// `TokenizerSource::GgufInsteadOf`).
     pub tokenizer: Option<PathBuf>,
 }
 

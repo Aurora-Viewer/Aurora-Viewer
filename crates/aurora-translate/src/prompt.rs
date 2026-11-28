@@ -1,10 +1,15 @@
-//! The Qwen chat template, the system prompt and the length budget.
+//! The Qwen chat template (ChatML, the same for Qwen2.5 and Qwen3), the
+//! system prompt and the length budget.
 
 use crate::Language;
 
 pub const IM_START: &str = "<|im_start|>";
 pub const IM_END: &str = "<|im_end|>";
 pub const END_OF_TEXT: &str = "<|endoftext|>";
+/// The tags around a Qwen3 thinking block, never shown (`clean.rs`,
+/// `engine::without_thinking`).
+pub const THINK: &str = "<think>";
+pub const THINK_END: &str = "</think>";
 
 /// The ceiling of [`max_new_tokens`].
 pub const MAX_NEW_TOKENS_CAP: usize = 512;
