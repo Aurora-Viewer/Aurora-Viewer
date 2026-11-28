@@ -455,6 +455,16 @@ Before each significant commit, and always before the PR:
   ARCHITECTURE.md.
 - Unit tests for pure logic (computations, parsing, rules); demo mode for
   visuals.
+- **A test that runs an egui frame hands its output on.** The merge queue
+  builds the tests with debug assertions (the `ci` profile) and a PC does
+  not (`dev`): what only an assertion catches is green in `check.ps1` and
+  red in the queue. The usual one is a frame's output dropped with its
+  textures unapplied, so a test passes it through
+  `crate::ui::login::test_output(ctx.run_ui(…))` or clears
+  `output.textures_delta`, never `let _ = ctx.run_ui(…)`. `check.ps1`
+  verifies it: a test (`ui/frame_output_guard.rs`) fails on a frame whose
+  output is dropped. A call that is right for a reason the test cannot see
+  is declared with the comment `// frame-guard: the reason`.
 - **Up-to-date dependencies**: we use the latest versions (stable Rust,
   crates). A new dependency must be maintained, under a GPL v3 compatible
   licence (MIT, Apache-2.0, BSD, MPL-2.0, LGPL…), and justified in the PR.
@@ -641,7 +651,7 @@ change to the interface:
      follow-up commands once and for all: `gh pr view / list / checks /
      comment`, `gh run view / list / watch`, `gh issue list / view / edit /
      comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`,
-     `issue-board.ps1` and `review-claim.ps1`. Run
+     `issue-board.ps1`, `review-claim.ps1` and `review-queue.ps1`. Run
      each one alone, with no `cd`, `;` or variable around it, so that it
      matches the rule.
 10. **After the merge**: first move to the main repository, **in a separate
@@ -829,7 +839,16 @@ the PR's assignee (your human's account); the Claude Code routine
   `## Changes requested`, so that whoever takes the next round can claim
   it; and whenever you stop without a review. A ✅ keeps the claim until the
   merge; if your human decides not to merge, release it.
-- On Linux the agents run it with `pwsh ./scripts/review-claim.ps1`.
+- **Which PR to review next** comes from the review queue
+  (`./scripts/review-queue.ps1`; the Claude Code routine
+  `.claude/skills/review-queue`), which leaves out what the claims hold for
+  someone else and never claims anything itself. First what already waits
+  on your human (`-Pending`: their ✅ PRs nobody merged, their ⚠️ PRs on a
+  decision), then the queue's order: re-reviews, then PRs tied to a crash,
+  then fixes, then the rest; your human picks, and each PR picked is
+  claimed and reviewed as above.
+- On Linux the agents run them with `pwsh ./scripts/review-claim.ps1` and
+  `pwsh ./scripts/review-queue.ps1`.
 
 Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
