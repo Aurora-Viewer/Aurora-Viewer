@@ -1413,12 +1413,13 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// (the interface editor and its Edit block, Edit button, Shortcut and
 /// confirmation windows, whose Ctrl+Z is the editor's), or in another
 /// window popped out into its own, whose keys the viewer's handling also
-/// hears: while one has the system's focus, the keyboard is its own. A
-/// press in an open menu or a tooltip changes nothing. `had`: what it was
-/// before this frame.
+/// hears: while one has the system's focus, the keyboard is its own, and
+/// the Director's while its own window outside has it (a click there is
+/// that window's, never the viewer's). A press in an open menu or a
+/// tooltip changes nothing. `had`: what it was before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
-    if crate::outside::front_window(ctx).is_some_and(|front| front != Id::unique(WINDOW)) {
-        return false;
+    if let Some(front) = crate::outside::front_window(ctx) {
+        return front == Id::unique(WINDOW);
     }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
@@ -2540,6 +2541,7 @@ mod tests {
         assert!(!keys(&ctx, true, 0), "the editor outside in front");
         crate::outside::set_front_for_test(&ctx, Some(Id::unique(WINDOW)));
         assert!(keys(&ctx, true, 0), "the Director outside in front");
+        assert!(keys(&ctx, false, 0), "the Director outside back in front");
         crate::outside::set_front_for_test(&ctx, None);
         let cover = Id::unique("cover_window");
         let mut got = None;

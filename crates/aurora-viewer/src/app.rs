@@ -20325,7 +20325,7 @@ impl App {
                 if let Some(were) = thumbnails_were {
                     let mut was = self.settings.clone();
                     was.chat_thumbnails = were;
-                    self.toolbar_ui.interface_loaded(&was, &self.settings);
+                    self.toolbar_ui.edit_wrote(&was, &self.settings);
                 }
                 // the Favorites button's right click: where the favourites live
                 if let Some(access) = self.toolbar_ui.access_choice.take() {
@@ -26568,6 +26568,18 @@ impl ApplicationHandler for App {
                             self.toolbar_ui.shortcut_captured(binding, code == KeyCode::Escape);
                             self.egui_ctx.request_repaint();
                         }
+                        return;
+                    }
+                    // Undo and redo pressed in the interface editor popped
+                    // out in its own window are its own (`outside_key`): the
+                    // timeline, the Director or the build tools behind it
+                    // would undo an edit of theirs with the same press.
+                    if pressed
+                        && from_outside
+                        && let Some(key) = crate::keybinds::native_shortcut_key(&ke.logical_key, code)
+                        && self.toolbar_ui.keeps_outside_key(&self.egui_ctx, key, mods)
+                    {
+                        self.down.remove(&Input::key(code));
                         return;
                     }
                     // The animation editor owns its accelerators before the

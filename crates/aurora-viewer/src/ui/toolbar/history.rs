@@ -26,7 +26,8 @@
 //! forth with its step, each preference only while it keeps what the load
 //! gave it, and a redo writes again only what the undo put back. The chat
 //! thumbnails the app sets when the Conversations button leaves the bars or
-//! comes back go with that edit's step the same way. The history
+//! comes back go with that edit's step the same way. A change still under
+//! way when an interface is loaded (a name being typed) is a step before it. The history
 //! lasts while the viewer runs; a layout changed while the editor was closed
 //! (an interface loaded from its block, even onto the same bars, a floating
 //! block dragged) starts it again.
@@ -285,8 +286,21 @@ impl History {
     }
 
     /// An interface loaded while editing: what it wrote besides the bars
-    /// goes with the change it makes, a step even when the bars stay.
+    /// goes with the change it makes, a step even when the bars stay. A
+    /// change still under way (a name typed, the interface clicked at
+    /// once: no frame settled between) is a step before it, not part of
+    /// its.
     pub(super) fn loaded(&mut self, load: Load) {
+        if self.editing {
+            self.settle();
+        }
+        self.wrote(load);
+    }
+
+    /// The change under way wrote preferences besides the bars (the chat
+    /// thumbnails the app sets when the Conversations button leaves them
+    /// or comes back): they go with its step, as a load's.
+    pub(super) fn wrote(&mut self, load: Load) {
         if !self.editing {
             // its bars may be the same: what it wrote besides still makes
             // the steps before it wrong
@@ -440,6 +454,13 @@ impl ToolbarUi {
         self.history.loaded(Load::new(was, made));
     }
 
+    /// The frame's edit wrote preferences besides the bars (the chat
+    /// thumbnails that follow the Conversations button): the preferences
+    /// before and after, undone with the edit's step.
+    pub(crate) fn edit_wrote(&mut self, was: &Settings, made: &Settings) {
+        self.history.wrote(Load::new(was, made));
+    }
+
     /// The preferences an undo or redo of an interface loaded takes back,
     /// for the app to apply (and save) as a load's.
     pub(crate) fn take_load_back(&mut self) -> Option<Load> {
@@ -477,6 +498,17 @@ impl ToolbarUi {
         let (history, (key, modifiers)) = pressed_history(ctx)?;
         ctx.input_mut(|i| i.consume_key(modifiers, key));
         Some(history)
+    }
+
+    /// A press that the editor popped out in its own window hands on to the
+    /// viewer's handling (no field of its own reads it) is its undo or
+    /// redo while that window has the system's focus: kept from the
+    /// animation timeline, the Director and the build tools behind it,
+    /// which would undo an edit of their own with the same press
+    /// (`outside_key` takes it in the editor's own pass).
+    pub(crate) fn keeps_outside_key(&self, ctx: &egui::Context, key: egui::Key, mods: crate::keybinds::Mods) -> bool {
+        let id = egui::Id::unique(super::editor::WINDOW);
+        self.open && crate::outside::native(ctx, id) && crate::outside::in_focus(ctx, id) && EditHistory::from_key(key, mods).is_some()
     }
 
     /// Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z, as the poser takes them
@@ -1048,7 +1080,7 @@ mod tests {
         history.observe(&layout(&["a"]), &none, false, false);
         let was = settings.clone();
         settings.chat_thumbnails = ChatThumbnails::Off;
-        history.loaded(Load::new(&was, &settings));
+        history.wrote(Load::new(&was, &settings));
         history.observe(&layout(&["a"]), &none, true, false);
         assert_eq!(history.depth(), (1, 0));
         let (back, load) = history.step(EditHistory::Undo).expect("a step");
@@ -1059,6 +1091,29 @@ mod tests {
         let (_, load) = history.step(EditHistory::Redo).expect("a step");
         load.expect("redone as a load").take_back(&mut settings);
         assert_eq!(settings.chat_thumbnails, ChatThumbnails::Off);
+    }
+
+    /// An interface loaded while a change is under way (a name still being
+    /// typed, the interface clicked at once) is a step of its own: its undo
+    /// leaves the change.
+    #[test]
+    fn an_interface_loaded_during_a_change_is_a_step_of_its_own() {
+        let none = Places::new();
+        let settings = Settings::default();
+        let mut history = History::default();
+        edit(&mut history, &layout(&["a"]), &none);
+        // renamed, the field still with the keyboard: nothing settled
+        history.observe(&layout(&["b"]), &none, false, false);
+        history.loaded(Load::new(&settings, &settings));
+        // the load's bars, composed at the next frame
+        edit(&mut history, &layout(&["c"]), &none);
+        assert_eq!(history.depth(), (2, 0));
+        let (back, load) = history.step(EditHistory::Undo).expect("the load");
+        assert_eq!(commands(&back.settings), ["b"], "the rename kept");
+        assert!(load.is_some(), "undone as a load");
+        let (back, load) = history.step(EditHistory::Undo).expect("the rename");
+        assert_eq!(commands(&back.settings), ["a"]);
+        assert!(load.is_none());
     }
 
     #[test]
@@ -1236,5 +1291,41 @@ mod tests {
             let _ = ctx.run_ui(input, |ui| seen = toolbar.outside_key(ui.ctx(), viewer_modal));
             assert_eq!(seen, expected, "dialog: {viewer_modal}");
         }
+    }
+
+    /// Undo or redo pressed in the editor popped out and in front is its
+    /// own: the animation timeline, the Director or the build tools behind
+    /// it, which the viewer's handling would also hand it to, keep theirs.
+    #[test]
+    fn the_popped_out_editor_in_front_keeps_its_undo_from_the_viewer() {
+        use crate::keybinds::Mods;
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let toolbar = ToolbarUi {
+            open: true,
+            ..Default::default()
+        };
+        let editor = egui::Id::unique(super::super::editor::WINDOW);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let shift = Mods { shift: true, ..ctrl };
+        crate::outside::set_native(&ctx, editor, true);
+        crate::outside::set_front_for_test(&ctx, Some(editor));
+        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl));
+        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Y, ctrl));
+        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Z, shift));
+        assert!(
+            !toolbar.keeps_outside_key(&ctx, egui::Key::Delete, Mods::default()),
+            "not a history key"
+        );
+        crate::outside::set_front_for_test(&ctx, Some(egui::Id::unique(crate::ui::director::WINDOW)));
+        assert!(
+            !toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl),
+            "another window outside in front"
+        );
+        crate::outside::set_front_for_test(&ctx, None);
+        assert!(!toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl), "the viewer's window in front");
     }
 }
