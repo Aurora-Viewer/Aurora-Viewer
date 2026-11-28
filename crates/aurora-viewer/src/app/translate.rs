@@ -19,7 +19,7 @@ pub(super) fn effective(settings: &Settings, demo: bool, service: &crate::transl
         aurora_i18n::grid_language(),
     );
     if let Some(language) = service.session_outgoing.filter(|_| demo) {
-        eff.outgoing = language;
+        eff.outgoing_language = language;
     }
     if demo && service.demo_off {
         eff.incoming = false;

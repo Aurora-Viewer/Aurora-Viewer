@@ -306,6 +306,19 @@ impl Translations {
     pub fn lit(&self, conversation: Option<uuid::Uuid>, draft: &str) -> bool {
         self.busy(conversation) || self.showing_translation(conversation, draft)
     }
+
+    /// Cancels any pending outgoing translations and clears stored originals
+    /// (called when outgoing translation is turned off).
+    pub fn cancel_outgoing(&mut self) {
+        self.asks.retain(|a| matches!(a, Ask::Cancel(_)));
+        for field in self.fields.values_mut() {
+            if let Some(p) = field.pending.take() {
+                self.asks.push(Ask::Cancel(p.id));
+            }
+            field.preview = None;
+        }
+        self.fields.clear();
+    }
 }
 
 /// The text a translation shows: an emote is its sender's name and the
@@ -616,5 +629,21 @@ mod tests {
         assert!(!t.follow(Some(uuid::Uuid::from_u128(5)), &mut draft));
         assert_eq!(draft, "Danke");
         assert!(!t.busy(Some(uuid::Uuid::from_u128(5))));
+    }
+
+    #[test]
+    fn turning_outgoing_off_cancels_pending_requests_and_clears_previews() {
+        let mut t = Translations::default();
+        let mut draft = "Hallo".to_owned();
+        t.ask(None, &draft);
+        let id = match t.asks[0] {
+            Ask::Translate { id, .. } => id,
+            Ask::Cancel(_) => 0,
+        };
+        t.cancel_outgoing();
+        assert!(!t.any_busy());
+        assert_eq!(t.asks, [Ask::Cancel(id)]);
+        assert!(!t.follow(None, &mut draft));
+        assert_eq!(draft, "Hallo");
     }
 }
