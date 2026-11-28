@@ -11,7 +11,8 @@
 //! drag, a slider or a typed name is one step, kept once no pointer is down,
 //! no field has the keyboard and a frame went by without a change: what the
 //! frame's start completes after an edit (the bars Restore defaults leaves
-//! to compose, the gaps made one) belongs to that edit's step.
+//! to compose, the gaps made one) belongs to that edit's step. A new press
+//! of a pointer also ends it, a field keeping the keyboard through a drag.
 //!
 //! What also changes outside editing is no step and stays as it is on undo:
 //! the lock, the floating blocks shown or hidden, the fixed blocks their
@@ -187,6 +188,8 @@ pub(crate) struct History {
     /// The pointer held (or released this frame) was pressed on a floating
     /// block: only then does a block that moves move by hand.
     held: bool,
+    /// A pointer was pressed this frame (`pressed`).
+    pressed: bool,
 }
 
 impl History {
@@ -196,6 +199,7 @@ impl History {
     /// on the first settled frame that changes nothing.
     pub(super) fn observe(&mut self, settings: &ToolbarSettings, places: &Places, settled: bool, by_hand: bool) {
         let resumed = !std::mem::replace(&mut self.editing, true);
+        let pressed = std::mem::take(&mut self.pressed);
         let changed_outside = std::mem::take(&mut self.changed_outside);
         let key = layout_only(settings);
         match self.seen.as_mut() {
@@ -205,7 +209,7 @@ impl History {
                 // follow
                 seen.settings.clone_from(settings);
                 self.follow(places);
-                if settled {
+                if settled || pressed {
                     self.settle();
                 }
             }
@@ -283,6 +287,15 @@ impl History {
             None => {}
         }
         down && self.held
+    }
+
+    /// A pointer pressed this frame, before its `observe`: a change still
+    /// under way is a step before what the press starts, should that frame
+    /// change nothing. A field keeping the keyboard (the editor's search, a
+    /// name typed) holds a change open until then, and a drag gives the
+    /// focus back only on a click, so two drops in a row would be one step.
+    pub(super) fn pressed(&mut self) {
+        self.pressed = true;
     }
 
     /// An interface loaded while editing: what it wrote besides the bars
@@ -377,8 +390,11 @@ impl History {
 
 /// The windows with a history of their own: Ctrl+Z is theirs while one is
 /// in front of the editor, or has the system's focus in its own window
-/// outside the viewer's.
-const OWN_HISTORY: [&str; 8] = [
+/// outside the viewer's. Not the Director: its keyboard follows the last
+/// click, not its place (`App::director_has_keys`, the `keys` of
+/// `track_history`), and one in front without it would leave Ctrl+Z to no
+/// history.
+const OWN_HISTORY: [&str; 7] = [
     crate::build::ui::INSPECTOR_ID,
     crate::build::ui::TOOL_WINDOWS[0],
     crate::build::ui::TOOL_WINDOWS[1],
@@ -386,7 +402,6 @@ const OWN_HISTORY: [&str; 8] = [
     crate::build::ui::TOOL_WINDOWS[3],
     crate::ik_edit::poser::FULL_WINDOW,
     crate::ik_edit::poser::COMPACT_WINDOW,
-    crate::ui::director::WINDOW,
 ];
 
 impl ToolbarUi {
@@ -416,6 +431,9 @@ impl ToolbarUi {
             return false;
         }
         let settled = !down && !ctx.egui_wants_keyboard_input() && !Self::dragging(ctx);
+        if pressed_at.is_some() {
+            self.history.pressed();
+        }
         self.history.observe(settings, &now, settled, by_hand);
         let asked = match self.history_request.take() {
             Some(request) => Some((request, None)),
@@ -736,6 +754,28 @@ mod tests {
         assert_eq!(history.depth(), (1, 0));
         let (back, _) = history.step(EditHistory::Undo).expect("a step");
         assert_eq!(commands(&back.settings), ["a"]);
+    }
+
+    /// A field keeping the keyboard (the editor's search box) holds a change
+    /// open; the next press seals it, so two drops in a row are two steps.
+    #[test]
+    fn a_press_seals_a_change_held_open_by_a_field() {
+        let mut history = History::default();
+        let none = Places::new();
+        edit(&mut history, &layout(&["a"]), &none);
+        // the search box has the keyboard: no frame settles
+        history.observe(&layout(&["a", "b"]), &none, false, false);
+        history.observe(&layout(&["a", "b"]), &none, false, false);
+        assert_eq!(history.depth(), (0, 0), "held open while the field has the keyboard");
+        history.pressed();
+        history.observe(&layout(&["a", "b"]), &none, false, false);
+        assert_eq!(history.depth(), (1, 0), "sealed by the next press");
+        history.observe(&layout(&["a", "b", "c"]), &none, false, false);
+        history.pressed();
+        history.observe(&layout(&["a", "b", "c"]), &none, false, false);
+        assert_eq!(history.depth(), (2, 0));
+        let (back, _) = history.step(EditHistory::Undo).expect("a step");
+        assert_eq!(commands(&back.settings), ["a", "b"]);
     }
 
     #[test]
