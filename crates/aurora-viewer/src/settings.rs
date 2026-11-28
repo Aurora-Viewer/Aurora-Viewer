@@ -577,6 +577,11 @@ impl Default for ConversationLogView {
 /// sends what it allows of it (OpenSim's MaxDrawDistance, 512 by default).
 pub const DRAW_DISTANCE_MIN: f32 = 32.0;
 pub const DRAW_DISTANCE_MAX: f32 = 1024.0;
+/// The frame rate limit's range (images per second): the slider of
+/// Preferences › Graphics, and what the `fps` chat command keeps to. The
+/// settings file and `--fps-limit` go up to 500 (`Settings::sanitize`).
+pub const FPS_LIMIT_MIN: u32 = 10;
+pub const FPS_LIMIT_MAX: u32 = 360;
 /// The nearest reach of the automatic reflection probes (`probe_range`).
 pub const PROBE_RANGE_MIN: f32 = 32.0;
 
