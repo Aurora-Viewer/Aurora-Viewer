@@ -815,6 +815,12 @@ fn gguf_report(model_path: &std::path::Path) -> anyhow::Result<()> {
 /// tokens.
 fn tokenizer_report(engine: &mut Engine, model_path: &std::path::Path, json_path: Option<&std::path::Path>) -> anyhow::Result<()> {
     println!("\n## Tokenizer");
+    let Some(engine_hf) = engine.tokenizer().cloned() else {
+        println!("built-in SentencePiece GGUF tokenizer (no Hugging Face tokenizer comparison)");
+        let guarded = engine.encode_message(SPECIAL_TOKEN_LINE)?;
+        println!("special-token line: {} ids as a chat message", guarded.len());
+        return Ok(());
+    };
     let t = Instant::now();
     let mut from_gguf = engine::tokenizer_from_gguf(model_path)?;
     println!("tokenizer built from the GGUF metadata in {:.0} ms", ms(t.elapsed()));
@@ -825,7 +831,7 @@ fn tokenizer_report(engine: &mut Engine, model_path: &std::path::Path, json_path
         }
         None => {
             println!("no tokenizer.json given: the engine's tokenizer is the GGUF's, compared with itself");
-            engine.tokenizer().clone()
+            engine_hf
         }
     };
     for special in ["<think>", "</think>"] {
