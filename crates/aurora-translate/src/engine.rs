@@ -31,6 +31,42 @@ pub enum Error {
     Tokenizer(String),
     #[error("the tokenizer has no {0} token")]
     MissingToken(&'static str),
+    #[error("this model's architecture ({0}) is not supported")]
+    Unsupported(String),
+}
+
+/// The model families the engine loads, told by the GGUF's
+/// `general.architecture`: each is a candle loader, a chat template and its
+/// stop tokens (`prompt.rs`). A file chosen by hand is read the same way as
+/// a downloaded one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Architecture {
+    /// Qwen2 and Qwen2.5 (candle's `quantized_qwen2`).
+    Qwen2,
+}
+
+impl Architecture {
+    pub const ALL: [Architecture; 1] = [Architecture::Qwen2];
+
+    /// The value of `general.architecture`.
+    pub fn gguf_name(self) -> &'static str {
+        match self {
+            Architecture::Qwen2 => "qwen2",
+        }
+    }
+
+    pub fn from_gguf_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.gguf_name() == name)
+    }
+
+    /// The family of a GGUF; one that names none is taken as Qwen2, the
+    /// files this engine was written for.
+    fn of(content: &gguf_file::Content) -> Result<Self, Error> {
+        match content.metadata.get("general.architecture").and_then(|v| v.to_string().ok()) {
+            Some(name) => Self::from_gguf_name(name).ok_or_else(|| Error::Unsupported(name.clone())),
+            None => Ok(Architecture::Qwen2),
+        }
+    }
 }
 
 fn tokenizer_error(e: tokenizers::Error) -> Error {
@@ -93,6 +129,10 @@ impl Engine {
         let device = Device::Cpu;
         let mut file = open(model_path)?;
         let content = gguf_file::Content::read(&mut file)?;
+        // (another family: its loader here, its template in prompt.rs)
+        match Architecture::of(&content)? {
+            Architecture::Qwen2 => {}
+        }
         let (tokenizer, tokenizer_source) = match tokenizer {
             Some(path) => (
                 Tokenizer::from_file(path).map_err(tokenizer_error)?,
@@ -209,4 +249,19 @@ pub fn tokenizer_from_gguf(model_path: &Path) -> Result<Tokenizer, Error> {
     let mut file = open(model_path)?;
     let content = gguf_file::Content::read(&mut file)?;
     Ok(Tokenizer::from_gguf(&content)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_family_is_told_by_its_gguf_name() {
+        for a in Architecture::ALL {
+            assert_eq!(Architecture::from_gguf_name(a.gguf_name()), Some(a));
+        }
+        assert_eq!(Architecture::from_gguf_name("qwen2"), Some(Architecture::Qwen2));
+        assert_eq!(Architecture::from_gguf_name("llama"), None);
+        assert_eq!(Architecture::from_gguf_name("Qwen2"), None);
+    }
 }
