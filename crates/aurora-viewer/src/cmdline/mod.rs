@@ -7,6 +7,9 @@
 //! a command and which one; the app runs it (`App::run_chat_command`).
 //! Like Firestorm, a command with missing arguments is sometimes sent as
 //! ordinary chat (`gtp 12`, `calc`): [`parse`] returns `None` for those.
+//!
+//! `fps 120` ([`FrameLimit`]) is Aurora's own: the Legacy Viewer has no
+//! command for the frame rate limit.
 
 pub mod calc;
 pub mod dice;
@@ -25,6 +28,8 @@ pub struct ChatCommandSettings {
     pub enabled: bool,
     pub calc: String,
     pub draw_distance: String,
+    /// Aurora's own, no FSCmdLine setting: the frame rate limit.
+    pub frame_limit: String,
     pub bandwidth: String,
     pub copy_cam: String,
     pub paste_cam: String,
@@ -61,6 +66,7 @@ impl Default for ChatCommandSettings {
             enabled: true,
             calc: "calc".into(),
             draw_distance: "dd".into(),
+            frame_limit: "fps".into(),
             bandwidth: "bw".into(),
             copy_cam: "cpcampos".into(),
             paste_cam: "pstcampos".into(),
@@ -121,6 +127,29 @@ impl Amount {
 
     pub fn apply(self, base: f32) -> f32 {
         if self.relative { base + self.value } else { self.value }
+    }
+}
+
+/// What `fps` asks of the frame rate limit: `fps 120` sets it, a signed
+/// number moves it (`fps +10`, `fps -10`), `fps 0` removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLimit {
+    Off,
+    Set(u32),
+    Step(i32),
+}
+
+impl FrameLimit {
+    /// The whole token must be a number: `120fps` or `59.9` is chat.
+    fn parse(token: &str) -> Option<FrameLimit> {
+        let value: i32 = token.parse().ok()?;
+        Some(if token.starts_with(['+', '-']) {
+            FrameLimit::Step(value)
+        } else if value == 0 {
+            FrameLimit::Off
+        } else {
+            FrameLimit::Set(value.unsigned_abs())
+        })
     }
 }
 
@@ -196,6 +225,8 @@ pub enum Command {
     },
     /// `dd [+-]meters`.
     DrawDistance(Amount),
+    /// `fps [+-]n`, `fps 0`: the frame rate limit (Aurora's own).
+    FrameLimit(FrameLimit),
     TeleportToCamera,
     /// `/media url type`: play a media URL as the parcel media.
     Media {
@@ -274,6 +305,12 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
     }
     if is(&s.draw_distance) {
         return i.word().and_then(Amount::parse).map(Command::DrawDistance);
+    }
+    if is(&s.frame_limit) {
+        // Stricter than the ported commands: a number and nothing after
+        // it, so that "fps 20 here, and you?" still goes out as chat.
+        let limit = i.word().and_then(FrameLimit::parse)?;
+        return i.word().is_none().then_some(Command::FrameLimit(limit));
     }
     if is(&s.teleport_to_cam) {
         return Some(Command::TeleportToCamera);
@@ -541,6 +578,42 @@ mod tests {
         );
         assert_eq!(cmd("/media http://x.test/v.mp4"), None);
         assert_eq!(cmd("/music http://x.test:8000"), Some(Command::Music("http://x.test:8000".into())));
+    }
+
+    #[test]
+    fn frame_limit_command() {
+        let limit = |text: &str| match cmd(text) {
+            Some(Command::FrameLimit(limit)) => Some(limit),
+            other => {
+                assert_eq!(other, None, "{text}");
+                None
+            }
+        };
+        assert_eq!(limit("fps 120"), Some(FrameLimit::Set(120)));
+        assert_eq!(limit("fps +10"), Some(FrameLimit::Step(10)));
+        assert_eq!(limit("fps -10"), Some(FrameLimit::Step(-10)));
+        assert_eq!(limit("fps 0"), Some(FrameLimit::Off));
+        // a step of nothing is still a step: it turns the limit back on
+        assert_eq!(limit("fps +0"), Some(FrameLimit::Step(0)));
+        // anything else is chat
+        for chat in [
+            "fps",
+            "fps high",
+            "fps 120fps",
+            "fps 59.9",
+            "fps 20 here",
+            "fps 99999999999",
+            "fps?",
+            "FPS 120",
+        ] {
+            assert_eq!(limit(chat), None, "{chat}");
+        }
+        let renamed = ChatCommandSettings {
+            frame_limit: "/fps".into(),
+            ..Default::default()
+        };
+        assert_eq!(parse("fps 120", &renamed, |_| 0), None);
+        assert_eq!(parse("/fps 120", &renamed, |_| 0), Some(Command::FrameLimit(FrameLimit::Set(120))));
     }
 
     #[test]

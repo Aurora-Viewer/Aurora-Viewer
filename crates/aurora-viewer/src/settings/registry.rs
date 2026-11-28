@@ -29,6 +29,9 @@ const HIDDEN: &[&str] = &[
     "settings_version",
     "cache_location",
     "chat_log_location",
+    "log_legacy_layout",
+    "chat_log_accounts",
+    "chat_log_legacy_default",
     "custom_language_file",
     "window_fullscreen",
     "new_profile",
@@ -164,7 +167,13 @@ fn document(settings: &Settings) -> Value {
 /// Every setting that can be edited, sorted by key.
 pub fn entries(settings: &Settings, defaults: &Value) -> Vec<Entry> {
     let mut out = Vec::new();
-    let current = document(&settings.to_saved());
+    // The file's form: the user's own values where a hold raises them. The
+    // automatic responses are the exception: the file keeps the shared ones
+    // (autoresponse_account.rs) while `set` changes those of the account
+    // logged in, so these are the ones listed.
+    let mut listed = settings.to_saved();
+    listed.autoresponse.clone_from(&settings.autoresponse);
+    let current = document(&listed);
     if let (Value::Object(values), Value::Object(defaults)) = (&current, defaults) {
         walk("", values, defaults, &mut out);
     }
@@ -235,6 +244,8 @@ impl Settings {
     fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
+        self.autoresponse_account = current.autoresponse_account.clone();
+        self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
@@ -287,6 +298,30 @@ mod tests {
         assert_eq!(entry_of(&Settings::default(), "language").kind, Kind::Text);
     }
 
+    /// Debug Settings lists and changes the responses of the account logged
+    /// in (#5024); the shared ones the file keeps are not what it shows.
+    #[test]
+    fn the_responses_listed_are_those_of_the_account_logged_in() {
+        // (a file that does not exist, and nothing here saves it)
+        let file = std::env::temp_dir()
+            .join(format!("aurora-registry-{}", uuid::Uuid::new_v4()))
+            .join(crate::settings::autoresponse_account::FILE);
+        let key = "autoresponse.autorespond";
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        // turned on from Preferences or the Online status menu
+        s.autoresponse.autorespond = true;
+        assert_eq!(entry_of(&s, key).value, json!(true), "the account's, not the shared one");
+        // and off from the list: the switch shows it
+        set(&mut s, key, json!(false)).expect("set");
+        assert!(!s.autoresponse.autorespond);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        set(&mut s, key, json!(true)).expect("set");
+        assert!(s.autoresponse.autorespond && s.autoresponse_account.is_some());
+        assert!(!s.to_saved().autoresponse.autorespond, "the file keeps the shared value");
+    }
+
     #[test]
     fn the_login_this_pc_and_keys_are_never_listed() {
         let mut s = Settings {
@@ -311,6 +346,9 @@ mod tests {
             "window_x",
             "cache_location",
             "chat_log_location",
+            "log_legacy_layout",
+            "chat_log_accounts",
+            "chat_log_legacy_default",
             "custom_language_file",
             "settings_version",
             "gifs.giphy_key",
@@ -423,6 +461,7 @@ mod tests {
             new_profile: true,
             camera_limits_restored: true,
             hover_height_account: Some(uuid::Uuid::from_u128(7)),
+            chat_log_account: Some(crate::settings::chat_log::account_key("agni", uuid::Uuid::from_u128(9))),
             mfa_hash: "kept".into(),
             ..Settings::default()
         };
@@ -437,6 +476,10 @@ mod tests {
         assert!(s.build.select_probes && s.radar.alert_sounds);
         assert!(s.world_overlays.land_owners && s.world_overlays.hide_particles);
         assert_eq!(s.hover_height_account, Some(uuid::Uuid::from_u128(7)));
+        assert_eq!(
+            s.chat_log_account,
+            Some(crate::settings::chat_log::account_key("agni", uuid::Uuid::from_u128(9)))
+        );
         assert_eq!(s.mfa_hash, "kept");
         assert_eq!(s.username, "someone");
     }

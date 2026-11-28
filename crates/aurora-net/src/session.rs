@@ -2058,18 +2058,22 @@ impl Session<'_> {
             NetCommand::ExperienceAdmin(experience) => self.experience_admin(experience),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
             NetCommand::Touch { local_id } => {
-                // a click is a grab immediately followed by a release (LLToolGrab)
+                // a click is a grab immediately followed by a release
+                // (LLToolGrab), each sent once, unreliable, as the Legacy
+                // Viewer's send_ObjectGrab_message / send_ObjectDeGrab_message
+                // (lltoolgrab.cpp): the simulator gets the click exactly as
+                // it expects it, never a resend of it
                 let mut g = ObjectGrab::default();
                 g.agent_data.agent_id = self.agent_id();
                 g.agent_data.session_id = self.session_id();
                 g.object_data.local_id = local_id;
                 g.object_data.grab_offset = Vec3::ZERO;
-                self.send_main(&g, true);
+                self.send_main(&g, false);
                 let mut d = ObjectDeGrab::default();
                 d.agent_data.agent_id = self.agent_id();
                 d.agent_data.session_id = self.session_id();
                 d.object_data.local_id = local_id;
-                self.send_main(&d, true);
+                self.send_main(&d, false);
             }
             NetCommand::RequestSit { handle, target, offset } => {
                 // handle_object_sit (Firestorm llviewermenu.cpp) sends to the
@@ -4188,6 +4192,14 @@ impl Session<'_> {
     /// IM sessions, parcel events and region crossings all fail and nothing
     /// gets better before a new login, so the session ends now with the
     /// "connection lost" message; a neighbour only loses its own events.
+    ///
+    /// The region still answers on UDP, so it is told the session ends:
+    /// LLAppViewer::forceDisconnect sends a LogoutRequest once the session
+    /// has started (`sendSimpleLogoutRequest`, once per session), or the
+    /// region keeps the agent and the next arrival there finds it still in
+    /// place (#2748). The silent region of `tick` gets none: its circuit is
+    /// dead, and LLMessageSystem::sendMessage drops what is sent to a dead
+    /// circuit.
     fn on_eq_lost(&mut self, addr: SocketAddr) {
         transition::link(|| format!("event queue of region {} gave up", transition::grid(self.handle_of(addr))));
         // (a queue replaced since, after a new seed capability, is not lost)
@@ -4203,6 +4215,11 @@ impl Session<'_> {
             return;
         }
         log::warn!("event queue of the agent's region {addr} lost: disconnecting");
+        // (STATE_STARTED: the first arrival is behind; a logout under way
+        // has already sent its request)
+        if !self.login_arrival && self.logout_started.is_none() {
+            self.send_logout_request();
+        }
         emit(
             self.sh,
             NetEvent::Disconnected {
@@ -7810,6 +7827,72 @@ mod script_dialog_tests {
         assert!(session.cam_requested_at.is_none());
     }
 
+    /// #2748: the agent's region whose event queue gave up still hears UDP,
+    /// and is told the session ends (LLAppViewer::forceDisconnect), or it
+    /// keeps the agent and refuses the next arrival.
+    #[tokio::test]
+    async fn a_lost_event_queue_logs_the_session_out_once_it_has_started() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let main_addr = main.local_addr().expect("main address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        async fn lost_queue<'a>(sh: &'a Shared, sock: Arc<UdpSocket>, main_addr: SocketAddr) -> Session<'a> {
+            let mut session = test_session(sh, sock, [(main_addr, Sim::new(main_addr, 10))].into(), main_addr);
+            // a queue that really stopped
+            let queue = tokio::spawn(async {});
+            while !queue.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            session.sims.get_mut(&main_addr).expect("simulator").eq_task = Some(queue);
+            session
+        }
+        // No LogoutRequest reaches the region within a short wait.
+        async fn no_logout_request(sim: &UdpSocket) {
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                assert_ne!(packet.id, LogoutRequest::ID, "no LogoutRequest");
+            }
+        }
+        let disconnected = |received: &crossbeam_channel::Receiver<(Instant, NetEvent)>| {
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::Disconnected { lost: true, .. }))
+        };
+
+        // A started session: one reliable LogoutRequest, then "connection lost".
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_eq_lost(main_addr);
+        let request = logout_request_from(&main).await;
+        assert_eq!(
+            (request.agent_data.agent_id, request.agent_data.session_id),
+            (Uuid::from_u128(1), Uuid::from_u128(2))
+        );
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // Before the first arrival (STATE_AGENT_WAIT) the session ends without
+        // one, as forceDisconnect before STATE_STARTED.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_arrival = true;
+        session.on_eq_lost(main_addr);
+        no_logout_request(&main).await;
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // A logout under way already sent its request: it is not sent twice
+        // (mLogoutRequestSent).
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        session.on_eq_lost(main_addr);
+        no_logout_request(&main).await;
+        assert!(session.finished);
+        assert!(disconnected(&received));
+    }
+
     /// A `ViewerStats` capability: the body of every POST it receives.
     async fn stats_capability() -> (String, mpsc::UnboundedReceiver<String>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -8114,6 +8197,76 @@ mod script_dialog_tests {
             }
         }
         out
+    }
+    /// A click (grab, release) and a spin go out once and unreliable, as the
+    /// Legacy Viewer's lltoolgrab.cpp sends them (`sendMessage`): never kept
+    /// for a resend (#4948).
+    #[tokio::test]
+    async fn clicks_and_spins_go_out_once_unreliable_like_the_legacy_viewer() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let sim = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let sim_addr = sim.local_addr().expect("simulator address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(sim_addr, Sim::new(sim_addr, 10))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, sim_addr);
+        sock.writable().await.expect("socket ready");
+        let object = Uuid::from_u128(7);
+        let commands = [
+            NetCommand::Touch { local_id: 42 },
+            NetCommand::ObjectGrab {
+                handle: 10,
+                local_id: 42,
+                offset: Vec3::ZERO,
+                surface: TouchSurface::default(),
+            },
+            NetCommand::ObjectRelease {
+                handle: 10,
+                local_id: 42,
+                surface: TouchSurface::default(),
+            },
+            NetCommand::Build(crate::build::BuildCmd::SpinStart {
+                handle: 10,
+                object_id: object,
+            }),
+            NetCommand::Build(crate::build::BuildCmd::SpinStop {
+                handle: 10,
+                object_id: object,
+            }),
+        ];
+        // (Touch is a grab and a release: two packets)
+        let expected = [
+            "ObjectGrab",
+            "ObjectDeGrab",
+            "ObjectGrab",
+            "ObjectDeGrab",
+            "ObjectSpinStart",
+            "ObjectSpinStop",
+        ];
+        for command in commands {
+            session.on_command(command);
+        }
+        for name in expected {
+            let mut datagram = [0; 1200];
+            let (size, _) = tokio::time::timeout(Duration::from_secs(2), sim.recv_from(&mut datagram))
+                .await
+                .expect("the packet reaches the simulator")
+                .expect("packet");
+            let packet = parse_packet(&datagram[..size]).expect("datagram");
+            let got = match name {
+                "ObjectGrab" => packet.decode::<ObjectGrab>().map(|m| m.object_data.local_id == 42),
+                "ObjectDeGrab" => packet.decode::<ObjectDeGrab>().map(|m| m.object_data.local_id == 42),
+                "ObjectSpinStart" => packet.decode::<ObjectSpinStart>().map(|m| m.object_data.object_id == object),
+                _ => packet.decode::<ObjectSpinStop>().map(|m| m.object_data.object_id == object),
+            };
+            assert!(got.is_ok_and(|ok| ok), "{name} in order");
+            assert!(!packet.reliable(), "{name} is not reliable");
+            assert!(
+                !session.sims[&sim_addr].circuit.is_unacked(packet.sequence),
+                "{name} is not kept for a resend"
+            );
+        }
+        assert!(sim.try_recv_from(&mut [0; 1200]).is_err(), "nothing else");
     }
 }
 
