@@ -1391,6 +1391,26 @@ mod sl {
             pub resume: unsafe extern "C" fn(*mut c_void),
             pub destroy: unsafe extern "C" fn(*mut c_void),
             pub get_stats: unsafe extern "C" fn(*mut c_void, *mut Stats) -> vk::Result,
+            /// The pace before the input (`slngxPresenterPace`) and its
+            /// numbers; None from an sl-ngx built before them.
+            pub pace: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> vk::Result>,
+            pub get_pace: Option<unsafe extern "C" fn(*mut c_void, *mut PaceStats) -> vk::Result>,
+        }
+
+        /// `SLNGX_PACE_VERSION`
+        pub const PACE_VERSION: u32 = 1;
+
+        /// `SlngxPresenterPaceStats`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct PaceStats {
+            pub version: u32,
+            pub pacing: u32,
+            pub queued_ms: f32,
+            pub idle_ms: f32,
+            pub ready_wait_ms: f32,
+            pub paced_frames: u64,
+            pub pace_timeouts: u64,
         }
     }
 
@@ -1552,7 +1572,14 @@ mod sl {
                         resume: as_fn(symbol(handle, c"slngxPresenterResume"))?,
                         destroy: as_fn(symbol(handle, c"slngxPresenterDestroy"))?,
                         get_stats: as_fn(symbol(handle, c"slngxPresenterGetStats"))?,
+                        pace: as_fn(symbol(handle, c"slngxPresenterPace")),
+                        get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
                     };
+                    if fns.pace.is_none() {
+                        log::info!(
+                            "DLSS: this {SHIM} has no pace: frames read their input a presenter period early (rebuild it with {SETUP})"
+                        );
+                    }
                     Some(fns)
                 })()
                 .or_else(|| {
@@ -3717,6 +3744,64 @@ mod imp {
         true
     }
 
+    /// Linux: the presenter's pace for the main thread ([`present_pace`]):
+    /// the function sl-ngx gave and its presenter, left by
+    /// [`Presenter::begin`] while the presenter runs, None otherwise and
+    /// with AURORA_FG_PACING=0.
+    #[cfg(target_os = "linux")]
+    static PACE: Mutex<Option<(unsafe extern "C" fn(*mut std::ffi::c_void, u32, u64) -> vk::Result, usize)>> = Mutex::new(None);
+
+    /// The longest the main thread waits on the presenter's pace; sl-ngx
+    /// holds it to 2.5 of its frame intervals.
+    #[cfg(target_os = "linux")]
+    const PACE_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// AURORA_FG_PACING=0: no pace before the input (for an A/B).
+    #[cfg(target_os = "linux")]
+    fn fg_pacing() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("AURORA_FG_PACING").map_or(true, |v| v.trim() != "0");
+            if !on {
+                log::info!("DLSS frame generation: AURORA_FG_PACING=0: no pace before the input");
+            }
+            on
+        })
+    }
+
+    /// Linux, frame generation by sl-ngx's presenter: the presenter's pace,
+    /// on the main thread before the frame `frame` reads its input. When
+    /// the viewer renders faster than the presenter shows, each hand-over
+    /// waited for the presenter to take the frame before it, after the
+    /// input was read: about one presenter period of latency. Here the
+    /// wait comes first, until the presenter has taken `frame - 1`, and
+    /// the hand-over finds its queue empty.
+    ///
+    /// sl-ngx decides when: only while frames queue and it neither idles
+    /// nor waits on the GPU (a GPU-bound or slower viewer waits here at
+    /// most in short turns while frames still queue), at most [`PACE_WAIT`], and its pause, a lost device and its
+    /// destruction release the wait (its gSleepers, as for Reflex's sleep;
+    /// a presenter it no longer has answers at once). False when there is
+    /// no pace to call.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn present_pace(frame: u32) -> bool {
+        let Some((pace, raw)) = *lock(&PACE) else {
+            return false;
+        };
+        // SAFETY: the function sl-ngx gave for slngxPresenterPace, from the
+        // library that is never closed (`sl::lib`); sl-ngx compares the
+        // handle with its live presenter before using it
+        let r = unsafe { pace(raw as *mut std::ffi::c_void, frame, PACE_WAIT.as_nanos() as u64) };
+        if r != vk::Result::SUCCESS && r != vk::Result::TIMEOUT {
+            // (a presenter gone or failed: the next one publishes again)
+            let mut held = lock(&PACE);
+            if held.is_some_and(|(_, r)| r == raw) {
+                *held = None;
+            }
+        }
+        true
+    }
+
     /// Linux: sl-ngx's presenter of frame generation on the window's
     /// surface (`sl::present`), with the two timelines its frames are
     /// handed over by: `ready`, signalled on the viewer's queue once a
@@ -3962,6 +4047,15 @@ mod imp {
                 })())
             })
             .flatten();
+            // (the pace, for the main thread, while this presenter takes
+            // frames on its start)
+            *lock(&PACE) = self
+                .lib
+                .presenter
+                .as_ref()
+                .and_then(|fns| fns.pace)
+                .filter(|_| fg_pacing() && !self.ended && matches!(r, Some(Ok(_))))
+                .map(|f| (f, self.raw));
             let mut left = lock(&SLEEP);
             *left = None;
             match r {
@@ -4134,6 +4228,19 @@ mod imp {
             let r = self.call(|fns, raw| unsafe { (fns.get_stats)(raw, &mut stats) })?;
             (r == vk::Result::SUCCESS).then_some(stats)
         }
+
+        /// The pace's numbers ([`present_pace`]), None without it or once
+        /// the presenter is gone.
+        pub(crate) fn pace_stats(&self) -> Option<sl::present::PaceStats> {
+            let mut stats = sl::present::PaceStats {
+                version: sl::present::PACE_VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `stats` lives through the call
+            let r = self.call(|fns, raw| fns.get_pace.map(|f| unsafe { f(raw, &mut stats) }))??;
+            (r == vk::Result::SUCCESS).then_some(stats)
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -4152,6 +4259,7 @@ mod imp {
             // (the main thread sleeps no more for this presenter; a sleep
             // under way is waited for by its destruction, sl-ngx's gSleepers)
             *lock(&SLEEP) = None;
+            *lock(&PACE) = None;
             if let Some(mut held) = super::lock_within(&STARTED, END_WAIT) {
                 if let Some(st) = held.as_mut().filter(|st| st.start == self.start && st.presenter == Some(self.raw)) {
                     st.presenter = None;
@@ -6827,7 +6935,7 @@ pub(crate) use imp::{
     support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-pub(crate) use imp::{Presenter, pause_presenter, reflex_sleep, update};
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
 pub(crate) use imp::{forget_instance, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -6858,7 +6966,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "494eb3bed1622573b94bcc252aaad23d904cf945";
+pub(crate) const SL_NGX_COMMIT: &str = "9d4aa47441b81b8e07059cc18ab71071345ff0a2";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

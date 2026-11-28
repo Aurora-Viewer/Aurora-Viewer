@@ -16339,6 +16339,20 @@ impl Backend {
                                 st.last_error
                             );
                         }
+                        // (and its pace before the input: dlss.rs `present_pace`)
+                        #[cfg(all(feature = "dlss", target_os = "linux"))]
+                        if let Some(st) = self.fg_presenter.as_ref().and_then(|p| p.pace_stats()) {
+                            log::info!(
+                                "DLSS frame generation: the presenter's pace {}, {} frames paced, {} timed out; frames queued \
+                                 {:.2} ms, the presenter idle {:.2} ms, waiting on the GPU {:.2} ms",
+                                if st.pacing != 0 { "on" } else { "off" },
+                                st.paced_frames,
+                                st.pace_timeouts,
+                                st.queued_ms,
+                                st.idle_ms,
+                                st.ready_wait_ms
+                            );
+                        }
                     }
                     fg_cmds.push(commands);
                 }

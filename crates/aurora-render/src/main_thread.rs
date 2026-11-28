@@ -290,6 +290,13 @@ pub struct Renderer {
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
     gpu_waited: Duration,
+    /// DLSS frame generation on sl-ngx's presenter (Linux): the last frame
+    /// handed over for the window (no output, no capture), whose taking by
+    /// the presenter the next frame's input waits for (`reflex_sleep`),
+    /// and that wait.
+    #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
+    window_frame: Option<u64>,
+    present_paced: Duration,
     /// When the frame being built began reading its input.
     input_at: Option<Instant>,
     /// The same for the pacing's gate (`input_at` leaves with the packet),
@@ -868,6 +875,8 @@ impl Renderer {
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
+            window_frame: None,
+            present_paced: Duration::ZERO,
             input_at: None,
             frame_began: None,
             pace_gate,
@@ -1808,6 +1817,9 @@ impl Renderer {
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
         let index = self.frames;
+        if output.is_none() && capture.is_none() {
+            self.window_frame = Some(index);
+        }
         let packet = FramePacket {
             output,
             index,
@@ -1969,7 +1981,7 @@ impl Renderer {
             stats.packet_ms = ms(built);
             stats.cpu_encode_ms += stats.packet_ms;
         }
-        stats.pace_ms = ms(self.gpu_waited);
+        stats.pace_ms = ms(self.gpu_waited + self.present_paced);
         // the pacing's gate (pacing.rs): this frame's main-thread time, from
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain
@@ -1991,17 +2003,25 @@ impl Renderer {
     }
 
     /// Once a frame is handed over and the frame limiter has waited, last
-    /// before the next frame reads its input: Reflex's sleep, while DLSS
-    /// frame generation runs on sl-ngx's presenter with Reflex (Linux;
-    /// dlss.rs `reflex_sleep`). The time it took; nothing without it, on a
-    /// lost device, or while the render thread holds a frame.
+    /// before the next frame reads its input, while DLSS frame generation
+    /// runs on sl-ngx's presenter (Linux): the presenter's pace, until it
+    /// has taken the last frame handed over for the window (dlss.rs
+    /// `present_pace`, counted in the profile's pace), then Reflex's
+    /// sleep, with Reflex (dlss.rs `reflex_sleep`). The time it took;
+    /// nothing without them, on a lost device, or while the render thread
+    /// holds a frame.
     pub fn reflex_sleep(&mut self) -> Duration {
+        self.present_paced = Duration::ZERO;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if !self.failed && !self.stalled && !self.lost.get() {
             let t = Instant::now();
-            if crate::dlss::reflex_sleep() {
-                return t.elapsed();
+            if let Some(last) = self.window_frame
+                && crate::dlss::present_pace(last.wrapping_add(1) as u32)
+            {
+                self.present_paced = t.elapsed();
             }
+            crate::dlss::reflex_sleep();
+            return t.elapsed();
         }
         Duration::ZERO
     }
