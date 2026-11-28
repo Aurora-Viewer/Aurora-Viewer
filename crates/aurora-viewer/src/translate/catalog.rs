@@ -72,7 +72,8 @@ pub const MODELS: &[Model] = &[
     // no GGUF of the 2507 instruct): the non-thinking instruct, ChatML.
     // Better translations than the 1.5B (examples/spike.rs, 30 chat lines
     // into German and English: 37 of 45 right against 27), at 2.5 times the
-    // time a line and about 7 GB of working set against 3.
+    // time a line and, in the viewer, 7.3 GiB of working set against 2.9
+    // (10.6 GiB of commit against 3.2).
     Model {
         id: "qwen3-4b-instruct-2507-q4_k_m",
         name: "Qwen3 4B Instruct 2507",
