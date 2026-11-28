@@ -315,8 +315,8 @@ impl Settings {
         if let Some(account) = current.hover_height_account {
             self.select_hover_account(account);
         }
-        // the backup's responses are the shared ones; the account logged in
-        // keeps its own, which a backup does not hold
+        // the backup's settings hold the shared responses; the account logged
+        // in keeps the ones it has now, which those settings do not hold
         if let Some((file, account)) = current.autoresponse_binding() {
             let shared = self.autoresponse_shared_part();
             self.bind_autoresponse(file, shared, account);

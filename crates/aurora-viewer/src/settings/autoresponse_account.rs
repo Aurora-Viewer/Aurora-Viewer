@@ -121,12 +121,16 @@ pub(crate) struct Binding {
     path: PathBuf,
     shared: Account,
     /// The values last given to the save thread: a settings save that did
-    /// not change them does not write the file again.
+    /// not change them does not write the file again. Emptied by a write
+    /// the disk refused, which the next settings save then tries again.
     written: Arc<Mutex<Option<Account>>>,
 }
 
-/// The saved values of an account; `Ok(None)` when it has none yet.
+/// The saved values of an account; `Ok(None)` when it has none yet. A save
+/// of the file still under way (a logout followed at once by a login) is
+/// waited for, as for the other files read back (saves.rs).
 fn read(path: &Path) -> Result<Option<Account>, String> {
+    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -134,34 +138,44 @@ fn read(path: &Path) -> Result<Option<Account>, String> {
     }
 }
 
-fn write(path: &Path, account: &Account) {
-    if let Some(dir) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(dir)
-    {
-        log::warn!("autoresponse: cannot create {}: {e}", dir.display());
-        return;
+/// Writes the account's file, on the disk before it replaces the older one
+/// (`atomic_file::write`, as for settings.json): a viewer or a PC that stops
+/// during the write leaves the file it had, never a part of one, which the
+/// next login could not read and would replace by the shared texts.
+fn write(path: &Path, account: &Account) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
-    match serde_json::to_vec_pretty(account) {
-        Ok(bytes) => {
-            if let Err(e) = std::fs::write(path, bytes) {
-                log::warn!("autoresponse: cannot write {}: {e}", path.display());
-            }
-        }
-        Err(e) => log::warn!("autoresponse: cannot encode the responses: {e}"),
-    }
+    let bytes = serde_json::to_vec_pretty(account).map_err(|e| format!("cannot encode the responses: {e}"))?;
+    crate::atomic_file::write(path, &bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 impl Binding {
     /// Hands the account's values to the save thread, when they changed
     /// since the last time.
     fn save(&self, account: Account) {
-        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
-        if written.as_ref() == Some(&account) {
-            return;
+        {
+            let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner());
+            if written.as_ref() == Some(&account) {
+                return;
+            }
+            *written = Some(account.clone());
+            // (released before the save is queued: with no thread to give
+            // it to, the queue writes it here, and a refusal takes the lock)
         }
-        *written = Some(account.clone());
-        let path = self.path.clone();
-        crate::saves::replace(path.clone(), move || write(&path, &account));
+        let (path, written) = (self.path.clone(), Arc::clone(&self.written));
+        crate::saves::replace(path.clone(), move || {
+            let Err(e) = write(&path, &account) else {
+                return;
+            };
+            log::warn!("autoresponse: {e}");
+            // not on the disk: unless newer values were asked since, the
+            // next settings save writes these again
+            let mut written = written.lock().unwrap_or_else(|e| e.into_inner());
+            if written.as_ref() == Some(&account) {
+                *written = None;
+            }
+        });
     }
 }
 
@@ -396,6 +410,29 @@ mod tests {
         s.save_autoresponse_account();
         flush();
         assert!(file.exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_refused_write_is_tried_again_at_the_next_save() {
+        let dir = scratch();
+        // a file where the account's folder goes: the write is refused
+        let folder = dir.join("account");
+        std::fs::write(&folder, b"").unwrap();
+        let file = folder.join(FILE);
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file.clone());
+        s.autoresponse.autorespond = true;
+        s.save_autoresponse_account();
+        flush();
+        assert!(!file.exists());
+        std::fs::remove_file(&folder).unwrap();
+        // the same values: only the refusal has them written again
+        s.save_autoresponse_account();
+        flush();
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file);
+        assert!(s.autoresponse.autorespond);
         std::fs::remove_dir_all(dir).ok();
     }
 }
