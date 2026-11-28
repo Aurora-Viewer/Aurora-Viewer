@@ -176,10 +176,16 @@ struct MsgTable {
     bytes: [[AtomicU64; SLOTS]; 2],
 }
 
-static MESSAGES: MsgTable = MsgTable {
-    count: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-    bytes: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-};
+impl MsgTable {
+    const fn new() -> Self {
+        Self {
+            count: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
+            bytes: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
+        }
+    }
+}
+
+static MESSAGES: MsgTable = MsgTable::new();
 
 fn count_message(dir: usize, id: MsgId, bytes: usize) {
     if let Some(s) = slot(id) {
@@ -218,21 +224,28 @@ pub struct MessageCount {
 /// The messages of the period, in then out, each list from the most bytes
 /// down (types not seen left out); the counts start again from nothing.
 pub fn take_messages() -> [Vec<MessageCount>; 2] {
-    std::array::from_fn(|dir| {
-        let mut out: Vec<MessageCount> = (0..SLOTS)
-            .filter_map(|s| {
-                let count = MESSAGES.count[dir][s].swap(0, Relaxed);
-                let bytes = MESSAGES.bytes[dir][s].swap(0, Relaxed);
-                (count > 0).then(|| MessageCount {
-                    name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
-                    count,
-                    bytes,
+    MESSAGES.take()
+}
+
+impl MsgTable {
+    fn take(&self) -> [Vec<MessageCount>; 2] {
+        std::array::from_fn(|dir| {
+            let mut out: Vec<MessageCount> = (0..SLOTS)
+                .filter_map(|s| {
+                    let count = self.count[dir][s].swap(0, Relaxed);
+                    let bytes = self.bytes[dir][s].swap(0, Relaxed);
+                    // A producer can update the pair across a sample boundary.
+                    (count != 0 || bytes != 0).then(|| MessageCount {
+                        name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
+                        count,
+                        bytes,
+                    })
                 })
-            })
-            .collect();
-        out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
-        out
-    })
+                .collect();
+            out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+            out
+        })
+    }
 }
 
 /// Adds the messages of `other` to `acc` (the same lists for a longer
@@ -752,6 +765,23 @@ mod tests {
             assert_eq!(id_of(s), id);
         }
         assert_eq!(slot(MsgId::Low(5000)), None);
+    }
+
+    #[test]
+    fn a_packet_split_across_samples_keeps_both_count_and_bytes() {
+        let table = MsgTable::new();
+        let s = slot(MsgId::High(1)).expect("valid slot");
+        table.count[0][s].store(1, Relaxed);
+        let mut first = table.take();
+        assert_eq!((first[0][0].count, first[0][0].bytes), (1, 0));
+
+        table.bytes[0][s].store(128, Relaxed);
+        let second = table.take();
+        assert_eq!((second[0][0].count, second[0][0].bytes), (0, 128));
+
+        merge_messages(&mut first, &second);
+        assert_eq!((first[0][0].count, first[0][0].bytes), (1, 128));
+        assert!(table.take().iter().all(Vec::is_empty));
     }
 
     #[test]
