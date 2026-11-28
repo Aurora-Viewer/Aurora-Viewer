@@ -2174,7 +2174,7 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            drop(ctx.run_ui(input, |ui| {
+            let mut output = ctx.run_ui(input, |ui| {
                 let mut text = String::new();
                 let field = ui.text_edit_singleline(&mut text);
                 let button = ui.button("row");
@@ -2184,7 +2184,10 @@ mod tests {
                     Focus::Nothing => {}
                 }
                 got = delete_key_action(ui.ctx(), entries);
-            }));
+            });
+            // a build with debug assertions (the merge queue's) refuses a frame
+            // output dropped with its texture changes unhandled
+            output.textures_delta.clear();
         }
         got
     }
