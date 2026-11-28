@@ -2521,6 +2521,11 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of DLSS frame generation's work (ms): its copies, the
+    /// generation, the interface mix and the copies for sl-ngx's
+    /// presenter, after the frame's own GPU time and not in it (None in a
+    /// frame without it, or without timestamps between passes)
+    pub gpu_fg: Option<f32>,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water

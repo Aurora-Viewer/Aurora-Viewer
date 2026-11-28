@@ -225,7 +225,9 @@ update*, above) and a second queue in the graphics family.
 the frame's end the generated frame is presented in the window image
 acquired at the frame's start, then the drawn one in a second. It has no
 Reflex. It runs until the setting is next turned off, except while the
-second camera holds the window: the presenter starts once it closes.
+second camera holds the window: the presenter starts once it closes. A
+presenter that stalled (a frame's images not given back within a second)
+is tried once more 5 seconds later; a second stall keeps the fallback.
 
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is
@@ -356,8 +358,10 @@ Reflex keeping input latency down. Not yet run on Windows.
   window started must not keep it off), then off until the window takes
   another size. Off as DLSS goes (another anti-aliasing,
   another model), its memory let go.
-- **Vsync is not applied** while it runs: NVIDIA supports vsync with frame
-  generation on Direct3D 12 only. The frame rate limit stays in effect, and
+- **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
+  generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
+  presents in the vsync-off mode until it is turned off, the window is
+  behind, or DLSS goes. The frame rate limit stays in effect, and
   limits the frames drawn.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).

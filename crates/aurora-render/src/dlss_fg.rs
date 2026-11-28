@@ -5,9 +5,10 @@
 //! Each frame DLSS draws, the window's image is copied twice: before the
 //! interface (`hudless`) and as shown (`back`). NGX makes from the first,
 //! with the frame's depth and motion, the frame halfway between the last
-//! frame and this one, without the interface (`out`); the shown frame
-//! (`mixed`) is `out` with the real frame's pixels wherever the two copies
-//! differ, which is where the interface drew (shaders/dlss_fg_mix.wgsl).
+//! frame and this one, without the interface (`out`); the shown frame is
+//! `out` with the real frame's pixels wherever the two copies differ,
+//! which is where the interface drew (shaders/dlss_fg_mix.wgsl), drawn
+//! straight into the image presented.
 //! NGX can take the interface from that difference itself, but smeared the
 //! dock and chat bar at some window sizes (1226x2055, not 1226x2050 or
 //! 1836x995). One format for the images NGX reads and writes, as storage: the
@@ -226,10 +227,13 @@ pub(crate) struct FrameGen {
     pub back: wgpu::TextureView,
     pub hudless: wgpu::TextureView,
     pub out: wgpu::TextureView,
-    /// the generated frame as shown: `out` under the real frame's interface
-    mixed: wgpu::TextureView,
+    /// the generated frame as shown (`out` under the real frame's
+    /// interface) drawn into an image of the window's format
     mix_pipeline: wgpu::RenderPipeline,
     mix_group: wgpu::BindGroup,
+    /// `AURORA_DLSS_FG_DUMP`: the frame as shown drawn aside in [`FORMAT`]
+    /// instead, for the dump, then copied into the window's image
+    dump_mix: Option<(wgpu::TextureView, wgpu::RenderPipeline)>,
     blit: wgpu::util::TextureBlitter,
     /// into a window image (its format)
     present_blit: wgpu::util::TextureBlitter,
@@ -329,8 +333,13 @@ impl FrameGen {
             .collect();
         let back = make("DLSS FG shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let hudless = make("DLSS FG hudless", wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let mixed = make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT);
-        let (mix_pipeline, mix_group) = mix(device, [&back, &hudless, &out]);
+        let formats = [format, FORMAT];
+        let (mut pipelines, mix_group) = mix(device, [&back, &hudless, &out], &formats[..1 + usize::from(dump.is_some())]);
+        let dump_mix = (pipelines.len() > 1).then(|| {
+            let pipeline = pipelines.remove(1);
+            (make("DLSS FG generated as shown", wgpu::TextureUsages::RENDER_ATTACHMENT), pipeline)
+        });
+        let mix_pipeline = pipelines.remove(0);
         log::info!(
             "DLSS frame generation: images made at {}x{}{}",
             size.0,
@@ -346,9 +355,9 @@ impl FrameGen {
             back,
             hudless,
             out,
-            mixed,
             mix_pipeline,
             mix_group,
+            dump_mix,
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
             runs: 0,
@@ -425,32 +434,39 @@ impl FrameGen {
     /// commands.
     pub fn present_into(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, window: &wgpu::Texture, generated: bool) {
         let target = window.create_view(&wgpu::TextureViewDescriptor::default());
-        let source = if generated {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("DLSS FG interface"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.mixed,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.mix_pipeline);
-            pass.set_bind_group(0, &self.mix_group, &[]);
-            pass.draw(0..3, 0..1);
-            drop(pass);
-            &self.mixed
-        } else {
-            &self.slots[self.slot].real_view
+        if !generated {
+            self.present_blit.copy(device, encoder, &self.slots[self.slot].real_view, &target);
+            return;
+        }
+        // (drawn into the window's image itself, its format's pipeline;
+        // aside for the dump, then copied)
+        let (view, pipeline) = match &self.dump_mix {
+            Some((mixed, pipeline)) => (mixed, pipeline),
+            None => (&target, &self.mix_pipeline),
         };
-        self.present_blit.copy(device, encoder, source, &target);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("DLSS FG interface"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.mix_group, &[]);
+        pass.draw(0..3, 0..1);
+        drop(pass);
+        if let Some((mixed, _)) = &self.dump_mix {
+            self.present_blit.copy(device, encoder, mixed, &target);
+        }
     }
 
     /// The window's image before the interface.
@@ -487,12 +503,12 @@ impl FrameGen {
         let (w, h) = self.size;
         let row = (w * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let names = [
-            ("shown", &self.back),
-            ("hudless", &self.hudless),
-            ("between", &self.out),
-            ("generated", &self.mixed),
+            ("shown", Some(&self.back)),
+            ("hudless", Some(&self.hudless)),
+            ("between", Some(&self.out)),
+            ("generated", self.dump_mix.as_ref().map(|(mixed, _)| mixed)),
         ];
-        for (name, view) in names {
+        for (name, view) in names.into_iter().filter_map(|(name, view)| Some((name, view?))) {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("DLSS FG dump"),
                 size: crate::readback::readback_size(u64::from(row) * u64::from(h)),
@@ -562,9 +578,13 @@ impl FrameGen {
 }
 
 /// The pass that lays the real frame's interface over the generated frame:
-/// its pipeline, and its images bound (shown, hudless, generated), which
-/// live as long as the `FrameGen`.
-fn mix(device: &wgpu::Device, views: [&wgpu::TextureView; 3]) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
+/// its pipeline for each of `formats`, and its images bound (shown,
+/// hudless, generated), which live as long as the `FrameGen`.
+fn mix(
+    device: &wgpu::Device,
+    views: [&wgpu::TextureView; 3],
+    formats: &[wgpu::TextureFormat],
+) -> (Vec<wgpu::RenderPipeline>, wgpu::BindGroup) {
     let entry = |binding| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -606,32 +626,34 @@ fn mix(device: &wgpu::Device, views: [&wgpu::TextureView; 3]) -> (wgpu::RenderPi
         bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
-    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-        label: Some("DLSS FG interface"),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
-    (pipeline, group)
+    let pipeline = |format| {
+        device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("DLSS FG interface"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    (formats.iter().map(|&f| pipeline(f)).collect(), group)
 }
 
 /// `AURORA_DLSS_FG_UI=0` (or `off`) for a test: Windows' frame generation

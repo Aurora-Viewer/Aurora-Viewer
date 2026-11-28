@@ -15937,6 +15937,11 @@ parts, against the scene without weather. `--scenes` picks some,
     layers;
   - `g_bloom`: the bloom levels alone (`AURORA_BLOOM`, 0 while off), also
     counted in `g_post`;
+  - `g_fg`: DLSS frame generation's work, after the frame's and **not**
+    counted in `gpu`: its copies, the generation, the interface mix and the
+    copies for sl-ngx's presenter (on Windows only what the viewer submits:
+    Streamline generates at the present); 0 while it is off, or on a card
+    without timestamps between passes;
   - the draws and draw commands, the objects synced / rebuilt (`synced`,
     `rebuilt`: averages **per frame**; `rebuilt=0.2` at 175 fps is 35
     rebuilds per second, `AURORA_STILL_CHECK=1` tells which ones), the worn

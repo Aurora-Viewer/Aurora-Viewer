@@ -1457,6 +1457,18 @@ struct GpuTimer {
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
     compare: PrepassCompare,
+    /// DLSS frame generation's GPU work, after the frame's last timestamp
+    /// (its copies, the generation, the interface mix and the copies for
+    /// sl-ngx's presenter; on Windows what the viewer submits before
+    /// Streamline's present): two timestamps of their own, resolved after
+    /// the frame's into its readback slot, behind the frame's
+    /// (with the marks only: written between passes)
+    fg_query: wgpu::QuerySet,
+    fg_resolve: wgpu::Buffer,
+    /// Whether each readback slot's frame wrote them
+    slot_fg: [std::cell::Cell<bool>; 3],
+    /// Last time of frame generation's work (ms; None in a frame without it)
+    last_fg: Option<f32>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1701,12 +1713,23 @@ impl GpuTimer {
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let fg_query = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("frame generation timer"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 2,
+        });
+        let fg_resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame generation timestamp resolve"),
+            size: 16,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let readback = (0..3)
             .map(|_| {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8),
+                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -1745,6 +1768,10 @@ impl GpuTimer {
             last_weather: None,
             slot_prepass: Default::default(),
             compare: PrepassCompare::default(),
+            fg_query,
+            fg_resolve,
+            slot_fg: Default::default(),
+            last_fg: None,
         }
     }
 
@@ -1755,6 +1782,11 @@ impl GpuTimer {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
+                    let at = GPU_TIMESTAMPS as usize * 8;
+                    self.last_fg = self.slot_fg[slot].get().then(|| {
+                        let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
+                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
+                    });
                     if ts[1] > ts[0] {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
@@ -2102,6 +2134,12 @@ const SURFACE_SHARED: &str = "the second camera holds the window";
 /// the presenter takes one every two refreshes (33 ms at 60 Hz).
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long after sl-ngx's presenter first stalled (a frame's images not
+/// released in time) it is tried once more: a stall from a moment's
+/// hitch (the compositor, a hidden window) need not keep it off.
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+const FG_STALL_RETRY: Duration = Duration::from_secs(5);
 
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
@@ -2527,11 +2565,23 @@ pub(crate) struct Backend {
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
     /// (two presents a frame, dlss_fg.rs) until the setting is next off
-    /// (or, for the second camera, until it lets go of the surface)
+    /// (or, for the second camera, until it lets go of the surface; a
+    /// first stall, `FG_STALL_RETRY` later)
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fg_presenter: Option<crate::dlss::Presenter>,
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fg_present_refused: Option<crate::dlss_fg::FgRefusal>,
+    /// Linux: a presenter that could not be stopped (Streamline's lock not
+    /// had, `Presenter::end`): its swapchain may still hold the window, so
+    /// the window is not configured and no frame is drawn to it until a
+    /// later frame stops it (`fg_presenter_left_ended`)
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_presenter_left: Option<crate::dlss::Presenter>,
+    /// Linux: the presenter's stalls (`FgRefusal::Stalled`) since the
+    /// setting was last off, and when the last one stopped it: the first
+    /// is tried again once, `FG_STALL_RETRY` later
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_stalls: (u32, Option<Instant>),
     /// frame generation's frames counted over a second, while it runs,
     /// for Preferences (`dlss_fg::status`)
     fg_meter: Option<crate::dlss_fg::Meter>,
@@ -5553,6 +5603,10 @@ impl Backend {
             fg_presenter: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_present_refused: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_presenter_left: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_stalls: (0, None),
             fg_meter: None,
             #[cfg(windows)]
             fg_hudless: None,
@@ -8570,13 +8624,20 @@ impl Backend {
     fn apply_surface(&mut self, s: SurfaceState) {
         self.fg_allowed = s.fg_allowed;
         let resize = (s.width, s.height) != (self.config.width, self.config.height);
+        // Windows' frame generation presents without vsync: NVIDIA supports
+        // vsync with it on Direct3D 12 only (DLSS-G guide §22.5, "Vulkan:
+        // VSync with Frame Generation is only supported on D3D12")
+        #[cfg(windows)]
+        let vsync = s.vsync && !self.fg_on();
+        #[cfg(not(windows))]
+        let vsync = s.vsync;
         // Windows' frame generation, on at the last present: off for this
         // frame's, and the swapchain made again once a present asked it off
         // (`fg_hold`). Three frames at most: one whose present never comes
         // (no image from the window, a failure) asks it off itself
         #[cfg(windows)]
         {
-            let change = resize || s.vsync != self.vsync;
+            let change = resize || vsync != self.vsync;
             let dlss = self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d);
             if change && dlss.as_ref().is_some_and(|d| d.fg_asked()) {
                 if self.fg_hold < 3 {
@@ -8589,8 +8650,11 @@ impl Backend {
                 }
             }
             self.fg_hold = 0;
+            if s.vsync && !vsync && self.vsync {
+                log::info!("DLSS frame generation: the window presents without vsync while it is on (Direct3D 12 only)");
+            }
         }
-        self.set_vsync(s.vsync);
+        self.set_vsync(vsync);
         if resize {
             self.resize(s.width, s.height);
         }
@@ -9506,14 +9570,32 @@ impl Backend {
     /// Linux: sl-ngx's presenter started while frame generation runs, on
     /// a window surface made afresh, and stopped when it ends; before the
     /// presentation mode is set. Once it could not run, frame generation
-    /// presents the prototype's way until the setting is next off.
+    /// presents the prototype's way until the setting is next off (a first
+    /// stall is tried again once, `FG_STALL_RETRY` later).
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn sync_fg_presenter(&mut self) {
         use crate::dlss_fg::FgRefusal;
+        // (none started while one that could not be stopped is left)
+        if !self.fg_presenter_left_ended() {
+            return;
+        }
         let want = !self.external && self.fg_on();
         // (the second camera's hold on the surface ends: tried again)
         if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(&self.surface) == 1) {
             self.fg_present_refused = None;
+        }
+        if !want {
+            self.fg_stalls = (0, None);
+        }
+        // (a first stall tried again once, a while later: a second keeps
+        // the prototype's way until the setting is next off)
+        if self.fg_present_refused == Some(FgRefusal::Stalled)
+            && let (1, Some(at)) = self.fg_stalls
+            && at.elapsed() >= FG_STALL_RETRY
+        {
+            log::info!("DLSS frame generation: sl-ngx's presenter tried once more after its stall");
+            self.fg_present_refused = None;
+            self.fg_stalls.1 = None;
         }
         // (a mode forced for this launch, other than the presenter's Fifo,
         // keeps the window the viewer's: it presents both frames in it)
@@ -9565,20 +9647,42 @@ impl Backend {
     fn stop_fg_presenter(&mut self, failed: Option<crate::dlss_fg::FgRefusal>) {
         if let Some(why) = failed {
             log::error!("DLSS frame generation: sl-ngx's presenter stops: {why:?}; frame generation presents the prototype's way");
+            if why == crate::dlss_fg::FgRefusal::Stalled {
+                self.fg_stalls = (self.fg_stalls.0 + 1, Some(Instant::now()));
+            }
             self.fg_present_refused = Some(why);
         }
         if let Some(mut presenter) = self.fg_presenter.take() {
             // (every frame handed over released by it, before the images go)
             if presenter.end() {
                 self.fg = None;
+                drop(presenter);
+                crate::present::configure(&self.surface, &self.device, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
-                // the ring, which is left to it (`Presenter::end`)
+                // the ring, which is left to it (`Presenter::end`), and its
+                // swapchain may still hold the window: configured once a
+                // later frame stops it
                 std::mem::forget(self.fg.take());
+                self.fg_presenter_left = Some(presenter);
             }
-            drop(presenter);
-            crate::present::configure(&self.surface, &self.device, &self.config);
         }
+    }
+
+    /// Linux: true once no presenter that could not be stopped is left
+    /// (`fg_presenter_left`): tried again here, and the window configured
+    /// when it stops.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn fg_presenter_left_ended(&mut self) -> bool {
+        let Some(presenter) = self.fg_presenter_left.as_mut() else {
+            return true;
+        };
+        if !presenter.end() {
+            return false;
+        }
+        self.fg_presenter_left = None;
+        crate::present::configure(&self.surface, &self.device, &self.config);
+        true
     }
 
     /// Frame generation's images made at `size` (the ring handed to
@@ -11108,6 +11212,10 @@ impl Backend {
         let fg_presented = !self.lost.get() && output.is_none() && snapshot.is_none() && self.fg_slot();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_window_held = self.fg_presenter_left.is_some();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let fg_window_held = false;
         let surface_tex = if self.lost.get() {
             // a lost device: nothing is drawn or presented until the app
             // replaces the renderer, and the frame is retired as a skipped
@@ -11157,6 +11265,10 @@ impl Backend {
             })))
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
+        } else if fg_window_held {
+            // (sl-ngx's presenter could not be stopped: its swapchain may
+            // still hold the window, which is not the viewer's to draw to)
+            None
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
@@ -16299,6 +16411,24 @@ impl Backend {
         let mut fg_cmds = Vec::new();
         let mut fg_generated = false;
         let mut fg_ran = false;
+        // (its GPU time from here to its last command, after the frame's
+        // last timestamp: `GpuTimer::fg_query`, with the marks)
+        #[cfg(windows)]
+        let fg_windows = !self.external && fg_on;
+        #[cfg(not(windows))]
+        let fg_windows = false;
+        let fg_timed = fg_frame || fg_held.is_some() || fg_presented || fg_windows;
+        let fg_timer_slot = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => {
+                let timed = t.marks && fg_timed;
+                t.slot_fg[slot].set(timed);
+                if timed {
+                    encoder.write_timestamp(&t.fg_query, 0);
+                }
+                timed.then_some(slot)
+            }
+            _ => None,
+        };
         if fg_frame
             && let Some(fg) = &mut self.fg
             && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
@@ -16417,6 +16547,15 @@ impl Backend {
             )
         {
             fg_cmds.push(commands);
+        }
+        if let (Some(t), Some(slot)) = (&self.timer, fg_timer_slot) {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS FG timer"),
+            });
+            encoder.write_timestamp(&t.fg_query, 1);
+            encoder.resolve_query_set(&t.fg_query, 0..2, &t.fg_resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.fg_resolve, 0, &t.readback[slot].0, GPU_TIMESTAMPS as u64 * 8, 16);
+            fg_cmds.push(encoder.finish());
         }
         let (pre, post, scene) = self.finishers.pair(enc_pre, encoder, move || enc_scene.finish());
         match (pre, post) {
@@ -16613,6 +16752,7 @@ impl Backend {
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
+        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
