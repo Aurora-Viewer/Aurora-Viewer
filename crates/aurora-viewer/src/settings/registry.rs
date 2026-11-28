@@ -167,7 +167,13 @@ fn document(settings: &Settings) -> Value {
 /// Every setting that can be edited, sorted by key.
 pub fn entries(settings: &Settings, defaults: &Value) -> Vec<Entry> {
     let mut out = Vec::new();
-    let current = document(&settings.to_saved());
+    // The file's form: the user's own values where a hold raises them. The
+    // automatic responses are the exception: the file keeps the shared ones
+    // (autoresponse_account.rs) while `set` changes those of the account
+    // logged in, so these are the ones listed.
+    let mut listed = settings.to_saved();
+    listed.autoresponse.clone_from(&settings.autoresponse);
+    let current = document(&listed);
     if let (Value::Object(values), Value::Object(defaults)) = (&current, defaults) {
         walk("", values, defaults, &mut out);
     }
@@ -290,6 +296,30 @@ mod tests {
         assert_eq!(entry_of(&Settings::default(), "show_huds").kind, Kind::Bool);
         assert_eq!(entry_of(&Settings::default(), "camera.fov").kind, Kind::Float);
         assert_eq!(entry_of(&Settings::default(), "language").kind, Kind::Text);
+    }
+
+    /// Debug Settings lists and changes the responses of the account logged
+    /// in (#5024); the shared ones the file keeps are not what it shows.
+    #[test]
+    fn the_responses_listed_are_those_of_the_account_logged_in() {
+        // (a file that does not exist, and nothing here saves it)
+        let file = std::env::temp_dir()
+            .join(format!("aurora-registry-{}", uuid::Uuid::new_v4()))
+            .join(crate::settings::autoresponse_account::FILE);
+        let key = "autoresponse.autorespond";
+        let mut s = Settings::default();
+        s.select_autoresponse_account(file);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        // turned on from Preferences or the Online status menu
+        s.autoresponse.autorespond = true;
+        assert_eq!(entry_of(&s, key).value, json!(true), "the account's, not the shared one");
+        // and off from the list: the switch shows it
+        set(&mut s, key, json!(false)).expect("set");
+        assert!(!s.autoresponse.autorespond);
+        assert_eq!(entry_of(&s, key).value, json!(false));
+        set(&mut s, key, json!(true)).expect("set");
+        assert!(s.autoresponse.autorespond && s.autoresponse_account.is_some());
+        assert!(!s.to_saved().autoresponse.autorespond, "the file keeps the shared value");
     }
 
     #[test]
