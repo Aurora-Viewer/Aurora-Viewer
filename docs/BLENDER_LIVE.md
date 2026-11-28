@@ -1158,7 +1158,7 @@ Each gets one JSON line back: `{"ok":true}` or `{"ok":false,"error":"..."}`.
   (`hip`, `lForeArm`…) are accepted, unknown names are skipped, at most 256
   joints. Joints the message does not name keep the Poser's pose. A BVH
   rotation maps to it by applying the channels in their order (each new axis
-  multiplied in front), then turning BVH axes into SL axes: vector part
+  multiplied on the right), then turning BVH axes into SL axes: vector part
   (x, y, z) becomes (z, x, y).
 
 A viewer started without the skeleton, or one that cannot write the token

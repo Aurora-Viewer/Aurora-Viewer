@@ -1939,9 +1939,9 @@ fn live_pose_quaternions_match_the_bvh_pose() {
         .and_then(|j| j.rot_keys.first())
         .expect("elbow")
         .rotation;
-    // the client side: channels applied in their order, then BVH axes -> SL axes
+    // the client side: channels applied in their order (right-multiplied, as import_animation.rs), then BVH axes -> SL axes
     let axis = |v: glam::Vec3, deg: f32| glam::Quat::from_axis_angle(v, deg.to_radians());
-    let q = axis(glam::Vec3::X, 10.0) * axis(glam::Vec3::Z, 30.0) * axis(glam::Vec3::Y, 20.0);
+    let q = axis(glam::Vec3::Y, 20.0) * axis(glam::Vec3::Z, 30.0) * axis(glam::Vec3::X, 10.0);
     let sl = [q.z, q.x, q.y, q.w];
     let message = serde_json::to_vec(&serde_json::json!({
         "type": "pose",
