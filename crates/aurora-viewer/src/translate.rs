@@ -361,6 +361,8 @@ impl Service {
                     c.model.display(),
                     if eff.model_from_env {
                         "AURORA_TRANSLATE_MODEL"
+                    } else if self.session_model.is_some() && self.session_model == eff.model {
+                        "downloaded in this run"
                     } else {
                         "Preferences"
                     },
