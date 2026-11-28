@@ -261,6 +261,14 @@ impl Scan {
     }
 }
 
+/// Whether translation is `used` (incoming on, a field's request) with no
+/// model file: none `set`, or not `there` (asked only then: the disk is
+/// read at most once a second). A model of `AURORA_TRANSLATE_MODEL` is the
+/// run's own choice: never offered another.
+fn needs_model(used: bool, from_env: bool, set: bool, there: impl FnOnce() -> bool) -> bool {
+    used && !from_env && (!set || !there())
+}
+
 /// Request ids, unique in the run (never 0).
 pub fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -393,9 +401,10 @@ impl Service {
         if asked {
             self.note_load();
         }
-        // (a model of AURORA_TRANSLATE_MODEL is the run's own choice)
-        self.needs_model =
-            (eff.incoming || asked) && !eff.model_from_env && eff.model.clone().is_none_or(|model| !self.model_exists(&model));
+        let model = eff.model.clone();
+        self.needs_model = needs_model(eff.incoming || asked, eff.model_from_env, model.is_some(), || {
+            model.as_deref().is_some_and(|m| self.model_exists(m))
+        });
         for ask in asks {
             match (ask, &self.translator) {
                 (Ask::Translate { id, text, target }, Some(t)) if wanted.is_some() => {
@@ -719,6 +728,20 @@ mod tests {
         let german = "Also ich hab heute den ganzen Nachmittag damit verbracht, mein neues Haus auf der Parzelle aufzubauen.";
         assert_eq!(skip(&im(german), Language::German), Some(Skip::InTarget));
         assert_eq!(skip(&im(german), Language::English), None);
+    }
+
+    #[test]
+    fn a_model_is_offered_only_when_translation_is_used_without_one() {
+        let never = || -> bool { panic!("the disk is not read") };
+        // used, no model set, or one whose file is not there
+        assert!(needs_model(true, false, false, never));
+        assert!(needs_model(true, false, true, || false));
+        assert!(!needs_model(true, false, true, || true));
+        // not used: nothing offered, the disk not read
+        assert!(!needs_model(false, false, false, never));
+        assert!(!needs_model(false, false, true, never));
+        // the run's own model (AURORA_TRANSLATE_MODEL)
+        assert!(!needs_model(true, true, true, never));
     }
 
     #[test]
