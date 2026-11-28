@@ -24,6 +24,7 @@ pub(crate) mod floating;
 mod history;
 pub(crate) mod native_context;
 pub(crate) mod notecards;
+pub(crate) mod notice;
 pub(crate) mod presets;
 pub(crate) mod profile;
 pub(crate) mod selection;
@@ -821,6 +822,7 @@ pub struct ToolbarUi {
     pub preset_request: Option<presets::Preset>,
     pub(crate) inferred_preset: Option<presets::Preset>,
     pub(crate) notecards: notecards::State,
+    pub(crate) notice: notice::State,
     pub ao_quick: super::ao::quick::Quick,
     pub voice_options: bool,
     pub movelock_options: bool,

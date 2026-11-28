@@ -187,7 +187,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
-| `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_SHADOWS`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
+| `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
+| `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
@@ -390,6 +391,17 @@ to the vertex shaders or to the passes is therefore checked with both,
 `AURORA_AA=3` and `AURORA_AA=6`: it is with the second that the terrain let
 the sky show through in patches
 (`AURORA_DEMO_POS="60,128"`, `AURORA_DEMO_ALTITUDE=86`).
+
+`AURORA_SHADOWS`: the shadow quality of Preferences › Graphics, 0 off, 1
+low to 4 ultra (a higher value is held to 4, as in the settings file). The
+Shadows switch follows it, as in Preferences: 0 turns it off, 1 to 4 on;
+with the switch off no object or avatar casts a shadow, whatever the
+quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
+switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
+too. Like the other overrides of settings, the values are saved with the
+profile of the run: the next run without the variable keeps them. On a grid
+launch that profile is the tester's own: set Shadows back in Preferences
+after the test.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -6636,6 +6648,14 @@ locked layouts, and the native versus ordinary button.
 again at the same position at frame 500: the context must be closed at frame 620,
 without executing a button action or reopening in the same input frame.
 
+`AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
+saved bars, whatever the settings say; the demo never shows it otherwise. Its
+answer is real and saved to the shared settings: "Try the Aurora interface"
+replaces the saved bars and keeps them for "Previous interface" (Customize
+interface, after the built-in interfaces), which puts them back. A capture only
+draws it and changes nothing. `notice-previous` opens Customize interface at
+frame 300 with "Previous interface" shown, even with no bars kept.
+
 `AURORA_DEMO_TOOLBAR=defaults` shows the restored layout without an SLURL toggle,
 with one information block, a separate media/music/volume block, and the
 notification bell alone in the rightmost block. The chat block starts at the left.
@@ -7173,6 +7193,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_MUTED_CHAT=aurora\|compact\|bubbles\|legacy\|lines[:hidden\|collapsed\|greyed]` | A blocked resident talking in nearby chat: the history hides, folds or greys the lines |
 | `AURORA_DEMO_OBJECT_CHAT=aurora\|compact\|bubbles\|legacy\|lines[:on][:im][:imlines][:inspect][:unnamed\|spoof]` | Residents talking among objects in the nearby chat, in a style; `on` makes what no person sent compact and quiet; `im` the friend's conversation, `imlines` its system lines compact; `unnamed` an object without a name imitating a resident, `spoof` the same marked "(no name)" |
 | `AURORA_DEMO_CHAT_RANGE=aurora\|compact\|bubbles\|legacy\|lines` | Residents and objects talking from near and from beyond the say range, the far lines dimmed |
+| `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
@@ -10180,6 +10201,26 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the kiosk's at full brightness. Move the slider: the lines already shown
   follow it (1: no difference; 0.3: the far lines barely show). Above the
   chat bar a far line gets its own card, the card's glass undimmed.
+
+- **`AURORA_DEMO_COMPACT_WRAP=1|compact|aurora|bubbles|legacy`** (#3137):
+  seven nearby chat lines at the arrival, one every 0.3 s from 2 s in world:
+  the demo's long-named resident (`DEMO_LONG_NAME`) shouts a long line (the
+  SHOUTS tag), the resident of `DEMO_NOVA` says a paragraph and emotes a
+  long action, the long name sends a line with a long link and emoji, then
+  a paragraph in Arabic, `DEMO_NOVA` says "Thanks!", and an object says a
+  long line; the names are
+  those the demo's name service gives these ids. The Conversations window
+  (560 points wide) shows the nearby chat in the style named (`1` is
+  `compact`), for this launch only: the style saved in Preferences does not
+  change what it shows. In Compact, the name and its tags lead the first row
+  of a message, and its next rows come back under the name, using the whole
+  width: no narrow column after a long name, and the time column stays
+  clear. The Arabic paragraph, read from right to left, does the same from
+  the right edge: its first row ends there, after the name, and its next
+  rows use the whole width under the name. Select the line with the link:
+  the selection is under each row of the link, not over the name. With `AURORA_DEMO_STAFF=1` the `DEMO_NOVA` resident's name carries
+  the Aurora team's mark too. Narrow the window: the rows wrap again under
+  the name.
 
 - **`AURORA_DEMO_OBJECT_CHAT=aurora|compact|bubbles|legacy|lines[:on][:im][:imlines][:inspect][:unnamed|spoof]`**
   (#475, #741): nearby chat said at the arrival, two residents among a

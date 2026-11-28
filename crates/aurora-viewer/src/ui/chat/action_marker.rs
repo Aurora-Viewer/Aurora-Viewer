@@ -165,6 +165,6 @@ pub(super) fn link(
             );
         }
     }
-    super::select::atom_end(ui, behind, text, response.rect);
+    super::select::atom_end_rows(ui, behind, text, super::select::row_rects(&galley, origin));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

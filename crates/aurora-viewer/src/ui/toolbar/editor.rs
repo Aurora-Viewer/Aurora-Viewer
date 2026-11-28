@@ -303,6 +303,23 @@ impl ToolbarUi {
                                     self.pending = Some(Edit::InterfaceShown(key.into(), shown));
                                 }
                             }
+                            // the bars the notice's offer replaced (`notice`)
+                            if self.notice.previous {
+                                let tip = aurora_i18n::tr!("toolbar-previous-interface-tip", interface = super::notice::OFFERED.label());
+                                if widgets::action_button(
+                                    ui,
+                                    p,
+                                    super::notice::PREVIOUS_ICON,
+                                    aurora_i18n::tr!("toolbar-previous-interface"),
+                                    widgets::ActionKind::Flat,
+                                    Vec2::new(190.0, 30.0),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                {
+                                    self.notice.restore = true;
+                                }
+                            }
                         });
                     });
                     if let Some((key, shown)) = self
@@ -862,7 +879,8 @@ pub(super) fn interface_eye(ui: &mut egui::Ui, p: &Palette, button: Rect, key: &
 /// bar's labels. Never saved.
 pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
     let Some(mode) = demo_mode() else { return };
-    if mode.starts_with("notecard-") {
+    // `notice` shows the saved bars: its answer has to be seen on them
+    if mode.starts_with("notecard-") || mode.starts_with("notice") {
         return;
     }
     if let Some(preset) = super::presets::demo_mode(mode) {
@@ -1550,6 +1568,12 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     };
     if mode.starts_with("notecard-") {
+        return Vec::new();
+    }
+    if mode.starts_with("notice") {
+        if frame == 300 {
+            state.open = super::notice::demo() == Some(super::notice::Demo::Previous);
+        }
         return Vec::new();
     }
     if super::presets::demo_mode(mode).is_some() {
