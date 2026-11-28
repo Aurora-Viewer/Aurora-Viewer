@@ -4235,7 +4235,8 @@ impl Impostors {
         );
         // no motion of their own, into Ray Reconstruction's copy of the
         // motion, where a card is nearer than the prepass's depth (tested,
-        // not written)
+        // not written); the normal cleared too, so the motion input takes
+        // those pixels for ones the prepass left (dlss_motion.wgsl)
         let sprite_still = albedo.then(|| {
             make_pipeline(
                 device,
@@ -4243,7 +4244,7 @@ impl Impostors {
                 &pl,
                 PipeDesc {
                     format: Some(crate::gtao::NORMAL_FORMAT),
-                    write_mask: wgpu::ColorWrites::BLUE | wgpu::ColorWrites::ALPHA,
+                    write_mask: wgpu::ColorWrites::ALL,
                     depth_write: false,
                     ..desc("impostor cards still", "vs_impostor", "fs_impostor_still", Vb::Sprite, 1, None)
                 },

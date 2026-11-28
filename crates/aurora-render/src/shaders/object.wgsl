@@ -3976,10 +3976,10 @@ fn fs_impostor_depth(in: SpriteOut) {
     }
 }
 
-// No motion of its own where the card is drawn (Ray Reconstruction's copy
-// of the motion, its motion alone): the pixel is moved by the camera
-// through the card's depth (dlss_motion.wgsl), not by the motion of what
-// lies behind the card.
+// No motion and no normal of its own where the card is drawn (Ray
+// Reconstruction's copy of the motion): the pixel reads as one the prepass
+// left, which is moved by the camera through the card's depth
+// (dlss_motion.wgsl), not by the motion of what lies behind the card.
 @fragment
 fn fs_impostor_still(in: SpriteOut) -> @location(0) vec4<f32> {
     if (impostor_sample(in).a < 0.5) {
