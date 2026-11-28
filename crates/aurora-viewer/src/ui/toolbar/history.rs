@@ -16,8 +16,10 @@
 //! What also changes outside editing is no step and stays as it is on undo:
 //! the lock, the floating blocks shown or hidden, the fixed blocks their
 //! shortcut hid, the one-time migrations, and a floating block moved without
-//! a hand on it (the viewer's window resized, a block kept on the screen):
-//! the older steps that had it at its old place take its new one.
+//! a hand on it (the viewer's window resized, a block kept on the screen,
+//! a pointer pressed elsewhere): the older steps that had it at its old
+//! place take its new one. A block the live layout no longer has, or whose
+//! shortcut it lost, comes back shown or hidden as the step had it.
 //! An interface loaded also writes the bars' look and the other Aurora or
 //! Legacy styles, and which interface is chosen (`Load`): those go back and
 //! forth with its step, each preference only while it keeps what the load
@@ -178,11 +180,14 @@ pub(crate) struct History {
     /// The way the last step went when it took a load back: the other
     /// stack's top waits for `taken_back`.
     reversed: Option<EditHistory>,
+    /// The pointer held (or released this frame) was pressed on a floating
+    /// block: only then does a block that moves move by hand.
+    held: bool,
 }
 
 impl History {
     /// One edited frame's layout. `settled`: no pointer is down and no
-    /// field has the keyboard. `by_hand`: a pointer is down, so a floating
+    /// field has the keyboard. `by_hand`: a block is in the hand (`in_hand`), so a floating
     /// block that moves is being dragged. The change under way is one step
     /// on the first settled frame that changes nothing.
     pub(super) fn observe(&mut self, settings: &ToolbarSettings, places: &Places, settled: bool, by_hand: bool) {
@@ -262,6 +267,20 @@ impl History {
         }
     }
 
+    /// Whether a floating block is in the hand this frame: `pressed_on_block`
+    /// on the frame a pointer is pressed (whether a block is the window on
+    /// top where it went down), `down` while one is held or released. A
+    /// pointer held elsewhere (a slider resizing the interface, the Undo
+    /// button clicked again) leaves the blocks the window moves to `follow`.
+    pub(super) fn in_hand(&mut self, pressed_on_block: Option<bool>, down: bool) -> bool {
+        match pressed_on_block {
+            Some(on_block) => self.held = on_block,
+            None if !down => self.held = false,
+            None => {}
+        }
+        down && self.held
+    }
+
     /// An interface loaded while editing: what it wrote besides the bars
     /// goes with the change it makes, a step even when the bars stay.
     pub(super) fn loaded(&mut self, load: Load) {
@@ -327,10 +346,12 @@ impl History {
     /// could be redone.
     fn settle(&mut self) {
         let Some(before) = self.before.take() else { return };
-        let load = self.load.take().filter(Load::changes);
+        // kept even when it wrote nothing besides the bars: its undo is
+        // still a load's, which leaves the chat thumbnails as they are
+        let load = self.load.take();
         let Some((seen, seen_key)) = &self.seen else { return };
         // a block dragged back where it was leaves no step
-        if layout_only(&before.settings) != *seen_key || moved(&before.places, &seen.places) || load.is_some() {
+        if layout_only(&before.settings) != *seen_key || moved(&before.places, &seen.places) || load.as_ref().is_some_and(Load::changes) {
             push(&mut self.undo, Step { snapshot: before, load });
             self.redo.clear();
         }
@@ -363,17 +384,29 @@ impl ToolbarUi {
         let now = places(ctx, settings);
         // the release counts: a block dragged lands on the frame after the
         // pointer moved (`move_floater`)
-        let by_hand = ctx.input(|i| i.pointer.any_down() || i.pointer.any_released());
+        let (pressed_at, down) = ctx.input(|i| {
+            (
+                i.pointer.press_origin().filter(|_| i.pointer.any_pressed()),
+                i.pointer.any_down() || i.pointer.any_released(),
+            )
+        });
+        let by_hand = self
+            .history
+            .in_hand(pressed_at.map(|at| on_floating_block(ctx, settings, at)), down);
         if !self.open {
             self.history.closed(&now, by_hand);
             self.history_request = None;
             return false;
         }
-        let settled = !by_hand && !ctx.egui_wants_keyboard_input() && !Self::dragging(ctx);
+        let settled = !down && !ctx.egui_wants_keyboard_input() && !Self::dragging(ctx);
         self.history.observe(settings, &now, settled, by_hand);
         let asked = match self.history_request.take() {
             Some(request) => Some((request, None)),
-            None if keys => self.history_key(ctx).map(|(request, key)| (request, Some(key))),
+            // popped out, the editor takes its keys in its own window
+            // (`outside_key`), not in the viewer's
+            None if keys && !crate::outside::native(ctx, egui::Id::unique(super::editor::WINDOW)) => {
+                self.history_key(ctx).map(|(request, key)| (request, Some(key)))
+            }
             None => None,
         };
         let Some((request, key)) = asked else {
@@ -423,9 +456,17 @@ impl ToolbarUi {
 
     /// Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z in the editor popped out in its own
     /// window, whose keys the viewer's window never gets: from inside it
-    /// (`ctx` is its own), on the same terms as `history_key`.
+    /// (`ctx` is its own). None while a field has the keyboard, a menu is
+    /// open, a button is dragged, a shortcut is being recorded, or Restore
+    /// defaults' or Clear all's confirmation waits in the viewer's window.
+    /// Taken even with nothing to undo: nothing else in that window wants it.
     pub(super) fn outside_key(&self, ctx: &egui::Context) -> Option<EditHistory> {
-        if self.shortcut_editing() || Self::dragging(ctx) || ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+        if self.confirm.is_some()
+            || self.shortcut_editing()
+            || Self::dragging(ctx)
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
             return None;
         }
         let (history, (key, modifiers)) = pressed_history(ctx)?;
@@ -503,6 +544,7 @@ fn moved(before: &Places, now: &Places) -> bool {
 fn layout_only(settings: &ToolbarSettings) -> ToolbarSettings {
     let mut key = settings.clone();
     carry_live(&mut key, &ToolbarSettings::default());
+    key.hidden_blocks.clear();
     for floating in key.drawers.values_mut().filter_map(|drawer| drawer.floating.as_mut()) {
         floating.shown = true;
     }
@@ -510,7 +552,9 @@ fn layout_only(settings: &ToolbarSettings) -> ToolbarSettings {
 }
 
 /// What changes outside editing, taken from `live` into a restored layout.
-/// A floating block `live` does not have keeps the restored state.
+/// A floating block `live` does not have keeps the restored state, and so
+/// does a fixed block whose shortcut `live` lost (Restore defaults, Clear
+/// all): hidden by it then, it comes back hidden.
 pub(super) fn carry_live(restored: &mut ToolbarSettings, live: &ToolbarSettings) {
     restored.locked = live.locked;
     restored.vr_button_migrated = live.vr_button_migrated;
@@ -519,7 +563,10 @@ pub(super) fn carry_live(restored: &mut ToolbarSettings, live: &ToolbarSettings)
     restored.import_shortcut_given = live.import_shortcut_given;
     restored.composed = live.composed;
     restored.chat_composed = live.chat_composed;
-    restored.hidden_blocks = live.hidden_blocks.clone();
+    let hidden = std::mem::replace(&mut restored.hidden_blocks, live.hidden_blocks.clone());
+    restored
+        .hidden_blocks
+        .extend(hidden.into_iter().filter(|key| !live.shortcuts.contains_key(key)));
     for (id, drawer) in &mut restored.drawers {
         if let (Some(floating), Some(shown)) = (
             drawer.floating.as_mut(),
@@ -542,6 +589,16 @@ pub(super) fn places(ctx: &egui::Context, settings: &ToolbarSettings) -> Places 
                 Some((id.clone(), rect.min))
             })
             .collect()
+    })
+}
+
+/// A floating block is the window on top at `at`.
+fn on_floating_block(ctx: &egui::Context, settings: &ToolbarSettings, at: Pos2) -> bool {
+    ctx.layer_id_at(at).is_some_and(|layer| {
+        settings
+            .drawers
+            .iter()
+            .any(|(id, drawer)| drawer.floating.is_some() && layer.id == egui::Id::unique(floating::window_id(id).as_str()))
     })
 }
 
@@ -705,6 +762,41 @@ mod tests {
     }
 
     #[test]
+    fn a_block_hidden_by_its_shortcut_comes_back_hidden() {
+        use crate::keybinds::{Binding, Input};
+        let mut history = History::default();
+        let none = Places::new();
+        let key = super::super::shortcuts::block_key("a");
+        let mut hidden = layout(&["a", "b"]);
+        hidden.shortcuts.insert(
+            key.clone(),
+            Binding {
+                input: Input::Key("KeyH".into()),
+                ctrl: true,
+                shift: false,
+                alt: false,
+            },
+        );
+        edit(&mut history, &hidden, &none);
+        // hidden by its shortcut: no step
+        hidden.hidden_blocks.insert(key.clone());
+        edit(&mut history, &hidden, &none);
+        assert_eq!(history.depth(), (0, 0));
+        // Clear all takes the block, its shortcut and its hiding away
+        let cleared = layout(&[]);
+        edit(&mut history, &cleared, &none);
+        let mut back = history.step(EditHistory::Undo).expect("a step").0.settings;
+        carry_live(&mut back, &cleared);
+        assert!(back.hidden_blocks.contains(&key), "back hidden");
+        // shown again meanwhile with its shortcut kept: it stays shown
+        let mut shown = hidden.clone();
+        shown.hidden_blocks.clear();
+        let mut back = hidden.clone();
+        carry_live(&mut back, &shown);
+        assert!(back.hidden_blocks.is_empty());
+    }
+
+    #[test]
     fn a_floating_block_hidden_meanwhile_stays_hidden_on_undo() {
         let mut history = History::default();
         let none = Places::new();
@@ -748,6 +840,28 @@ mod tests {
         assert_eq!(history.depth(), (1, 0));
         let (back, _) = history.step(EditHistory::Undo).expect("a step");
         assert_eq!(back.places, at(100.0));
+    }
+
+    #[test]
+    fn a_block_moved_while_the_pointer_holds_something_else_is_no_step() {
+        let mut history = History::default();
+        let settings = layout(&["a"]);
+        let at = |x: f32| Places::from([("drawer_1".to_owned(), egui::pos2(x, 40.0))]);
+        edit(&mut history, &settings, &at(100.0));
+        // a slider of the interface's scale pressed, held and released
+        // while the window moves the block
+        for (pressed, down, x) in [(Some(false), true, 100.0), (None, true, 80.0), (None, true, 60.0)] {
+            let by_hand = history.in_hand(pressed, down);
+            history.observe(&settings, &at(x), false, by_hand);
+        }
+        assert!(!history.in_hand(None, false));
+        edit(&mut history, &settings, &at(60.0));
+        assert_eq!(history.depth(), (0, 0));
+        // pressed on the block, it is in the hand until the frame after
+        // its release
+        assert!(history.in_hand(Some(true), true));
+        assert!(history.in_hand(None, true));
+        assert!(!history.in_hand(None, false));
     }
 
     #[test]
@@ -890,6 +1004,25 @@ mod tests {
         assert_eq!(history.depth(), (1, 0));
         apply(&mut history, &mut settings, EditHistory::Undo);
         assert_eq!(settings.classic_bars, was.classic_bars);
+    }
+
+    #[test]
+    fn an_interface_loaded_that_writes_only_bars_is_still_a_load() {
+        let none = Places::new();
+        let settings = Settings::default();
+        let mut history = History::default();
+        edit(&mut history, &layout(&["a"]), &none);
+        // the same interface again, its preferences already as it sets them
+        history.loaded(Load::new(&settings, &settings));
+        edit(&mut history, &layout(&["a", "conversations"]), &none);
+        let (_, load) = history.step(EditHistory::Undo).expect("a step");
+        assert!(load.is_some(), "undone as a load");
+        // loaded with nothing changed at all: no step
+        let mut history = History::default();
+        edit(&mut history, &layout(&["a"]), &none);
+        history.loaded(Load::new(&settings, &settings));
+        edit(&mut history, &layout(&["a"]), &none);
+        assert_eq!(history.depth(), (0, 0));
     }
 
     #[test]

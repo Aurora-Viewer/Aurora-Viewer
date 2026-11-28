@@ -1409,12 +1409,20 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// Whether the Director has the keyboard (Delete, Ctrl+Z, Ctrl+Y): since the
 /// last press of a mouse button, which gives it when it lands on the
 /// timeline strip, on the window or on a keyframe's camera in the world,
-/// and takes it away anywhere else. `had`: what it was before this frame.
+/// and takes it away anywhere else, another window laid over them included
+/// (the interface editor, whose Ctrl+Z is its own). `had`: what it was
+/// before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
     };
-    let inside = |id: Id| ctx.memory(|m| m.area_rect(id)).is_some_and(|rect| rect.contains(at));
+    // the window on top where it landed: one of these, or a menu or a
+    // tooltip above the windows, never another window
+    let top = ctx.layer_id_at(at);
+    let inside = |id: Id| {
+        ctx.memory(|m| m.area_rect(id)).is_some_and(|rect| rect.contains(at))
+            && top.is_none_or(|top| top.id == id || top.order != egui::Order::Middle)
+    };
     inside(Id::unique("director_timeline"))
         || inside(Id::unique(WINDOW))
         || inside(super::director_drag::handles_area_id())
