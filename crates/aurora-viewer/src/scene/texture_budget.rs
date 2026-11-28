@@ -300,7 +300,8 @@ impl Background {
     }
 
     /// Whether every texture goes down to its last level, the avatars'
-    /// bakes too, rather than only the objects' as at the highest step:
+    /// bakes too (those of a fixed size, HUDs and the interface excepted),
+    /// rather than only the objects' as at the highest step:
     /// the window paused behind ([`Background::paused`]), or gaming mode
     /// (`stepped_back`) once its textures went. Gaming mode draws nothing
     /// either, and the bakes were what it kept in a crowd: about 1.6 GB of
