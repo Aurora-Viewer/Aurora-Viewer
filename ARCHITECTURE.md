@@ -1584,6 +1584,11 @@ a server-wide parcel inventory. Reference: `FSAreaSearch::findObjects`,
 `isSearchableObject`, `matchObject`, `processRequestQueue`, `requestObjectProperties`
 (`indra/newview/fsareasearch.cpp`).
 
+`blender_live/pose.rs` adds live poses to LiveMesh for local tools (such as PinglyMotion): the `auth` feature
+(its own `AURPOS1` session, keyed by the preview's token secret, HMAC-SHA256 answer to the `hello` challenge, `auth-mutual` proof back) and `pose-bvh`
+and `pose` (quaternions per joint) messages, taken before the controls and the mesh path, decoded on the transport worker and laid on
+the agent's local poser by `app/blender_live.rs` (`ik_edit::Editor::apply_link_pose`).
+
 `blender_live/` implements LiveMesh: the opt-in loopback Blender transport, bounded v1 rest-mesh
 snapshots and UI. `blender_live/token.rs` draws the key each start of the preview
 writes to the user's data folder, which the add-on must send before it is greeted. Both matching Blender package layouts are bundled by
