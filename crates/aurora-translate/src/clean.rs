@@ -1,5 +1,7 @@
-//! Cleaning of the model's answer: the preambles ("Here is the
-//! translation:") and the quotes a small model adds around the text.
+//! Cleaning of the model's answer: a thinking block, the preambles ("Here
+//! is the translation:") and the quotes a small model adds around the text.
+
+use crate::prompt::{THINK, THINK_END};
 
 /// A preamble names the translation ("Here is the translation:",
 /// "Übersetzung:"): lower case, in the languages the model answers in.
@@ -34,7 +36,7 @@ pub fn clean_output(raw: &str, original: &str) -> String {
             text = &text[..at];
         }
     }
-    let mut text = text.trim();
+    let mut text = strip_thinking(text, original).trim();
 
     let original_names_it = is_preamble(original);
     // A preamble on a line of its own ("Translation:\n…").
@@ -63,6 +65,21 @@ pub fn clean_output(raw: &str, original: &str) -> String {
     }
 
     strip_quotes(text, original).to_string()
+}
+
+/// The answer after a thinking block in front of it (`<think>…</think>`),
+/// as a tokenizer that reads the tags as text decodes it (candle's GGUF
+/// tokenizer reads them as special tokens: `engine::without_thinking`). One
+/// never closed is all thinking. A message that writes the tag itself keeps
+/// it.
+fn strip_thinking<'a>(text: &'a str, original: &str) -> &'a str {
+    if original.contains(THINK) {
+        return text;
+    }
+    match text.trim_start().strip_prefix(THINK) {
+        Some(rest) => rest.split_once(THINK_END).map_or("", |(_, answer)| answer),
+        None => text,
+    }
 }
 
 fn is_preamble(line: &str) -> bool {
@@ -148,6 +165,27 @@ mod tests {
         assert_eq!(
             clean_output("Be right back!\n\n(Note: brb is an abbreviation.)", "bin gleich wieder da"),
             "Be right back!"
+        );
+    }
+
+    #[test]
+    fn a_thinking_block_is_dropped() {
+        assert_eq!(
+            clean_output(
+                "<think>\nThe user wants English.\n</think>\n\nBe right back!",
+                "bin gleich wieder da"
+            ),
+            "Be right back!"
+        );
+        // an empty one, as Qwen3's template writes it
+        assert_eq!(clean_output("<think>\n\n</think>\n\nThanks!", "Danke!"), "Thanks!");
+        // never closed: nothing to show
+        assert_eq!(clean_output("<think>\nThe user wants", "Danke!"), "");
+        // only in front of the answer, and kept when the message has it
+        assert_eq!(clean_output("I <think> so", "Ich <denke> schon"), "I <think> so");
+        assert_eq!(
+            clean_output("<think> darüber nach</think>", "<think> about it</think>"),
+            "<think> darüber nach</think>"
         );
     }
 
