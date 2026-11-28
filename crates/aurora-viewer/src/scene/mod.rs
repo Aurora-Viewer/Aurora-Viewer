@@ -45,6 +45,7 @@ pub mod anim;
 mod anim_box;
 pub mod animesh;
 pub mod animesh_report;
+pub mod arrival;
 mod auto_hover;
 pub mod avatar;
 pub mod avatar_snow;
@@ -948,6 +949,8 @@ pub struct Scene {
     pub banlines: banlines::BanLines,
     /// The easter egg's cat and its circle (`crate::oiia`).
     pub spinning_cat: spinning_cat::SpinningCat,
+    /// The teleport arrival effects' drawers (`crate::arrival`, arrival/).
+    pub arrivals: arrival::Arrivals,
     pub portals: portals::Portals,
     pub particles: particles::ParticleManager,
     /// Bundled swimming fallback for our own rendering only. Its private ID
@@ -1150,6 +1153,10 @@ pub struct Scene {
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
     pub hide_loading: bool,
+    /// Our avatar (and what it wears) not drawn: the teleport arrival effect
+    /// keeps it hidden in its drop pod until the door opens (`crate::arrival`),
+    /// the way a loading avatar is (`avatar_state::LOADING`).
+    pub arrival_hidden: Option<usize>,
     /// Progress bars under the names of loading avatars.
     pub loading_bars: bool,
     /// Lights worn by avatars light the scene (LLPipeline::
@@ -1871,6 +1878,7 @@ impl Scene {
             water_effects: Default::default(),
             banlines: banlines::BanLines::default(),
             spinning_cat: Default::default(),
+            arrivals: Default::default(),
             portals: portals::Portals::default(),
             particles: particles::ParticleManager::default(),
             movement_preview: None,
@@ -1972,6 +1980,7 @@ impl Scene {
             rez: Default::default(),
             shown_bakes: Default::default(),
             hide_loading: true,
+            arrival_hidden: None,
             loading_bars: true,
             attached_lights: true,
             sculpt_area: HashMap::new(),
@@ -2672,6 +2681,7 @@ impl Scene {
         self.studio_stage.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
+        self.arrivals.clear(renderer);
         self.portals.clear(renderer);
         self.creation_preview.clear(renderer);
         self.build_hologram.clear(renderer);
@@ -5380,7 +5390,7 @@ impl Scene {
             .filter(|(_, index)| !self.portals.planes.contains_key(index))
             .filter_map(|&(d, i)| {
                 let g = self.gpu.get(i)?;
-                let loading = self.hide_loading && self.loading.indices.contains(&i);
+                let loading = (self.hide_loading && self.loading.indices.contains(&i)) || self.arrival_hidden == Some(i);
                 (d < dd && !g.faces.is_empty() && !loading).then(|| impostors::Far {
                     idx: i,
                     center: g.center,
@@ -5460,7 +5470,7 @@ impl Scene {
             if self.too_complex.contains(&i) {
                 st |= avatar_state::TOO_COMPLEX;
             }
-            if self.hide_loading && self.loading.indices.contains(&i) {
+            if (self.hide_loading && self.loading.indices.contains(&i)) || self.arrival_hidden == Some(i) {
                 st |= avatar_state::LOADING;
             }
             if self.gpu[i].cull_state != st {
@@ -5469,6 +5479,7 @@ impl Scene {
             }
         }
         let hidden_loading = if self.hide_loading { Some(&self.loading.indices) } else { None };
+        let arrival_hidden = self.arrival_hidden;
         let reflections = self.reflections;
         let refl_dist = dd.min(128.0);
 
@@ -5713,7 +5724,7 @@ impl Scene {
                 &ctx,
                 |a| avatar_ok.get(a).copied().unwrap_or(true),
                 |a| self.too_complex.contains(&a),
-                |a| hidden_loading.is_some_and(|h| h.contains(&a)),
+                |a| arrival_hidden == Some(a) || hidden_loading.is_some_and(|h| h.contains(&a)),
             )
             else {
                 return l;

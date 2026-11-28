@@ -259,6 +259,12 @@ pub struct Rez {
     pub styles: HashMap<Uuid, u32>,
     /// Those of them followed, by slot (a derez finds its look there).
     styled: HashMap<usize, u32>,
+    /// The teleport arrival effect hides our avatar in its drop pod
+    /// (`crate::arrival`): our arrival's line waits, and runs when the
+    /// effect lets it go (`release_own_arrival`), as if the screen lifted
+    /// then.
+    own_arrival_held: bool,
+    own_arrival_now: bool,
 }
 
 /// The records' value of a phase: x its start on the animation clock, y
@@ -510,6 +516,19 @@ impl Rez {
                 }
             }
         }
+    }
+
+    /// Our arrival's line waits while our avatar is hidden in the drop pod
+    /// (`crate::arrival`).
+    pub fn hold_own_arrival(&mut self) {
+        self.own_arrival_held = true;
+    }
+
+    /// Our avatar shows: its arrival line runs now, the grid first if its
+    /// look is still loading.
+    pub fn release_own_arrival(&mut self) {
+        self.own_arrival_held = false;
+        self.own_arrival_now = true;
     }
 
     /// Lines running.
@@ -1143,6 +1162,8 @@ impl Scene {
             rez.ready.clear();
             rez.revealed.clear();
             rez.watching_since = None;
+            rez.own_arrival_held = false;
+            rez.own_arrival_now = false;
             rez.stats.units = 0;
             self.rez = rez;
             return;
@@ -1168,6 +1189,8 @@ impl Scene {
         // the grid or the line once it lifts)
         let mut present = HashSet::new();
         let lifted = watching && watched_for == Some(Duration::ZERO);
+        // (ours waits for the drop pod's door, then runs as when it lifts)
+        let own_lifted = !rez.own_arrival_held && (lifted || rez.own_arrival_now);
         for (idx, o) in world.objects.avatars() {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
@@ -1180,7 +1203,10 @@ impl Scene {
                 rez.avatars_seen.insert(o.full_id, (now, look));
                 continue;
             }
-            let (start, outfit) = rez.avatar_look(o.full_id, look, now, watching, ours, lifted);
+            let (start, outfit) = rez.avatar_look(o.full_id, look, now, watching, ours, if ours { own_lifted } else { lifted });
+            if ours {
+                rez.own_arrival_now = false;
+            }
             if start && !rez.units.contains_key(&idx) {
                 rez.add_unit(idx, Self::avatar_unit(o.full_id, idx, now, outfit));
             }

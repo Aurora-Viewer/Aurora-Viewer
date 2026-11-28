@@ -775,6 +775,10 @@ pub struct World {
     omnifilter_urls: Vec<String>,
     pub anti_spam: anti_spam::Registry,
     pub teleporting: bool,
+    /// Teleports that set our avatar down (AgentMovementComplete ending one,
+    /// a local one included; not a login nor a failed teleport): the app's
+    /// arrival effect (`crate::arrival`) starts on each new one.
+    pub teleport_arrivals: u32,
     /// Since when a teleport to another region waits for that region's
     /// lists of our animations (`OWN_ANIMATIONS_WAIT` at most): the AO does
     /// not act on the list of the region left (`awaiting_own_animations`).
@@ -1308,6 +1312,7 @@ impl World {
             demo_outfit_region: false,
             avatar_lib,
             teleporting: false,
+            teleport_arrivals: 0,
             tp_show_progress: false,
             tp_progress: 0.0,
             tp_status: String::new(),
@@ -3880,6 +3885,7 @@ impl World {
                 self.arrived_once = true;
                 if self.teleporting {
                     self.friends_only_teleport_arrival();
+                    self.teleport_arrivals = self.teleport_arrivals.wrapping_add(1);
                     self.tp_cancel.on_end();
                 }
                 if let Some((grid, region, pos)) = self.tp_back_slurl.take().filter(|_| self.teleporting) {

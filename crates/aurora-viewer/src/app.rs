@@ -204,6 +204,7 @@ mod ao;
 mod ao_preview;
 mod app_links;
 mod area_search;
+mod arrival;
 mod attention;
 mod audio_mute;
 mod avatar_render_settings;
@@ -967,6 +968,8 @@ pub struct App {
     exit_prompt: ui::exit::ExitPrompt,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
+    /// Our teleport arrivals' effect (`crate::arrival`, app/arrival.rs).
+    arrival: arrival::ArrivalState,
     /// saves the window layout shortly after it changes (ui/layout.rs)
     layout_autosave: ui::layout::Autosave,
     loading_stage: String,
@@ -2403,6 +2406,7 @@ impl App {
             quit_at: None,
             exit_prompt: Default::default(),
             oiia: Default::default(),
+            arrival: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
             move_complete_at: None,
@@ -11903,6 +11907,15 @@ impl App {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
             crate::demo::snow_spin::tick(&mut self.world, self.frame_count);
+            crate::demo::drop_pod::tick(&mut self.world, self.frame_count);
+            if let Some(position) = crate::demo::drop_pod::teleport(self.frame_count) {
+                let region = self.world.region_name();
+                log::info!("demo drop pod: teleport to {position}");
+                self.teleport_to_location(region, position);
+            }
+            if let Some((eye, at)) = crate::demo::drop_pod::view(self.frame_count) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::footprints::tick(&mut self.scene, self.frame_count);
             if let Some((eye, at)) = crate::demo::footprints::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
@@ -12458,6 +12471,8 @@ impl App {
                 c.flags |= crate::autopilot::AU_FLAGS_HIDETITLE;
             }
             let moving = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
+            // (our movement shows our avatar at once out of its drop pod)
+            self.arrival.moved = c.control_flags & moving != 0;
             if self.world.status.away && c.control_flags & moving != 0 {
                 self.world.set_away(false);
                 self.auto_away = false;
@@ -12503,6 +12518,7 @@ impl App {
         self.update_bridge();
         self.update_rlva_selftest();
         self.update_region_restart();
+        self.update_arrival();
         if self.demo && self.frame_count == 350 && std::env::var("AURORA_DEMO_IK_EDIT").is_ok_and(|m| !m.starts_with("poser")) {
             {
                 self.camera.demo_orbit(0.6, 0.15, Some(3.5), &self.settings.camera);
@@ -13208,6 +13224,7 @@ impl App {
                 !self.settings.reduce_motion,
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
+            self.arrival_frame(&mut gfx.renderer);
             self.frame_profile.lap(Lap::Extras);
             let overlays = self.settings.world_overlays;
             self.scene
@@ -13250,6 +13267,7 @@ impl App {
             self.scene.creation_preview.update(&mut gfx.renderer, preview);
             self.scene.creation_preview.append(&mut self.scene.lists);
             self.scene.spinning_cat.append(&mut self.scene.lists);
+            self.scene.arrivals.append(&mut self.scene.lists);
             // the build tools' holograms: where Place on surface would put
             // the selection, or a move's (scene/build_hologram.rs)
             {
@@ -13675,6 +13693,8 @@ impl App {
                 self.settings.draw_distance,
                 &mut self.scene.lists.particles,
             );
+            // the arrival effect's (crate::arrival: the drop pod's trail and dust)
+            self.arrival_particles();
             t_part = Instant::now();
         }
         let (lights, spot_shadows) = if in_world && studio_view.is_none() {

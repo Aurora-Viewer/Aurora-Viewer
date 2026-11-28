@@ -1484,6 +1484,10 @@ pub struct Settings {
     /// each plate are counted, and a combo shows a counter
     /// (`ui/nameplate/combo.rs`).
     pub plates_click_combo: bool,
+    /// Preferences › Just for fun › "Teleport arrival effect" (None by
+    /// default): what our own avatar's teleport arrivals look like
+    /// (`crate::arrival`, drawn by `scene/arrival/`).
+    pub arrival_effect: crate::arrival::Effect,
     pub plate_click: PlateClick,
     pub plate_shift_click: PlateClick,
     pub plate_ctrl_click: PlateClick,
@@ -3010,6 +3014,7 @@ impl Default for Settings {
             plates_hover_expand: true,
             plates_jiggle: false,
             plates_click_combo: false,
+            arrival_effect: crate::arrival::Effect::None,
             plate_click: PlateClick::Nothing,
             plate_shift_click: PlateClick::Nothing,
             plate_ctrl_click: PlateClick::Nothing,
