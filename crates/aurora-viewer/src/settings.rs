@@ -2057,6 +2057,13 @@ pub struct Settings {
         deserialize_with = "crate::ui::toolbar::selection::or_none"
     )]
     pub(crate) toolbar_selection: Option<crate::ui::toolbar::selection::Selection>,
+    /// The one-time notice of the modular interface (`ui::toolbar::notice`)
+    /// was answered, or has nothing to announce to this profile.
+    pub(crate) interface_notice_seen: bool,
+    /// The bars the notice's "Try the Aurora interface" replaced, for the
+    /// editor's "Previous interface"; never exported in a notecard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) toolbar_previous: Option<crate::ui::toolbar::profile::Profile>,
     /// Keep the earlier per-account layouts through saves made before login.
     #[serde(rename = "toolbar", default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub(crate) legacy_toolbars: std::collections::HashMap<uuid::Uuid, crate::ui::toolbar::ToolbarSettings>,
@@ -3056,6 +3063,8 @@ impl Default for Settings {
             chat_island_width: 0.0,
             toolbar: Default::default(),
             toolbar_selection: None,
+            interface_notice_seen: false,
+            toolbar_previous: None,
             legacy_toolbars: Default::default(),
             audio: AudioSettings::default(),
             media: Default::default(),
@@ -4063,7 +4072,11 @@ impl Settings {
     pub fn migrate_toolbar(&mut self, account: uuid::Uuid) -> bool {
         let mut changed = false;
         if self.toolbar.is_none() {
-            self.toolbar = Some(self.legacy_toolbars.remove(&account).unwrap_or_default());
+            let earlier = self.legacy_toolbars.remove(&account);
+            // a profile with no bars of its own starts on the modular
+            // interface: its notice has nothing to announce
+            self.interface_notice_seen |= earlier.is_none();
+            self.toolbar = Some(earlier.unwrap_or_default());
             changed = true;
         }
         if let Some(toolbar) = &mut self.toolbar {
