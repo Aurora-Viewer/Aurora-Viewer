@@ -20,7 +20,13 @@
 //! The model is loaded with the first line or field translation after a
 //! model file is set, and dropped when "Translate incoming chat" goes off;
 //! with it off, the field's button keeps the model for `OUTGOING_KEEP`
-//! after its last use. Nothing is ever downloaded.
+//! after its last use. A model is downloaded only when the user picks one
+//! of the catalogue (`catalog.rs`, `download.rs`) in Preferences, offered
+//! once by a card when translation is used without one
+//! (`ui/translate_offer.rs`).
+
+pub mod catalog;
+pub mod download;
 
 use crate::ui::chat::translation::{Ask, LineKey, Status, Translations};
 use crate::world::{ChatKind, ChatLine, Origin, World};
@@ -49,6 +55,9 @@ pub struct Settings {
     pub outgoing_language: String,
     /// The model file (a Qwen2.5 instruct GGUF), on this PC; empty: none.
     pub model: String,
+    /// The card that offers to download a model was shown and answered:
+    /// it never comes again (Preferences keeps its Download button).
+    pub download_offered: bool,
 }
 
 impl Default for Settings {
@@ -58,6 +67,7 @@ impl Default for Settings {
             language: DEFAULT_LANGUAGE.to_owned(),
             outgoing_language: Language::English.code().to_owned(),
             model: String::new(),
+            download_offered: false,
         }
     }
 }
@@ -96,6 +106,11 @@ pub struct Env {
     pub tokenizer: Option<PathBuf>,
     /// `AURORA_DEMO_TRANSLATE`: the demo's scenario.
     pub demo: Option<String>,
+    /// `AURORA_TRANSLATE_DOWNLOAD_BASE`: the models downloaded from a server
+    /// of this PC (`download::test_base`).
+    pub download_base: Option<String>,
+    /// `AURORA_TRANSLATE_MODELS_DIR`: the folder models are downloaded to.
+    pub models_dir: Option<PathBuf>,
 }
 
 impl Env {
@@ -103,13 +118,25 @@ impl Env {
         static ENV: std::sync::OnceLock<Env> = std::sync::OnceLock::new();
         ENV.get_or_init(|| {
             let path = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+            let base = std::env::var(download::BASE_VARIABLE).ok().filter(|v| !v.trim().is_empty());
+            let download_base = base.as_deref().and_then(download::test_base);
+            if base.is_some() && download_base.is_none() {
+                log::warn!("translation: {} ignored: not a server of this PC", download::BASE_VARIABLE);
+            }
             Env {
                 model: path("AURORA_TRANSLATE_MODEL"),
                 tokenizer: path("AURORA_TRANSLATE_TOKENIZER"),
                 demo: std::env::var("AURORA_DEMO_TRANSLATE").ok().filter(|v| !v.is_empty()),
+                download_base,
+                models_dir: path("AURORA_TRANSLATE_MODELS_DIR"),
             }
         })
     }
+}
+
+/// The folder models are downloaded to in this run.
+pub fn models_dir(env: &Env) -> PathBuf {
+    env.models_dir.clone().unwrap_or_else(crate::settings::translate_models_dir)
 }
 
 /// What a run uses: the settings, with the variables of this launch over
@@ -293,6 +320,19 @@ pub struct Service {
     /// When the memory of a dropped model is given back to the system
     /// from this thread (`RELEASE_AFTER`).
     release_at: Option<Instant>,
+    /// The download of a catalogue model (`download.rs`), polled each frame
+    /// by the app whatever the screen.
+    pub download: download::Downloader,
+    /// In the demo, the model downloaded in this run: used for the run
+    /// alone, never written to the settings.
+    pub session_model: Option<PathBuf>,
+    /// Translation was used this frame (incoming on, a field's request)
+    /// with no model file there: the card that offers a download is due,
+    /// unless it was answered before.
+    needs_model: bool,
+    /// `AURORA_DEMO_TRANSLATE=…:offer`: the card shown for the run,
+    /// whatever was answered before.
+    pub demo_offer: bool,
 }
 
 impl Service {
@@ -347,9 +387,13 @@ impl Service {
 
         // the fields' requests
         let asks = std::mem::take(&mut ui.asks);
-        if asks.iter().any(|a| matches!(a, Ask::Translate { .. })) {
+        let asked = asks.iter().any(|a| matches!(a, Ask::Translate { .. }));
+        if asked {
             self.note_load();
         }
+        // (a model of AURORA_TRANSLATE_MODEL is the run's own choice)
+        self.needs_model =
+            (eff.incoming || asked) && !eff.model_from_env && eff.model.clone().is_none_or(|model| !self.model_exists(&model));
         for ask in asks {
             match (ask, &self.translator) {
                 (Ask::Translate { id, text, target }, Some(t)) if wanted.is_some() => {
@@ -522,6 +566,12 @@ impl Service {
         }
     }
 
+    /// Translation is used without a model file: the card that offers a
+    /// download may show (`app/translate.rs`).
+    pub fn needs_model(&self) -> bool {
+        self.needs_model && !self.download.running()
+    }
+
     /// What Preferences says, while it is open.
     pub fn status(&mut self, eff: &Effective) -> Status {
         let Some(model) = &eff.model else {
@@ -580,6 +630,7 @@ mod tests {
         assert_eq!(s.language, "default");
         assert_eq!(s.outgoing_language, "en");
         assert!(s.model.is_empty());
+        assert!(!s.download_offered, "the card has not been answered");
         assert_eq!(s.clone().sanitized(), s);
     }
 
@@ -622,8 +673,8 @@ mod tests {
         assert_eq!(plain.model, Some(PathBuf::from("C:/models/a.gguf")));
         let env = Env {
             model: Some("D:/b.gguf".into()),
-            tokenizer: None,
             demo: Some("1".into()),
+            ..Env::default()
         };
         let demo = effective(&s, true, &env, "en");
         assert!(demo.incoming && demo.model_from_env);
