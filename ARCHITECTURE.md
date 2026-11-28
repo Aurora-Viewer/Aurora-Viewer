@@ -145,6 +145,44 @@ orientation and hiding live in `block_profiles` until it becomes a drawer).
 `ui/toolbar/shortcuts.rs` holds the keyboard shortcuts of toolbar buttons,
 drawers and blocks: the keys refused at capture, the target of a press, and the
 click it gives the drawn button (or the menu's way when it is not drawn).
+`ui/toolbar/history.rs` is the interface editor's Undo and Redo: a snapshot of
+the toolbar settings and the floating blocks' places, 100 steps each way, kept
+while the viewer runs and dropped when the interface changed with the editor
+closed (a floating block dragged and an interface loaded then included, even
+when it leaves the same bars). A change becomes a step on the first settled
+frame that changes nothing, so the next frame's composition (top bar, chat and
+import controls) belongs to it. A floating block that moves is a step only
+while a pointer pressed on it is down or released that frame; one moved by the
+window (a resize, a clamp, the interface's scale) is followed, not recorded, and carried into the older steps
+that had it at its old place, so no undo puts it back. An interface loaded
+while editing (`ToolbarUi::interface_loaded`) also records the preferences it
+wrote (`Load`): its undo puts back each of them that still has the loaded
+value, and the selected interface, and its redo writes again only what the
+undo put back (`Load::take_back`); a load that wrote only bars is still undone
+as one; a change still under way when an interface is loaded (a name being typed), or when a pointer is pressed with no other button held, on a frame that changes nothing (a field such as the editor's search keeps the keyboard through a drag), is sealed as a step first. The chat thumbnails' slot follows the Conversations button except on
+the frame such an undo restores the bars; the slot it sets is recorded with
+the button's edit as a load's (`ToolbarUi::edit_wrote`, never on the frame of an undo or redo), so
+that edit's undo puts back the choice the thumbnails had. The lock, the migration flags and the
+shown blocks change outside editing too, so a restored step keeps their current
+values, except a block the live layout no longer has, or whose shortcut it
+lost, which comes back as the step had it; a block the restored layout gives
+no shortcut shows. Ctrl+Z is left to a window with its
+own history (Build and its tool windows, the poser) in front of the
+editor or focused in its own native window, and to a web page, a media face or
+the Director holding the keyboard, wherever its window stands (a click on any window laid over the
+Director, the editor's foreground windows included, does not give it the
+keyboard; a click in a menu itself changes nothing; while a window popped
+out with the system's focus, whose keys the viewer's handling also hears,
+the keyboard follows that focus, the Director's own popped-out window having
+it, and back in the viewer's window the last click there decides; a native key
+is judged by the window it came from); while the editor is open no gesture
+plays on it. The editor popped out into its own native window takes its keys
+there only (`ToolbarUi::outside_key`; `ToolbarUi::keeps_outside_key` keeps
+them from the timeline, Director and Build behind it, by the window each press
+came from), not while a dialog waits in the viewer's window. A step taken by a
+key takes every other undo or redo pressed in the same frame, so none reaches
+Build behind. An undo or redo that leaves the selected interface as it was
+leaves a save waiting for its reply acknowledged.
 One-level drawer contents persist in the toolbar settings, reuse the same native
 handlers and drag payload, and can move between drawers and all four bars.
 `ui/toolbar/surface_drop.rs` freezes idle button-face geometry throughout a drag,
