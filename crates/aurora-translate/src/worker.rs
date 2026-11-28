@@ -180,6 +180,10 @@ struct Shared {
     /// The id of the request whose generation must stop (0: none).
     abort: AtomicU64,
     wake: Waker,
+    /// Called on the worker once the model is dropped: the caller's
+    /// allocator gives the freed memory back to the system (mimalloc keeps
+    /// a thread's freed pages until that thread asks).
+    trim: Waker,
 }
 
 impl Shared {
@@ -197,8 +201,9 @@ pub struct Translator {
 
 impl Translator {
     /// Starts the worker thread, idle and off. `wake` is called after
-    /// each event, from the worker (the viewer asks for a repaint).
-    pub fn start(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
+    /// each event, from the worker (the viewer asks for a repaint); `trim`
+    /// on the worker, once the model is dropped.
+    pub fn start(wake: impl Fn() + Send + Sync + 'static, trim: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 queue: Queue::default(),
@@ -210,6 +215,7 @@ impl Translator {
             changed: Condvar::new(),
             abort: AtomicU64::new(0),
             wake: Box::new(wake),
+            trim: Box::new(trim),
         });
         let (sender, events) = mpsc::channel();
         let (worker, to_viewer) = (shared.clone(), sender.clone());
@@ -371,6 +377,7 @@ fn run(shared: &Shared, events: &mpsc::Sender<Event>) {
             Job::Exit => return,
             Job::Unload => {
                 drop(loaded.take());
+                (shared.trim)();
                 send(Event::Unloaded);
             }
             Job::Run(r, config) => {
@@ -538,7 +545,7 @@ mod tests {
     /// ends as an error status, tried once per configuration.
     #[test]
     fn the_worker_reports_off_and_a_missing_model() {
-        let t = Translator::start(|| {}).expect("worker");
+        let t = Translator::start(|| {}, || {}).expect("worker");
         assert_eq!(t.status(), Status::Off);
         t.submit(req(1, Kind::Incoming));
         let wait_for = |n: usize| {

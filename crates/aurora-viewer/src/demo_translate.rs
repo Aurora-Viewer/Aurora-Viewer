@@ -9,7 +9,10 @@
 //! Italian. The Conversations window opens on the nearby chat (`im`: on the
 //! friend's IM); `outgoing` types a German line in the nearby chat's field
 //! and translates it, `menu` opens the field's translate button's menu
-//! (right click), `prefs` opens Preferences › Chat › Translation.
+//! (right click), `prefs` opens Preferences › Chat › Translation, `off`
+//! turns "Translate incoming chat" off for the run once the lines are
+//! translated (the model is dropped; not with `outgoing`, whose button keeps
+//! it ten minutes).
 //!
 //! The lines are fixed texts in those languages on purpose, not catalogue
 //! messages: they are what the model translates, whatever the interface's
@@ -31,6 +34,8 @@ const SHOW_IM: u64 = 1140;
 const OUTGOING: u64 = 1180;
 pub const MENU: u64 = 1220;
 const PREFS: u64 = 1260;
+/// `off`: translation turned off.
+const OFF: u64 = 1500;
 
 /// The German line of `outgoing`.
 const OUTGOING_TEXT: &str = "Hallo zusammen! Ich bin gleich wieder da, muss kurz was essen.";
@@ -46,6 +51,11 @@ fn flag(name: &str) -> bool {
 /// The scenario is asked.
 pub fn active() -> bool {
     mode().is_some()
+}
+
+/// "Translate incoming chat" is off at `frame` (`off`).
+pub fn off(frame: u64) -> bool {
+    frame >= OFF && flag("off")
 }
 
 /// The button's menu opens (`menu`).
