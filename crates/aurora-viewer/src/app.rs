@@ -3859,6 +3859,7 @@ impl App {
         self.photo_reel_end();
         if !self.demo {
             self.settings.release_hover_account();
+            self.settings.release_autoresponse_account();
             // a folder change still being placed ends with the session, and
             // one the transcript thread dropped is not taken later: the
             // account keeps the folder its files are in
@@ -4721,6 +4722,9 @@ impl App {
                         root,
                     );
                     self.settings.select_hover_account(l.agent_id);
+                    self.settings.select_autoresponse_account(
+                        crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
+                    );
                     self.settings.save();
                 }
                 self.bridge_runtime = Default::default();
@@ -17393,9 +17397,9 @@ impl App {
                 }
             }
             BarAction::Contacts => self.reveal_contacts(),
-            BarAction::ChatPrefs => {
+            BarAction::AutoReplyPrefs => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                self.options_ui.open(ui::options::Page::Chat, 0);
+                self.options_ui.open_auto_replies();
             }
             BarAction::VoicePrefs => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
@@ -19972,6 +19976,9 @@ impl App {
                     demo_toolbar = Some(t);
                 }
                 let synthetic_toolbar = demo_toolbar.is_some();
+                // a web page, a media face or the Director with the keyboard
+                // got the native keys: their history, not the interface's
+                let history_keys = self.media.focus.is_none() && !self.web_has_focus() && !self.director_has_keys();
                 let toolbar_settings = match demo_toolbar.as_mut() {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
@@ -20290,6 +20297,13 @@ impl App {
                 }
                 ui::layout::set_window_edges(ui.ctx(), edges);
                 ui::layout::frame(ui.ctx(), &p, self.settings.snap_windows);
+                // A press the animation timeline acted on is its alone:
+                // egui holds the same event, and the interface editor's
+                // history, the poser or the build tools would undo an edit
+                // or delete the selected object with it.
+                for (key, modifiers) in self.ik_editor.take_timeline_keys() {
+                    ctx.input_mut(|input| input.consume_key(modifiers, key));
+                }
                 self.toolbar_ui
                     .show(ui.ctx(), &p, bar_layout, toolbar_settings, self.settings.toolbar_selection.as_ref());
                 let conversation_slot =
@@ -20309,7 +20323,17 @@ impl App {
                         }
                     }
                 }
-                if toolbar_changed && previous_conversations != conversation_slot(toolbar_settings) {
+                // after every edit of the frame, before what follows one
+                let stepped = self.toolbar_ui.track_history(ui.ctx(), toolbar_settings, history_keys);
+                toolbar_changed |= stepped;
+                // an interface loaded, undone or redone, takes its own
+                // thumbnails back (`take_load_back`)
+                let mut thumbnails_were = None;
+                if toolbar_changed && !self.toolbar_ui.load_pending() && previous_conversations != conversation_slot(toolbar_settings) {
+                    // an edit's, not an undo's or a redo's, which is no edit
+                    if !stepped {
+                        thumbnails_were = Some(self.settings.chat_thumbnails);
+                    }
                     self.settings.chat_thumbnails = if conversation_slot(toolbar_settings).is_some() {
                         crate::settings::ChatThumbnails::TopRight
                     } else {
@@ -20322,6 +20346,13 @@ impl App {
                         self.settings.show_bug_report = toolbar_settings.placed("report_bug", bar_layout);
                     }
                     self.settings.save();
+                }
+                // the thumbnails go with the button's edit, as a load's: its
+                // undo puts back the choice they had, not the placement's
+                if let Some(were) = thumbnails_were {
+                    let mut was = self.settings.clone();
+                    was.chat_thumbnails = were;
+                    self.toolbar_ui.edit_wrote(&was, &self.settings);
                 }
                 // the Favorites button's right click: where the favourites live
                 if let Some(access) = self.toolbar_ui.access_choice.take() {
@@ -20416,12 +20447,6 @@ impl App {
                         ctrl: self.ctrl,
                         alt: self.alt,
                     };
-                    // A press the animation timeline acted on is its alone:
-                    // egui holds the same event, and the build tools would
-                    // delete the selected object or undo an edit with it.
-                    for (key, modifiers) in self.ik_editor.take_timeline_keys() {
-                        ctx.input_mut(|input| input.consume_key(modifiers, key));
-                    }
                     // Focused web/media pages already received the native
                     // keys; their history must not also change world objects.
                     if self.media.focus.is_none() && !self.web_has_focus() {
@@ -21017,6 +21042,7 @@ impl App {
                         // the inventory's Share dialog confirms, then gives
                         // (LLGiveInventory::doGiveInventoryItem)
                         ui::chat::ConvAction::GiveItems { to, items } => {
+                            self.log_inventory_give_drop(&items);
                             self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(items, vec![to]));
                             self.inventory_ui.share_in_session = Some(to);
                         }
@@ -22560,13 +22586,30 @@ impl App {
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();
+            let was = self.settings.clone();
             if preset.apply(&mut self.settings, &layout) {
+                self.toolbar_ui.interface_loaded(&was, &self.settings);
                 self.toolbar_ui.notecards.selection_changed();
                 self.toolbar_ui.selected = None;
                 egui::Popup::close_all(&ctx);
                 self.settings.save();
                 a.settings_changed = true;
             }
+        }
+        // an interface loaded while editing, undone or redone: what it wrote
+        // besides the bars, as a load does
+        if let Some(load) = self.toolbar_ui.take_load_back() {
+            let selected = self.settings.toolbar_selection.clone();
+            let again = load.take_back(&mut self.settings);
+            self.toolbar_ui.load_taken_back(again);
+            // a save waiting for its reply stays acknowledged unless the
+            // selected interface itself changed (a Conversations edit
+            // undone carries only the chat thumbnails)
+            if self.settings.toolbar_selection != selected {
+                self.toolbar_ui.notecards.selection_changed();
+            }
+            self.settings.save();
+            a.settings_changed = true;
         }
         if let Some(preset) = self.toolbar_ui.inferred_preset.take()
             && self.settings.toolbar_selection.is_none()
@@ -24929,6 +24972,8 @@ impl ApplicationHandler for App {
                         | "aurora-sidebar-medium"
                         | "aurora-sidebar-wide"
                         | "aurora-rights"
+                        | "aurora-give-worn"
+                        | "aurora-give-next-owner"
                         | "aurora-no-details"
                         | "aurora-medium-no-details"
                         | "aurora-wide-no-details"
@@ -25026,7 +25071,13 @@ impl ApplicationHandler for App {
                         }
                         // Aurora's window at each width, on the demo object
                         // of the right-click tests, a favourite beside it.
-                        self.inventory_ui.show_original(&self.world.inventory, uuid::Uuid::from_u128(8100));
+                        let item = uuid::Uuid::from_u128(if view == "aurora-give-worn" { 720 } else { 8100 });
+                        if view == "aurora-give-next-owner"
+                            && let Some(item) = self.world.inventory.items.get_mut(&item)
+                        {
+                            item.next_owner_mask &= !crate::world::inventory::actions::TRANSFER;
+                        }
+                        self.inventory_ui.show_original(&self.world.inventory, item);
                         if view.starts_with("aurora-worn") || view == "aurora-search-worn" {
                             self.inventory_ui.show_original(&self.world.inventory, uuid::Uuid::from_u128(715));
                             self.inventory_ui.selected = None;
@@ -25035,7 +25086,7 @@ impl ApplicationHandler for App {
                         if let Some(shirt) = self.world.inventory.items.get_mut(&uuid::Uuid::from_u128(8111)) {
                             shirt.favorite = true;
                         }
-                        if view == "aurora-rights" {
+                        if matches!(view.as_str(), "aurora-rights" | "aurora-give-next-owner") {
                             self.settings.inventory.rights = ui::inventory::permissions::Rights::Both;
                         }
                         if view.starts_with("aurora-columns") {
@@ -26573,6 +26624,21 @@ impl ApplicationHandler for App {
                         }
                         return;
                     }
+                    // Undo and redo pressed in the interface editor popped
+                    // out in its own window are its own (`outside_key`): the
+                    // timeline, the Director or the build tools behind it
+                    // would undo an edit of theirs with the same press. The
+                    // window the press came from decides, not the last
+                    // frame's focus.
+                    if pressed
+                        && from_outside
+                        && let Some(from) = self.outside.viewport_of(id)
+                        && let Some(key) = crate::keybinds::native_shortcut_key(&ke.logical_key, code)
+                        && self.toolbar_ui.keeps_outside_key(from, key, mods)
+                    {
+                        self.down.remove(&Input::key(code));
+                        return;
+                    }
                     // The animation editor owns its accelerators before the
                     // global keybind table (Home=Fly, Ctrl+S=Resync). egui
                     // already received this event above; only route it when
@@ -26635,8 +26701,10 @@ impl ApplicationHandler for App {
                         return;
                     }
                     // the Director's keys while it has the keyboard (Delete,
-                    // undo, redo)
-                    if !self.egui_ctx.egui_wants_keyboard_input() && self.director_key(code, &ke.logical_key, pressed, mods) {
+                    // undo, redo), judged by the window the key came from
+                    if !self.egui_ctx.egui_wants_keyboard_input()
+                        && self.director_key(code, &ke.logical_key, pressed, mods, self.outside.viewport_of(id))
+                    {
                         self.down.remove(&Input::key(code));
                         return;
                     }
@@ -26684,8 +26752,9 @@ impl ApplicationHandler for App {
                         self.gesture_state.manager.release(Some(key));
                     }
                     // Undo / Redo keep their keys while an editor with a
-                    // history shows: the build tools, or the poser
-                    let history_open = self.build.open || (self.ik_editor.open && self.ik_editor.posing());
+                    // history shows: the build tools, the poser, or the
+                    // interface editor
+                    let history_open = self.build.open || (self.ik_editor.open && self.ik_editor.posing()) || self.toolbar_ui.open;
                     if pressed
                         && !lens_shortcut
                         && !build_shortcut.is_some_and(|s| s.takes_gesture_key(history_open))
