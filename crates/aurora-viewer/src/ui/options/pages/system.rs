@@ -16,7 +16,13 @@ fn language_choices() -> &'static [(&'static str, String)] {
         aurora_i18n::language_menu_order(&mut languages, aurora_i18n::system_language());
         languages
             .into_iter()
-            .map(|(code, name)| (code, format!("{name} ({code})")))
+            .map(|(code, name)| {
+                let label = match code {
+                    "en" | "en-GB" | "en-AU" => name.to_owned(),
+                    _ => format!("{name} ({code})"),
+                };
+                (code, label)
+            })
             .collect()
     })
 }
@@ -85,17 +91,26 @@ pub fn page(cx: &mut Cx) {
         );
     });
     cx.group(tr!("update-settings"), |cx| {
+        // the package manager installs the updates: the mode and the interval
+        // change nothing. The channel stays: the launch check reads the
+        // minimum version to sign in from that channel's latest release.
+        let packaged = crate::updater::packaged();
+        if packaged {
+            cx.note(tr!("update-packaged-settings"));
+        }
         use crate::updater::Mode;
-        cx.combo(
-            tr!("update-settings"),
-            tr!("update-settings-help"),
-            &field!(update_mode),
-            &[
-                (Mode::Disabled, tr!("update-mode-disabled")),
-                (Mode::Ask, tr!("update-mode-ask")),
-                (Mode::Automatic, tr!("update-mode-auto")),
-            ],
-        );
+        if !packaged {
+            cx.combo(
+                tr!("update-settings"),
+                tr!("update-settings-help"),
+                &field!(update_mode),
+                &[
+                    (Mode::Disabled, tr!("update-mode-disabled")),
+                    (Mode::Ask, tr!("update-mode-ask")),
+                    (Mode::Automatic, tr!("update-mode-auto")),
+                ],
+            );
+        }
         use aurora_updater::feed::Channel;
         cx.combo(
             tr!("update-channel"),
@@ -107,6 +122,9 @@ pub fn page(cx: &mut Cx) {
             ],
         );
         use crate::updater::Interval;
+        if packaged {
+            return;
+        }
         cx.combo(
             tr!("update-interval"),
             tr!("update-interval-help"),

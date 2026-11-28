@@ -477,7 +477,13 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
             }
             w
         };
-        let ranges = break_rows(&chars, wrap, &mut width);
+        // a label's first row indentation (the widgets before it in a
+        // wrapping row), counted in the width of the text's first word
+        let indent = match job.sections.first() {
+            Some(s) if p == 0 && s.byte_range.start.0 == 0 => s.leading_space,
+            _ => 0.0,
+        };
+        let ranges = break_rows(&chars, wrap, indent, &mut width);
         let last_para = p + 1 == paragraphs.len();
         for (r, range) in ranges.iter().enumerate() {
             let soft = r + 1 < ranges.len();
@@ -518,8 +524,11 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
 
 /// Rows of a paragraph (ranges of `chars`): a row breaks after the spaces
 /// that end a word, at `wrap.max_width`; a word too long for a row overruns
-/// it, unless `wrap.break_anywhere`.
-fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, width: &mut dyn FnMut(Range<usize>) -> f32) -> Vec<Range<usize>> {
+/// it, unless `wrap.break_anywhere`. After an `indent` (counted in the
+/// first word's width) a first word that does not fit starts the next row
+/// and leaves the first one empty, as egui's line break does for a label
+/// that starts after the previous widget of a wrapping row.
+fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: &mut dyn FnMut(Range<usize>) -> f32) -> Vec<Range<usize>> {
     if !wrap.max_width.is_finite() || chars.is_empty() {
         return std::iter::once(0..chars.len()).collect();
     }
@@ -538,6 +547,10 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, width: &mut dyn FnMu
             end += 1;
         }
         let w = width(k..word_end);
+        if k == 0 && indent > 0.0 && w > wrap.max_width {
+            rows.push(0..0);
+            used = -indent;
+        }
         if k > start && used + w > wrap.max_width {
             rows.push(start..k);
             start = k;
@@ -746,9 +759,18 @@ fn boxes(fonts: &mut FontsView<'_>, job: &LayoutJob, rows: &[VisualRow], pieces:
         let rect = placed.rect();
         let (top, bottom) = (rect.min.y, rect.max.y);
         let mut x = placed.pos.x;
-        for (seg, range) in row.segments.iter().zip(&pieces[r]) {
+        // a row aligned on the right or the middle starts at its first
+        // glyph: egui leaves the lead before it out of the row
+        // (`halign_and_justify_row`, epaint 0.37), the first row's
+        // indentation after the widgets of a wrapping row included
+        let aligned = galley.job.halign != egui::Align::LEFT;
+        for (i, (seg, range)) in row.segments.iter().zip(&pieces[r]).enumerate() {
             let section = &galley.job.sections.iter().find(|s| s.byte_range.start.0 == range.start);
-            let lead = section.map_or(0.0, |s| s.leading_space);
+            let lead = if aligned && i == 0 {
+                0.0
+            } else {
+                section.map_or(0.0, |s| s.leading_space)
+            };
             let source = &job.sections[seg.section];
             let p = piece(fonts, &seg.text, source);
             x += lead;
@@ -888,6 +910,20 @@ mod tests {
         let rows = visual_rows(&j, Base::Auto, &mut units);
         // the space the first row ends on is held, not drawn
         assert_eq!(rows[0].hidden, vec![10]);
+    }
+
+    /// After the widgets before it in a wrapping row (its first row's
+    /// indentation), a first word that does not fit goes to the next row,
+    /// whole, as egui's line break puts it: the first row stays empty.
+    #[test]
+    fn a_first_word_that_does_not_fit_after_the_indentation_starts_the_next_row() {
+        let mut j = job("واحد اثنان");
+        j.wrap = TextWrapping::wrap_at_width(11.0);
+        j.sections[0].leading_space = 9.0;
+        assert_eq!(shown(&j, Base::Auto), ["", "[*اثنان][ ][*واحد]"]);
+        // it fits: it stays on the first row
+        j.sections[0].leading_space = 6.0;
+        assert_eq!(shown(&j, Base::Auto), ["[*واحد]", "[*اثنان]"]);
     }
 
     #[test]
@@ -1050,6 +1086,52 @@ mod tests {
         assert_eq!(colored(&visual.galley), 0, "the shared galley is left alone");
         // the six letters of "Aurora", four vertices each, nothing more
         assert_eq!(colored(&galley), 6 * 4);
+    }
+
+    /// A right-to-left paragraph after the widgets of a wrapping row (a
+    /// compact chat row's name, #3137), its rows aligned on the right edge:
+    /// the first row is only shortened by the room those widgets take, the
+    /// next ones use the whole width, and each character's box is where its
+    /// glyph is (egui leaves the first row's lead out of an aligned row).
+    #[test]
+    fn a_right_aligned_paragraph_keeps_its_first_row_clear_of_its_indentation() {
+        let ctx = fonts_ctx();
+        let text = "שלום לכולם כאן היום אני כותב הודעה ארוכה מאוד שעוברת כמה שורות בשיחה";
+        let (width, indent) = (220.0, 90.0);
+        let mut j = job(text);
+        j.wrap.max_width = width;
+        j.halign = egui::Align::RIGHT;
+        j.sections[0].leading_space = indent;
+        let visual = ctx.fonts_mut(|f| layout(f, j, Base::Auto));
+        let rows = &visual.galley.rows;
+        assert!(rows.len() >= 3, "{} rows", rows.len());
+        for (r, row) in rows.iter().enumerate() {
+            let rect = row.rect();
+            assert!(rect.right().abs() < 1.0, "row {r} ends at the right edge: {rect:?}");
+            let room = if r == 0 { width - indent } else { width };
+            assert!(rect.width() <= room + 0.5, "row {r} is {} wide in {room}", rect.width());
+        }
+        assert!(
+            rows[1..].iter().any(|row| row.rect().width() > width - indent),
+            "a row under the first one uses the room of the indentation"
+        );
+        // the character read first is at the right end of the first row,
+        // and every box of that row is inside it
+        let map = visual.map.as_ref().expect("reordered");
+        let first = rows[0].rect();
+        let read_first = map.boxes[0].rect;
+        assert!((read_first.right() - first.right()).abs() < 1.0, "{read_first:?} in {first:?}");
+        for b in map
+            .boxes
+            .iter()
+            .filter(|b| b.rect.is_positive() && b.rect.center().y < first.bottom())
+        {
+            assert!(
+                b.rect.left() >= first.left() - 0.5 && b.rect.right() <= first.right() + 0.5,
+                "{:?} in {first:?}",
+                b.rect
+            );
+        }
     }
 
     #[test]
