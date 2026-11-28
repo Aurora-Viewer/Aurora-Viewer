@@ -167,7 +167,8 @@ Director, the editor's foreground windows included, does not give it the
 keyboard; a click in a menu itself changes nothing; while a window popped
 out with the system's focus, whose keys the viewer's handling also hears,
 the keyboard follows that focus, the Director's own popped-out window having
-it, and back in the viewer's window the last click there decides); while the editor is open no gesture
+it, and back in the viewer's window the last click there decides; a native key
+is judged by the window it came from); while the editor is open no gesture
 plays on it. The editor popped out into its own native window takes its keys
 there only (`ToolbarUi::outside_key`; `ToolbarUi::keeps_outside_key` keeps
 them from the timeline, Director and Build behind it, by the window each press

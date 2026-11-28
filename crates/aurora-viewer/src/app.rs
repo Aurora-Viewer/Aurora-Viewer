@@ -26653,8 +26653,10 @@ impl ApplicationHandler for App {
                         return;
                     }
                     // the Director's keys while it has the keyboard (Delete,
-                    // undo, redo)
-                    if !self.egui_ctx.egui_wants_keyboard_input() && self.director_key(code, &ke.logical_key, pressed, mods) {
+                    // undo, redo), judged by the window the key came from
+                    if !self.egui_ctx.egui_wants_keyboard_input()
+                        && self.director_key(code, &ke.logical_key, pressed, mods, self.outside.viewport_of(id))
+                    {
                         self.down.remove(&Input::key(code));
                         return;
                     }

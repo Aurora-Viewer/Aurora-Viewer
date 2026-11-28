@@ -695,8 +695,15 @@ impl App {
     /// Director's; otherwise the last click in the viewer's window on it,
     /// the timeline or a keyframe (`ui::director::keys`).
     pub(super) fn director_has_keys(&self) -> bool {
-        let owns = match crate::outside::front_window(&self.egui_ctx) {
-            Some(front) => front == egui::Id::unique(ui::director::WINDOW),
+        self.director_keys_from(crate::outside::front_window(&self.egui_ctx).map(crate::outside::viewport))
+    }
+
+    /// `director_has_keys` for a key that came from `from`, the window
+    /// popped out it was pressed in (None: the viewer's own), which the
+    /// last frame's focus may not show yet.
+    fn director_keys_from(&self, from: Option<egui::ViewportId>) -> bool {
+        let owns = match from {
+            Some(from) => from == crate::outside::viewport(egui::Id::unique(ui::director::WINDOW)),
             None => self.director.keys,
         };
         self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
@@ -707,9 +714,10 @@ impl App {
     /// typed in: Delete removes the selected keyframe, Ctrl+Z undoes the
     /// track's last change, Ctrl+Y or Ctrl+Shift+Z does it again. The letters
     /// are the layout's (Z is not where a QWERTY keyboard has it everywhere).
-    /// True when the key was the Director's.
-    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods) -> bool {
-        if !self.director_has_keys() {
+    /// True when the key was the Director's. `from`: the window popped out
+    /// it was pressed in, None for the viewer's own.
+    pub(super) fn director_key(&mut self, code: KeyCode, logical: &Key, pressed: bool, mods: Mods, from: Option<egui::ViewportId>) -> bool {
+        if !self.director_keys_from(from) {
             return false;
         }
         let letter = |wanted: &str| matches!(logical, Key::Character(text) if text.eq_ignore_ascii_case(wanted));
