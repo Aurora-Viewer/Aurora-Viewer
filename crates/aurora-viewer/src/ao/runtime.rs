@@ -68,6 +68,41 @@ pub struct Runtime {
     hold_since: Option<Instant>,
 }
 
+/// Whether a replaced stock signal is stopped on the simulator, decided for
+/// each special hold. The Legacy Viewer stops no default motion on the region
+/// while it plays an override (`LLVOAvatar::startMotion`,
+/// indra/newview/llvoavatar.cpp), except once at `AOEngine::enable`
+/// (aoengine.cpp). Aurora keeps that for ordinary movement, which also avoids
+/// OpenSimulator resetting a stopped movement default to STAND. Its own
+/// choices on top: a replaced stand or turn is stopped (the stock sit is not,
+/// see `steady` in `update`), and so is the movement a special hold owns:
+/// - swimming, water walking, a water recovery and the anchored ground sit
+///   own the whole pose, so their stock flight / walk is stopped;
+/// - the run hold bridges a brief loss of ground contact: only the stock fall
+///   it hides is stopped, its own run stays on the region;
+/// - the native running hand-off owns no stop at all.
+pub(super) fn stop_region_signal(state: State, frame: &Frame<'_>) -> bool {
+    let movement = matches!(
+        state,
+        State::Walking
+            | State::Running
+            | State::Crouching
+            | State::CrouchWalk
+            | State::Falling
+            | State::FlyingDown
+            | State::FlyingUp
+            | State::Flying
+            | State::FlyingSlow
+            | State::Hovering
+    );
+    !movement
+        || frame.swim_hold.is_some()
+        || frame.water_walk_hold.is_some()
+        || frame.swim_outro
+        || frame.anchor_hold.is_some()
+        || (frame.run_hold.is_some() && state == State::Falling)
+}
+
 impl Default for Runtime {
     fn default() -> Self {
         Self {
@@ -256,6 +291,12 @@ impl Runtime {
     pub fn index(&self, state: State, slot: Uuid) -> usize {
         self.cursors.get(&(state, slot)).map_or(0, |c| c.index)
     }
+    /// When the list of `slot` switches to its next entry on its timer, if
+    /// it does (the AO window's countdown).
+    pub fn next_switch(&self, state: State, slot: Uuid) -> Option<Instant> {
+        self.cursors.get(&(state, slot)).and_then(|c| c.next)
+    }
+
     pub fn choose(&mut self, state: State, slot: Uuid, index: usize) {
         let c = self.cursors.entry((state, slot)).or_default();
         c.index = index;
@@ -278,6 +319,12 @@ impl Runtime {
         self.choose(state, config.folder, index);
         true
     }
+    /// Whether the AO plays `id` on our avatar now (the AO window's preview
+    /// leaves these out of what it lays its entry over).
+    pub fn plays(&self, id: &Uuid) -> bool {
+        self.active.iter().any(|a| a.id == *id)
+    }
+
     pub fn finished(&mut self, id: Uuid) {
         if self.owned.contains_key(&id) {
             self.completed.insert(id);
@@ -733,9 +780,12 @@ impl Runtime {
             })
             .collect();
         pose.extend(loaded);
-        // Suppress replaced standard clips for observers too, rather than
-        // depending on upload priorities. Keep jump/landing control motions
-        // intact (requestStopMotion finish flags), as in the Legacy AO.
+        // Stop a replaced stand or turn on the region for observers too (an
+        // Aurora choice: the Legacy Viewer leaves them running), rather than
+        // depending on upload priorities; ordinary movement defaults stay on
+        // the region unless a special hold owns them (`stop_region_signal`).
+        // Keep jump/landing control motions intact (requestStopMotion finish
+        // flags).
         // The stock sit stays to the simulator too, as with the Legacy AO:
         // LLVOAvatar::startMotion (indra/newview/llvoavatar.cpp) only starts
         // the override (AOEngine::override, aoengine.cpp), and the
@@ -771,19 +821,31 @@ impl Runtime {
         let mut suppressed = HashMap::new();
         if let Some((state, signal)) = self.raw_hold {
             if overrides(state) && !self.active.iter().any(|a| a.id == signal.id) {
-                let old = self.suppressed.get(&signal.id).copied().unwrap_or_else(|| {
-                    commands.push((signal.id, false));
-                    signal
-                });
-                suppressed.insert(signal.id, old);
-                self.restoring = None;
+                if stop_region_signal(state, &frame) {
+                    let old = self.suppressed.get(&signal.id).copied().unwrap_or_else(|| {
+                        commands.push((signal.id, false));
+                        signal
+                    });
+                    suppressed.insert(signal.id, old);
+                    self.restoring = None;
+                } else {
+                    // Left out of `suppressed`: a signal a special hold stopped
+                    // earlier is forgotten without a START of the stock motion,
+                    // as AOEngine::enable (aoengine.cpp) only ever stops them.
+                    // A hold that flickers must not send START / STOP pairs.
+                    self.restoring = None;
+                }
             } else if self.suppressed.contains_key(&signal.id) {
                 commands.push((signal.id, true));
                 self.restoring = Some((state, signal, now));
             }
         }
         for signal in frame.raw {
-            if State::from_motion(signal.id).is_some_and(overrides) && !self.active.iter().any(|a| a.id == signal.id) {
+            if let Some(state) = State::from_motion(signal.id)
+                && overrides(state)
+                && !self.active.iter().any(|a| a.id == signal.id)
+                && stop_region_signal(state, &frame)
+            {
                 if self
                     .suppressed
                     .get(&signal.id)

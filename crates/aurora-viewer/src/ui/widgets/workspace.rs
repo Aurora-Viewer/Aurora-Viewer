@@ -221,6 +221,42 @@ pub fn surface<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::U
         .inner
 }
 
+/// What a notice says: a warning (a refusal, an error), or a question the
+/// user answers with the buttons of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Warning,
+    Question,
+}
+
+/// A notice inside a page or a panel: a surface tinted by its kind, with
+/// the theme's radius and its icon at the left of `body` (the text, then
+/// any buttons below it).
+pub fn notice<R>(ui: &mut egui::Ui, p: &Palette, kind: NoticeKind, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (tint, icon) = match kind {
+        NoticeKind::Warning => (p.warn, "alert-triangle-filled"),
+        NoticeKind::Question => (p.violet, "info-circle-filled"),
+    };
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.75)))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                glyph(ui, icon, tint, 16.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    body(ui)
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
 /// Shared presentation of the construction and inventory layout editors.
 pub(crate) fn organization_typography(ui: &mut egui::Ui) {
     let style = ui.style_mut();
@@ -333,6 +369,48 @@ pub(crate) fn organization_drop_target(ui: &egui::Ui, p: &Palette, rect: egui::R
             if after { rect.bottom() } else { rect.top() },
             Stroke::new(2.0, color),
         );
+    }
+}
+
+/// The width of a form row's label column ([`form_row`]).
+pub const FORM_LABEL_W: f32 = 112.0;
+/// The width of a form row's slider, before its value box.
+pub const FORM_SLIDER_W: f32 = 120.0;
+
+/// A label and its controls on one row, the label column [`FORM_LABEL_W`]
+/// wide (wider for a long label). When the row is too narrow for a slider
+/// and its value box at the active text size, the controls go under the
+/// label: the Director's form, shared by the tool windows built like it.
+pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let font = super::control_font(ui, 12.5);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), p.ink)
+        .size()
+        .x
+        .max(FORM_LABEL_W);
+    // Leave a slider and its editable value room at the active text size.
+    // Shorter fields use the same breakpoint, keeping the form consistent.
+    let value_width = ui
+        .painter()
+        .layout_no_wrap("000.0".to_owned(), egui::TextStyle::Button.resolve(ui.style()), p.ink)
+        .size()
+        .x
+        + ui.spacing().button_padding.x * 2.0;
+    let field_width = FORM_SLIDER_W + ui.spacing().item_spacing.x + value_width;
+    let label = egui::Label::new(RichText::new(label).font(font).color(p.ink)).wrap();
+    if label_width + ui.spacing().item_spacing.x + field_width > ui.available_width() {
+        ui.vertical(|ui| {
+            ui.add(label);
+            ui.horizontal_wrapped(add).inner
+        })
+        .inner
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.add_sized(Vec2::new(label_width, 0.0), label);
+            add(ui)
+        })
+        .inner
     }
 }
 
@@ -496,6 +574,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         return "photo-filled";
     }
     // the tools of a script editor carry its egui id and their own suffix
+    if id == super::super::area_search::WINDOW {
+        return "radar-2";
+    }
     if id.ends_with("_search") {
         return "search-filled";
     }
@@ -534,6 +615,13 @@ pub(super) fn window_icon(id: &str) -> &'static str {
     if id.starts_with("task_item_props") {
         return "file-info-filled";
     }
+    // One window per group: group_profile-<group>, group_invite-<group>.
+    if id.starts_with("group_profile-") {
+        return "users-group";
+    }
+    if id.starts_with("group_invite-") {
+        return "user-plus";
+    }
     if id == super::super::animation_explorer::WINDOW {
         return "run";
     }
@@ -544,7 +632,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         // the toolbar's conversation_log command
         "conversation_log" => "file-text-filled",
         "people" | "group_picker" | "group_profile" | "contact_set_config" => "users-group",
-        "group_invite" | "group_invite_choice" => "user-plus",
+        "group_invite_choice" => "user-plus",
         "group_titles" => "tags-filled",
         "region_tracker" => "location-filled",
         "wearable_favorites" => "hanger-2-filled",
@@ -552,13 +640,15 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "options" => "settings-filled",
         "worldmap" | "minimap" => "map",
         "beacons" => "radar-filled",
+        "inspect" => "scan-eye",
         "environment_selector" | "personal_lighting" => "sun-filled",
         "perf" | "performance" => "gauge-filled",
         "photo" | "photo_classic" => "camera-filled",
-        "controls" | "camera_controls" => "video-filled",
+        "controls" | "camera_controls" | "camera_controls_small" => "video-filled",
         "director" => "movie",
         "second_camera" => "device-cctv-filled",
         "movement_controls" => "walk",
+        "camera_position" => "adjustments-horizontal-filled",
         "display_name" => "id-filled",
         "object_purchase" => "shopping-cart-filled",
         "object_payment" | "buy_currency" | "pay" | "pay_classic" => "coin-filled",
@@ -639,10 +729,9 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
         ..visuals.window_shadow
     }
     .as_shape(rect, radius);
-    let border = super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)));
+    let border = island_border(p);
     let face = if p.panel_alpha < 255 {
-        let alpha = (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8;
-        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, alpha, opacity)
+        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, island_alpha(p), opacity)
     } else {
         egui::Shape::rect_filled(rect, radius, p.bar.gamma_multiply(opacity))
     };
@@ -655,6 +744,20 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
 
 /// The islands' tint against the bars' (0.80 / 0.90).
 const ISLAND_TINT: f32 = 0.8 / 0.9;
+
+/// The alpha of an island's tint (an opaque skin keeps its own).
+pub(crate) fn island_alpha(p: &Palette) -> u8 {
+    if p.panel_alpha < 255 {
+        (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8
+    } else {
+        p.panel_alpha
+    }
+}
+
+/// An island's hairline border.
+pub(crate) fn island_border(p: &Palette) -> Stroke {
+    super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)))
+}
 
 /// Content-sized island sharing the top bars' glass and vertical inset,
 /// with room for the first and last labels at its sides.
@@ -738,13 +841,13 @@ impl ModalGround {
 
     /// For the modals of this frame, drawn after this call.
     pub fn set(self, ctx: &egui::Context) {
-        let frame = ctx.cumulative_frame_nr();
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         ctx.data_mut(|d| d.insert_temp(Self::id(), (frame, self)));
     }
 
     fn current(ctx: &egui::Context) -> Option<Self> {
         let (frame, ground) = ctx.data(|d| d.get_temp::<(u64, Self)>(Self::id()))?;
-        (frame == ctx.cumulative_frame_nr()).then_some(ground)
+        (frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)).then_some(ground)
     }
 
     /// The shapes for a modal on `rect`: the part of the picture under it.
@@ -798,7 +901,31 @@ impl Modal {
         self
     }
 
+    /// Asked from a window outside the viewer's (the focus there when it
+    /// opened), it is drawn over that window, in a pass of its own on
+    /// that window's events (`outside::modal_window`); otherwise where it
+    /// is asked. The prompts over the whole viewer (the login screen's,
+    /// and those over a blurred viewer: quit, update, media pack) stay in
+    /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
+        let window = if of_viewer {
+            None
+        } else {
+            crate::outside::modal_window(ctx, self.0.area.layer().id)
+        };
+        let Some(window) = window else {
+            return self.show_here(ctx, body);
+        };
+        let viewport = crate::outside::overlay(ctx, window);
+        let mut once = Some((self, body));
+        let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
+            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+        });
+        shown.expect("an immediate viewport runs its pass once")
+    }
+
+    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
         // Theme supplies skin colors and radii; per-modal frames remain local.
         let mut frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(18)
@@ -843,6 +970,14 @@ mod tests {
         let item = uuid::Uuid::from_u128(0xb2);
         assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
         assert_eq!(window_icon("task_item_props"), "file-info-filled");
+    }
+
+    #[test]
+    fn every_group_window_keeps_the_group_icon() {
+        let group = uuid::Uuid::from_u128(0xc3);
+        assert_eq!(window_icon(&format!("group_profile-{group}")), "users-group");
+        assert_eq!(window_icon("group_profile"), "users-group");
+        assert_eq!(window_icon(&format!("group_invite-{group}")), "user-plus");
     }
 
     #[test]

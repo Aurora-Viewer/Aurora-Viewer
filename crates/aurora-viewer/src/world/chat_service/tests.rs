@@ -433,6 +433,45 @@ fn login_lists_then_queues_every_conversation_in_list_order() {
     }
 }
 
+/// The grid listed a direct conversation with the account itself (#4499):
+/// it is left out, and every other conversation is still fetched.
+#[test]
+fn a_conversation_with_ourselves_in_the_list_is_left_out() {
+    let mut h = H::new();
+    let (a, b) = (h.resident(1, [1, 2, 3]), h.resident(2, [4, 5]));
+    h.start(true);
+    let list = h.next_request();
+    assert!(list.is_list(), "the list comes first");
+    let Llsd::Array(mut entries) = h.list_body() else {
+        panic!("the list is an array");
+    };
+    let mut own = Llsd::new_map();
+    own.insert("conversation_type", "direct");
+    own.insert("conversation_id", direct_conversation_id(AGENT, AGENT));
+    own.insert("other_participant_id", AGENT.to_string());
+    own.insert("last_msg_id", msg(9));
+    entries.insert(1, own);
+    h.answer(&list, 200, Some(Llsd::Array(entries)));
+    assert_eq!(h.m.rt.active_resident, Some(a), "the first resident's pass is pacing");
+    assert_eq!(h.m.rt.queue, [b], "the second queued, not ourselves");
+
+    while let Some(req) = h.next_request_within(Duration::from_secs(10)) {
+        assert_ne!(
+            req.conversation(),
+            direct_conversation_id(AGENT, AGENT),
+            "no history request for ourselves"
+        );
+        h.answer_ok(&req);
+    }
+    let published: HashSet<Uuid> = h.published().iter().map(|(id, ..)| *id).collect();
+    assert_eq!(published, HashSet::from([a, b]), "both residents' histories fetched");
+    for id in [a, b] {
+        let r = &h.m.rt.residents[&id];
+        assert_eq!(r.covered_token, r.advertised_token, "covered");
+    }
+    assert!(!h.m.rt.residents.contains_key(&AGENT), "the agent never becomes a resident");
+}
+
 #[test]
 fn requests_are_spaced_from_their_start() {
     let mut h = H::new();
@@ -1069,4 +1108,62 @@ fn click_ticks_is_the_last_tick_of_its_microsecond() {
     assert_eq!(click_ticks(1), Some(UUID_EPOCH + 19));
     assert_eq!(click_ticks(-1), None);
     assert_eq!(click_ticks(i64::MAX), None);
+}
+
+#[test]
+fn recent_participants_share_one_validated_paced_list() {
+    let mut h = H::new();
+    let a = h.resident(1, [1, 2]);
+    let b = h.resident(2, [3]);
+    h.login();
+    let lists: Vec<_> = h
+        .log
+        .iter()
+        .filter_map(|action| match action {
+            Action::ConversationsListed(entries) => Some(entries),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_eq!(lists[0].iter().map(|e| e.resident_id).collect::<Vec<_>>(), [a, b]);
+    assert_eq!(lists[0][0].last_msg_id, msg(2));
+    h.serve_all(10.0);
+    assert_eq!(h.count(|a| matches!(a, Action::Http { body: None, .. })), 1);
+    assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 1);
+}
+
+#[test]
+fn recent_participants_cannot_bypass_the_service_gates_or_accept_a_stale_list() {
+    for (enabled, consent, server_mutes) in [(false, true, true), (true, false, true), (true, true, false)] {
+        let mut h = H::new();
+        h.resident(1, [1]);
+        h.m.set_gates(Gates {
+            consent,
+            mute_list_server_loaded: server_mutes,
+        });
+        h.start(enabled);
+        assert!(h.next_request_within(Duration::from_secs(10)).is_none());
+        assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 0);
+    }
+    let mut h = H::new();
+    h.resident(1, [1]);
+    h.start(true);
+    let old = h.next_request();
+    let body = h.list_body();
+    h.m.set_gates(Gates {
+        consent: false,
+        mute_list_server_loaded: true,
+    });
+    h.answer(&old, 200, Some(body.clone()));
+    assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 0);
+    h.m.set_gates(Gates {
+        consent: true,
+        mute_list_server_loaded: true,
+    });
+    h.start(true);
+    h.answer(&old, 200, Some(body));
+    assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 0);
+    let current = h.next_request();
+    h.answer(&current, 200, Some(Llsd::Array(vec![Llsd::Integer(1)])));
+    assert_eq!(h.count(|a| matches!(a, Action::ConversationsListed(_))), 0);
 }
