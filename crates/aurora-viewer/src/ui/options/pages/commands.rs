@@ -128,6 +128,14 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-commands-change-draw-distance-n-or-n-relative"),
             &field!(chat_commands.draw_distance),
         );
+        // Aurora's own: the Legacy Viewer has no command for it
+        command(
+            cx,
+            tr!("ui-options-commands-frame-rate-limit"),
+            tr!("ui-options-commands-cmd-fps"),
+            tr!("ui-options-commands-change-frame-rate-limit"),
+            &field!(chat_commands.frame_limit),
+        );
         command(
             cx,
             tr!("ui-options-commands-maximum-bandwidth"),

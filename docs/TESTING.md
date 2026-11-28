@@ -187,7 +187,8 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
 | `AURORA_LOG_NAME=<name>` | Name of the log file |
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
-| `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_SHADOWS`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
+| `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
+| `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
@@ -390,6 +391,17 @@ to the vertex shaders or to the passes is therefore checked with both,
 `AURORA_AA=3` and `AURORA_AA=6`: it is with the second that the terrain let
 the sky show through in patches
 (`AURORA_DEMO_POS="60,128"`, `AURORA_DEMO_ALTITUDE=86`).
+
+`AURORA_SHADOWS`: the shadow quality of Preferences › Graphics, 0 off, 1
+low to 4 ultra (a higher value is held to 4, as in the settings file). The
+Shadows switch follows it, as in Preferences: 0 turns it off, 1 to 4 on;
+with the switch off no object or avatar casts a shadow, whatever the
+quality. `AURORA_DEMO_SOFT_SHADOWS` comes after it: the scenario turns the
+switch on and raises a lower quality to High (3), over `AURORA_SHADOWS=0`
+too. Like the other overrides of settings, the values are saved with the
+profile of the run: the next run without the variable keeps them. On a grid
+launch that profile is the tester's own: set Shadows back in Preferences
+after the test.
 
 `AURORA_BLEND_ORDER`: the setting Preferences › Graphics › Image ›
 Transparency, "Order of transparent surfaces" (a list of Standard, Exact
@@ -3302,9 +3314,14 @@ Transaction windows, with the same variable:
 - `pay-layout`, `pay-hidden`, `pay-large`: four four-digit amounts, free
   field and hidden buttons, maximum amount.
 - `pay-vendor`, `pay-vendor-short` (#1869): a vendor with one L$ 180 price
-  and no free amount, like CasperVend. The price button pays at once (no
+  and no free amount, like CasperVend. With Contactless payment off
+  (Preferences › Aurora › Pay window), the price button pays at once (no
   Pay button below it); `-short` starts with L$ 100: the button stays
   enabled and opens Buy L$ for the missing L$ 80, the window staying open.
+  With Contactless payment on (the default), the price is chosen already
+  and the terminal's card, or the Pay button, pays it at the end of its
+  hold; short of L$, the same hold opens Buy L$. The window then says
+  "Payment accepted" and closes by itself after 1.5 s.
 - `buy-touch-menu` (#1869): the for-sale cube keeps the Touch click action
   and Buy is chosen from its menu; add `-confirm` to press Buy at frame 320
   (the log shows `demo purchase confirmed: … prim=971, price=10`).
@@ -4595,19 +4612,31 @@ of priority 5/6 must retain control. These fixtures never connect to a grid.
 
 AO quick controls: `AURORA_DEMO_AO=quick` opens the compact panel above the
 bottom AO button with a complete swimming set. `quick-missing` and
-`quick-empty` show the disabled swimming gate and empty catalogue. Inspect
-English/French, the set selector (selection keeps the panel open), the
-previous / auto cycle / next buttons beside it, AO enable, mutually exclusive
-swimming/water walking and the manager button. Check Escape, click-away and repeated toolbar clicks.
+`quick-empty` show the disabled swimming gate and empty catalogue. The panel
+is a card: its title with the pin (opens the mini window; lit while it is
+shown, a click then closes it) and Settings, the set picker (the login set
+starred; picking a set keeps the panel open) beside the power button, what
+plays (live dot, state and place, the name, and on a timer "Switches every …"
+with the time left on a track), previous / cycle (its time in a word: Off,
+Auto or the seconds) / next, and the Override sits, Swimming and Walk on water
+tiles (Swimming dimmed with an amber triangle while required animations are
+missing; Swimming and Walk on water exclude each other). Inspect
+English/French/Japanese. Check Escape, click-away and repeated toolbar clicks.
 Existing movement preferences and the full manager must reflect the same
 choices. The other menus/commands still open the full manager directly.
 
 Mini AO window: `AURORA_DEMO_AO=mini` seeds the same complete swimming set
 with the Mini AO window open, as after a relog with it open, and closes the
-full manager at frame 360. Capture around frame 600. Check the "now playing"
-line, previous / next, the set list, Sits, Settings (the full AO window opens
-and the mini window stays open), and the AO popup's "Open mini AO window",
-hidden while the window is shown and expanding it when it is minimized.
+full manager at frame 360. Capture around frame 600. The mini window is a
+one-line strip without a title bar or close button, as tall as the toolbar
+dock and on the toolbar islands' glass (moved by its background). Check the
+"now playing" area (set, state and place, the animation's name; a click lists
+the sets, "Manage sets…" and "Close mini AO"; a right click shows AO settings
+and Close mini AO), then the icon buttons and their tooltips: AO on / off,
+previous / auto cycle / next, Override sits, Swimming (greyed out while
+required animations are missing), Water walk and Settings (the full AO window
+opens and the mini window stays open). The AO popup's pin is lit while the
+strip is shown; a strip left minimized by an older layout comes back whole.
 
 For #1394 on the grid, turn automatic cycling off, choose a non-first stand
 from the manager and then from the quick arrows, and check it after logout/login
@@ -4680,7 +4709,7 @@ Movement presentation validation (2026-10-19): final `scripts/check.ps1` green, 
 
 Passage / water-walk validation (2026-10-18): full `scripts/check.ps1` green, 3,573 passed, zero failures, 26 ignored; scripts/formatting/Clippy clean. Built the default dev viewer and inspected `.scratch/ao-passage-layout-fr.png`, `ao-passage-layout-rebound-fr.png` and `ao-passage-layout-small-en.png`, compared with `ao-passage-layout-before-fr.png`. Both switches align beneath the run/flight boosts, concise passage text fits its column, default/rebound hints remain current, and swimming controls remain accessible at both viewport sizes. Last-five before/after FR medians: 60 FPS, UI 0.72/0.69 ms and GPU 2.04/2.09 ms; shared desktop load varies, so these are regression observations. Owned logs contain zero errors/panics and only the same synthetic missing-outfit warning. Human acceptance remains required before PR.
 
-Other existing AO modes: interface, interface-group, interface-track, interface-combine, interface-swim, interface-swim-missing, folder-names, folder-names-wait, 1, transitions, off, movement, movement-rebound, swim, swim-missing, firestorm, firestorm-wait, migrate, migrate-done, migrate-swim, migrate-alchemy, migrate-alchemy-done, empty, unavailable, design-current, design-tabs, design-movement, design-section, design-swim.
+Other existing AO modes: interface, interface-group, interface-track, interface-combine, interface-sets, interface-essentials, interface-swim, interface-swim-missing, folder-names, folder-names-wait, 1, transitions, off, movement, movement-rebound, swim, swim-missing, firestorm, firestorm-wait, migrate, migrate-done, migrate-swim, migrate-alchemy, migrate-alchemy-done, empty, unavailable.
 
 
 - **`AURORA_DEMO_PELVIS_CONSTRAINT=1`**: the plaza's avatars that play the
@@ -4736,7 +4765,7 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   jump, only its pace changes, for the avatars and `AURORA_DEMO_ANIMESH=1`
   animesh alike. Slow Motion Animations slows only our avatar (0.2), the
   others keep the global speed. Nothing is saved: a restart is back at 1.0.
-- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-swim|interface-swim-missing`**: approved native AO interface. `interface` has six synthetic standing entries; `interface-group` opens a simultaneous group, `interface-track` an independent cycle, `interface-combine` its guided creation dialog, and `interface-swim` one selected swimming slot with all eight resolved. `interface-swim-missing` removes Floating from that fixture: its state row must show an amber warning triangle, assigned required states a green check, and optional states no marker. The detail pane, compact AO panel and Movement gate share the triangle and missing-animation message; tooltips distinguish missing and assigned required states. No optional-slot counter remains. Test FR/EN, state navigation, single-click selection, row drag insertion/reload, creation from checked main entries, group-member add/remove/order, track cycle isolation, rename and dissociation. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory; all shared theme/font/widget files remain unchanged.
+- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-sets|interface-essentials|interface-swim|interface-swim-missing`**: the AO window, one page per group. `interface` opens General with Standing open (six synthetic standing entries); `interface-group` unfolds a group that plays together, `interface-track` opens a layer tab, `interface-combine` the guided dialog, `interface-sets` the "Your sets" panel, `interface-essentials` the six Essentials slots, and `interface-swim` the Swimming page with all eight required slots resolved. `interface-swim-missing` removes Floating: its slot shows the amber warning triangle, assigned slots a green check, empty optional slots a dashed circle, and the page the missing-animation message. Check EN/FR/JA, the set card and its panel (a click on a set opens it to edit, "Use this set" puts it in use and "Active" marks the set in use; sets dragged into a new order keep it; rename in place, duplicate, load at login, delete with its confirmation, the open set's sit and mouselook options, the New set and Import tiles, migration and reload), groups and their counts, slots folded until opened and each group keeping its open slot, drops from the inventory onto any slot, the take-turns card (the track of stops from Auto to 2 min, seconds, the time left on the knob while the slot plays, order menu), row drag reordering (the dropped row stays in place while it is saved; a move during a save waits its turn), together stacks (made from an entry's menu, add, rename, split, remove), layers (the + Layer tab, rename, move, dissolve, remove), Up / Down between slots, and the preview column: our outfit on the Inspect window's 3D stage, posed by a hidden copy of our avatar playing the previewed entry with its layers over our own face, tail and deformer animations (the slot's stock animation while empty), framed upright and held still, turned by a drag; its left edge resizes it; "Updating inventory…" then "Set saved" show beside the entry's name; the world must show no second avatar, shadow, light or name tag. A window saved at the old one-column size opens once at the three-column size. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory.
 - **`AURORA_DEMO_AO=unavailable`**: seeds a native AO, then at frame 360 applies the same in-place rename OpenSim sends on a Hypergrid teleport (`#Aurora` becomes `#Aurora (Unavailable)`, version −1). The AO window must still list its set. Inventory opens beside it on that renamed folder. Offline only; a reload while the folder is renamed finds no sets. The Legacy Viewer would make a second `#Firestorm` and `#AO` there; Aurora deliberately makes no twin `#Aurora`.
 - **`AURORA_DEMO_AO=folder-names`**: seeds an existing native AO (including all eight swimming slots) and an empty bridge directory under their previous `AO` / `Bridge` names. The real acknowledged startup edits must rename both to `#Aurora/Aurora AO` and `#Aurora/Aurora Bridge`; the AO selection and links remain unchanged. Opens the real inventory beside the AO after frame 360 with both sibling folders visible; capture at 1050 after bridge provisioning. Regression tests additionally cover an already worn current bridge retaining its folder/item/object identity and valid handshake without another copy/upload/detach, new-name precedence, pending/failed acknowledgements, an authoritative empty old AO and old interrupted-import protection. Human grid validation: confirm the two existing folders are renamed on login, the selected set and animations still work, and a second login creates no duplicate folder or legacy AO import.
 - **`AURORA_DEMO_AO=folder-names-wait`**: uses the same cached old native folders but withholds both inventory services until frame 720. Capture at 450: `AO` and `Bridge` are unchanged, the selected set still works and no metadata edit is sent. Capture at 1200: both folders have their new names and the bridge reaches Ready after its five-second inventory save. The factory must wait beyond its normal timeout if services are delayed, rename an already worn controller without replacing its identities, and still time out a request that was actually sent. The readiness gate is shared with AO startup; running/ready bridge commands continue independently of inventory availability. Offline only.
@@ -4752,7 +4781,6 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   In `interface-group` / `interface-track`, return to the state list and check the two-line group / track summary.
   With `interface` and `AURORA_TEXT_SIZE=2`, scroll the details to the bottom: Apply must remain fully visible.
 - **`AURORA_DEMO_AO=movement|movement-rebound|swim`**: test the actual integrated AO window. `movement` opens its persistent Movement (EXPERIMENTAL) tab, with a matching experimental heading and menu/toolbar/keybinding labels; `swim` opens the selected generic swimming list with synthetic contributed inventory links and expands only this owned offline window so the lists and cycle controls can be inspected; normal users retain their saved window size and scrolling. `swim-missing` opens Movement with one slot absent: swimming must remain unavailable with the shared warning triangle and missing-animation message. Confirm independent run/flight/swim/passage toggles, run and flight multipliers starting at x1, the active toolbar indicator, swim-state navigation, AO enable/pause, and animation choice/cycles. Ctrl+Alt+M and the movement toolbar open this same manager. Passage uses Ctrl plus the current jump keys (default E / Page Up); it requires its own switch, leaves text/media focus alone, and yields to explicit shortcut conflicts. Rebind Jump and confirm the displayed chord follows. Disable passage during its pulse to cancel it. In a normal human-driven grid session, assign all eight swimming slots in the selected set, enable swimming and verify another viewer sees the matching idle, movement, cushioned-entry and separate flight/shore exit animations. Ordinary AO disable/pause must not stop active swimming animations. Removing a slot or selecting an incomplete set must stop swimming; a different complete set cannot unlock that selection. No import-pack button or automatic fill/upload prompt may appear. Capture around frame 850.
-- **`AURORA_DEMO_AO=design-current|design-tabs|design-movement|design-section|design-swim`**: a native interactive layout study. The Current view reuses the existing AO body unchanged; the side workbench switches to Animations/Movement tabs or a collapsible section. Ctrl+Alt+M and the movement toolbar button open the prototype Movement tab and reopen its workbench; the separate movement floater stays hidden in this design scenario. Movement switches/sliders are temporary preview values and do not control motors or write account movement preferences. `design-swim` opens the AO swimming list and its matching avatar preview. The workbench selects simulated avatar animation states; swimming selection uses the actual AO state lists, including the eight separate swimming contexts in the synthetic inventory. Check AO activation/pause, state selection, animation double-click/cycles, independent motor switches and reset, and returning from movement controls to swimming animation selection. All inventory changes stay in the offline demo. Capture each layout around frame 850; keep the existing dimensions, palette, fonts and widgets for comparison.
 - **`AURORA_DEMO_ANIMESH=1|churn|alpha|alpha-cycle|points|far`**: animated root mesh, linked mesh flagged
   by a child and worn animesh, with independent skeletons of their own and
   alpha shadows. `churn`: the animesh on the ground (orange) also changes its
@@ -5775,7 +5803,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PANEL_ALPHA=<0..1>` | The face alpha of the plaza's alpha-mode test panels (0.98: 2 % transparency); a transparent emissive mask blends (#4517) |
 | `AURORA_DEMO_MASK_255=<alpha>` | A texture of flat alpha 250-254 on two panels; the one with a Mask of cutoff 255 is hidden; 255: no alpha channel, shown whole (#2276) |
 | `AURORA_DEMO_RIGGED_PROP=1` | A rigged mesh chain rezzed on a cube ahead of the start position, and the same chain worn by our avatar |
-| `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips beside our avatar |
+| `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
@@ -6046,7 +6074,8 @@ both open states and the selection count. Capture at frame 620.
   floating above the cube, is its bind shape applied without a skeleton.
   The same mesh worn by our avatar hangs down its back.
 - **`AURORA_DEMO_COPLANAR_LAYERS=1`**: one rigged mesh, a 0.5 x 0.8 m
-  plate of eight horizontal strips beside our avatar, worn sixteen times at
+  plate of eight horizontal strips behind our avatar, facing the start
+  camera, worn sixteen times at
   frame 120 (`demo_coplanar_layers.rs`): for each strip a skin copy (the
   upper-body bake) and a dark layer copy showing that strip alone, the
   other faces at texture-entry alpha 0. Both copies of a strip have the
@@ -6055,6 +6084,14 @@ both open states and the selection count. Capture at frame 620.
   (`DrawRecord::set_layer_rank`) puts a worn layer over the skin it lies
   on. Skin-coloured bands, one strip in two, mean the winner follows the
   order of the draw records again. Capture with `AURORA_AA=6` and `3`.
+  `AURORA_DEMO_COPLANAR_LAYERS=aux` shows the add-on of #3461 instead:
+  four strips, each one worn object of two faces with the same triangles,
+  its own dark opaque face and the upper-body bake at 85 % alpha (drawn
+  blended, as an add-on shows an aux channel), the dark face first on even
+  strips. Every strip must be skin-coloured with the dark face faintly
+  through it: a blended face, bake or not, lies over the opaque and masked
+  faces under it (`rigged_layer_rank`). A dark strip means the blended
+  bake ranks under the face it lies on again.
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -6611,6 +6648,14 @@ locked layouts, and the native versus ordinary button.
 again at the same position at frame 500: the context must be closed at frame 620,
 without executing a button action or reopening in the same input frame.
 
+`AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
+saved bars, whatever the settings say; the demo never shows it otherwise. Its
+answer is real and saved to the shared settings: "Try the Aurora interface"
+replaces the saved bars and keeps them for "Previous interface" (Customize
+interface, after the built-in interfaces), which puts them back. A capture only
+draws it and changes nothing. `notice-previous` opens Customize interface at
+frame 300 with "Previous interface" shown, even with no bars kept.
+
 `AURORA_DEMO_TOOLBAR=defaults` shows the restored layout without an SLURL toggle,
 with one information block, a separate media/music/volume block, and the
 notification bell alone in the rightmost block. The chat block starts at the left.
@@ -7110,6 +7155,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_UPDATE_TEST_ROOT=<folder>` | Throwaway installation served by a local feed |
 | `AURORA_UPDATE_TEST_VERSION=<tag>` | Dev build with a synthetic version for this test |
 | `AURORA_UPDATE_TEST_SLOW_START=<seconds>[,stuck]` | The updated viewer of this test starts slowly, moving on or stuck |
+| `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
 | `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
@@ -7147,6 +7193,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_MUTED_CHAT=aurora\|compact\|bubbles\|legacy\|lines[:hidden\|collapsed\|greyed]` | A blocked resident talking in nearby chat: the history hides, folds or greys the lines |
 | `AURORA_DEMO_OBJECT_CHAT=aurora\|compact\|bubbles\|legacy\|lines[:on][:im][:imlines][:inspect][:unnamed\|spoof]` | Residents talking among objects in the nearby chat, in a style; `on` makes what no person sent compact and quiet; `im` the friend's conversation, `imlines` its system lines compact; `unnamed` an object without a name imitating a resident, `spoof` the same marked "(no name)" |
 | `AURORA_DEMO_CHAT_RANGE=aurora\|compact\|bubbles\|legacy\|lines` | Residents and objects talking from near and from beyond the say range, the far lines dimmed |
+| `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
@@ -7508,8 +7555,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$ 500, the confirmation asked above the threshold (Preferences ›
   Payments). `sent`: the end of a payment, with its message. `group`: the
   Northern Wolves group as the payee (its insignia on the card), without a
-  message field. An object's payment
-  is `AURORA_DEMO_ACTIONS=pay`.
+  message field. With Preferences › Aurora › Pay window › Contactless
+  payment (on by default) the Aurora look shows its terminal in every mode:
+  hold the click on the card until the four lights are on, or press Pay,
+  which holds it; let go sooner and nothing is paid. `hold`: the terminal
+  drawn most of the way through a hold (the card on the reader, three
+  lights on), for a capture. `button`: the Pay button alone for this run,
+  as with the setting off; `classic`: the Legacy look for this run (the
+  shared settings are not changed by either). An object's payment is
+  `AURORA_DEMO_ACTIONS=pay`.
 - **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
   gifts, a sale and a purchase, an upload fee, a group's joining fee).
@@ -9167,6 +9221,22 @@ failure. Grid validation and any paid upload are performed by the human.
   (the Share confirmation opens), onto a group's (no hint, nothing given),
   and Escape during the drag (the messages come back). No grid is needed.
 
+- **Inventory Give checks**: use `AURORA_DEMO_CONV=aurora:compact` with
+  `AURORA_DEMO_INVENTORY=aurora-give-next-owner` and
+  `AURORA_DEMO_CONV_GIVE=next-owner`. The unattached object's current rights
+  include Transfer and its next-owner rights exclude Transfer. The private
+  chat drop opens the confirmation with Give enabled. With
+  `AURORA_DEMO_INVENTORY=aurora-give-worn` and
+  `AURORA_DEMO_CONV_GIVE=worn`, the worn full-permission boots are excluded.
+  Give is grey and the reason is visible in the dialog. Capture at frame
+  780 with `AURORA_FPS_LIMIT=60`. Debug logs from
+  `aurora_viewer::app::inventory` record the chat-drop preflight without
+  names or IDs.
+  The `inventory_drag_delivers_batched_motion_and_release_to_an_earlier_target`
+  regression presses an inventory row, delivers motion and release
+  together, and checks that a target drawn before the source receives the
+  item once. A short click still selects normally.
+
 - **`AURORA_DEMO_CONTENTS_DROP=world|panel[:ctrl][:drop]`**: with
   `AURORA_DEMO_INVENTORY=1` and `AURORA_DEMO_ACTIONS=1`, a selection of
   four entries (a notecard, a script, a sound and an object) is carried
@@ -9824,11 +9894,17 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the files built into the viewer. The demo and the update test
   installation never download the news, even with this
   variable.
-- **`AURORA_DEMO_UPDATE=1|progress|ready|ignored|beta|grace`**, with `AURORA_DEMO=1`: offer
+- **`AURORA_DEMO_UPDATE=1|progress|ready|ignored|beta|grace|protected|packaged`**, with `AURORA_DEMO=1`: offer
   of a synthetic version, download at 42% or download finished; `beta`
   offers a nightly beta (`0.7.7-beta.20261025.1`), as a viewer on the Beta
   channel sees it; `grace` is the offer below a new minimum version during
   its grace period (12 h left): "Sign in anyway" and "Update", no "Skip".
+  `protected` is the offer on an installation that cannot replace itself
+  (a folder this account cannot write, a sandbox): the reason in red and
+  "Open the release page" instead of "Update" (here it only closes the
+  window); `packaged` is the one of a package manager's installation
+  (`AURORA_PACKAGED`): "update through your package manager", "Skip this
+  version" and "Later" only.
   "Update" animates a simulated progress; "Cancel" goes back to the
   offer. No download and no file replacement. Login
   is inert and the login preferences stay intact.
@@ -9838,6 +9914,17 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   In a small window, the button stays reachable at the top right.
   `AURORA_DEMO_UPDATE_MAINTENANCE=cache|settings|both` shows the forced effects;
   when absent, the dialog announces the usual preservation and migrations.
+- **`AURORA_PACKAGED=1`**: set by a distribution package's launcher, whose
+  package manager installs Aurora's updates (`docs/LINUX.md`, *Updates*).
+  The viewer still checks at launch: a release it needs to sign in opens
+  the update window, which says to update through the package manager,
+  with no "Update" and no link to the download. No other release opens the
+  window or a notice, no periodic check runs (changing the channel checks
+  once), the Automatic mode downloads
+  nothing, and Preferences › Language and updates shows a note instead of
+  the update mode and interval (the channel stays). A manual "Check for updates" still shows what is
+  out. `0` or an empty value is the same as unset. To try it on a real
+  release check, run `scripts/test-update-linux.py --packaged`.
 - **`AURORA_DEMO_UPDATE_NOTICE=1|ready`**, with `AURORA_DEMO=1`: the notice a
   periodic update check shows in the world (made-up version 9.9.9), at frame
   700; `ready` is the one of a version already downloaded (Automatic mode).
@@ -10130,6 +10217,26 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the kiosk's at full brightness. Move the slider: the lines already shown
   follow it (1: no difference; 0.3: the far lines barely show). Above the
   chat bar a far line gets its own card, the card's glass undimmed.
+
+- **`AURORA_DEMO_COMPACT_WRAP=1|compact|aurora|bubbles|legacy`** (#3137):
+  seven nearby chat lines at the arrival, one every 0.3 s from 2 s in world:
+  the demo's long-named resident (`DEMO_LONG_NAME`) shouts a long line (the
+  SHOUTS tag), the resident of `DEMO_NOVA` says a paragraph and emotes a
+  long action, the long name sends a line with a long link and emoji, then
+  a paragraph in Arabic, `DEMO_NOVA` says "Thanks!", and an object says a
+  long line; the names are
+  those the demo's name service gives these ids. The Conversations window
+  (560 points wide) shows the nearby chat in the style named (`1` is
+  `compact`), for this launch only: the style saved in Preferences does not
+  change what it shows. In Compact, the name and its tags lead the first row
+  of a message, and its next rows come back under the name, using the whole
+  width: no narrow column after a long name, and the time column stays
+  clear. The Arabic paragraph, read from right to left, does the same from
+  the right edge: its first row ends there, after the name, and its next
+  rows use the whole width under the name. Select the line with the link:
+  the selection is under each row of the link, not over the name. With `AURORA_DEMO_STAFF=1` the `DEMO_NOVA` resident's name carries
+  the Aurora team's mark too. Narrow the window: the rows wrap again under
+  the name.
 
 - **`AURORA_DEMO_OBJECT_CHAT=aurora|compact|bubbles|legacy|lines[:on][:im][:imlines][:inspect][:unnamed|spoof]`**
   (#475, #741): nearby chat said at the arrival, two residents among a
@@ -13132,7 +13239,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
-| `AURORA_DEMO_SOUND=1`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible |
+| `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
 | `AURORA_DEMO_SOUND_HRTF=1`, `circle` or `updown` | A sound circling the listener and one rising above it and falling, for the 3D sound for headphones |
@@ -13593,8 +13700,8 @@ What the inventory must show with these scenarios:
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
   stream playing", the history kept. No sound is played.
-- **`AURORA_DEMO_SOUND=1|hud|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
-  sounds (in a development build, taken from the sound cache of grid
+- **`AURORA_DEMO_SOUND=1|ui|hud|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
+  sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief
   tick per sound). Without it the media play muted too: the viewer sends
   them a volume of 0, so a video in the demo is silent unless this is set.

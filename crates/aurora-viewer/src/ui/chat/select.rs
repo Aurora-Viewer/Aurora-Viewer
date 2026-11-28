@@ -166,6 +166,10 @@ enum Shape {
     },
     /// A link, a name, an emoji: selected whole.
     Atom(Rect),
+    /// One that wraps (a long link): where it stands on each of its rows.
+    /// Their union would cover what stands before it on its first row (a
+    /// compact row's name) and after it on its last.
+    AtomRows(Vec<Rect>),
 }
 
 #[derive(Clone)]
@@ -181,6 +185,33 @@ impl Piece {
         match &self.shape {
             Shape::Galley { pos, visual } => visual.galley.rect.translate(pos.to_vec2()),
             Shape::Atom(r) => *r,
+            Shape::AtomRows(rows) => rows.iter().fold(Rect::NOTHING, |all, r| all.union(*r)),
+        }
+    }
+
+    /// How far `pos` is from the piece, down then across: from the nearest
+    /// of its rows for a link that wraps.
+    fn distance(&self, pos: Pos2) -> (f32, f32) {
+        let to = |r: Rect| {
+            let dy = if pos.y < r.top() {
+                r.top() - pos.y
+            } else {
+                (pos.y - r.bottom()).max(0.0)
+            };
+            let dx = if pos.x < r.left() {
+                r.left() - pos.x
+            } else {
+                (pos.x - r.right()).max(0.0)
+            };
+            (dy, dx)
+        };
+        match &self.shape {
+            Shape::AtomRows(rows) => rows
+                .iter()
+                .map(|r| to(*r))
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or((f32::INFINITY, f32::INFINITY)),
+            _ => to(self.rect()),
         }
     }
 
@@ -189,6 +220,17 @@ impl Piece {
         match &self.shape {
             Shape::Galley { pos: origin, visual } => self.start + visual.cursor_at(pos - *origin).min(self.len),
             Shape::Atom(r) => self.start + if pos.x < r.center().x { 0 } else { self.len },
+            // the half the pointer is in, its rows put end to end
+            Shape::AtomRows(rows) => {
+                let gap = |r: &Rect| (r.top() - pos.y).max(pos.y - r.bottom()).max(0.0);
+                let nearest = (0..rows.len())
+                    .min_by(|&a, &b| gap(&rows[a]).partial_cmp(&gap(&rows[b])).unwrap_or(std::cmp::Ordering::Equal))
+                    .unwrap_or(0);
+                let before: f32 = rows[..nearest].iter().map(Rect::width).sum();
+                let total: f32 = rows.iter().map(Rect::width).sum();
+                let along = before + rows.get(nearest).map_or(0.0, |r| (pos.x - r.left()).clamp(0.0, r.width()));
+                self.start + if along < total * 0.5 { 0 } else { self.len }
+            }
         }
     }
 }
@@ -279,7 +321,21 @@ pub fn label(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
 /// A styled name-link paragraph can keep its click target while recording
 /// every character for a notice's selection.
 pub(crate) fn label_with_sense(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense) -> egui::Response {
-    if CURRENT.with_borrow(Option::is_none) {
+    label_placed(ui, text, sense, false)
+}
+
+/// [`label`] for a paragraph read from right to left that comes after other
+/// widgets of a wrapping row (a compact chat row's name and tags, #3137): its
+/// rows end at the row's right edge, where they are read from; the first one
+/// leaves those widgets their room, the next ones take the whole width under
+/// them, as a left-to-right text does from the left edge.
+pub fn label_from_right(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
+    label_placed(ui, text.into(), egui::Sense::hover(), true)
+}
+
+fn label_placed(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, from_right: bool) -> egui::Response {
+    let recorded = CURRENT.with_borrow(Option::is_some);
+    if !recorded && !from_right {
         let label = egui::Label::new(text).wrap().selectable(true);
         return ui.add(if sense == egui::Sense::hover() { label } else { label.sense(sense) });
     }
@@ -287,15 +343,18 @@ pub(crate) fn label_with_sense(ui: &mut egui::Ui, text: egui::WidgetText, sense:
     // A caller-supplied galley also defines its link hit boxes. Preserve
     // those positions instead of reordering that paragraph a second time.
     let laid_out = matches!(&text, egui::WidgetText::Galley(_));
-    let (pos, visual, resp) = if !laid_out && bidi::has_rtl(&shown) {
-        bidi_label(ui, text, sense)
+    let (pos, visual, resp) = if !laid_out && (from_right || bidi::has_rtl(&shown)) {
+        bidi_label(ui, text, sense, from_right)
     } else {
         let (pos, galley, resp) = wrapping_label(ui, text, egui::TextWrapMode::Wrap, sense);
         (pos, Visual::plain(galley), resp)
     };
     let len = shown.chars().count();
     let (start, selected, colors) = CURRENT.with_borrow_mut(|c| {
-        let c = c.as_mut().expect("a line is being drawn");
+        // (outside a conversation's line: drawn, nothing to select)
+        let Some(c) = c.as_mut() else {
+            return (0, None, None);
+        };
         let start = c.chars;
         c.chars += len;
         c.text.push_str(&shown);
@@ -413,11 +472,9 @@ fn start_after_previous_widget(ui: &egui::Ui, job: &mut egui::text::LayoutJob) {
 /// and clicks. It takes no area here, so the label's rect (a selected link's
 /// background, `atom_end`) does not cover them either.
 fn allocate_rows(ui: &mut egui::Ui, galley: &egui::Galley, pos: Pos2, sense: egui::Sense) -> egui::Response {
-    let skip = usize::from(galley.rows.len() > 1 && galley.rows[0].glyphs.is_empty());
     let mut response: Option<egui::Response> = None;
-    for (i, row) in galley.rows.iter().enumerate().skip(skip) {
-        let rect = if i == 0 { row.rect_without_leading_space() } else { row.rect() };
-        let r = ui.allocate_rect(rect.translate(pos.to_vec2()), sense);
+    for rect in row_rects(galley, pos) {
+        let r = ui.allocate_rect(rect, sense);
         response = Some(match response {
             Some(all) => all | r,
             None => r,
@@ -428,16 +485,43 @@ fn allocate_rows(ui: &mut egui::Ui, galley: &egui::Galley, pos: Pos2, sense: egu
     response
 }
 
+/// Where each row of a label drawn at `pos` stands, as `allocate_rows`
+/// takes them: the first one without its leading space, and not at all when
+/// the label starts on the next row. What a link that wraps hands
+/// [`atom_end_rows`].
+pub(crate) fn row_rects(galley: &egui::Galley, pos: Pos2) -> Vec<Rect> {
+    let skip = usize::from(galley.rows.len() > 1 && galley.rows[0].glyphs.is_empty());
+    galley
+        .rows
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .map(|(i, row)| {
+            let rect = if i == 0 { row.rect_without_leading_space() } else { row.rect() };
+            rect.translate(pos.to_vec2())
+        })
+        .collect()
+}
+
 /// `Label::layout_in_ui` for a text with right-to-left characters, in
 /// display order (`bidi`): in a wrapping row of widgets it starts after the
 /// previous one and goes on on the rows below, as a label does.
-fn bidi_label(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense) -> (Pos2, Visual, egui::Response) {
+/// `from_right` ([`label_from_right`]): those rows are aligned on the row's
+/// right edge. egui aligns a row by its glyphs, so the first row's leading
+/// space only shortens it (the line break counted it): it ends at the right
+/// edge like the others, clear of the widgets on its left.
+fn bidi_label(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, from_right: bool) -> (Pos2, Visual, egui::Response) {
     let job = text.into_layout_job(ui.style(), egui::FontSelection::Default, ui.text_valign());
     let mut job = Arc::unwrap_or_clone(job);
     if in_wrapping_row(ui) {
         start_after_previous_widget(ui, &mut job);
+        let mut x = ui.max_rect().left();
+        if from_right {
+            job.halign = egui::Align::RIGHT;
+            x = ui.max_rect().right();
+        }
         let visual = ui.fonts_mut(|f| bidi::layout(f, job, bidi::Base::Auto));
-        let pos = egui::pos2(ui.max_rect().left(), ui.cursor().top());
+        let pos = egui::pos2(x, ui.cursor().top());
         let response = allocate_rows(ui, &visual.galley, pos, sense);
         return (pos, visual, response);
     }
@@ -461,6 +545,22 @@ pub fn atom_begin(ui: &egui::Ui) -> Option<egui::layers::ShapeIdx> {
 
 /// After it: `text` is what it shows, `rect` where.
 pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, rect: Rect) {
+    atom_end_shaped(ui, behind, text, Shape::Atom(rect));
+}
+
+/// [`atom_end`] for a piece that may wrap (a link, [`row_rects`]): selected,
+/// its background is under each of its rows, not under their union, which
+/// covered the sender's name before a link that started on the name's row
+/// and went on under it (#3137).
+pub fn atom_end_rows(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, rows: Vec<Rect>) {
+    let shape = match rows.as_slice() {
+        [one] => Shape::Atom(*one),
+        _ => Shape::AtomRows(rows),
+    };
+    atom_end_shaped(ui, behind, text, shape);
+}
+
+fn atom_end_shaped(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, shape: Shape) {
     let Some(behind) = behind else {
         return;
     };
@@ -473,13 +573,18 @@ pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &st
         c.pieces.push(Piece {
             start,
             len,
-            shape: Shape::Atom(rect),
+            shape: shape.clone(),
         });
         let s = c.selected.clone()?;
         (s.start < start + len && s.end > start).then(|| c.colors.map_or(ui.visuals().selection.bg_fill, |(bg, _)| bg))
     });
     if let Some(bg) = selected {
-        ui.painter().set(behind, egui::Shape::rect_filled(rect, 0.0, bg));
+        let background = match shape {
+            Shape::Atom(rect) => egui::Shape::rect_filled(rect, 0.0, bg),
+            Shape::AtomRows(rows) => egui::Shape::Vec(rows.into_iter().map(|rect| egui::Shape::rect_filled(rect, 0.0, bg)).collect()),
+            Shape::Galley { .. } => egui::Shape::Noop,
+        };
+        ui.painter().set(behind, background);
     }
 }
 
@@ -511,7 +616,7 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
-        Shape::Atom(_) => piece.start..piece.start + piece.len,
+        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len,
         Shape::Galley { .. } => word_range(&row.text, piece.at(pos))?,
     };
     Some((row.seq, range, &row.text))
@@ -570,20 +675,7 @@ fn word_range(text: &str, at: usize) -> Option<Range<usize>> {
 /// The piece on the pointer's row of text, else the nearest one above or
 /// below it.
 fn nearest_piece(row: &Row, pos: Pos2) -> Option<&Piece> {
-    let distance = |p: &Piece| {
-        let r = p.rect();
-        let dy = if pos.y < r.top() {
-            r.top() - pos.y
-        } else {
-            (pos.y - r.bottom()).max(0.0)
-        };
-        let dx = if pos.x < r.left() {
-            r.left() - pos.x
-        } else {
-            (pos.x - r.right()).max(0.0)
-        };
-        (dy, dx)
-    };
+    let distance = |p: &Piece| p.distance(pos);
     row.pieces
         .iter()
         .min_by(|a, b| distance(a).partial_cmp(&distance(b)).unwrap_or(std::cmp::Ordering::Equal))
