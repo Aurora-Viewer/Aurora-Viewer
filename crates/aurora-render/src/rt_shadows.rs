@@ -1685,6 +1685,16 @@ pub(crate) fn gather(
     }
     out.posed.clear();
     out.groups.clear();
+    // the skeletons whose levels the render thread could not make or build
+    // (rt_levels.rs): posed again, as never built
+    let lost = crate::rt_levels::take_lost();
+    if lost.all || !lost.keys.is_empty() {
+        for (key, s) in tracker.skeletons.iter_mut() {
+            if lost.all || lost.keys.contains(key) {
+                s.built = false;
+            }
+        }
+    }
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2739,6 +2749,9 @@ pub(crate) struct RtShadows {
     pipeline: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     bottoms: HashMap<Key, Bottom>,
+    /// The making of the levels, which a full video memory refuses
+    /// (rt_levels.rs).
+    making: crate::rt_levels::Making,
     /// The bottom levels nothing uses any more, with the frame each was
     /// retired on, the oldest first ([`RETIRE_FRAMES`]).
     retired: VecDeque<(u64, wgpu::Blas)>,
@@ -3052,6 +3065,7 @@ impl RtShadows {
             pipeline,
             buffer,
             bottoms: HashMap::new(),
+            making: crate::rt_levels::Making::new(),
             retired: VecDeque::new(),
             arena: None,
             tlas: None,
@@ -3292,6 +3306,7 @@ impl Poser {
         encoder: &mut wgpu::CommandEncoder,
         faces: &Faces,
         movers: &[Mover<'_>],
+        making: &mut crate::rt_levels::Making,
     ) -> (usize, usize) {
         let frame = self.frame;
         // a level made for each skeleton built with faces its level was
@@ -3306,16 +3321,21 @@ impl Poser {
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
             let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-            let blas = device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("rt shadows skeleton"),
-                    flags: posed_build_flags(),
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
+            let Some(blas) = making.blas(
+                device,
+                "rt shadows skeleton",
+                posed_build_flags(),
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: sizes.clone(),
                 },
-            );
+            ) else {
+                // refused (rt_levels.rs): the skeleton is not traced, nor
+                // its level of other faces built from these, and it is
+                // posed again for a later try
+                self.levels.remove(&group.key);
+                crate::rt_levels::lose_skeleton(group.key);
+                continue;
+            };
             self.levels.insert(
                 group.key,
                 Level {
@@ -3346,12 +3366,22 @@ impl Poser {
         }
         let wanted = (placed.len() + movers.len()).max(1).next_power_of_two().max(64);
         if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
-            self.tlas = Some(device.create_tlas(&wgpu::CreateTlasDescriptor {
-                label: Some("rt shadows skeletons"),
-                max_instances: wanted as u32,
-                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-            }));
+            let Some(tlas) = making.tlas(device, "rt shadows skeletons", wanted as u32) else {
+                // refused (rt_levels.rs): nothing posed is traced until it
+                // is made, and the levels made for this frame's poses, now
+                // not built, are made again with the skeletons posed again
+                for &(g, _) in &self.offsets {
+                    let key = faces.groups[g].key;
+                    self.levels.remove(&key);
+                    crate::rt_levels::lose_skeleton(key);
+                }
+                self.tlas = None;
+                self.placed.clear();
+                self.movers = 0;
+                self.filled = 0;
+                return (0, 0);
+            };
+            self.tlas = Some(tlas);
             self.filled = 0;
         }
         // the faces' records, each skeleton's where its instance says,
@@ -3447,6 +3477,16 @@ impl Poser {
     /// a moving face.
     fn traced(&self) -> Option<&wgpu::Tlas> {
         self.tlas.as_ref().filter(|_| !self.placed.is_empty() || self.movers > 0)
+    }
+
+    /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
+    fn start_afresh(&mut self) {
+        self.levels.clear();
+        self.tlas = None;
+        self.placed.clear();
+        self.movers = 0;
+        self.filled = 0;
+        crate::rt_levels::lose_skeletons();
     }
 }
 
@@ -3918,6 +3958,13 @@ impl RtShadows {
                 g.probes.rebase();
             }
         }
+        // the last frame's refusals, and a frame wgpu rejected for a level
+        // never built, which every frame after it would be too
+        // (rt_levels.rs)
+        self.making.settle();
+        if self.making.reset_due() {
+            self.start_afresh();
+        }
         let new_set = self.set != Some(faces.set);
         if new_set {
             self.still = faces.still.clone();
@@ -4074,67 +4121,80 @@ impl RtShadows {
             self.queue.pop();
         }
         // made within the frame's time for it, the first always
-        let making = std::time::Instant::now();
+        let making_since = std::time::Instant::now();
         let mut created: Vec<wgpu::Blas> = Vec::with_capacity(new.len());
         for (_, size, _) in &new {
-            if !created.is_empty() && making.elapsed() >= BUILD_TIME {
+            if !created.is_empty() && making_since.elapsed() >= BUILD_TIME {
                 break;
             }
-            created.push(device.create_blas(
-                &wgpu::CreateBlasDescriptor {
-                    label: Some("rt shadows face"),
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                },
+            // one the memory refuses ends the frame's making: it and those
+            // after it wait like those the frame had no time for
+            // (rt_levels.rs)
+            let Some(blas) = self.making.blas(
+                device,
+                "rt shadows face",
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
                 wgpu::BlasGeometrySizeDescriptors::Triangles {
                     descriptors: vec![size.clone()],
                 },
-            ));
+            ) else {
+                break;
+            };
+            created.push(blas);
         }
         let (late, moving) = unmade(&mut new, created.len(), &mut self.queue, &mut index);
         triangles -= late;
         waiting += moving + self.queue.len();
-        // the levels of the cells posed this frame
-        let baked: Vec<(usize, u32, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>, wgpu::Blas)> = bake
-            .iter()
-            .zip(&self.poser.baked)
-            .map(|(&n, &offset)| {
-                let sizes: Vec<_> = cell_geometries(&cells[n].faces)
-                    .map(|(vertices, opaque)| posed_size(vertices, opaque))
-                    .collect();
-                let blas = device.create_blas(
-                    &wgpu::CreateBlasDescriptor {
-                        label: Some("rt shadows cell"),
-                        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                    },
-                    wgpu::BlasGeometrySizeDescriptors::Triangles {
-                        descriptors: sizes.clone(),
-                    },
-                );
-                (n, offset, sizes, blas)
-            })
-            .collect();
+        // the levels of the cells posed this frame; a cell whose level the
+        // memory refuses waits for a later frame, keeping the level an
+        // earlier set left it if any
+        let mut baked: Vec<(usize, u32, Vec<wgpu::BlasTriangleGeometrySizeDescriptor>, wgpu::Blas)> = Vec::with_capacity(bake.len());
+        let mut refused_cells: Vec<usize> = Vec::new();
+        for (&n, &offset) in bake.iter().zip(&self.poser.baked) {
+            let sizes: Vec<_> = cell_geometries(&cells[n].faces)
+                .map(|(vertices, opaque)| posed_size(vertices, opaque))
+                .collect();
+            match self.making.blas(
+                device,
+                "rt shadows cell",
+                wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                wgpu::BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: sizes.clone(),
+                },
+            ) {
+                Some(blas) => baked.push((n, offset, sizes, blas)),
+                None => refused_cells.push(n),
+            }
+        }
         part(1);
         // the scene's top level: built when its set changed, when a cell's
         // level is made, when the last bottom level it waited for is, and
         // now and then on the way
-        let rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
+        let mut rebuild = fresh || !baked.is_empty() || (self.stale && (self.queue.is_empty() || frame - self.built_at >= CATCH_UP));
         if rebuild {
             // grown in powers of two
             let wanted = (self.still.len() + cells.len()).max(1).next_power_of_two().max(1024);
             if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
-                self.tlas = Some(device.create_tlas(&wgpu::CreateTlasDescriptor {
-                    label: Some("rt shadows scene"),
-                    max_instances: wanted as u32,
-                    flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
-                    update_mode: wgpu::AccelerationStructureUpdateMode::Build,
-                }));
+                match self.making.tlas(device, "rt shadows scene", wanted as u32) {
+                    Some(tlas) => self.tlas = Some(tlas),
+                    // refused (rt_levels.rs): the top level stands as it
+                    // was built, with levels that all were, and is built
+                    // again on a later frame; the levels made now are
+                    // built all the same
+                    None => {
+                        rebuild = false;
+                        self.stale = true;
+                    }
+                }
             }
         }
         let Some(tlas) = self.tlas.as_mut() else {
+            // no top level yet to build: the cells chosen wait (the faces
+            // are chosen again from the set, `fresh`)
+            self.cell_queue.extend(refused_cells.iter().chain(baked.iter().map(|b| &b.0)).rev());
             return;
         };
+        self.cell_queue.extend(refused_cells.iter().rev());
         if rebuild {
             let mut placed = 0usize;
             // every slot: one past this set's would keep an earlier set's
@@ -4287,7 +4347,7 @@ impl RtShadows {
                 })
             })
             .collect();
-        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers);
+        let (skeletons_built, skeletons) = self.poser.build(device, queue, encoder, faces, &movers, &mut self.making);
         let moving = movers.len();
         drop(movers);
         part(3);
@@ -4334,6 +4394,22 @@ impl RtShadows {
             self.cpu.sets += 1;
             self.cpu.set_us += us;
         }
+    }
+
+    /// Every level let go of, for the frames to make them again as the
+    /// budgets allow, as for a region that comes: a submit was rejected
+    /// for one never built, which the top levels would go on placing.
+    fn start_afresh(&mut self) {
+        let frame = self.frame;
+        self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+        self.retired.extend(self.merged.drain().map(|(_, m)| (frame, m.blas)));
+        self.tlas = None;
+        // (a new set for the frame: the cells and the faces queued again)
+        self.set = None;
+        self.queue.clear();
+        self.cell_queue.clear();
+        self.stale = true;
+        self.poser.start_afresh();
     }
 
     /// The trace of the mask through the top level as it stands.
