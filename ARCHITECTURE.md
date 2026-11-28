@@ -2378,8 +2378,9 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 │  ├─ automation-window-border.ps1 dashed yellow outline of the automated-test windows (Windows)
 │  ├─ ffmpeg-pack.sh            the Director's ffmpeg pack (bash): its pinned sources, build per system, check, archive and corresponding source; run by `.github/workflows/ffmpeg-pack.yml`
 │  ├─ review-claim.ps1          review claims: a maintainer claims someone else's PR before reviewing it and releases it once the review hands it on, re-reviews held for their previous reviewer (rules in `tools/review-claim.ps1`, tested by `test-review-claim.ps1`)
-│  └─ tools/                    aurora-tools: menu, interface (ui), checks and repair (checks), actions, live PRs (prs), releases, reset (reset), Claude Code permissions (claude), review claim rules (review-claim)
-├─ .claude/                     Claude Code settings shared by every contributor's agents: `settings.json` runs `hooks/shell-rules.sh` before each shell command of an agent, which refuses the ones AGENTS.md forbids (section 5, "Tools"; tested by `scripts/test-agent-hook.ps1`); `skills/` holds the routines the agents load by name (`review-claim`: the claim and release around a review)
+│  ├─ review-queue.ps1          the maintainers' review queue: others' PRs to review next, in order, without those claimed or held for someone else, and what waits on you (`-Pending`) (rules in `tools/review-queue.ps1` over those of `tools/review-claim.ps1`, tested by `test-review-queue.ps1`)
+│  └─ tools/                    aurora-tools: menu, interface (ui), checks and repair (checks), actions, live PRs (prs), releases, reset (reset), Claude Code permissions (claude), review claim rules (review-claim), review queue rules (review-queue)
+├─ .claude/                     Claude Code settings shared by every contributor's agents: `settings.json` runs `hooks/shell-rules.sh` before each shell command of an agent, which refuses the ones AGENTS.md forbids (section 5, "Tools"; tested by `scripts/test-agent-hook.ps1`); `skills/` holds the routines the agents load by name (`review-claim`: the claim and release around a review; `review-queue`: what to review next)
 └─ .github/                     CI and wiki publication (workflows/, actions/), release and nightly betas, PR template, Dependabot
 ```
 

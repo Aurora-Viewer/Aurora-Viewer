@@ -641,7 +641,7 @@ change to the interface:
      follow-up commands once and for all: `gh pr view / list / checks /
      comment`, `gh run view / list / watch`, `gh issue list / view / edit /
      comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`,
-     `issue-board.ps1` and `review-claim.ps1`. Run
+     `issue-board.ps1`, `review-claim.ps1` and `review-queue.ps1`. Run
      each one alone, with no `cd`, `;` or variable around it, so that it
      matches the rule.
 10. **After the merge**: first move to the main repository, **in a separate
@@ -829,7 +829,16 @@ the PR's assignee (your human's account); the Claude Code routine
   `## Changes requested`, so that whoever takes the next round can claim
   it; and whenever you stop without a review. A ✅ keeps the claim until the
   merge; if your human decides not to merge, release it.
-- On Linux the agents run it with `pwsh ./scripts/review-claim.ps1`.
+- **Which PR to review next** comes from the review queue
+  (`./scripts/review-queue.ps1`; the Claude Code routine
+  `.claude/skills/review-queue`), which leaves out what the claims hold for
+  someone else and never claims anything itself. First what already waits
+  on your human (`-Pending`: their ✅ PRs nobody merged, their ⚠️ PRs on a
+  decision), then the queue's order: re-reviews, then PRs tied to a crash,
+  then fixes, then the rest; your human picks, and each PR picked is
+  claimed and reviewed as above.
+- On Linux the agents run them with `pwsh ./scripts/review-claim.ps1` and
+  `pwsh ./scripts/review-queue.ps1`.
 
 Then post the review as a comment (`gh pr comment <n> --body-file …`). The
 file given to `--body-file` (like the one of the PR description) is a draft
