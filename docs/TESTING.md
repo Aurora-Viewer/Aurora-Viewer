@@ -231,9 +231,9 @@ its size and hash are the catalogue's: a wrong file is deleted.
 (`http` or `https` on 127.0.0.1, `localhost` or [::1]; anything else is
 ignored, with a warning in the log), so that a test never fetches the
 real files: the catalogue's sizes and hashes still apply. For example,
-`python -I -m http.server 8765 --bind 127.0.0.1 --directory <folder with
+`python -I -m http.server 8799 --bind 127.0.0.1 --directory <folder with
 the .gguf files>` (which ignores Range: the restart path) and
-`AURORA_TRANSLATE_DOWNLOAD_BASE=http://127.0.0.1:8765`.
+`AURORA_TRANSLATE_DOWNLOAD_BASE=http://127.0.0.1:8799`.
 `AURORA_TRANSLATE_MODELS_DIR` names the folder the models go into, a
 temporary one for a test. The log says `translation: downloading the model
 <file> (qwen2, 1065 MB) from <host>`, then `downloaded and checked in … s`,
