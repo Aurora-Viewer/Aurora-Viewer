@@ -1,6 +1,8 @@
-//! AURORA_DEMO_TRANSLATE=1[:im][:menu][:outgoing][:prefs]: the local chat
-//! translation for the run, never saved ("Translate incoming chat" is on in
-//! `translate::effective`, the model is `AURORA_TRANSLATE_MODEL`'s).
+//! AURORA_DEMO_TRANSLATE=1[:im][:menu][:outgoing][:prefs][:off][:offer]
+//! [:download][:downloading][:failed][:fetch]: the local chat translation
+//! for the run, never saved ("Translate incoming chat" is on in
+//! `translate::effective`, the model is `AURORA_TRANSLATE_MODEL`'s, or the
+//! one downloaded in the run).
 //!
 //! Demo residents say lines in Japanese, Spanish, French, Brazilian
 //! Portuguese and German in the nearby chat, then an English line, a `/me`
@@ -13,6 +15,13 @@
 //! turns "Translate incoming chat" off for the run once the lines are
 //! translated (the model is dropped; not with `outgoing`, whose button keeps
 //! it ten minutes).
+//!
+//! The model's download: `offer` shows the card that offers it (its answer
+//! kept for the run); `download` opens Preferences on the choice of a
+//! model; `downloading` and `failed` show it with a download under way or
+//! one that failed, without the network; `fetch` downloads the recommended
+//! model as if chosen, from `AURORA_TRANSLATE_DOWNLOAD_BASE` only (a server
+//! of this PC), and uses it for the run.
 //!
 //! The lines are fixed texts in those languages on purpose, not catalogue
 //! messages: they are what the model translates, whatever the interface's
@@ -36,6 +45,11 @@ pub const MENU: u64 = 1220;
 const PREFS: u64 = 1260;
 /// `off`: translation turned off.
 const OFF: u64 = 1500;
+/// The offer's card (`offer`), Preferences on the download (`download`,
+/// `downloading`, `failed`), the download of the recommended model (`fetch`).
+const OFFER: u64 = 660;
+const DOWNLOAD: u64 = 700;
+const FETCH: u64 = 760;
 
 /// The German line of `outgoing`.
 const OUTGOING_TEXT: &str = "Hallo zusammen! Ich bin gleich wieder da, muss kurz was essen.";
@@ -148,6 +162,8 @@ pub enum Window {
     /// Conversations, on this conversation (None: the nearby chat).
     Conversations(Option<Uuid>),
     Preferences,
+    /// Preferences on the choice of a model to download.
+    Download,
 }
 
 /// The window to open at `frame`.
@@ -156,8 +172,47 @@ pub fn window(frame: u64) -> Option<Window> {
         OPEN => Some(Window::Conversations(None)),
         SHOW_IM if flag("im") => Some(Window::Conversations(Some(super::DEMO_FRIEND))),
         PREFS if flag("prefs") => Some(Window::Preferences),
+        DOWNLOAD if ["download", "downloading", "failed", "fetch"].into_iter().any(flag) => Some(Window::Download),
         _ => None,
     }
+}
+
+/// The download's state shown at `frame` without the network
+/// (`downloading`: under way, a little less than half done; `failed`: the
+/// file was not the expected one).
+pub fn shown(frame: u64) -> Option<crate::translate::download::State> {
+    use crate::translate::download::{Failure, Progress, State};
+    if frame != DOWNLOAD {
+        return None;
+    }
+    let model = crate::translate::catalog::recommended();
+    if flag("downloading") {
+        Some(State::Running {
+            model,
+            progress: Progress {
+                received: model.size / 20 * 9,
+                total: model.size,
+                checking: false,
+            },
+        })
+    } else if flag("failed") {
+        Some(State::Failed {
+            model,
+            failure: Failure::Integrity,
+        })
+    } else {
+        None
+    }
+}
+
+/// The recommended model is downloaded at `frame` (`fetch`).
+pub fn fetch(frame: u64) -> bool {
+    frame == FETCH && flag("fetch")
+}
+
+/// The offer's card shows at `frame` (`offer`).
+pub fn offer(frame: u64) -> bool {
+    frame == OFFER && flag("offer")
 }
 
 /// The scenario's part in the conversations' state.
