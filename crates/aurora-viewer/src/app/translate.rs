@@ -17,12 +17,19 @@ pub(super) fn effective(settings: &Settings, demo: bool, service: &crate::transl
     if let Some(language) = service.session_outgoing.filter(|_| demo) {
         eff.outgoing = language;
     }
+    if demo && service.demo_off {
+        eff.incoming = false;
+    }
     eff
 }
 
 impl App {
-    /// The model's state for Preferences › Chat › Translation.
+    /// The model's state for Preferences › Chat › Translation, while it is
+    /// open.
     pub(super) fn translate_options(&mut self) {
+        if !self.panels.settings {
+            return;
+        }
         let eff = effective(&self.settings, self.demo, &self.translation);
         self.options_ui.translate_status = self.translation.status(&eff);
         self.options_ui.translate_model_env = crate::translate::Env::get().model.as_ref().map(|p| p.display().to_string());
