@@ -1227,6 +1227,17 @@ impl Outside {
             .map(|native| native.window.scale_factor())
     }
 
+    /// The window of the interface the window outside `id` shows: `None`
+    /// for the viewer's own window.
+    pub fn viewport_of(&self, id: WindowId) -> Option<egui::ViewportId> {
+        self.shared
+            .borrow()
+            .windows
+            .iter()
+            .find(|(_, native)| native.window.id() == id)
+            .map(|(viewport, _)| *viewport)
+    }
+
     /// The window outside `id` has the focus.
     pub fn has_focus(&self, id: WindowId) -> bool {
         self.shared

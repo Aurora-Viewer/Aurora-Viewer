@@ -5,8 +5,10 @@
 //! long-named resident (`DEMO_LONG_NAME`) shouts (the SHOUTS tag), the
 //! resident of `DEMO_NOVA` (the Aurora team's mark with AURORA_DEMO_STAFF=1)
 //! says a paragraph, an emote and a short line, the long name a line with a
-//! long link and emoji, and an object a long line (its own compact row). The
-//! names shown are those the demo's name service gives these ids.
+//! long link and emoji, then a paragraph in Arabic (read from right to left:
+//! its rows come back under the name from the right edge), and an object a
+//! long line (its own compact row). The names shown are those the demo's
+//! name service gives these ids.
 //! The lines come at the arrival, one every 0.3 s from 2 s in world; the
 //! Conversations window shows them in the style named (`1` is `compact`).
 
@@ -36,6 +38,12 @@ const LONG_NAME: Uuid = crate::demo::DEMO_LONG_NAME;
 const OBJECT: Uuid = Uuid::from_u128(0xC0A7_3137_0000_0000_0000_0000_0000_0002);
 /// A link longer than a narrow window's row, which wraps inside itself.
 const LINK: &str = "https://example.com/aurora/notes/compact-layout/wrapping/a-path-long-enough-to-wrap";
+
+/// A paragraph read from right to left, long enough to wrap ("Hello
+/// everyone, this is a long message written from right to left, to see how
+/// its rows come back under the sender's name and use the whole width of
+/// the window"). Content of the scenario, the same in every language.
+const RTL: &str = "مرحبا بالجميع، هذه رسالة طويلة مكتوبة من اليمين إلى اليسار لنرى كيف تعود أسطرها تحت اسم المرسل وتستعمل عرض النافذة كله";
 
 /// The scenario's lines, in order: sender, name, text, source, volume.
 fn lines() -> Vec<(Uuid, String, String, ChatSourceType, ChatType)> {
@@ -72,6 +80,7 @@ fn lines() -> Vec<(Uuid, String, String, ChatSourceType, ChatType)> {
             ChatSourceType::Agent,
             ChatType::Normal,
         ),
+        (LONG_NAME, long, RTL.to_owned(), ChatSourceType::Agent, ChatType::Normal),
         (
             NOVA,
             nova,
@@ -157,5 +166,10 @@ mod tests {
         assert!(lines.iter().filter(|l| l.2.chars().count() > 60).count() >= 2);
         assert!(lines.iter().any(|l| l.2.starts_with("/me ")));
         assert!(lines.iter().any(|l| l.4 == ChatType::Shout));
+        assert!(
+            lines
+                .iter()
+                .any(|l| crate::ui::bidi::rtl_paragraph(&l.2) && l.2.chars().count() > 60)
+        );
     }
 }

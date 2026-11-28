@@ -138,8 +138,12 @@ thread_local! {
 
 /// `text_rows`, in which a text drawn after other widgets (a compact chat
 /// row's name and tags, #3137) goes on after them on the same row: its wrapped
-/// rows start at the row's left edge, not under the last widget. Only a
-/// left-to-right text continues; a right-to-left one keeps its own rows.
+/// rows start at the row's left edge, not under the last widget. A
+/// right-to-left text that is one run of text continues too, from the
+/// row's right edge ([`Emoji::rich_text`], `select::label_from_right`); one
+/// made of several pieces (pictures, links, a search match) keeps its own
+/// rows after the widgets, which egui cannot shorten for the first row
+/// alone.
 pub fn text_rows_continued<R>(ui: &mut egui::Ui, size: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     text_rows(ui, size, |ui| {
         let outer = CONTINUED.replace(Some(ui.scope_id()));
@@ -336,7 +340,14 @@ impl Emoji {
             // (in a conversation, its selection is the conversation's; a
             // text read from the right starts at the right edge)
             if super::bidi::rtl_paragraph(text) {
-                text_rows_in(ui, size, true, |ui| super::chat::select::label(ui, rt));
+                if CONTINUED.get() == Some(ui.scope_id()) {
+                    // alone after the widgets of its row (a compact chat
+                    // row's name): one text, read from the right edge, whose
+                    // next rows come back under those widgets
+                    super::chat::select::label_from_right(ui, rt);
+                } else {
+                    text_rows_in(ui, size, true, |ui| super::chat::select::label(ui, rt));
+                }
             } else {
                 super::chat::select::label(ui, rt);
             }
