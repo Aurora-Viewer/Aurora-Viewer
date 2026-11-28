@@ -164,14 +164,17 @@ own history (Build and its tool windows, the poser, Director) in front of the
 editor or focused in its own native window, and to a web page, a media face or
 Director's timeline holding the keyboard (a click on any window laid over the
 Director, the editor's foreground windows included, does not give it the
-keyboard, nor does another window popped out with the system's focus,
-whose keys the viewer's handling also hears, while the Director's own
-popped-out window with the focus has it; a click in a menu itself
-changes nothing); while the editor is open no gesture
+keyboard; a click in a menu itself changes nothing; while a window popped
+out with the system's focus, whose keys the viewer's handling also hears,
+the keyboard follows that focus, the Director's own popped-out window having
+it, and back in the viewer's window the last click there decides); while the editor is open no gesture
 plays on it. The editor popped out into its own native window takes its keys
 there only (`ToolbarUi::outside_key`; `ToolbarUi::keeps_outside_key` keeps
-them from the timeline, Director and Build behind it), not while a dialog
-waits in the viewer's window.
+them from the timeline, Director and Build behind it, by the window each press
+came from), not while a dialog waits in the viewer's window. A step taken by a
+key takes every other undo or redo pressed in the same frame, so none reaches
+Build behind. An undo or redo that leaves the selected interface as it was
+leaves a save waiting for its reply acknowledged.
 One-level drawer contents persist in the toolbar settings, reuse the same native
 handlers and drag payload, and can move between drawers and all four bars.
 `ui/toolbar/surface_drop.rs` freezes idle button-face geometry throughout a drag,

@@ -22570,9 +22570,15 @@ impl App {
         // an interface loaded while editing, undone or redone: what it wrote
         // besides the bars, as a load does
         if let Some(load) = self.toolbar_ui.take_load_back() {
+            let selected = self.settings.toolbar_selection.clone();
             let again = load.take_back(&mut self.settings);
             self.toolbar_ui.load_taken_back(again);
-            self.toolbar_ui.notecards.selection_changed();
+            // a save waiting for its reply stays acknowledged unless the
+            // selected interface itself changed (a Conversations edit
+            // undone carries only the chat thumbnails)
+            if self.settings.toolbar_selection != selected {
+                self.toolbar_ui.notecards.selection_changed();
+            }
             self.settings.save();
             a.settings_changed = true;
         }
@@ -26573,11 +26579,14 @@ impl ApplicationHandler for App {
                     // Undo and redo pressed in the interface editor popped
                     // out in its own window are its own (`outside_key`): the
                     // timeline, the Director or the build tools behind it
-                    // would undo an edit of theirs with the same press.
+                    // would undo an edit of theirs with the same press. The
+                    // window the press came from decides, not the last
+                    // frame's focus.
                     if pressed
                         && from_outside
+                        && let Some(from) = self.outside.viewport_of(id)
                         && let Some(key) = crate::keybinds::native_shortcut_key(&ke.logical_key, code)
-                        && self.toolbar_ui.keeps_outside_key(&self.egui_ctx, key, mods)
+                        && self.toolbar_ui.keeps_outside_key(from, key, mods)
                     {
                         self.down.remove(&Input::key(code));
                         return;

@@ -1213,6 +1213,16 @@ impl Outside {
         }
     }
 
+    /// The window of the interface whose window outside is `id`.
+    pub fn viewport_of(&self, id: WindowId) -> Option<egui::ViewportId> {
+        self.shared
+            .borrow()
+            .windows
+            .iter()
+            .find(|(_, native)| native.window.id() == id)
+            .map(|(viewport, _)| *viewport)
+    }
+
     /// The scale of the window outside `id`.
     pub fn scale_of(&self, id: WindowId) -> Option<f64> {
         self.shared

@@ -433,8 +433,11 @@ impl ToolbarUi {
         let Some((target, load)) = self.history.step(request) else {
             return false;
         };
-        if let Some((key, modifiers)) = key {
-            ctx.input_mut(|i| i.consume_key(modifiers, key));
+        // every undo or redo of the frame, not only the one applied: a
+        // second pressed in the same frame (a slow one) would otherwise
+        // reach the window behind, the build tools' history
+        if key.is_some() {
+            consume_history_keys(ctx);
         }
         let mut restored = target.settings;
         // the frame's settings, the lock set aside included: `restore_lock`
@@ -502,13 +505,12 @@ impl ToolbarUi {
 
     /// A press that the editor popped out in its own window hands on to the
     /// viewer's handling (no field of its own reads it) is its undo or
-    /// redo while that window has the system's focus: kept from the
-    /// animation timeline, the Director and the build tools behind it,
-    /// which would undo an edit of their own with the same press
-    /// (`outside_key` takes it in the editor's own pass).
-    pub(crate) fn keeps_outside_key(&self, ctx: &egui::Context, key: egui::Key, mods: crate::keybinds::Mods) -> bool {
-        let id = egui::Id::unique(super::editor::WINDOW);
-        self.open && crate::outside::native(ctx, id) && crate::outside::in_focus(ctx, id) && EditHistory::from_key(key, mods).is_some()
+    /// redo: kept from the animation timeline, the Director and the build
+    /// tools behind it, which would undo an edit of their own with the same
+    /// press (`outside_key` takes it in the editor's own pass). `from`: the
+    /// window the press came from, which a frame's focus may not show yet.
+    pub(crate) fn keeps_outside_key(&self, from: egui::ViewportId, key: egui::Key, mods: crate::keybinds::Mods) -> bool {
+        self.open && from == crate::outside::viewport(egui::Id::unique(super::editor::WINDOW)) && EditHistory::from_key(key, mods).is_some()
     }
 
     /// Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z, as the poser takes them
@@ -543,17 +545,33 @@ fn pressed_history(ctx: &egui::Context) -> Option<(EditHistory, (egui::Key, egui
                 pressed: true,
                 modifiers: m,
                 ..
-            } => {
-                let mods = crate::keybinds::Mods {
-                    ctrl: m.command || m.ctrl,
-                    shift: m.shift,
-                    alt: m.alt,
-                };
-                EditHistory::from_key(key, mods).map(|h| (h, (key, m)))
-            }
+            } => EditHistory::from_key(key, history_mods(m)).map(|h| (h, (key, m))),
             _ => None,
         })
     })
+}
+
+/// Removes every Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z pressed this frame.
+fn consume_history_keys(ctx: &egui::Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match *e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers: m,
+                ..
+            } => EditHistory::from_key(key, history_mods(m)).is_none(),
+            _ => true,
+        });
+    });
+}
+
+fn history_mods(m: egui::Modifiers) -> crate::keybinds::Mods {
+    crate::keybinds::Mods {
+        ctrl: m.command || m.ctrl,
+        shift: m.shift,
+        alt: m.alt,
+    }
 }
 
 fn snapshot(settings: &ToolbarSettings, places: &Places) -> Snapshot {
@@ -1270,6 +1288,47 @@ mod tests {
         }
     }
 
+    /// An undo or redo taken by the editor takes every other one pressed in
+    /// the same frame with it: none reaches the build tools behind.
+    #[test]
+    fn a_step_by_key_takes_every_history_key_of_the_frame() {
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![
+                key(egui::Key::Y, egui::Modifiers::COMMAND),
+                key(egui::Key::Z, egui::Modifiers::COMMAND),
+                key(egui::Key::Z, egui::Modifiers::COMMAND | egui::Modifiers::SHIFT),
+                key(egui::Key::Z, egui::Modifiers::NONE),
+                key(egui::Key::Delete, egui::Modifiers::NONE),
+            ],
+            ..Default::default()
+        };
+        let mut left = Vec::new();
+        let _ = ctx.run_ui(input, |ui| {
+            consume_history_keys(ui.ctx());
+            left = ui.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match *e {
+                        egui::Event::Key { key, modifiers, .. } => Some((key, modifiers)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+        });
+        assert_eq!(
+            left,
+            vec![(egui::Key::Z, egui::Modifiers::NONE), (egui::Key::Delete, egui::Modifiers::NONE)]
+        );
+    }
+
     /// Popped out, the editor leaves Ctrl+Z alone while a dialog waits in
     /// the viewer's window (an interface's Save or Delete).
     #[test]
@@ -1293,39 +1352,36 @@ mod tests {
         }
     }
 
-    /// Undo or redo pressed in the editor popped out and in front is its
-    /// own: the animation timeline, the Director or the build tools behind
-    /// it, which the viewer's handling would also hand it to, keep theirs.
+    /// Undo or redo pressed in the editor popped out is its own: the
+    /// animation timeline, the Director or the build tools behind it, which
+    /// the viewer's handling would also hand it to, keep theirs. The window
+    /// the press came from decides.
     #[test]
-    fn the_popped_out_editor_in_front_keeps_its_undo_from_the_viewer() {
+    fn the_popped_out_editor_keeps_its_undo_from_the_viewer() {
         use crate::keybinds::Mods;
-        let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
-        let toolbar = ToolbarUi {
+        let mut toolbar = ToolbarUi {
             open: true,
             ..Default::default()
         };
-        let editor = egui::Id::unique(super::super::editor::WINDOW);
+        let editor = crate::outside::viewport(egui::Id::unique(super::super::editor::WINDOW));
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
         };
         let shift = Mods { shift: true, ..ctrl };
-        crate::outside::set_native(&ctx, editor, true);
-        crate::outside::set_front_for_test(&ctx, Some(editor));
-        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl));
-        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Y, ctrl));
-        assert!(toolbar.keeps_outside_key(&ctx, egui::Key::Z, shift));
+        assert!(toolbar.keeps_outside_key(editor, egui::Key::Z, ctrl));
+        assert!(toolbar.keeps_outside_key(editor, egui::Key::Y, ctrl));
+        assert!(toolbar.keeps_outside_key(editor, egui::Key::Z, shift));
         assert!(
-            !toolbar.keeps_outside_key(&ctx, egui::Key::Delete, Mods::default()),
+            !toolbar.keeps_outside_key(editor, egui::Key::Delete, Mods::default()),
             "not a history key"
         );
-        crate::outside::set_front_for_test(&ctx, Some(egui::Id::unique(crate::ui::director::WINDOW)));
+        let director = crate::outside::viewport(egui::Id::unique(crate::ui::director::WINDOW));
         assert!(
-            !toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl),
-            "another window outside in front"
+            !toolbar.keeps_outside_key(director, egui::Key::Z, ctrl),
+            "from another window outside"
         );
-        crate::outside::set_front_for_test(&ctx, None);
-        assert!(!toolbar.keeps_outside_key(&ctx, egui::Key::Z, ctrl), "the viewer's window in front");
+        toolbar.open = false;
+        assert!(!toolbar.keeps_outside_key(editor, egui::Key::Z, ctrl), "the editor closed");
     }
 }

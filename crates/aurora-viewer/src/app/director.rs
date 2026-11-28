@@ -689,16 +689,17 @@ impl App {
         false
     }
 
-    /// The Director has the keyboard: its window open, the last click on
-    /// it, the timeline or a keyframe, no track playing, and no other
-    /// window popped out into its own with the system's focus (whose keys
-    /// the viewer's handling also hears).
+    /// The Director has the keyboard: its window open, no track playing,
+    /// and, while a window popped out into its own has the system's focus
+    /// (whose keys the viewer's handling also hears), that window being the
+    /// Director's; otherwise the last click in the viewer's window on it,
+    /// the timeline or a keyframe (`ui::director::keys`).
     pub(super) fn director_has_keys(&self) -> bool {
-        self.panels.director
-            && self.director.keys
-            && !self.director.d.playing()
-            && !self.director_montage_on()
-            && crate::outside::front_window(&self.egui_ctx).is_none_or(|front| front == egui::Id::unique(ui::director::WINDOW))
+        let owns = match crate::outside::front_window(&self.egui_ctx) {
+            Some(front) => front == egui::Id::unique(ui::director::WINDOW),
+            None => self.director.keys,
+        };
+        self.panels.director && owns && !self.director.d.playing() && !self.director_montage_on()
     }
 
     /// A key while the Director has the keyboard (the last click was on its

@@ -1411,15 +1411,15 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// timeline strip, on the window or on a keyframe's camera in the world,
 /// and takes it away anywhere else, another window laid over them included
 /// (the interface editor and its Edit block, Edit button, Shortcut and
-/// confirmation windows, whose Ctrl+Z is the editor's), or in another
-/// window popped out into its own, whose keys the viewer's handling also
-/// hears: while one has the system's focus, the keyboard is its own, and
-/// the Director's while its own window outside has it (a click there is
-/// that window's, never the viewer's). A press in an open menu or a
-/// tooltip changes nothing. `had`: what it was before this frame.
+/// confirmation windows, whose Ctrl+Z is the editor's). A press in an open
+/// menu or a tooltip changes nothing. Only the viewer's own window counts:
+/// while a window popped out into its own has the system's focus, nothing
+/// changes here, and the keyboard follows that focus instead
+/// (`App::director_has_keys`), so going back to the viewer without a click
+/// finds it as the last click left it. `had`: what it was before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
-    if let Some(front) = crate::outside::front_window(ctx) {
-        return front == Id::unique(WINDOW);
+    if crate::outside::front_window(ctx).is_some() {
+        return had;
     }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
@@ -2530,18 +2530,19 @@ mod tests {
         }
     }
 
-    /// Another window popped out with the system's focus has the keyboard
-    /// (its keys also reach the viewer's handling); the Director's own
-    /// popped out keeps it. A press beside an open menu goes where it lands.
+    /// A window popped out with the system's focus leaves the last click in
+    /// the viewer's window as it was (`App::director_has_keys` follows that
+    /// focus). A press beside an open menu goes where it lands.
     #[test]
-    fn a_window_outside_or_beside_a_menu_takes_the_keyboard() {
+    fn a_window_outside_keeps_the_last_click_and_a_press_beside_a_menu_takes_the_keyboard() {
         let ctx = egui::Context::default();
         let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        // a window outside in front leaves the viewer's last click as it was
         crate::outside::set_front_for_test(&ctx, Some(Id::unique("toolbar_editor_window")));
-        assert!(!keys(&ctx, true, 0), "the editor outside in front");
+        assert!(keys(&ctx, true, 0), "the editor outside in front, the Director's before");
+        assert!(!keys(&ctx, false, 0), "the editor outside in front, not the Director's before");
         crate::outside::set_front_for_test(&ctx, Some(Id::unique(WINDOW)));
-        assert!(keys(&ctx, true, 0), "the Director outside in front");
-        assert!(keys(&ctx, false, 0), "the Director outside back in front");
+        assert!(!keys(&ctx, false, 0), "the Director outside in front");
         crate::outside::set_front_for_test(&ctx, None);
         let cover = Id::unique("cover_window");
         let mut got = None;
