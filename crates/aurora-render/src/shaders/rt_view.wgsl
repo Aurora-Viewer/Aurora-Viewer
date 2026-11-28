@@ -84,9 +84,14 @@ fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     } else {
         dy = here - from_eye(pixel - vec2<i32>(0, 1), du);
     }
-    var n = normalize(cross(dy, dx));
-    if (!all(abs(n) <= vec3<f32>(1.0))) {
-        n = -normalize(here);
+    let c = cross(dy, dx);
+    // The sky on both sides of an axis leaves no surface to follow: the
+    // pixel faces the eye. Decided on the depths, not by testing the
+    // normal for a NaN, which a driver may fold away (object.wgsl
+    // `blend_nan`).
+    var n = -normalize(here);
+    if ((dl > 0.0 || dr > 0.0) && (du > 0.0 || dd > 0.0) && dot(c, c) > 0.0) {
+        n = normalize(c);
     }
     if (dot(n, here) > 0.0) {
         n = -n;
