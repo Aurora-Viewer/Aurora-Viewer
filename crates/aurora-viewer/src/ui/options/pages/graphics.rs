@@ -415,7 +415,8 @@ fn frames_per_second(cx: &mut Cx) {
         );
         let off = !cx.s.fps_cap;
         cx.subs(off, |cx| {
-            cx.slider(tr!("ui-options-frame-limit"), "", &field!(fps_limit), 10..=360, tr!("status-fps"));
+            let range = crate::settings::FPS_LIMIT_MIN..=crate::settings::FPS_LIMIT_MAX;
+            cx.slider(tr!("ui-options-frame-limit"), "", &field!(fps_limit), range, tr!("status-fps"));
         });
         cx.unfolded().toggle(
             tr!("ui-options-limit-when-unfocused"),
