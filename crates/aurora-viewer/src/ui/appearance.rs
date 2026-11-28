@@ -5347,7 +5347,10 @@ mod tests {
     /// RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
     /// (indra/newview/rlvhandler.cpp) disables the "My Outfits" tab button
     /// alone: a click on the gallery tab opens the gallery, and a click on the
-    /// list tab changes nothing.
+    /// list tab changes nothing. The tab is read on the click's own frame:
+    /// the next `draw` would put a wrongly opened list back
+    /// (`follow_showinv`), and the test would pass either way. Once the
+    /// restriction is lifted, the same click opens the list.
     #[test]
     fn rlva_showinv_gallery_tab_is_clickable_and_outfits_tab_is_not() {
         let ctx = egui::Context::default();
@@ -5376,16 +5379,24 @@ mod tests {
         let list = aurora_i18n::tr!("ui-appearance-outfits");
         let pos = label_position(&ctx, &mut world, &mut st, gallery);
         modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the gallery tab opens under @showinv");
         for _ in 0..4 {
             draw(&ctx, &mut world, &mut st, None);
         }
-        assert_eq!(st.tab, 0, "the gallery tab opens under @showinv");
         let pos = label_position(&ctx, &mut world, &mut st, list);
         modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the list tab refuses the click under @showinv");
+        let clear = aurora_net::ChatMessage {
+            message: "@clear".into(),
+            ..command
+        };
+        assert!(world.rlva.receive(&clear));
         for _ in 0..4 {
             draw(&ctx, &mut world, &mut st, None);
         }
-        assert_eq!(st.tab, 0, "the list tab refuses the click under @showinv");
+        let pos = label_position(&ctx, &mut world, &mut st, list);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 1, "the same click opens the list once @showinv is lifted");
     }
 
     #[test]

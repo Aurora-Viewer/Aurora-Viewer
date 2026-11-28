@@ -3796,9 +3796,11 @@ fn tabs_row(
             // A disabled tab (@showinv's "Outfits", for one) must not pass
             // for an enabled one: no rule under it, and its label fades into
             // the surface, well below the muted label of a tab that can be
-            // chosen.
-            if *enabled {
-                underline(ui, p, &resp, sel, true);
+            // chosen. A selected one keeps its violet rule, so the current
+            // tab still shows (the Day Cycle tracks during playback), as a
+            // disabled toggled LLButton keeps its selected look.
+            if *enabled || sel {
+                underline(ui, p, &resp, sel, *enabled);
             }
             let col = if !*enabled {
                 p.muted_dim.lerp_to_gamma(p.panel, DISABLED_TAB_LABEL)
@@ -5735,5 +5737,99 @@ mod tabs_disabled_tests {
             light(disabled) < light(enabled),
             "darker than an enabled tab: {disabled:?} / {enabled:?}"
         );
+    }
+
+    /// Where a label's letters are, on screen.
+    fn label_rect(shapes: &[egui::Shape], label: &str) -> egui::Rect {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .expect("the label is drawn")
+    }
+
+    /// The rules under the tabs (the 1 or 2 px bars of `underline`) below
+    /// the label `label`, with their colour.
+    fn rules_under(shapes: &[egui::Shape], label: &str) -> Vec<Color32> {
+        let text = label_rect(shapes, label);
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.rect.height() <= 2.0
+                        && r.rect.min.y >= text.max.y
+                        && r.rect.min.x <= text.center().x
+                        && r.rect.max.x >= text.center().x =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A disabled tab has no rule, unless it is the selected one: that one
+    /// keeps its violet rule, so the current tab still shows when every tab
+    /// is disabled (the Day Cycle tracks during playback), as a disabled
+    /// toggled LLButton keeps its selected look (`mImageDisabledSelected`,
+    /// indra/llui/llbutton.cpp).
+    #[test]
+    fn a_disabled_tab_has_no_rule_unless_it_is_selected() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        for (selected, disabled_rules) in [(0usize, vec![]), (1, vec![p.violet])] {
+            let mut frames = Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut sel = selected;
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                shapes = frames.shapes(Vec::new(), |ui| {
+                    tabs(ui, &p, &mut sel, &labels);
+                });
+            }
+            assert_eq!(rules_under(&shapes, "Bbbb"), disabled_rules, "selected {selected}");
+            assert_eq!(rules_under(&shapes, "Cccc").len(), 1, "an enabled tab keeps its rule");
+        }
+    }
+
+    /// A click on a disabled tab changes nothing; the same click on an
+    /// enabled one selects it.
+    #[test]
+    fn a_disabled_tab_refuses_a_click() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut sel = 0usize;
+        let shapes = frames.shapes(Vec::new(), |ui| {
+            tabs(ui, &p, &mut sel, &labels);
+        });
+        let click = |frames: &mut Frames, sel: &mut usize, label: &str| {
+            let pos = label_rect(&shapes, label).center();
+            let mut changed = false;
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                frames.shapes(events, |ui| {
+                    changed |= tabs(ui, &p, sel, &labels);
+                });
+            }
+            changed
+        };
+        assert!(!click(&mut frames, &mut sel, "Bbbb"), "the disabled tab refuses the click");
+        assert_eq!(sel, 0);
+        assert!(click(&mut frames, &mut sel, "Cccc"), "an enabled tab takes it");
+        assert_eq!(sel, 2);
     }
 }
