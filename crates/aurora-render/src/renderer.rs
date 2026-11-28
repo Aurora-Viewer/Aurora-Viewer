@@ -13438,6 +13438,7 @@ impl Backend {
                     &self.dummies.volume,
                     scene_samples,
                     scene_gbuf,
+                    scene_albedo,
                     HDR_FORMAT,
                     DEPTH_FORMAT,
                 );
@@ -13549,7 +13550,7 @@ impl Backend {
                 if self.fog_terms.is_some()
                     && let Some(fog) = &self.fog
                 {
-                    fog.draw_sky(&mut pass, scene_samples, scene_gbuf);
+                    fog.draw_sky(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     pass.set_bind_group(0, &self.groups.a, &[]);
                 }
             }
