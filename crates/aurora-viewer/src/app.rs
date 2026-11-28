@@ -14715,6 +14715,10 @@ impl App {
                 wait_until(self.frame_start + target);
             }
         }
+        // Reflex's sleep (DLSS frame generation on Linux), last before the
+        // next frame reads its input, as Reflex wants it; outside Autotune's
+        // frame time, a wait like the limiter's
+        gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
         let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {

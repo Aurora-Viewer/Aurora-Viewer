@@ -11072,7 +11072,9 @@ impl Backend {
         // and neither the surface, the presenter nor Streamline is touched
         if !self.lost.get() && output.is_none() && snapshot.is_none() {
             // Linux: sl-ngx's presenter takes the window, or gives it back;
-            // its frame's token and Reflex's sleep, before the input
+            // its frame's token and first markers (Reflex's sleep is the
+            // main thread's, before it reads the next frame's input:
+            // `MainThread::reflex_sleep`)
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             {
                 self.sync_fg_presenter();

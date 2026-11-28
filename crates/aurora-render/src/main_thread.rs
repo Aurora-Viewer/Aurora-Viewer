@@ -1990,6 +1990,22 @@ impl Renderer {
         self.frame_began = Some(at);
     }
 
+    /// Once a frame is handed over and the frame limiter has waited, last
+    /// before the next frame reads its input: Reflex's sleep, while DLSS
+    /// frame generation runs on sl-ngx's presenter with Reflex (Linux;
+    /// dlss.rs `reflex_sleep`). The time it took; nothing without it, on a
+    /// lost device, or while the render thread holds a frame.
+    pub fn reflex_sleep(&mut self) -> Duration {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if crate::dlss::reflex_sleep() {
+                return t.elapsed();
+            }
+        }
+        Duration::ZERO
+    }
+
     /// Once a frame is handed over, before the next one reads its input:
     /// wait until the GPU has finished the frame before it (pacing.rs), at
     /// most [`GPU_WAIT`]. The time it took (nothing when the GPU is not the
