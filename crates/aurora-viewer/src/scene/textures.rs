@@ -2598,10 +2598,11 @@ impl TextureStreamer {
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
         let step = self.pressure.step();
-        // (the 3D drawing paused behind: nothing is drawn, every texture
-        // down to its last level at once rather than as its size on screen
-        // decays, the avatars' bakes too, texture_budget::Background::paused)
-        let paused = self.background.paused();
+        // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
+        // every texture down to its last level at once rather than as its
+        // size on screen decays, the avatars' bakes too,
+        // texture_budget::Background::drops_all)
+        let paused = self.background.drops_all(self.stepped_back);
         let dropped = if paused {
             (PAUSED_DROPPED, PAUSED_DROPPED)
         } else {
@@ -3775,7 +3776,7 @@ impl TextureStreamer {
     /// decoded. Each is checked
     /// again, the list may be a few frames old.
     fn reduce(&mut self, renderer: &mut Renderer, frame: Duration) {
-        let most = if self.background.paused() {
+        let most = if self.background.drops_all(self.stepped_back) {
             PAUSED_REDUCTIONS_PER_FRAME
         } else {
             ((frame.as_secs_f32() * REDUCTIONS_PER_SECOND) as usize).clamp(*REDUCTIONS_PER_FRAME.start(), *REDUCTIONS_PER_FRAME.end())
@@ -3811,9 +3812,11 @@ impl TextureStreamer {
     }
 
     /// Gaming mode is on (app/gaming_mode.rs): the world is not drawn, and
-    /// the textures give their video memory back as a minimised window's
-    /// do (`texture_budget::MINIMIZED_AFTER`), in front or not, until it
-    /// ends. Not in the Legacy Viewer, whose rule is the minimised one.
+    /// the textures give their video memory back after a minimised
+    /// window's second (`texture_budget::MINIMIZED_AFTER`), in front or
+    /// not, until it ends: every one to its last level, the avatars' bakes
+    /// too, as the window paused behind (`Background::drops_all`, #4155).
+    /// Not in the Legacy Viewer, whose rule is the minimised one.
     pub fn set_stepped_back(&mut self, on: bool) {
         self.stepped_back = on;
     }
