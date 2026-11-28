@@ -419,7 +419,7 @@ impl ToolbarUi {
         // pointer moved (`move_floater`)
         let (pressed_at, down) = ctx.input(|i| {
             (
-                i.pointer.press_origin().filter(|_| i.pointer.any_pressed()),
+                i.pointer.press_origin().filter(|_| fresh_press(&i.pointer)),
                 i.pointer.any_down() || i.pointer.any_released(),
             )
         });
@@ -432,7 +432,7 @@ impl ToolbarUi {
             return false;
         }
         let settled = !down && !ctx.egui_wants_keyboard_input() && !Self::dragging(ctx);
-        if ctx.input(|i| fresh_press(&i.pointer)) {
+        if pressed_at.is_some() {
             self.history.pressed();
         }
         self.history.observe(settings, &now, settled, by_hand);
@@ -570,9 +570,9 @@ fn pressed_history(ctx: &egui::Context) -> Option<(EditHistory, (egui::Key, egui
     })
 }
 
-/// Removes every Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z pressed this frame.
 /// A pointer pressed with no other button already held: a second button
-/// pressed in the middle of a drag does not end its step.
+/// pressed in the middle of a drag neither ends its step nor changes what
+/// is in the hand.
 fn fresh_press(pointer: &egui::PointerState) -> bool {
     use egui::PointerButton as B;
     pointer.any_pressed()
@@ -581,6 +581,7 @@ fn fresh_press(pointer: &egui::PointerState) -> bool {
             .all(|b| !pointer.button_down(b) || pointer.button_pressed(b))
 }
 
+/// Removes every Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z pressed this frame.
 fn consume_history_keys(ctx: &egui::Context) {
     ctx.input_mut(|i| {
         i.events.retain(|e| match *e {
