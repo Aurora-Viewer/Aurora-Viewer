@@ -54,9 +54,12 @@ struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase:
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
 // water_fx_ocean): displacement, slope, and the displacement's derivatives
 // (xx, xy, yy), and the crests' folding now or lately (`foam`: the
-// lingering foam's cue). All zero without a spectrum.
-struct WaterOceanAt { offset: vec3<f32>, slope: vec2<f32>, jacobian: vec3<f32>, foam: f32 };
-const WATER_OCEAN_NONE=WaterOceanAt(vec3<f32>(0.0),vec2<f32>(0.0),vec3<f32>(0.0),0.0);
+// lingering foam's cue). All zero without a spectrum. `fold`: the same
+// derivatives as the whitecaps take them, smooth across the texels near the
+// camera (water_fx_ocean_fold); only the whitecaps' test reads it, the
+// slope and the light keep `jacobian`, as consistent with the slope.
+struct WaterOceanAt { offset: vec3<f32>, slope: vec2<f32>, jacobian: vec3<f32>, foam: f32, fold: vec3<f32> };
+const WATER_OCEAN_NONE=WaterOceanAt(vec3<f32>(0.0),vec2<f32>(0.0),vec3<f32>(0.0),0.0,vec3<f32>(0.0));
 // `swash`: how much of the surface here is the swash running up the beach
 // and draining back (its foam is the lace of water_swash_foam). `linger`:
 // the wind sea's folding now or in the last seconds (water_fft.rs), the
@@ -336,9 +339,17 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // carries no foam (by the whole sea's fold a big swell's crests passed
     // the whitecaps' test alone and carried sheets of foam).
     let swell_fold=1.0-max(swell_j.x*swell_j.z-swell_j.y*swell_j.y,0.25);
-    let chop_j=jacobian-swell_j+vec3<f32>(1.0,0.0,1.0);
+    // (the spectrum's fold as the whitecaps take it, smooth near the
+    // camera: WaterOceanAt::fold)
+    let chop_j=jacobian-swell_j+vec3<f32>(1.0,0.0,1.0)+(ocean.fold-ocean.jacobian)*scaled;
     let chop_fold=1.0-max(chop_j.x*chop_j.z-chop_j.y*chop_j.y,0.25);
-    out.breakers=chop_fold+max(chop_fold,0.0)*4.0*clamp(swell_fold,0.0,1.0);
+    // (up to twice the chop's fold on the swell's crests: water_cap_folds
+    // measures the chop's alone, on open water where a swell's fold is a
+    // tenth or so. Up to five times, as it was, a swell shoaling toward the
+    // shore, short and steep, passed the whitecaps' test along its whole
+    // crest, a sheet of foam on every wave coming in, which the foam
+    // texture's bubbles dotted: the human, 2026-11-27)
+    out.breakers=chop_fold+max(chop_fold,0.0)*4.0*clamp(swell_fold,0.0,0.25);
     out.linger=linger;
     out.chop=scaled;
     // the breakers whiten; the swash's foam is its own lace (env's

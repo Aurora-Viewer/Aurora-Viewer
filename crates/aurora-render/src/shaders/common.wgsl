@@ -3290,11 +3290,18 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         // crests a few texels across). The spline goes through the texels'
         // values, so the crests fold as much as the CPU's maps say
         // (water_cap_folds' coverage); further out it is the bilinear one.
-        var jac=vec3<f32>(s.z,d.w,s.w);
+        // Only the whitecaps take it (`fold`): the surface's slope is bent
+        // through the Jacobian (water_sea), up to four times where a shore
+        // wave nearly folds, and with a smooth Jacobian against the
+        // bilinear slope the breakers' foam sheets were dimpled in a
+        // lattice of the texels.
+        let jac=vec3<f32>(s.z,d.w,s.w);
+        var even=jac;
         let texel=tile/128.0;
         let near=1.0-smoothstep(texel*0.5,texel*1.5,footprint);
-        if(fine && near>0.0){jac=mix(jac,water_fx_ocean_fold(row,i,f),near);}
+        if(fine && near>0.0){even=mix(jac,water_fx_ocean_fold(row,i,f),near);}
         o.jacobian+=jac*att;
+        o.fold+=even*att;
         let foam=water_fx_ocean_foam(row+256,i,f);
         o.foam=max(o.foam,foam*select(att,w,c==0));
     }

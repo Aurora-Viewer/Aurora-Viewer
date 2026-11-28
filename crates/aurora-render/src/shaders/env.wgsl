@@ -1731,7 +1731,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // (the veil also takes the foam the crests left in the last
         // seconds, fading and drawn out downwind (water_fft.rs): thinner,
         // from deeper folds only, so a gale's sea is streaked, not grey)
-        if(water_fx_on(8u) && max(swell.breakers,swell.linger-0.14)>veil_start) {
+        if(water_fx_on(8u) && max(swell.breakers,swell.linger-0.14)>veil_start-0.04) {
             let toward=water_fx.sea.wind.xy;
             let along=vec2<f32>(dot(p,toward),dot(p,vec2<f32>(-toward.y,toward.x)));
             let drift=vec2<f32>(frame.camera_pos.w*(0.3+0.04*water_fx.sea.wind.z),0.0);
@@ -1742,8 +1742,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let w=q+warp*vec2<f32>(10.0,6.0);
             let windpatch=0.65*water_fx_noise(w*vec2<f32>(0.11,0.19))+0.35*water_fx_noise(w*vec2<f32>(0.27,0.4)+vec2<f32>(9.0,2.0));
             let gusty=smoothstep(0.3-0.25*rough,0.75-0.25*rough,windpatch);
-            let core=smoothstep(cap_start,cap_start+0.35,swell.breakers);
-            let veil=max(smoothstep(veil_start,cap_start+0.1,swell.breakers),smoothstep(cap_start+0.02,cap_start+0.3,swell.linger)*0.75);
+            // (each eased in round its fold, half there at it: the folds
+            // mark the share of the sea each covers. From the fold up to
+            // 0.35 past it, as it was, only the crests far past it turned
+            // white, a fraction of Monahan's share, and the chop looked
+            // bare: "the old foam is completely gone from the chops", the
+            // human, 2026-11-27)
+            let core=smoothstep(cap_start-0.06,cap_start+0.12,swell.breakers);
+            let veil=max(smoothstep(veil_start-0.04,veil_start+0.08,swell.breakers),smoothstep(cap_start+0.02,cap_start+0.3,swell.linger)*0.75);
             // (the Sea panel's foam: more or less of it)
             // (past 100 %, more of the dense core only: the veil and what
             // lingers, turned up with it, spread the faint foam behind every
