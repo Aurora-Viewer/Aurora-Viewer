@@ -6735,15 +6735,28 @@ impl World {
         };
         let (from, text) = (line.source, line.text.clone());
         let group = m.kind != ImKind::Private;
-        // an emote reads "Jane waves", as LLToastIMPanel writes it
-        let emote = attention::emote_line(&line.from, &text);
-        let (title, body) = if group {
-            (
-                self.session_title(&m.session),
-                emote.unwrap_or_else(|| format!("{}: {text}", line.from)),
-            )
+        // A group chat or a conference names its sender in the body with the
+        // display name, as LLToastIMPanel does ("[From <display name>]",
+        // lltoastimpanel.cpp), not the legacy name the message came with. A
+        // private IM's title already carries the cached complete name
+        // (on_avatar_name_cache_toast, llimview.cpp). Until the name is
+        // cached, the line keeps the name it came with, as the chat header
+        // does.
+        let shown = if group {
+            self.social
+                .avatar_names
+                .get_in(names::NameScope::Roster, &from)
+                .map(|n| n.display(&self.social.avatar_names.options))
+                .unwrap_or_else(|| line.from.clone())
         } else {
-            (line.from.clone(), emote.unwrap_or(text))
+            line.from.clone()
+        };
+        // an emote reads "Jane waves", as LLToastIMPanel writes it
+        let emote = attention::emote_line(&shown, &text);
+        let (title, body) = if group {
+            (self.session_title(&m.session), emote.unwrap_or_else(|| format!("{shown}: {text}")))
+        } else {
+            (shown, emote.unwrap_or(text))
         };
         let notification = self.notifications.push_message(m.session, from, title, body, prefs.im_in_bell);
         self.notifications.link_name(

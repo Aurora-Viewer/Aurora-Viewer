@@ -5,11 +5,14 @@
 //! closed / minimized before it). The Conversations button flashes while
 //! the window is closed, its bar while it is minimized. `emote`: the second
 //! message and the group's are emotes ("/me …"), toasted as "Name …".
+//! `display`: Nova and Tess have chosen display names, different from their
+//! legacy ones, so that a toast shows which of the two it uses (#5248).
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
 
-/// The scenario, if asked: `1`, `bell`, `click`, `minimized` or `emote`.
+/// The scenario, if asked: `1`, `bell`, `click`, `minimized`, `emote` or
+/// `display`.
 pub fn mode() -> Option<String> {
     std::env::var("AURORA_DEMO_TOASTS").ok()
 }
@@ -45,6 +48,30 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
     let emote = mode().as_deref() == Some("emote");
     let said = |plain: &str, as_emote: &str| if emote { format!("/me {as_emote}") } else { plain.to_owned() };
     match frame {
+        // `display`: names chosen by the residents, different from their
+        // legacy ones, so that a toast shows which of the two it uses.
+        500 if mode().as_deref() == Some("display") => vec![NetEvent::DisplayNames {
+            names: vec![
+                aurora_net::AvatarNameData {
+                    id: DEMO_NOVA,
+                    username: "nova.example".into(),
+                    display_name: "Nova ✦ Example".into(),
+                    legacy_first: "Nova".into(),
+                    legacy_last: "Exemple".into(),
+                    ..Default::default()
+                },
+                aurora_net::AvatarNameData {
+                    id: DEMO_TESS,
+                    username: "tess.example".into(),
+                    display_name: "Tess ✦ Touch".into(),
+                    legacy_first: "Tess".into(),
+                    legacy_last: "Touch".into(),
+                    ..Default::default()
+                },
+            ],
+            bad_ids: Vec::new(),
+            max_age: Some(3600),
+        }],
         700 => vec![NetEvent::FriendsOnline {
             ids: vec![friend()],
             online: false,

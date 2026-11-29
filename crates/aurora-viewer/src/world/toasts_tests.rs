@@ -345,6 +345,68 @@ fn group_chats_toast_only_when_their_preference_is_on() {
     assert!(messages(&w).is_empty());
 }
 
+/// A group chat or a conference names its sender in the toast body with
+/// their display name, as its chat header does (LLToastIMPanel's
+/// "[From <display name>]", lltoastimpanel.cpp), not the legacy name the
+/// message came with (#5248).
+#[test]
+fn a_group_or_conference_toast_names_its_sender_with_their_display_name() {
+    let mut w = world();
+    w.notifications.toasts.group_im = true;
+    w.social.avatar_names.on_display_names(
+        &[aurora_net::AvatarNameData {
+            id: TOM,
+            username: "tom.smith".into(),
+            display_name: "Tommy".into(),
+            legacy_first: "Tom".into(),
+            legacy_last: "Smith".into(),
+            ..Default::default()
+        }],
+        &[],
+        None,
+    );
+    // the line arrives with the legacy name, as a group IM does
+    let push = |w: &mut World, session: Uuid, kind: ImKind| {
+        w.session_lines(session);
+        w.conversation_push(
+            session,
+            ChatLine {
+                time: SystemTime::now(),
+                from: "Tom Smith".into(),
+                text: "meeting at 9".into(),
+                kind: ChatKind::Im,
+                source: TOM,
+                origin: Origin::Live,
+                blocked: false,
+                beyond_range: false,
+                speaker: Default::default(),
+                private_history: false,
+            },
+            true,
+        );
+        w.notify_message(
+            &ImMessage {
+                kind,
+                session,
+                new_session: false,
+                mention: false,
+            },
+            false,
+        );
+    };
+    let conference = Uuid::from_u128(0x6201);
+    push(&mut w, GROUP, ImKind::Group);
+    push(&mut w, conference, ImKind::Conference);
+    let m = messages(&w);
+    assert_eq!(
+        m,
+        vec![
+            (GROUP, 1, "Tommy: meeting at 9".into()),
+            (conference, 1, "Tommy: meeting at 9".into())
+        ]
+    );
+}
+
 #[test]
 fn clicking_a_message_card_reads_its_conversation_and_focuses_its_tab() {
     let mut w = world();
