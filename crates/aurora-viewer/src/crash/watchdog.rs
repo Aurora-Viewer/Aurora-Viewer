@@ -6,7 +6,9 @@
 //! When the window stops answering (Windows' own test, the one behind
 //! "Not responding"; on Linux the main loop not going round for as long),
 //! it saves the stacks of the main and render threads in `freeze.txt`,
-//! removed again if the window answers once more.
+//! removed again if the window answers once more; that freeze's length and
+//! the time the window answered again then go into `alive.txt`, written at
+//! once, so a session ended seconds later still tells it.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -303,6 +305,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let mut hung_since: Option<Instant> = None;
     let mut captured: Option<Instant> = None;
     let mut responsive: Option<u64> = None;
+    let mut answered: Option<Answered> = None;
     let mut written: Option<Instant> = None;
     loop {
         std::thread::sleep(TICK);
@@ -319,32 +322,49 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                     save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
                 }
             } else {
-                responsive = Some(unix());
+                let now = unix();
+                responsive = Some(now);
                 if let Some(since) = hung_since.take() {
                     captured = None;
                     let _ = std::fs::remove_file(dir.join("freeze.txt"));
+                    let frozen_s = since.elapsed().as_secs() + HUNG_AFTER;
+                    answered = Some(Answered { at: now, frozen_s });
+                    // At once, not at the next 5 s note: Windows may end a
+                    // window it took for hung seconds after it answers again
+                    // (0xCFFFFFFF, #5278), and the report would read
+                    // "answering until the end" without this freeze.
+                    written = None;
                     // Only now: the frozen thread may have held the logger.
-                    log::warn!(
-                        "the window did not answer for about {} s, then answered again",
-                        since.elapsed().as_secs() + HUNG_AFTER
-                    );
+                    log::warn!("the window did not answer for about {frozen_s} s, then answered again");
                 }
             }
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = Some(Instant::now());
-            write_alive(dir, responsive);
+            write_alive(dir, responsive, answered);
         }
     }
 }
 
+/// The last freeze the window came out of: when it answered again (Unix
+/// seconds) and how long it had not answered, as the log line gives it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Answered {
+    pub at: u64,
+    pub frozen_s: u64,
+}
+
 /// Written apart then renamed: a session stopped midway leaves the last
 /// complete one.
-fn write_alive(dir: &Path, responsive: Option<u64>) {
+fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) {
     use std::fmt::Write;
     let mut text = format!("tick={}\n", unix());
     if let Some(at) = responsive {
         let _ = writeln!(text, "responsive={at}");
+    }
+    if let Some(Answered { at, frozen_s }) = answered {
+        let _ = writeln!(text, "answered_at={at}");
+        let _ = writeln!(text, "answered_after_s={frozen_s}");
     }
     if let Some(memory) = crate::sys_probe::process_memory() {
         let _ = writeln!(text, "ram_mb={}", memory.working_set >> 20);
@@ -488,4 +508,24 @@ pub fn alive_written(dir: &Path) -> Option<u64> {
         .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|at| at.as_secs())
         .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_of_life_keeps_the_last_freeze_the_window_came_out_of() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        write_alive(&dir, Some(1099), None);
+        assert_eq!(value("responsive").as_deref(), Some("1099"));
+        assert_eq!(value("answered_at"), None);
+        write_alive(&dir, Some(1099), Some(Answered { at: 1099, frozen_s: 12 }));
+        assert_eq!(value("answered_at").as_deref(), Some("1099"));
+        assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        assert!(!dir.join("alive.pending").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

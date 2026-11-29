@@ -29,6 +29,11 @@ pub fn build(record: &super::Record, dir: &Path) -> Summary {
 /// followed this soon by a start of Windows went down with the system.
 const RESTART_WINDOW: u64 = 180;
 
+/// A freeze the window came out of this soon before the end (s) is named in
+/// the Window row; an older one is past history. The real reports that
+/// showed it ended 1 to 12 s after the window answered again.
+const LATE_FREEZE: u64 = 60;
+
 fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summary {
     let text = |name: &str| super::read_limited(&dir.join(name), super::MAX_TRACE).unwrap_or_default();
     let (native_text, panic, freeze_text) = (text("native.txt"), text("panic.txt"), text("freeze.txt"));
@@ -122,14 +127,26 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     // `freeze.txt` is the watchdog's word that the window was frozen at the
     // end; it answers for 5 s more than its last `responsive`, itself up to
-    // 5 s older than the end of the session.
+    // 5 s older than the end of the session. A freeze the window came out
+    // of shortly before the end is told too: Windows ends a window it took
+    // for hung even after it answers again (0xCFFFFFFF; #4553, #5262, #5278
+    // froze 1 to 12 s before the end and read "answering until the end").
+    // The wording starts with "answering" so crash triage keeps such a
+    // report in its "window answering" group.
     if let (Some(end), Some(_)) = (end, tick) {
+        let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
             Some(at) if !freeze.is_empty() => format!(
                 "not answering for the last {} s",
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
-            Some(_) => "answering until the end".to_owned(),
+            Some(_) => match answered {
+                Some((at, frozen_s)) if end.saturating_sub(at) <= LATE_FREEZE => format!(
+                    "answering again {} s before the end, after not answering for about {frozen_s} s",
+                    end.saturating_sub(at)
+                ),
+                _ => "answering until the end".to_owned(),
+            },
             None => "never shown".to_owned(),
         };
         rows.push(("Window", window));
@@ -1883,6 +1900,74 @@ mod tests {
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_answered_again_just_before_windows_ended_it_tells_its_freeze() {
+        // #5278's shape: the watchdog saw the window answer again 1 s before
+        // Windows ended the viewer as not responding.
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1099\nanswered_after_s=12\nscreen=world\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Crash | Unexpected shutdown |"), "{body}");
+        assert!(body.contains("| Exit code | 0xCFFFFFFF"), "{body}");
+        assert!(
+            body.contains("| Window | answering again 1 s before the end, after not answering for about 12 s |"),
+            "{body}"
+        );
+        // The watchdog's keys are no rows of their own.
+        assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_long_before_the_end_or_none_leaves_the_window_answering_until_the_end() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        for alive in [
+            // came out of it 61 s before the end: past history
+            "tick=1099\nresponsive=1099\nanswered_at=1039\nanswered_after_s=8\n",
+            // an `alive.txt` of a version without the keys
+            "tick=1099\nresponsive=1099\n",
+        ] {
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains("| Window | answering until the end |"), "{alive}\n{body}");
+        }
+        // exactly at the limit, it is still told
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1040\nanswered_after_s=8\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| Window | answering again 60 s before the end, after not answering for about 8 s |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_frozen_again_after_answering_is_not_answering_at_the_end() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("freeze.txt"), FREEZE).unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1094\nresponsive=1090\nanswered_at=1080\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | not answering for the last 15 s |"), "{body}");
+        assert!(!body.contains("answering again"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

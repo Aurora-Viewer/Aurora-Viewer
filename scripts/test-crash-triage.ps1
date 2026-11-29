@@ -278,6 +278,11 @@ try {
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
+    # A window that answered again just before the end stays with the
+    # windows that answered: the same exit code keeps one group.
+    $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")
+    Assert-Triage ((Get-ReportSignature $lateFreeze @()).Frames[3] -eq 'window answering') "A late freeze keys: $(@((Get-ReportSignature $lateFreeze @()).Frames) -join '|')"
+    Assert-Triage ((Get-ReportSignature $lateFreeze @()).Id -eq (Get-ReportSignature $hung @()).Id) 'A late freeze joins the group of the windows that answered.'
     Write-Host 'Crash triage tests passed.'
 }
 finally {
