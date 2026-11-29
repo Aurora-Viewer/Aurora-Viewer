@@ -253,9 +253,6 @@ pub enum Status {
     NoQuery,
     /// NoContentToSearch: no rating box is ticked.
     NoContent,
-    WebPlacesFailed,
-    WebPlacesMaturity,
-    WebPlacesCategory,
 }
 
 /// The result list of one tab.
@@ -287,6 +284,8 @@ pub struct List {
     land: LandFilter,
     /// A key typed in the people tab, waiting for its name.
     key_lookup: Option<(Uuid, Instant)>,
+    /// The web search was unavailable; the directory answers this search instead.
+    pub web_fallback: bool,
     pub web_page: Option<usize>,
     pub web_total: Option<usize>,
     pub web_results: HashMap<Key, web_places::Place>,
@@ -311,6 +310,7 @@ impl List {
             ratings: Ratings::default(),
             land: LandFilter::default(),
             key_lookup: None,
+            web_fallback: false,
             web_page: None,
             web_total: None,
             web_results: HashMap::new(),
@@ -330,7 +330,7 @@ impl List {
     /// The rows in display order.
     pub fn sorted(&self) -> Vec<&Row> {
         let mut rows: Vec<&Row> = self.rows.iter().collect();
-        if let Some((column, descending)) = self.sort.filter(|_| self.web_page.is_none()) {
+        if let Some((column, descending)) = self.sort.filter(|_| self.web_page.is_none() && !self.web_fallback) {
             rows.sort_by(|a, b| {
                 let order = match column {
                     0 => crate::natural_order::cmp(&a.name, &b.name),
@@ -647,7 +647,6 @@ impl Request {
 }
 
 mod native_places;
-pub use native_places::category_parameter as web_place_category;
 
 pub struct Search {
     web: native_places::State,
@@ -782,7 +781,7 @@ impl Search {
 
     /// onBtnNext / onBtnBack: the same query a page further or back.
     pub fn turn_page(&mut self, tab: Tab, forward: bool) {
-        if tab == Tab::Places && self.web.enabled() {
+        if tab == Tab::Places && self.list(tab).is_some_and(|list| list.web_page.is_some()) {
             self.turn_web_page(forward);
             return;
         }

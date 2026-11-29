@@ -208,65 +208,25 @@ fn place_categories() -> [(i8, &'static str); 15] {
     ]
 }
 
-fn available_place_categories(web: bool) -> Vec<(i8, &'static str)> {
-    place_categories()
-        .into_iter()
-        .filter(|(id, _)| !web || crate::world::search::web_place_category(*id).is_some())
-        .collect()
-}
-
-fn web_maturity_combo(ui: &mut egui::Ui, id: &str, boxes: &mut RatingBoxes, access: AgentAccess) -> bool {
-    let mut levels = vec![(
-        RatingBoxes {
-            pg: true,
-            mature: false,
-            adult: false,
-        },
-        aurora_i18n::tr!("common-general"),
-    )];
-    if access.can_access_mature() {
-        levels.push((
-            RatingBoxes {
-                pg: true,
-                mature: true,
-                adult: false,
-            },
-            aurora_i18n::tr!("search-places-general-moderate"),
-        ));
-    }
-    if access.can_access_adult() {
-        levels.push((
-            RatingBoxes {
-                pg: true,
-                mature: true,
-                adult: true,
-            },
-            aurora_i18n::tr!("search-places-all-maturity"),
-        ));
-        levels.push((
-            RatingBoxes {
-                pg: false,
-                mature: false,
-                adult: true,
-            },
-            aurora_i18n::tr!("common-adult"),
-        ));
-    }
-    combo(ui, id, boxes, &levels, 180.0)
-}
-
 fn web_sort_combo(ui: &mut egui::Ui, id: &str, search: &crate::world::search::Search, actions: &mut Vec<SearchAction>) {
     use crate::world::search::web_places::Sort;
-    let mut sort = search.web_places_sort();
+    let fallback = search.web_places_fell_back();
+    let mut sort = if fallback {
+        Sort::TrafficDescending
+    } else {
+        search.web_places_sort()
+    };
     let items = [
         (Sort::Relevance, aurora_i18n::tr!("search-places-relevance")),
         (Sort::TrafficDescending, aurora_i18n::tr!("search-places-traffic-desc")),
         (Sort::NameAscending, aurora_i18n::tr!("search-places-name-asc")),
         (Sort::NameDescending, aurora_i18n::tr!("search-places-name-desc")),
     ];
-    if combo(ui, id, &mut sort, &items, 170.0) {
-        actions.push(SearchAction::PlacesSort(sort));
-    }
+    ui.add_enabled_ui(!fallback, |ui| {
+        if combo(ui, id, &mut sort, &items, 170.0) {
+            actions.push(SearchAction::PlacesSort(sort));
+        }
+    });
 }
 
 fn web_place_rating(place: &crate::world::search::web_places::Place) -> &'static str {
@@ -510,9 +470,6 @@ fn status_text(status: &Status) -> String {
         Status::NoCategory => aurora_i18n::tr!("search-no-event-category").to_owned(),
         Status::NoQuery => aurora_i18n::tr!("search-no-query").to_owned(),
         Status::NoContent => aurora_i18n::tr!("search-no-content").to_owned(),
-        Status::WebPlacesFailed => aurora_i18n::tr!("search-places-service-error").to_owned(),
-        Status::WebPlacesMaturity => aurora_i18n::tr!("search-places-maturity-error").to_owned(),
-        Status::WebPlacesCategory => aurora_i18n::tr!("search-places-category-error").to_owned(),
     }
 }
 
@@ -879,11 +836,11 @@ impl SearchUi {
             }
             Tab::Places => {
                 let web = c.world.search.web_places_enabled();
-                let categories = available_place_categories(web);
+                let categories = place_categories();
                 let (category, boxes) = (&mut self.places_category, &mut settings.places);
                 find |= field_row(ui, p, &mut self.texts[i], hint, &mut self.focus, |ui| {
                     let mut go = find_button(ui, p);
-                    if !web && rating_boxes(ui, p, boxes, access) {
+                    if rating_boxes(ui, p, boxes, access) {
                         saved = true;
                         go = true;
                     }
@@ -891,10 +848,6 @@ impl SearchUi {
                 });
                 if web {
                     ui.horizontal_wrapped(|ui| {
-                        if web_maturity_combo(ui, "classic-places-maturity", boxes, access) {
-                            saved = true;
-                            find = true;
-                        }
                         web_sort_combo(ui, "classic-places-sort", &c.world.search, actions);
                     });
                 }
@@ -1132,6 +1085,13 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
             .collect()
     };
     let font = egui::FontId::proportional(12.0);
+    if list.web_fallback {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("search-places-traffic-fallback"))
+                .size(12.0)
+                .color(p.muted),
+        );
+    }
     // header
     // the columns over those of the rows, left of the list's scroll bar
     let rows_list = ui.scope_id().with(("search-rows", tab.index()));
@@ -1143,7 +1103,8 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
         .chain(cols.iter().map(|c| c.0))
         .collect();
     for (index, (cell, title)) in cells(head).into_iter().zip(&titles).enumerate() {
-        let resp = ui.interact(cell, ui.scope_id().with(("search-header", index)), Sense::click());
+        let sense = if list.web_fallback { Sense::hover() } else { Sense::click() };
+        let resp = ui.interact(cell, ui.scope_id().with(("search-header", index)), sense);
         let sorted = list.sort.filter(|s| s.0 == index);
         let color = if sorted.is_some() || resp.hovered() { p.ink } else { p.muted };
         let left = egui::pos2(cell.left() + if index == 0 { 26.0 } else { 6.0 }, cell.center().y);

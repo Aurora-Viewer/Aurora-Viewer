@@ -36,6 +36,7 @@ pub(super) struct State {
     client: Option<Client>,
     has_cookie: bool,
     query: Option<Query>,
+    directory: Option<Result<aurora_net::search::DirQuery, aurora_net::search::QueryError>>,
     sort: Sort,
     next: Option<usize>,
     pending: Option<Pending>,
@@ -49,6 +50,7 @@ impl Default for State {
             client: None,
             has_cookie: false,
             query: None,
+            directory: None,
             sort: Sort::Relevance,
             next: None,
             pending: None,
@@ -63,7 +65,7 @@ impl State {
     }
 }
 
-pub fn category_parameter(category: i8) -> Option<&'static str> {
+fn category_parameter(category: i8) -> Option<&'static str> {
     Some(match category {
         PLACE_CATEGORY_ANY => "",
         1 => "linden",
@@ -104,6 +106,10 @@ impl Search {
         self.web.sort
     }
 
+    pub fn web_places_fell_back(&self) -> bool {
+        self.list(Tab::Places).is_some_and(|list| list.web_fallback)
+    }
+
     pub fn set_web_places_session(&mut self, session: Option<Uuid>) {
         if self.web.session == session {
             return;
@@ -125,7 +131,7 @@ impl Search {
     }
 
     pub fn sort_web_places(&mut self, sort: Sort) {
-        if !self.web.enabled() || self.web.sort == sort {
+        if !self.web.enabled() || self.web_places_fell_back() || self.web.sort == sort {
             return;
         }
         self.web.sort = sort;
@@ -146,6 +152,7 @@ impl Search {
 
     pub(super) fn find_web_places(&mut self, text: &str, ratings: Ratings, category: i8, access: AgentAccess) {
         self.web.query = None;
+        self.web.directory = None;
         self.web.pending = None;
         self.web.flight = None;
         self.web.next = None;
@@ -161,12 +168,13 @@ impl Search {
             list.status = Status::NoContent;
             return;
         }
+        self.web.directory = Some(aurora_net::search::places_query(text, ratings, category, access));
         let Some(maturity) = maturity(ratings, access) else {
-            list.status = Status::WebPlacesMaturity;
+            self.fallback_web_places();
             return;
         };
         let Some(category) = category_parameter(category) else {
-            list.status = Status::WebPlacesCategory;
+            self.fallback_web_places();
             return;
         };
         self.web.query = Some(Query {
@@ -175,6 +183,30 @@ impl Search {
             maturity,
         });
         self.begin_web_page(1);
+    }
+
+    /// Use the original directory request, not a widened web filter. The
+    /// directory's pages have a different size, so start at its first page.
+    fn fallback_web_places(&mut self) {
+        let Some(query) = self.web.directory.take() else {
+            return;
+        };
+        self.web.query = None;
+        self.web.pending = None;
+        self.web.flight = None;
+        self.web.next = None;
+        let list = &mut self.lists[Tab::Places.list_index().unwrap()];
+        let text = std::mem::take(&mut list.text);
+        *list = List::new(Tab::Places);
+        list.text = text;
+        match query {
+            Ok(query) => {
+                list.web_fallback = true;
+                list.sort = Some((1, true));
+                self.out.push(list.begin(query));
+            }
+            Err(error) => list.refuse(error),
+        }
     }
 
     fn begin_web_page(&mut self, page: usize) {
@@ -262,12 +294,12 @@ impl Search {
     fn finish_web_page(&mut self, answer: Answer) {
         let list = &mut self.lists[Tab::Places.list_index().unwrap()];
         let Ok(page) = answer else {
-            list.status = Status::WebPlacesFailed;
+            self.fallback_web_places();
             return;
         };
         let current = list.page();
         if page.next.is_some_and(|next| current.checked_add(1) != Some(next)) {
-            list.status = Status::WebPlacesFailed;
+            self.fallback_web_places();
             return;
         }
         self.web.next = page.next;
@@ -351,6 +383,157 @@ mod tests {
         assert_eq!(search.web_places_sort(), Sort::TrafficDescending);
         search.sort_web_places(Sort::Relevance);
         assert_eq!(search.web.pending.as_ref().unwrap().sort, Sort::Relevance);
+    }
+
+    const ACCESS: AgentAccess = AgentAccess { max: 42, preferred: 42 };
+
+    fn find_places(search: &mut Search, ratings: Ratings, category: i8) {
+        search.find(
+            super::super::Request::Places {
+                text: "example store".into(),
+                ratings,
+                category,
+            },
+            ACCESS,
+            std::time::Instant::now(),
+        );
+    }
+
+    fn directory_command(search: &mut Search, ratings: Ratings, category: i8, offset: i32) -> Uuid {
+        let expected = aurora_net::search::places_query("example store", ratings, category, ACCESS).unwrap();
+        let commands = search.take_commands();
+        let mut queries = commands.into_iter().filter_map(|command| match command {
+            aurora_net::NetCommand::DirQuery { id, start, query } => Some((id, start, query)),
+            _ => None,
+        });
+        let (id, start, query) = queries.next().expect("directory request");
+        assert!(queries.next().is_none());
+        assert_eq!(start, offset);
+        assert_eq!(query, expected);
+        let list = search.list(Tab::Places).unwrap();
+        assert!(list.web_fallback);
+        assert_eq!(list.web_page, None);
+        assert_eq!(list.web_total, None);
+        assert!(list.web_results.is_empty());
+        assert_eq!(list.sort, Some((1, true)));
+        assert_eq!(list.status, Status::Searching);
+        assert!(search.web.pending.is_none());
+        assert!(search.web.flight.is_none());
+        assert!(search.web.query.is_none());
+        id
+    }
+
+    fn directory_reply(search: &mut Search, id: Uuid, count: usize) {
+        let rows = (0..count)
+            .map(|i| aurora_net::search::PlaceRow {
+                parcel: Uuid::from_u128(100 + i as u128),
+                name: format!("Example {i}"),
+                for_sale: false,
+                auction: false,
+                dwell: (count - i) as f32,
+            })
+            .collect();
+        search.apply_reply(&aurora_net::search::DirReply {
+            query_id: id,
+            status: None,
+            rows: aurora_net::search::DirRows::Places(rows),
+        });
+        let list = search.list(Tab::Places).unwrap();
+        assert_eq!(list.status, Status::Found);
+        assert!(list.web_fallback);
+        assert_eq!(list.rows.len(), count.min(aurora_net::search::RESULT_PAGE_SIZE));
+        assert_eq!(list.sorted()[0].name, "Example 0");
+        assert_eq!(list.selected, Some(Key::Id(Uuid::from_u128(100))));
+    }
+
+    #[test]
+    fn web_places_fetch_and_parse_failures_use_the_original_directory_query() {
+        let ratings = Ratings {
+            pg: true,
+            mature: true,
+            adult: true,
+        };
+        for answer in [Err("Places HTTP request failed"), web_places::parse("<html>Unexpected page</html>")] {
+            assert!(answer.is_err());
+            let mut search = Search::default();
+            search.set_web_places_session(Some(Uuid::from_u128(1)));
+            find_places(&mut search, ratings, 4);
+            assert!(search.take_commands().is_empty());
+            search.finish_web_page(answer);
+            let id = directory_command(&mut search, ratings, 4, 0);
+            directory_reply(&mut search, id, 2);
+        }
+    }
+
+    #[test]
+    fn web_places_unsupported_filters_use_the_original_directory_query() {
+        let ratings = [
+            Ratings {
+                pg: false,
+                mature: true,
+                adult: false,
+            },
+            Ratings {
+                pg: true,
+                mature: false,
+                adult: true,
+            },
+            Ratings {
+                pg: false,
+                mature: true,
+                adult: true,
+            },
+        ];
+        let cases = ratings
+            .into_iter()
+            .map(|r| (r, 4))
+            .chain([2, 12, 14].map(|c| (Ratings::default(), c)));
+        for (ratings, category) in cases {
+            let mut search = Search::default();
+            search.set_web_places_session(Some(Uuid::from_u128(1)));
+            find_places(&mut search, ratings, category);
+            let id = directory_command(&mut search, ratings, category, 0);
+            directory_reply(&mut search, id, 2);
+        }
+    }
+
+    #[test]
+    fn web_places_fallback_pages_stay_on_the_directory_until_a_new_search() {
+        let mut search = Search::default();
+        let ratings = Ratings::default();
+        let category = 4;
+        let page_size = aurora_net::search::RESULT_PAGE_SIZE;
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        find_places(&mut search, ratings, category);
+        search.begin_web_page(3);
+        search.finish_web_page(Err("Places HTTP request failed"));
+        let id = directory_command(&mut search, ratings, category, 0);
+        directory_reply(&mut search, id, page_size + 1);
+        assert!(search.list(Tab::Places).unwrap().has_next);
+        search.sort_web_column(0);
+        search.sort_web_places(Sort::NameAscending);
+        search.turn_page(Tab::Places, true);
+        let id = directory_command(&mut search, ratings, category, page_size as i32);
+        directory_reply(&mut search, id, 2);
+        assert_eq!(search.list(Tab::Places).unwrap().page(), 2);
+        assert!(search.list(Tab::Places).unwrap().has_back());
+        search.turn_page(Tab::Places, false);
+        let id = directory_command(&mut search, ratings, category, 0);
+        directory_reply(&mut search, id, page_size + 1);
+        assert_eq!(search.list(Tab::Places).unwrap().page(), 1);
+        search.take_commands();
+        find_places(&mut search, ratings, category);
+        assert!(!search.web_places_fell_back());
+        assert!(search.web.pending.is_some());
+        assert_eq!(search.web_places_sort(), Sort::Relevance);
+        assert!(search.take_commands().is_empty());
+        // A late directory reply from the previous search cannot replace the web list.
+        search.apply_reply(&aurora_net::search::DirReply {
+            query_id: id,
+            status: None,
+            rows: aurora_net::search::DirRows::Places(Vec::new()),
+        });
+        assert_eq!(search.list(Tab::Places).unwrap().status, Status::Searching);
     }
 
     #[test]

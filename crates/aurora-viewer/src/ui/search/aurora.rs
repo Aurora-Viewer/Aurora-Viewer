@@ -545,12 +545,7 @@ impl SearchUi {
             ui.allocate_ui_with_layout(room, egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                 let web_places = world.search.web_places_enabled();
-                if kind == Kind::Places && web_places {
-                    if super::web_maturity_combo(ui, "aurora-places-maturity", &mut settings.aurora_ratings, access) {
-                        saved = true;
-                        find = true;
-                    }
-                } else if matches!(kind, Kind::All | Kind::Places | Kind::Events | Kind::Classifieds | Kind::Land) {
+                if matches!(kind, Kind::All | Kind::Places | Kind::Events | Kind::Classifieds | Kind::Land) {
                     let boxes = &mut settings.aurora_ratings;
                     for (on, name, allowed) in [
                         (&mut boxes.pg, aurora_i18n::tr!("common-general"), true),
@@ -588,7 +583,7 @@ impl SearchUi {
                             ui,
                             "aurora-search-place-category",
                             &mut self.places_category,
-                            &super::available_place_categories(web_places),
+                            &super::place_categories(),
                             180.0,
                         );
                         if web_places {
@@ -765,6 +760,9 @@ impl SearchUi {
                             continue;
                         };
                         let rows = list.sorted();
+                        if list.web_fallback && rows.is_empty() {
+                            note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
+                        }
                         if rows.is_empty() {
                             continue;
                         }
@@ -778,6 +776,9 @@ impl SearchUi {
                         };
                         if section_head(ui, p, Kind::of(tab), &total, rows.len() > SECTION_ROWS) {
                             goto = Some(Kind::of(tab));
+                        }
+                        if list.web_fallback {
+                            note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
                         }
                         for row in rows.iter().take(SECTION_ROWS) {
                             self.aurora_row(ui, c, tab, row, selection, &mut asks, actions);
@@ -797,6 +798,9 @@ impl SearchUi {
                 if !self.aurora_shows(tab) {
                     note(ui, aurora_i18n::tr!("search-aurora-start").to_owned());
                     return;
+                }
+                if list.web_fallback {
+                    note(ui, aurora_i18n::tr!("search-places-traffic-fallback").to_owned());
                 }
                 let rows = list.sorted();
                 if rows.is_empty() {
