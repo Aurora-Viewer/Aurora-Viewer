@@ -764,7 +764,7 @@ pub struct App {
     /// with both rows under the balance, whatever is saved (the demo's
     /// settings are saved like the user's).
     demo_money_notices: Option<(bool, bool)>,
-    look_focus: Option<Vec3>,
+    look_focus: Option<(Vec3, Option<uuid::Uuid>)>,
     look_cursor: (f32, f32),
     look_root_at: Vec3,
     lr_since: Option<Instant>,
@@ -6231,13 +6231,6 @@ impl App {
         self.world.look_at.own.set(kind, object, offset, now);
     }
 
-    /// The avatar a camera focus resolves to, as `LLAgentCamera::setLookAt`
-    /// (indra/newview/llagentcamera.cpp) leaves it: an avatar, or an object
-    /// worn by us at any depth. Another focus keeps its raw point.
-    fn focus_look_at_object(&self) -> Option<uuid::Uuid> {
-        crate::world::lookat::focus_avatar(&self.world.objects, self.camera.focus_object_id()?, self.world.agent_id)
-    }
-
     /// Where our avatar looks this frame (LLAgentCamera::updateLookAt and
     /// setFocusGlobal), and the ViewerEffect sent when it changes.
     fn update_look_at(&mut self, width: f32, height: f32) {
@@ -6272,10 +6265,14 @@ impl App {
         }
         self.look_at_privacy = Some(privacy);
         // the camera aims at a point (Ctrl+Alt+click, zoom): FOCUS, then CLEAR
-        if self.camera.focus_point() != self.look_focus {
-            self.look_focus = self.camera.focus_point();
+        let focus = self
+            .camera
+            .focus_point()
+            .map(|point| (point, self.camera.look_at_focus_object_id()));
+        if focus != self.look_focus {
+            self.look_focus = focus;
             match (self.look_focus, self.world.main_origin()) {
-                (Some(p), Some((mx, my))) => match self.focus_look_at_object() {
+                (Some((p, object)), Some((mx, my))) => match object.and_then(|id| lookat::focus_avatar(&self.world.objects, id, me)) {
                     // the focused object stays the look-at target: another
                     // avatar's head, or 1 m in front for our own (focus_offset)
                     Some(avatar) => self.set_look_at(lookat::FOCUS, Some(avatar), lookat::focus_offset(avatar, me)),

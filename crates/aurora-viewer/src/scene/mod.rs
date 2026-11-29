@@ -6611,8 +6611,7 @@ impl Scene {
                 let o = world.objects.get(idx)?;
                 let (p, r, hud) = Self::object_transform(world, idx, now, 0)?;
                 if o.is_avatar() {
-                    // looking_at_self (LLHUDEffectLookAt::calcTargetPosition):
-                    // aimed at itself, an avatar stares 1 m in front, not at its head
+                    // Preserve the default for a self-target that carries no offset.
                     let off = if obj == source && off.length_squared() < 1e-4 {
                         crate::world::lookat::SELF_STARE.as_vec3()
                     } else {

@@ -1221,6 +1221,7 @@ impl App {
                                 scale: o.scale,
                                 avatar: o.is_avatar(),
                                 mesh: o.volume.is_mesh(),
+                                picked_attachment: None,
                             };
                             let focus = if o.is_avatar() {
                                 self.scene.head_world(&self.world, &id, now).unwrap_or(position)
