@@ -31,6 +31,19 @@ const TRAIN_ANGLE: [f32; SEA_TRAINS] = [0.0, 0.45, -0.75, 1.3];
 pub const SWASH_REACH: f32 = 1.0;
 /// Wind speed (m/s) at which the sea is as rough as it gets.
 pub const STORM_WIND: f32 = 20.0;
+/// The longest the main swell grows (m): a fully developed sea's peak in
+/// a storm of some 22 m/s.
+const SWELL_LONGEST: f32 = 400.0;
+
+/// A fully developed sea in a wind of `speed` m/s (Pierson and Moskowitz,
+/// 1964): its significant wave height, 0.21 U²/g (m), and the wavelength
+/// of its peak, whose frequency is 0.877 g/U (m, deep water).
+pub fn developed(speed: f32) -> (f32, f32) {
+    let u = if speed.is_finite() { speed.max(0.0) } else { 0.0 };
+    let height = 0.21 * u * u / G;
+    let omega = 0.877 * G / u.max(0.1);
+    (height, TAU * G / (omega * omega))
+}
 
 /// What the shaders read (`WaterSea`): 12 × vec4.
 #[repr(C)]
@@ -181,10 +194,14 @@ impl Sea {
     }
 
     /// Lay the trains out for a wind blowing toward `heading` (unit) at
-    /// `speed` m/s, keeping the phases. Stylised on a fully developed sea
-    /// (peak wavelength growing with the wind, Pierson-Moskowitz), capped
-    /// for regions of 256 m: a breeze makes ~30 m swells of a quarter
-    /// metre, a gale ~90 m ones of two metres, with whitecaps.
+    /// `speed` m/s, keeping the phases. The main swell is a fully developed
+    /// sea's (`developed`, Pierson-Moskowitz): a breeze makes ~40 m swells
+    /// of a metre, a strong breeze ~85 m ones of two, a near gale ~210 m
+    /// ones of five and a half, with whitecaps. (Capped for regions of
+    /// 256 m at 90 m and two metres, a near gale's open sea stood some 1 m
+    /// high where a real one stands 4 to 5.5 m: the human's comparison with
+    /// a Beaufort 7 sea, 2026-11-28. The Sea panel's swell, its presets and
+    /// its height limit make the calmer seas.)
     fn shape(&mut self, heading: Vec2, speed: f32) {
         self.shape_crossed(heading, heading, speed, speed);
     }
@@ -202,12 +219,18 @@ impl Sea {
         for i in 0..SEA_TRAINS {
             let raised = if i == 0 { swell_speed.max(0.0) } else { speed };
             let rough = Self::roughness(raised);
-            let peak = (6.0 + 2.2 * raised.powf(1.5)).min(90.0);
+            // (the crossing trains of the stylized chop keep their caps)
+            let (peak, highest) = if i == 0 {
+                let (height, length) = developed(raised);
+                ((6.0 + 2.2 * raised.powf(1.5)).max(length).min(SWELL_LONGEST), 0.5 * height)
+            } else {
+                ((6.0 + 2.2 * raised.powf(1.5)).min(90.0), 1.0)
+            };
             // k·a: nearly flat when calm, the folding crests of a gale (the
             // Gerstner jacobian, so the crest foam) when not
             let steep = 0.005 + 0.3 * rough * (1.0 - 0.45 * rough);
             let k = TAU / (peak * TRAIN_LENGTH[i]);
-            let a = (steep * TRAIN_STEEPNESS[i] / k).min(1.0);
+            let a = (steep * TRAIN_STEEPNESS[i] / k).min(highest);
             let d = Vec2::from_angle(TRAIN_ANGLE[i] * spread).rotate(if i == 0 { swell } else { heading });
             self.trains[i] = [d.x, d.y, k, a];
             self.omega[i] = (G * k).sqrt();
@@ -1002,6 +1025,27 @@ mod tests {
         lake_sea.lake[1] = 0.3;
         assert!((lake_sea.chop_height([0.0, 1.0]) - 0.15).abs() < 1e-6);
         assert!((lake_sea.chop_height([1.0, 0.0]) - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_near_gale_raises_a_real_open_sea() {
+        // Pierson-Moskowitz at 16 m/s: 5.5 m, the peak some 210 m long
+        let (height, length) = developed(16.0);
+        assert!((height - 5.48).abs() < 0.05 && (length - 213.0).abs() < 5.0, "{height} {length}");
+        let open = |speed: f32| {
+            let mut driver = SeaDriver::default();
+            for i in 0..800 {
+                driver.advance(i as f32 * 0.5, Vec2::new(speed, 0.0), Vec2::ZERO);
+            }
+            let sea = driver.sea();
+            (2.0 * sea.trains[0][3], TAU / sea.trains[0][2])
+        };
+        let (gale, long) = open(16.0);
+        assert!(gale > 4.5 && gale < 6.0 && long > 180.0, "{gale} {long}");
+        // a breeze's swell stays under a metre and a half
+        let (breeze, _) = open(6.0);
+        assert!(breeze > 0.2 && breeze < 1.5, "{breeze}");
+        assert_eq!(developed(f32::NAN).0, 0.0);
     }
 
     #[test]

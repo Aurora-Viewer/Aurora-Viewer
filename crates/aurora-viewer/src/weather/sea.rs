@@ -149,7 +149,8 @@ pub fn preset(key: &str) -> Option<SeaShape> {
         "breeze" => shape(0.25, 0.7, 1.0, 15.0, 1.0, 1.0, 1.0, SeaStyle::Natural),
         // long rollers from far away under a light wind
         "swell" => shape(0.3, 1.8, 0.4, 50.0, 0.8, 0.6, 1.0, SeaStyle::Ocean),
-        "storm" => shape(0.9, 1.3, 1.3, 50.0, 1.3, 1.5, 1.3, SeaStyle::Natural),
+        // (the swell a storm's own: some 10 m at 21.6 m/s)
+        "storm" => shape(0.9, 1.0, 1.3, 50.0, 1.3, 1.5, 1.3, SeaStyle::Natural),
         // (a lively sea, throwing water at a moderate wind)
         "stylized" => shape(0.35, 1.0, 1.0, 15.0, 1.0, 0.8, 1.8, SeaStyle::Stylized),
         _ => return None,
