@@ -1978,9 +1978,10 @@ mod imp {
     /// [`set_reflex`]), given to Streamline at the next frame's start that
     /// runs Reflex's sleep ([`apply_reflex`]).
     static REFLEX_WANTED: AtomicU32 = AtomicU32::new(0);
-    /// The mode last given to the start in effect (`slReflexSetOptions`);
-    /// [`REFLEX_NONE`] after `slInit`, and once a call failed (tried again
-    /// at the next frame).
+    /// The mode the start in effect last took (`slReflexSetOptions`);
+    /// [`REFLEX_NONE`] after `slInit`. A refused mode leaves it as it was
+    /// (Streamline still runs that one) and is asked again at the next
+    /// frame.
     static REFLEX_APPLIED: AtomicU32 = AtomicU32::new(REFLEX_NONE);
     const REFLEX_NONE: u32 = u32::MAX;
 
@@ -2016,10 +2017,10 @@ mod imp {
                 log::info!("DLSS: Reflex {}", ["off", "on", "on + boost"].get(mode as usize).unwrap_or(&"?"));
                 Ok(())
             }
-            Err(e) => {
-                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
-                Err(format!("slReflexSetOptions: {e}"))
-            }
+            // (the mode Streamline last took stays recorded: it still runs
+            // it, and `reflex_rest` asks it off once DLSS goes, Boost's
+            // clocks included; the refused one is asked again next frame)
+            Err(e) => Err(format!("slReflexSetOptions: {e}")),
         }
     }
 
@@ -2083,7 +2084,11 @@ mod imp {
             return;
         };
         match with_started(lib, device, lost, false, |_| set_reflex_mode(lib, crate::DlssReflex::Off.sl_mode())) {
-            Some(Err(e)) => log::warn!("DLSS: Reflex off without DLSS drawing: {e}"),
+            // (said once: not asked again each frame)
+            Some(Err(e)) => {
+                log::warn!("DLSS: Reflex off without DLSS drawing: {e}");
+                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
+            }
             // (Streamline not started on this device: nothing of it to ask
             // off, and the lock not taken again each frame; its next start
             // gives the mode afresh)
@@ -4106,6 +4111,10 @@ mod imp {
         token: Option<(usize, u32)>,
         /// a Reflex or PCL call failed: said once, then they stop
         latency_failed: bool,
+        /// the mode was refused (`slReflexSetOptions`): said once, asked
+        /// again each frame; the sleep and the markers go on, as on
+        /// Windows (`fg_win.reflex_refused`)
+        mode_refused: bool,
     }
 
     #[cfg(target_os = "linux")]
@@ -4203,13 +4212,16 @@ mod imp {
                 // presenter's swapchain now and whenever it changes
                 // (presenter.cpp `applySleepMode`): given again here
                 REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
-                let reflex = reflex_wanted
+                // (a mode refused leaves Reflex's sleep and markers to go
+                // on, the mode asked again each frame: `begin`)
+                let reflex = reflex_wanted && lib.latency().is_ok();
+                let mode_refused = reflex
                     && apply_reflex(lib, crate::DlssReflex::On)
-                        .map_err(|e| log::error!("DLSS frame generation: Reflex stays off: {e}"))
-                        .is_ok();
-                Ok((raw as usize, st.start, reflex))
+                        .map_err(|e| log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again"))
+                        .is_err();
+                Ok((raw as usize, st.start, reflex, mode_refused))
             });
-            let (raw, start, reflex) = match made {
+            let (raw, start, reflex, mode_refused) = match made {
                 Some(Ok(made)) => made,
                 other => {
                     // SAFETY: never handed to the presenter
@@ -4251,6 +4263,7 @@ mod imp {
                 end_refused: false,
                 token: None,
                 latency_failed: false,
+                mode_refused,
             })
         }
 
@@ -4306,22 +4319,37 @@ mod imp {
                 if st.presenter == Some(self.raw) {
                     settle_resumes(lib, st);
                 }
-                Some((|| {
-                    let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    let mut sleep = None;
-                    if reflex {
-                        apply_reflex(lib, crate::DlssReflex::On)?;
-                        let f = lib.latency()?;
-                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
-                            sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                // (the mode apart: one refused leaves the frame's token,
+                // markers and the main thread's sleep to go on, as on
+                // Windows, `Dlss::fg_begin`)
+                let mode = reflex.then(|| apply_reflex(lib, crate::DlssReflex::On));
+                Some((
+                    mode,
+                    (|| {
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        let mut sleep = None;
+                        if reflex {
+                            let f = lib.latency()?;
+                            for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                                sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                            }
+                            sleep = Some(f.reflex_sleep);
                         }
-                        sleep = Some(f.reflex_sleep);
-                    }
-                    Ok::<_, String>((token as usize, sleep))
-                })())
+                        Ok::<_, String>((token as usize, sleep))
+                    })(),
+                ))
             })
             .flatten();
+            match r.as_ref().and_then(|(mode, _)| mode.as_ref()) {
+                Some(Err(e)) if !self.mode_refused => {
+                    self.mode_refused = true;
+                    log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.mode_refused = false,
+            }
+            let r = r.map(|(_, r)| r);
             // (the pace, for the main thread, while this presenter takes
             // frames on its start)
             *lock(&PACE) = self

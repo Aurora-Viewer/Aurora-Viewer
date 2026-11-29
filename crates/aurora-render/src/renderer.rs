@@ -2582,6 +2582,11 @@ pub(crate) struct Backend {
     /// is tried again once, `FG_STALL_RETRY` later
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fg_stalls: (u32, Option<Instant>),
+    /// Linux: Reflex failed on the presenter that ran for it alone, which
+    /// then stopped (it would only force Fifo and copy each frame): off
+    /// until Reflex alone is next not wanted
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    reflex_alone_failed: bool,
     /// Linux: Reflex alone as last published (`dlss_fg::reflex_alone`);
     /// None before the window's renderer first published it, which it
     /// does at its first frame, so a renderer made anew (GPU recovery)
@@ -2650,6 +2655,10 @@ impl Drop for Backend {
         // remake or a device loss; the next renderer measures its own)
         if self.fg_meter.take().is_some() {
             crate::dlss_fg::set_status(None);
+        }
+        // (and the line under Reflex, Linux's Reflex alone, the same way)
+        if matches!(self.reflex_alone_shown, Some(Some(_))) {
+            crate::dlss_fg::set_reflex_alone(None);
         }
         // sl-ngx's presenters before the surface they present to, the
         // running one and one a frame could not stop (`fg_presenter_left`).
@@ -5636,6 +5645,8 @@ impl Backend {
             fg_presenter_left: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            reflex_alone_failed: false,
             reflex_alone_shown: None,
             fg_meter: None,
             #[cfg(windows)]
@@ -9640,7 +9651,16 @@ impl Backend {
             return;
         }
         let alone = self.reflex_alone();
-        let want = !self.external && (self.fg_on() || alone);
+        // (a presenter running for Reflex alone whose Reflex failed only
+        // forces Fifo and copies each frame: stopped below, Reflex off
+        // until it is next not wanted)
+        if !alone {
+            self.reflex_alone_failed = false;
+        } else if !self.reflex_alone_failed && self.fg_presenter.as_ref().is_some_and(|p| !p.reflex()) {
+            log::error!("DLSS: Reflex failed on sl-ngx's presenter, which ran for it alone: the presenter stops, Reflex stays off");
+            self.reflex_alone_failed = true;
+        }
+        let want = !self.external && (self.fg_on() || (alone && !self.reflex_alone_failed));
         // (what the presenter's refusal leaves running, for the log)
         let fallback = if alone {
             "Reflex stays off"
@@ -9938,6 +9958,8 @@ impl Backend {
         let now = if !self.external && self.reflex_alone() {
             use crate::dlss_fg::ReflexAlone;
             Some(match (&self.fg_presenter, &self.fg_present_refused) {
+                // (its presenter stopped on it: `sync_fg_presenter`)
+                _ if self.reflex_alone_failed => ReflexAlone::Failed,
                 (Some(p), _) if p.reflex() => ReflexAlone::Running,
                 (Some(_), _) => ReflexAlone::Failed,
                 (None, Some(why)) => ReflexAlone::Refused(why.clone()),
