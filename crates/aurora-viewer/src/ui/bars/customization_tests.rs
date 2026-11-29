@@ -418,3 +418,53 @@ fn a_crowded_top_toolbar_preserves_the_address_and_status_islands() {
     assert!(rect("place").right() + islands::MARGIN <= rect("account").left() + 0.5);
     assert!(rect("place").width() + 0.5 >= minimum);
 }
+
+/// The toolbar commands the wolf menu did not hold: each has its row, which
+/// runs the button's own handler.
+#[test]
+fn toolbar_only_commands_have_a_menu_row() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let st = super::islands::tests::status(true, true);
+    let rows = [
+        ("common-me", "picks"),
+        ("common-me", "movement"),
+        ("common-me", "water_walk"),
+        ("common-me", "ao"),
+        ("common-me", "ao_mini"),
+        ("ui-bars-communicate", "defaultchatbar"),
+        ("ui-bars-communicate", "contact_sets"),
+        ("ui-bars-communicate", "group_titles"),
+        ("ui-bars-communicate", "voice"),
+        ("common-world", "location_bar"),
+        ("common-world", "snapshot_to_disk"),
+        ("common-world", "360capture"),
+        ("common-world", "photo_roll"),
+        ("common-advanced", "quickprefs"),
+        ("common-advanced", "gaming_mode"),
+        ("common-contents", "inventory_dual"),
+        ("common-contents", "texture_library"),
+        ("common-contents", "webbrowser"),
+        ("common-build", "build_focus"),
+        ("common-build", "build_grab"),
+    ];
+    let mut action = BarAction::None;
+    ctx.run_ui(Default::default(), |ui| {
+        collect_menu(ui, &p, &mut panels, &st);
+        commands::request(ui.ctx(), "menu:common-me/water_walk");
+        action = dispatch_menu(ui, &p, &mut panels, &st);
+    })
+    .textures_delta
+    .clear();
+    assert!(matches!(action, BarAction::ToggleWaterWalk));
+    let entries = commands::catalogue(&ctx);
+    for (menu, command) in rows {
+        assert!(entries.find(&format!("menu:{menu}/{command}")).is_some(), "{menu}: {command}");
+    }
+    // the VR view is a sub-menu of its three modes, on the systems that have it
+    assert_eq!(
+        entries.find("menu:common-world/vr_view").is_some(),
+        crate::ui::toolbar::ready("vr_view")
+    );
+}

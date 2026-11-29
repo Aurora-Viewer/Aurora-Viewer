@@ -1410,6 +1410,7 @@ pub(crate) mod tests {
             parcel_icons: Vec::new(),
             local_env: false,
             env_keys: Default::default(),
+            toggles: Default::default(),
             double_click: Default::default(),
             quickjump: false,
             friends_only: false,
