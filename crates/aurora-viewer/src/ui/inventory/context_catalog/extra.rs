@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/rlvdefines.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

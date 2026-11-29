@@ -5,11 +5,11 @@
 //     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/rlvcommon.cpp, newview/rlvcommon.h, newview/rlvhelper.cpp,
 //   newview/rlvinventory.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

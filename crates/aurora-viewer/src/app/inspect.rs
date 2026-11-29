@@ -8,7 +8,7 @@
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/skins/default/xui/en/menu_attachment_other.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

@@ -94,13 +94,13 @@
 //     originally LGPL 2.1 or later
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/app_settings/growl_notifications.xml,
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/teleport_strings.xml

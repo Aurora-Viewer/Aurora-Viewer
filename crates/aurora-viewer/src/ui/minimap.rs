@@ -16,7 +16,7 @@
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only

@@ -13,7 +13,7 @@
 //     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

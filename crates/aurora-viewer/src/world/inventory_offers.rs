@@ -10,10 +10,10 @@
 //     originally LGPL 2.1 only
 //   newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
-//     originally LGPL 2.1 only
+//     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
