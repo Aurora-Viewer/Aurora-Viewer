@@ -104,6 +104,14 @@ What each part tells the one who fixes it:
   coming back with its "did not complete" notice; a rollback that could
   not restore the previous version is still reported.
 - **Window**: answering until the end, or not answering for the last N s.
+  A window that came out of a freeze in the last 60 s reads "answering
+  again M s before the end, after not answering for about N s": Windows
+  may still end a window it took for hung after it answers again (exit
+  code `0xCFFFFFFF`), and without it the report would say it answered
+  until the end. The end is when the watcher saw the viewer stop; with no
+  watcher (Linux) it is the viewer's last note, written every 5 s, so M
+  can read up to 5 s low (0 for a session ended within 5 s of the window
+  answering again).
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from

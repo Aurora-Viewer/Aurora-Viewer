@@ -6,7 +6,9 @@
 //! When the window stops answering (Windows' own test, the one behind
 //! "Not responding"; on Linux the main loop not going round for as long),
 //! it saves the stacks of the main and render threads in `freeze.txt`,
-//! removed again if the window answers once more.
+//! removed again if the window answers once more; that freeze's length and
+//! the time the window answered again then go into `alive.txt`, written at
+//! once, so a session ended seconds later still tells it.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -303,6 +305,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let mut hung_since: Option<Instant> = None;
     let mut captured: Option<Instant> = None;
     let mut responsive: Option<u64> = None;
+    let mut answered: Option<Answered> = None;
     let mut written: Option<Instant> = None;
     loop {
         std::thread::sleep(TICK);
@@ -319,32 +322,58 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                     save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
                 }
             } else {
-                responsive = Some(unix());
+                let now = unix();
+                responsive = Some(now);
                 if let Some(since) = hung_since.take() {
                     captured = None;
-                    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+                    let after_s = since.elapsed().as_secs() + HUNG_AFTER;
+                    answered = Some(came_out_of_freeze(dir, now, after_s));
+                    written = Some(Instant::now());
                     // Only now: the frozen thread may have held the logger.
-                    log::warn!(
-                        "the window did not answer for about {} s, then answered again",
-                        since.elapsed().as_secs() + HUNG_AFTER
-                    );
+                    log::warn!("the window did not answer for about {after_s} s, then answered again");
                 }
             }
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
             written = Some(Instant::now());
-            write_alive(dir, responsive);
+            write_alive(dir, responsive, answered);
         }
     }
 }
 
+/// The window answered again at `now` after `after_s` s: the sign of life
+/// tells it at once, not at its next 5 s note, as Windows may end a window
+/// it took for hung seconds after it answers again (0xCFFFFFFF, #5278) and
+/// the report would then read "answering until the end". Written before
+/// the freeze's stacks go and before the log line, which can block on a
+/// logger the main thread holds: a viewer ended in between keeps the
+/// freeze told one way or the other.
+fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
+    let answered = Answered { at: now, after_s };
+    write_alive(dir, Some(now), Some(answered));
+    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    answered
+}
+
+/// The last freeze the window came out of: when it answered again (Unix
+/// seconds) and how long it had not answered, as the log line gives it.
+#[derive(Clone, Copy)]
+struct Answered {
+    at: u64,
+    after_s: u64,
+}
+
 /// Written apart then renamed: a session stopped midway leaves the last
 /// complete one.
-fn write_alive(dir: &Path, responsive: Option<u64>) {
+fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) {
     use std::fmt::Write;
     let mut text = format!("tick={}\n", unix());
     if let Some(at) = responsive {
         let _ = writeln!(text, "responsive={at}");
+    }
+    if let Some(Answered { at, after_s }) = answered {
+        let _ = writeln!(text, "answered_at={at}");
+        let _ = writeln!(text, "answered_after_s={after_s}");
     }
     if let Some(memory) = crate::sys_probe::process_memory() {
         let _ = writeln!(text, "ram_mb={}", memory.working_set >> 20);
@@ -488,4 +517,41 @@ pub fn alive_written(dir: &Path) -> Option<u64> {
         .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|at| at.as_secs())
         .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sign_of_life_keeps_the_last_freeze_the_window_came_out_of() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        write_alive(&dir, Some(1099), None);
+        assert_eq!(value("responsive").as_deref(), Some("1099"));
+        assert_eq!(value("answered_at"), None);
+        write_alive(&dir, Some(1099), Some(Answered { at: 1099, after_s: 12 }));
+        assert_eq!(value("answered_at").as_deref(), Some("1099"));
+        assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        assert!(!dir.join("alive.pending").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_answers_again_is_told_at_once_and_its_freeze_cleared() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        // the 5 s note before the freeze, then the freeze's stacks
+        write_alive(&dir, Some(1080), None);
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        came_out_of_freeze(&dir, 1092, 12);
+        // no 5 s note in between: the viewer may be ended right after
+        assert_eq!(value("responsive").as_deref(), Some("1092"));
+        assert_eq!(value("answered_at").as_deref(), Some("1092"));
+        assert_eq!(value("answered_after_s").as_deref(), Some("12"));
+        assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
