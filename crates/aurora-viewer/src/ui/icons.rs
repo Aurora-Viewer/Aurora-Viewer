@@ -38,6 +38,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "arrows-maximize",
     "arrows-minimize",
     "arrows-move",
+    "arrows-shuffle",
     "arrows-sort",
     "arrows-split",
     "arrows-vertical",
@@ -64,6 +65,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "chevrons-down",
     "chevrons-right",
     "chevrons-up",
+    "circle-dashed",
     "circle-minus",
     "cloud-rain",
     "cloud-storm",
@@ -132,6 +134,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "loader-2",
     "lock-open",
     "lock-cog",
+    "mist",
     "pencil-off",
     "login-2",
     "logout",
@@ -238,6 +241,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "walk",
     "wand",
     "wave-sine",
+    "wifi",
     "wifi-off",
     "wind",
     "world-search",
@@ -381,6 +385,8 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "layout-sidebar-left-collapse",
     "layout-sidebar-left-expand",
     "layout-sidebar-right",
+    "layout-sidebar-right-collapse",
+    "layout-sidebar-right-expand",
     "layout-grid",
     "layout-navbar-collapse",
     "layout-navbar-expand",
@@ -1002,6 +1008,12 @@ impl Icons {
         for (name, bytes) in BRAND_SVGS {
             if let Some(ci) = rasterize_svg(bytes, BRAND_RASTER_PX).map(center_on_content) {
                 map.insert((*name).to_owned(), ctx.load_texture(*name, ci, opts));
+            }
+            // the same silhouette for where it is drawn large (the card of
+            // the Pay window): `<name>-large`
+            if let Some(ci) = rasterize_svg(bytes, LARGE_RASTER_PX).map(center_on_content) {
+                let large = format!("{name}-large");
+                map.insert(large.clone(), ctx.load_texture(large, ci, opts));
             }
         }
         for (name, bytes) in PNGS {

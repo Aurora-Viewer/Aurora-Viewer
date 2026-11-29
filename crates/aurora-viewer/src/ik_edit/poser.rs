@@ -83,6 +83,8 @@ pub struct Config {
     pub confirm_overwrite: bool,
     /// Ask before a close that stops the pose and loses its edited joints.
     pub confirm_close: bool,
+    /// Move a position-edited joint directly instead of solving its chain.
+    pub move_joint_only: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -101,6 +103,7 @@ impl Default for Config {
             unlock_pelvis: false,
             confirm_overwrite: false,
             confirm_close: true,
+            move_joint_only: false,
         }
     }
 }
@@ -296,8 +299,8 @@ pub(super) fn inner_bone(name: &str) -> bool {
 pub(super) fn optional_bone(name: &str) -> bool {
     ["Wing", "Tail", "HindLimb"].iter().any(|part| name.contains(part))
 }
-pub(super) const FULL_WINDOW: &str = "poser";
-pub(super) const COMPACT_WINDOW: &str = "poser-compact";
+pub(crate) const FULL_WINDOW: &str = "poser";
+pub(crate) const COMPACT_WINDOW: &str = "poser-compact";
 pub(super) fn window_id(compact: bool) -> &'static str {
     if compact { COMPACT_WINDOW } else { FULL_WINDOW }
 }
