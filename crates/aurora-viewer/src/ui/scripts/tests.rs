@@ -1765,7 +1765,7 @@ fn the_engine_is_chosen_from_the_bar() {
     );
 }
 
-/// Ctrl+1 to Ctrl+5 choose a tab of the dock, in the reader's order, and
+/// Ctrl+1 to Ctrl+6 choose a tab of the dock, in the reader's order, and
 /// unfold it.
 #[test]
 fn ctrl_and_a_number_choose_a_tab_of_the_dock() {
@@ -1794,6 +1794,7 @@ fn ctrl_and_a_number_choose_a_tab_of_the_dock() {
         DockTab::Outline,
         DockTab::Search,
         DockTab::References,
+        DockTab::Optimizations,
     ]);
     frame_linksets(
         &ctx,
@@ -1807,7 +1808,7 @@ fn ctrl_and_a_number_choose_a_tab_of_the_dock() {
         Some(&DockTab::Console),
         "the first of the reader's order"
     );
-    // Ctrl+5 is the last of that order, where the reader left it
+    // Ctrl+5 is References; Ctrl+6 is the Optimizations tab
     frame_linksets(
         &ctx,
         &mut editors,
@@ -1818,7 +1819,19 @@ fn ctrl_and_a_number_choose_a_tab_of_the_dock() {
     assert_eq!(
         editors.dock_tabs.get(&linkset.root),
         Some(&DockTab::References),
-        "the last of the reader's order"
+        "the fifth tab of the reader's order"
+    );
+    frame_linksets(
+        &ctx,
+        &mut editors,
+        &mut settings,
+        vec![key(egui::Key::Num6, egui::Modifiers::CTRL)],
+        linksets,
+    );
+    assert_eq!(
+        editors.dock_tabs.get(&linkset.root),
+        Some(&DockTab::Optimizations),
+        "the sixth tab of the reader's order"
     );
 }
 
@@ -2213,7 +2226,7 @@ fn the_last_tab_drags_into_the_middle_of_the_dock() {
     }
     assert_eq!(
         settings.dock_tabs.as_str(),
-        "console,references,problems,outline,search",
+        "console,references,problems,outline,search,optimizations",
         "the last tab took the second place: {}",
         settings.dock_tabs
     );
@@ -2224,7 +2237,8 @@ fn the_last_tab_drags_into_the_middle_of_the_dock() {
             view::DockTab::References,
             view::DockTab::Problems,
             view::DockTab::Outline,
-            view::DockTab::Search
+            view::DockTab::Search,
+            view::DockTab::Optimizations
         ],
         "all five, in the order dragged"
     );
@@ -4301,21 +4315,30 @@ fn a_script_tab_dragged_over_another_takes_its_place() {
 /// that names only some of them leaves the rest in their default order.
 #[test]
 fn the_dock_tabs_keep_the_order_they_were_dragged_into() {
-    use view::DockTab::{Console, Outline, Problems, References, Search};
+    use view::DockTab::{Console, Optimizations, Outline, Problems, References, Search};
     let mut settings = settings::ScriptSettings::default();
     assert_eq!(
         settings.dock_order(),
-        [Console, Problems, Outline, Search, References],
+        [Console, Problems, Outline, Search, References, Optimizations],
         "the default, the console first"
     );
-    settings.set_dock_order([References, Problems, Outline, Search, Console]);
-    assert_eq!(settings.dock_order(), [References, Problems, Outline, Search, Console]);
+    settings.set_dock_order([References, Problems, Outline, Search, Console, Optimizations]);
+    assert_eq!(
+        settings.dock_order(),
+        [References, Problems, Outline, Search, Console, Optimizations]
+    );
     // five names, each kept, the last one too
-    settings.set_dock_order([Console, Outline, Problems, Search, References]);
-    assert_eq!(settings.dock_order(), [Console, Outline, Problems, Search, References]);
+    settings.set_dock_order([Console, Outline, Problems, Search, References, Optimizations]);
+    assert_eq!(
+        settings.dock_order(),
+        [Console, Outline, Problems, Search, References, Optimizations]
+    );
     // what the settings file holds, even written by hand
     settings.dock_tabs = "search,,outline,unknown,search".into();
-    assert_eq!(settings.dock_order(), [Search, Outline, Console, Problems, References]);
+    assert_eq!(
+        settings.dock_order(),
+        [Search, Outline, Console, Problems, References, Optimizations]
+    );
 }
 
 /// Folding the dock gives its room to the source, never to the window: it
