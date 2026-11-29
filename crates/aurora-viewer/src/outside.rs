@@ -98,8 +98,8 @@ pub(crate) struct Ask {
     /// The window's id in the interface.
     pub window: egui::Id,
     pub title: String,
-    /// The requested rect comes from a live title-bar drag.
-    pub tearoff: bool,
+    /// Where the title-bar drag crossed the edge of the viewer.
+    pub tearoff: Option<egui::Pos2>,
     /// Where it is in the viewer's window, in points: its window outside
     /// opens there, where the system lets a program place its windows.
     pub rect: egui::Rect,
@@ -302,6 +302,22 @@ type Resize = (egui::Id, egui::Vec2, bool);
 /// most: the system's bars take the rest, and no system tells their size
 /// through winit.
 const SCREEN_SHARE: f32 = 0.9;
+
+/// Once the title-bar drag transfers to another window, the viewer may
+/// never receive the physical button release.
+pub(crate) fn tearoff_release(ctx: &egui::Context, window: egui::Id, pos: egui::Pos2) -> Option<egui::Event> {
+    if !ctx.is_being_dragged(window.with("move")) {
+        return None;
+    }
+    ctx.input(|input| {
+        input.pointer.primary_down().then_some(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: input.modifiers,
+        })
+    })
+}
 
 #[cfg(windows)]
 fn continue_tearoff_drag(window: &Window) {
@@ -1059,7 +1075,8 @@ impl Outside {
     /// Before the interface's pass: opens the windows outside that the
     /// interface's windows asked for at the last pass, with the attributes
     /// `attributes` gives each (and what the window it replaces was, after
-    /// `renderer_replaced`), and lets go of those none drew in.
+    /// `renderer_replaced`), and lets go of those none drew in. Returns the
+    /// primary button release for the viewer when a title drag moved outside.
     pub fn reconcile(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1069,7 +1086,7 @@ impl Outside {
         display_recovery: bool,
         placements: &mut OutsidePlacements,
         attributes: impl Fn(&Ask, Option<Was>, Option<&SavedWindowPlacement>) -> WindowAttributes,
-    ) {
+    ) -> Option<egui::Event> {
         let (asks, seen, raises, sizes, kept) = ctx.data_mut(|d| {
             (
                 d.remove_temp::<Vec<Ask>>(asks_id()).unwrap_or_default(),
@@ -1202,6 +1219,7 @@ impl Outside {
                 .collect::<Vec<_>>()
         };
         ctx.data_mut(|d| d.insert_temp(untold_id(), untold));
+        let mut release = None;
         for ask in asks {
             let id = viewport(ask.window);
             if self.is_open(id) || !wanted(ctx, ask.window) || crate::ui::layout::reset_pending(ctx, ask.window) {
@@ -1219,8 +1237,11 @@ impl Outside {
                     set_native(ctx, ask.window, true);
                     if let Some(window) = window {
                         window_display::remember(placements, ask.window.value(), &window);
-                        #[cfg(windows)]
-                        if ask.tearoff && ctx.input(|i| i.pointer.primary_down()) {
+                        if let Some(pos) = ask.tearoff
+                            && let Some(event) = tearoff_release(ctx, ask.window, pos)
+                        {
+                            release = Some(event);
+                            #[cfg(windows)]
                             continue_tearoff_drag(&window);
                         }
                     }
@@ -1233,6 +1254,7 @@ impl Outside {
             }
         }
         self.replaced.retain(|_, (_, frames_left)| still_waited(frames_left));
+        release
     }
 
     /// A native window for `id`, drawn by `renderer` from the next frame

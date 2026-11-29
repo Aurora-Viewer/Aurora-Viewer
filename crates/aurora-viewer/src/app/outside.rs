@@ -27,9 +27,14 @@ impl App {
 
     /// Before the interface's pass: what the render thread answered, the
     /// windows to open (the pass only draws in windows that exist) and to
-    /// let go of, and the scenario's scripted pointer. `own`: the viewer's
-    /// own window.
-    pub(super) fn outside_frame_start(&mut self, event_loop: &ActiveEventLoop, own: &Window, renderer: &mut Renderer) {
+    /// let go of, and the scenario's scripted pointer. Returns the release
+    /// to send to the viewer when a drag moves to a native window.
+    pub(super) fn outside_frame_start(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        own: &Window,
+        renderer: &mut Renderer,
+    ) -> Option<egui::Event> {
         let own_id = own.id();
         self.carry.keep(|id| id == own_id || self.outside.size_of(id).is_some());
         if self.carry.frame_start(&self.egui_ctx) {
@@ -54,7 +59,7 @@ impl App {
         let origin = own.inner_position().ok().map(|at| (at, own.scale_factor()));
         let displays = std::cell::OnceCell::new();
         let home = std::cell::OnceCell::new();
-        self.outside.reconcile(
+        let release = self.outside.reconcile(
             event_loop,
             own,
             renderer,
@@ -76,8 +81,8 @@ impl App {
                 } else {
                     attributes
                 };
-                let was_at = was.and_then(|was| was.at).filter(|_| !ask.tearoff);
-                let saved = saved.filter(|_| !ask.tearoff);
+                let was_at = was.and_then(|was| was.at).filter(|_| ask.tearoff.is_none());
+                let saved = saved.filter(|_| ask.tearoff.is_none());
                 let saved_position = was_at.map(|at| (at.x, at.y)).or_else(|| saved.and_then(|p| p.position));
                 let asked = opens_at(was_at, origin, ask.rect.min, zoom);
                 let position = asked.map(|asked| {
@@ -114,10 +119,10 @@ impl App {
             },
         );
         let Some(scenario) = self.outside_demo.as_ref().map(|demo| demo.scenario) else {
-            return;
+            return release;
         };
         if self.frame_count < demo::OPENS_AT {
-            return;
+            return release;
         }
         if !self.outside.is_open(demo::id()) {
             let attributes = crate::cli::with_desktop_id(Window::default_attributes())
@@ -131,12 +136,13 @@ impl App {
                 log::warn!("AURORA_DEMO_OUTSIDE: the window could not be opened: {e}");
                 self.outside_demo = None;
             }
-            return;
+            return release;
         }
         let step = self.outside_demo.as_ref().and_then(|demo| demo.scripted(self.frame_count));
         if let Some(step) = step {
             self.outside_scripted(step);
         }
+        release
     }
 
     /// A step of the scenario's pointer, by the way the system's events

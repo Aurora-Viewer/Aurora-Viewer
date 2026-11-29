@@ -76,7 +76,7 @@ fn only_an_eligible_title_bar_drag_past_the_viewer_edge_tears_off() {
 }
 
 #[test]
-fn a_real_title_drag_tears_off_and_a_body_drag_does_not() {
+fn a_title_drag_tears_off_and_reattaches_without_holding_the_pointer() {
     let p = crate::theme::Theme::default().palette();
     let name = "test tear-off gesture";
     let id = egui::Id::unique(name);
@@ -113,6 +113,23 @@ fn a_real_title_drag_tears_off_and_a_body_drag_does_not() {
         let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
         frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
         assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title);
+        if !from_title {
+            continue;
+        }
+
+        // The viewer lost the pointer before the system released the button
+        // in the native window. The tear-off must end the old press itself.
+        frames.run(vec![egui::Event::PointerGone], &mut draw);
+        let release = crate::outside::tearoff_release(&frames.ctx, id, outside).expect("release the viewer's title drag");
+        frames.run(vec![release, egui::Event::PointerGone], &mut draw);
+        assert!(!frames.ctx.input(|input| input.pointer.primary_down()));
+        assert!(!frames.ctx.is_being_dragged(id.with("move")));
+
+        crate::outside::want(&frames.ctx, id, false);
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))], &mut draw);
+        let reattached = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater back inside");
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(700.0, 600.0))], &mut draw);
+        assert_eq!(frames.ctx.memory(|memory| memory.area_rect(id)), Some(reattached));
     }
 }
 

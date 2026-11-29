@@ -1931,7 +1931,7 @@ impl<'a> Floater<'a> {
                 crate::outside::Ask {
                     window: window_id,
                     title: self.title.clone(),
-                    tearoff: tearoff.is_some(),
+                    tearoff,
                     rect: egui::Rect::from_min_size(min, size),
                     min_size: self.min_size,
                     content_sized: !self.resizable,
