@@ -31,8 +31,8 @@ const RESTART_WINDOW: u64 = 180;
 
 /// A freeze the window came out of this soon before the end (s) is named in
 /// the Window row; an older one is past history. The real reports that
-/// showed it logged the window answering again at least 1 to 12 s before
-/// their last log line.
+/// showed it logged the window answering again 1 to 12 s before their last
+/// log line, so at least that long before the end.
 const LATE_FREEZE: u64 = 60;
 
 fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summary {
@@ -131,8 +131,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // 5 s older than the end of the session. A freeze the window came out
     // of shortly before the end is told too: Windows ends a window it took
     // for hung even after it answers again (0xCFFFFFFF; #4553, #5262, #5278
-    // logged the window answering again at least 1 to 12 s before their last
-    // log line, and read "answering until the end"). An `answered_at` after
+    // logged the window answering again 1 to 12 s before their last log
+    // line, so at least that long before the end, and read "answering until
+    // the end"). An `answered_at` after
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
@@ -1957,6 +1958,31 @@ mod tests {
             body.contains("| Window | answering again 60 s before the end, after not answering for about 8 s |"),
             "{body}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_the_watchers_end_the_last_sign_of_life_dates_a_late_freeze() {
+        // Linux, or a watcher that stopped with the viewer: no `stopped-unix.txt`.
+        let (dir, record) = session();
+        for (alive, window) in [
+            // ended within 5 s of answering: the recovery's note is the last
+            (
+                "tick=1099\nresponsive=1099\nanswered_at=1099\nanswered_after_s=8\n",
+                "answering again 0 s before the end, after not answering for about 8 s",
+            ),
+            // the 5 s notes after it keep the freeze
+            (
+                "tick=1119\nresponsive=1119\nanswered_at=1099\nanswered_after_s=8\n",
+                "answering again 20 s before the end, after not answering for about 8 s",
+            ),
+            // one key without the other tells nothing
+            ("tick=1099\nresponsive=1099\nanswered_at=1099\n", "answering until the end"),
+        ] {
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains(&format!("| Window | {window} |")), "{alive}\n{body}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
