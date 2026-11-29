@@ -1946,6 +1946,13 @@ fn mask_depth_write_forced() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_MASK_DEPTH_WRITE").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// AURORA_REFLECT_LATE_MASK=1: the planar reflections light their faces
+/// before the clip plane and the alpha mask, as before (fs_reflect's A/B).
+fn reflect_late_mask() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_REFLECT_LATE_MASK").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// AURORA_MSAA_PREPASS: what the scene pass starts from with MSAA.
 #[derive(Clone, Copy, PartialEq)]
 enum MsaaPrepass {
@@ -7192,7 +7199,15 @@ impl Backend {
             fs: Some("fs_pick_mask"),
             ..pick_desc("mask interaction pick 2s", None)
         });
-        let refl_obj = refl("reflection objects", "vs_main", "fs_reflect", Vb::Mesh);
+        let reflect_late = [("REFLECT_LATE_MASK", if reflect_late_mask() { 1.0 } else { 0.0 })];
+        let refl_obj = pipe(PipeDesc {
+            constants: &reflect_late,
+            vb: Vb::Mesh,
+            cull: None,
+            samples: 1,
+            depth_compare: wgpu::CompareFunction::Greater,
+            ..base("reflection objects", "vs_main", "fs_reflect")
+        });
         // the mirror's blended faces, as the main view's with
         // `RiggedBlendDepth::Write` (the Legacy Viewer's rule): the rigged
         // write their depth from 1/255 as they are drawn, the others only
