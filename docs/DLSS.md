@@ -395,8 +395,9 @@ Preferences shows On with Off greyed (the reason on hover; a click on
 that On saves On). Where frame generation presents without Reflex
 (Linux's fallback, below), Off stays free. Every frame DLSS draws where
 Reflex runs (on Windows, Streamline with Reflex loaded and supported; on
-Linux, sl-ngx's presenter), the viewer calls its sleep and its PCL markers
-whatever the mode (NVIDIA's Reflex guide asks for them even when Reflex is
+Linux, sl-ngx's presenter), the viewer calls its sleep (on the main thread,
+last before the next frame reads its input) and its PCL markers whatever the
+mode (NVIDIA's Reflex guide asks for them even when Reflex is
 off), and gives Streamline the mode when it changes (`slReflexSetOptions`;
 the log's `DLSS: Reflex off`, `on` or `on + boost`); a mode Streamline
 refuses is logged once and asked again each frame, the sleep and markers
@@ -412,8 +413,8 @@ frame rate limit applies.
   Reflex's alone: nothing is tagged or presented through frame generation.
   With another anti-aliasing chosen, or FSR standing in, and frame
   generation not wanted, Reflex is asked off once, as no frame of DLSS's
-  paces it (On + Boost kept the card's
-  clocks up). The log says `DLSS: Reflex supported here` (or why not) at
+  paces it (On + Boost kept the card's clocks up), and the main thread
+  sleeps no more until DLSS draws again. The log says `DLSS: Reflex supported here` (or why not) at
   the start; where it is not, Preferences says Reflex is not available
   (an NVIDIA card or driver without it, or a DLSS folder without
   `sl.reflex.dll`, `sl.pcl.dll` and `NvLowLatencyVk.dll`). Not yet run on Windows.

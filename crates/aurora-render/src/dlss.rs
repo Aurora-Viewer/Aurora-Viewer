@@ -3908,8 +3908,8 @@ mod imp {
         }
     }
 
-    /// Linux, frame generation by sl-ngx's presenter with Reflex: Reflex's
-    /// sleep, on the main thread once a frame is handed over and before the
+    /// Linux, sl-ngx's presenter with Reflex (frame generation, or Reflex
+    /// alone): Reflex's sleep, on the main thread once a frame is handed over and before the
     /// next one reads its input, Reflex's place for it (the simulation's
     /// start; on the render thread it came after the input was read, and
     /// added to its latency). False when the presenter runs no Reflex.
@@ -3938,8 +3938,8 @@ mod imp {
 
     /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
     /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
-    /// while frame generation runs, and the main thread's calls under way,
-    /// which [`shut_down`] waits for before slShutdown.
+    /// while frame generation or Reflex alone runs, and the main thread's
+    /// calls under way, which [`shut_down`] waits for before slShutdown.
     #[cfg(windows)]
     struct WinSleep {
         fns: Option<(
@@ -3959,13 +3959,13 @@ mod imp {
     #[cfg(windows)]
     static WIN_SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
 
-    /// Windows, frame generation by Streamline: Reflex's sleep, on the main
-    /// thread before the frame `frame` (its packet's index) reads its
-    /// input, Reflex's place for it (the simulation's start); on the
-    /// render thread, at the frame's start, it came after the input was
-    /// read and added to its latency. The token is asked with `frame` as
-    /// its value, as [`Dlss::fg_begin`] asks it again for the markers:
-    /// both name one frame. False when frame generation is not running.
+    /// Windows, Streamline's frame generation or Reflex alone: Reflex's
+    /// sleep, on the main thread before the frame `frame` (its packet's
+    /// index) reads its input, Reflex's place for it (the simulation's
+    /// start); on the render thread, at the frame's start, it came after
+    /// the input was read and added to its latency. The token is asked
+    /// with `frame` as its value, as [`Dlss::fg_begin`] asks it again for
+    /// the markers: both name one frame. False when neither runs.
     ///
     /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
     /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
@@ -4035,7 +4035,7 @@ mod imp {
         })
     }
 
-    /// Linux, frame generation by sl-ngx's presenter: the presenter's pace,
+    /// Linux, sl-ngx's presenter (frame generation, or Reflex alone): its pace,
     /// on the main thread before the frame `frame` reads its input. When
     /// the viewer renders faster than the presenter shows, each hand-over
     /// waited for the presenter to take the frame before it, after the
@@ -4492,7 +4492,6 @@ mod imp {
             pause_presenter()
         }
 
-        /// The presenter's numbers, None once it is gone.
         /// The presenter's own numbers, for the log.
         pub(crate) fn stats_line(&self) -> Option<String> {
             let st = self.stats()?;
@@ -4514,6 +4513,7 @@ mod imp {
             ))
         }
 
+        /// The presenter's numbers, None once it is gone.
         pub(crate) fn stats(&self) -> Option<sl::present::Stats> {
             let mut stats = sl::present::Stats {
                 version: sl::present::VERSION,

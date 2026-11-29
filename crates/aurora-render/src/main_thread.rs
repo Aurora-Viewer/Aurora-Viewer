@@ -2005,12 +2005,13 @@ impl Renderer {
 
     /// Once a frame is handed over and the frame limiter has waited, last
     /// before the next frame reads its input, while DLSS frame generation
-    /// runs on sl-ngx's presenter (Linux): the presenter's pace, until it
-    /// has taken the last frame handed over for the window (dlss.rs
-    /// `present_pace`, counted in the profile's pace), then Reflex's
-    /// sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
-    /// (Windows): Reflex's sleep. The time it took; nothing without them,
-    /// on a lost device, or while the render thread holds a frame.
+    /// or Reflex alone runs on sl-ngx's presenter (Linux): the presenter's
+    /// pace, until it has taken the last frame handed over for the window
+    /// (dlss.rs `present_pace`, counted in the profile's pace), then
+    /// Reflex's sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
+    /// (Windows, frame generation or Reflex alone): Reflex's sleep. The
+    /// time it took; nothing without them, on a lost device, or while the
+    /// render thread holds a frame.
     pub fn reflex_sleep(&mut self) -> Duration {
         self.present_paced = Duration::ZERO;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
