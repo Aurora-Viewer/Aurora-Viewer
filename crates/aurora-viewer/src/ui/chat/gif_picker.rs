@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The GIF picker of the Conversations field (#932), the emoji picker's
 //! sibling: a tab per service (GIPHY, KLIPY: their terms keep their
 //! results apart), a search that waits for the typing to pause, the
@@ -129,6 +141,8 @@ pub struct GifPicker {
     /// The tab shown (None: the settings' last one, on opening).
     tab: Option<Provider>,
     favorites: bool,
+    /// The GIFs sent last, in place of the favourites or the results.
+    recent: bool,
     pub query: String,
     typed_at: Option<f64>,
     /// What the shown results answer.
@@ -173,6 +187,7 @@ impl Default for GifPicker {
             demo: false,
             tab: None,
             favorites: false,
+            recent: false,
             query: String::new(),
             typed_at: None,
             asked: None,
@@ -210,6 +225,7 @@ impl GifPicker {
                 self.query = "dance".into();
             }
             crate::demo::Gifs::Sent => self.demo_send = true,
+            crate::demo::Gifs::Recent => self.recent = true,
             crate::demo::Gifs::Menu => self.demo_menu = true,
             _ => {}
         }
@@ -255,6 +271,8 @@ impl GifPicker {
         let key = self.key(provider)?;
         let query = if self.favorites {
             Query::Favorites(self.settings.favorite_ids(provider))
+        } else if self.recent {
+            Query::Favorites(self.settings.recent_ids(provider))
         } else {
             let text = self.query.trim();
             if text.is_empty() {
@@ -306,7 +324,10 @@ impl GifPicker {
                 self.loading = false;
                 self.loading_more = false;
                 match result {
-                    Ok(answer) => {
+                    Ok(mut answer) => {
+                        if let Some(Query::Favorites(ids)) = self.asked.as_ref().map(|r| &r.query) {
+                            gs::in_order_of(&mut answer.gifs, ids);
+                        }
                         if first {
                             self.gifs = answer.gifs;
                         } else {
@@ -360,6 +381,7 @@ impl GifPicker {
         self.query.clear();
         self.typed_at = None;
         self.favorites = false;
+        self.recent = false;
         self.tab = None;
         self.seen.clear();
         self.shown_pass = None;
@@ -553,6 +575,8 @@ impl GifPicker {
 
     /// A GIF was sent: its service counts it.
     pub(super) fn sent(&mut self, gif: &Gif) {
+        self.settings.note_sent(gif.provider, &gif.id);
+        self.changed = true;
         if self.demo {
             return;
         }
@@ -575,7 +599,7 @@ impl GifPicker {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, p: &Palette, icons: &crate::ui::icons::Icons) -> Out {
         let ctx = ui.ctx().clone();
-        let pass = ctx.cumulative_pass_nr();
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let now = ui.input(|i| i.time);
         let opened = self.shown_pass.is_none_or(|last| last + 1 < pass);
         self.shown_pass = Some(pass);
@@ -593,9 +617,10 @@ impl GifPicker {
             ui.spacing_mut().item_spacing.x = 2.0;
             // a tab for each service with a key
             for provider in self.providers() {
-                if tab_button(ui, p, provider.name(), tab == provider && !self.favorites).clicked() {
+                if tab_button(ui, p, provider.name(), tab == provider && !self.favorites && !self.recent).clicked() {
                     self.tab = Some(provider);
                     self.favorites = false;
+                    self.recent = false;
                     if self.settings.provider != provider {
                         self.settings.provider = provider;
                         self.changed = true;
@@ -607,20 +632,26 @@ impl GifPicker {
                 let resp = icon_tab(ui, p, icons, icon, self.favorites).on_hover_text(aurora_i18n::tr!("ui-chat-gif-favorites"));
                 if resp.clicked() {
                     self.favorites = !self.favorites;
+                    self.recent = false;
+                }
+                let resp = icon_tab(ui, p, icons, "history", self.recent).on_hover_text(aurora_i18n::tr!("ui-chat-gif-recent"));
+                if resp.clicked() {
+                    self.recent = !self.recent;
+                    self.favorites = false;
                 }
             });
         });
         // ---- the search ("Search KLIPY" is the placeholder KLIPY asks for)
         let search_id = egui::Id::unique("gif_picker_search");
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.query)
-                .id(search_id)
+        let search = crate::ui::widgets::search_text_edit(ui, p, &mut self.query, |edit| {
+            edit.id(search_id)
                 .hint_text(aurora_i18n::tr!("ui-chat-gif-search", service = tab.name()))
-                .desired_width(f32::INFINITY),
-        );
+                .desired_width(f32::INFINITY)
+        });
         if search.changed() {
             self.typed_at = Some(now);
             self.favorites = false;
+            self.recent = false;
         }
         if opened || ctx.memory(|m| m.focused().is_none()) {
             search.request_focus();
@@ -641,11 +672,12 @@ impl GifPicker {
                         ui.add_space(22.0);
                     }
                     for c in &chips {
-                        let on = !self.favorites && self.query.trim().eq_ignore_ascii_case(c.query.trim());
+                        let on = !self.favorites && !self.recent && self.query.trim().eq_ignore_ascii_case(c.query.trim());
                         if chip(ui, p, &c.label, on).clicked() {
                             self.query = c.query.clone();
                             self.typed_at = None;
                             self.favorites = false;
+                            self.recent = false;
                         }
                     }
                 });
@@ -721,6 +753,8 @@ impl GifPicker {
                 aurora_i18n::tr!("ui-chat-gif-loading").to_owned()
             } else if self.favorites {
                 aurora_i18n::tr!("ui-chat-gif-no-favorites").to_owned()
+            } else if self.recent {
+                aurora_i18n::tr!("ui-chat-gif-no-recent").to_owned()
             } else {
                 aurora_i18n::tr!("ui-chat-gif-none").to_owned()
             };
@@ -737,7 +771,7 @@ impl GifPicker {
         let mut next_frame: Option<Duration> = None;
         ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
         egui::ScrollArea::vertical()
-            .id_salt(("gif_picker_grid", tab, self.favorites))
+            .id_salt(("gif_picker_grid", tab, self.favorites, self.recent))
             .max_height(GRID_H)
             .min_scrolled_height(GRID_H)
             .auto_shrink([false, false])
@@ -887,7 +921,9 @@ pub(super) fn button(resp: &egui::Response, p: &Palette, st: &mut super::ChatUi)
 /// bottom corner `gap` points over it), when it is open. A GIF clicked is
 /// sent at once as the conversation's message (`chat_type` in the nearby
 /// chat); then, or on Escape, the picker closes and `field` gets the
-/// keyboard back.
+/// keyboard back. A press away from it closes it too, leaving the keyboard
+/// where the press went (`popout::pressed_away`; not on `buttons`, the
+/// field's emoji and GIF buttons).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn popup(
     ctx: &egui::Context,
@@ -896,6 +932,7 @@ pub(super) fn popup(
     st: &mut super::ChatUi,
     anchor: egui::Pos2,
     gap: f32,
+    buttons: &[egui::Rect],
     field: egui::Id,
     chat_type: aurora_net::ChatType,
     actions: &mut Vec<super::ConvAction>,
@@ -905,7 +942,7 @@ pub(super) fn popup(
     }
     let mut out = Out::default();
     // one per conversation: one in each window (`popout.rs`)
-    egui::Area::new(egui::Id::unique(("gif_picker", st.selected)))
+    let shown = egui::Area::new(egui::Id::unique(("gif_picker", st.selected)))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
@@ -933,6 +970,8 @@ pub(super) fn popup(
     if out.escape {
         st.gif_open = false;
         ctx.memory_mut(|m| m.request_focus(field));
+    } else if super::popout::pressed_away(ctx, &shown.response, buttons) {
+        st.gif_open = false;
     }
 }
 

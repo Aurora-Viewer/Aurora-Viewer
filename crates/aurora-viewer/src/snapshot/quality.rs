@@ -15,7 +15,7 @@
 //! 6 / 7; MSAA 8x at 3440 x 1369 and the rest of the boost wanted about
 //! 1.4 GB more, and the GPU was lost 1.4 s later). See [`plan`].
 
-use crate::graphics_presets::{Preset, Values};
+use crate::graphics_presets::Values;
 use crate::scene::texture_budget::MAX_PRESSURE;
 use crate::settings::Settings;
 use std::collections::BTreeSet;
@@ -67,11 +67,13 @@ macro_rules! each_value {
             $($args),*,
             draw_distance,
             lod_factor,
+            tree_lod_factor,
             max_avatars,
             max_complexity,
             max_particles,
             shadow_quality,
             projector_shadows,
+            projector_shadow_limit,
             ssao,
             ao_method,
             gtao_quality,
@@ -81,9 +83,14 @@ macro_rules! each_value {
             reflection_probes,
             probe_count,
             antialiasing,
+            blend_order,
             anisotropy,
             sharpen,
             glow,
+            avatar_physics_detail,
+            hdr_emissive,
+            max_texture_resolution,
+            local_light_count,
             effects
         )
     };
@@ -146,14 +153,20 @@ impl Held {
     }
 }
 
-/// The most each setting goes to (the top of its range in Aurora; Firestorm
-/// allows a draw distance of 1,024 m and a LOD factor of 8 by hand, Aurora
-/// draws up to 512 m and 4). Every avatar is drawn in full (no impostor up
-/// to Aurora's 100, no complexity limit): a photo shows people as they are.
+/// The most each setting goes to. The draw distance stays at 512 m on
+/// purpose, below Aurora's 1,024 m (the Legacy Viewer's slider): every metre
+/// beyond grows the ground's buffers by area ([`GROUND_BYTES_PER_M2`]), and a
+/// boost must not run a photo out of video memory; a user already at 1,024 m
+/// keeps it, since a boost never lowers a setting. The LOD factor goes to 4
+/// (the Legacy Viewer allows 8 by hand). Every avatar is drawn in full (no
+/// impostor up to Aurora's 100, no complexity limit): a photo shows people as
+/// they are.
 fn photo_maxima() -> Values {
     Values {
         draw_distance: 512.0,
         lod_factor: 4.0,
+        // the top of Preferences' Trees slider
+        tree_lod_factor: 1.0,
         max_avatars: 100,
         max_complexity: 0,
         shadow_quality: 4,
@@ -162,9 +175,9 @@ fn photo_maxima() -> Values {
         water_reflections: 4,
         mirrors: 4,
         reflection_probes: 3,
-        probe_count: 64,
+        probe_count: 256,
         anisotropy: 16,
-        ..Preset::Deluxe.values()
+        ..crate::graphics_presets::deluxe_v45()
     }
 }
 
@@ -173,7 +186,7 @@ fn photo_maxima() -> Values {
 /// samples the GPU supports up to 8).
 pub const MSAA_8X: u8 = 4;
 
-/// The boosted values: each one at Aurora's most, never lower than the
+/// The boosted values: each one at the photo maxima, never lower than the
 /// user's (an unlimited complexity stays unlimited), the anti-aliasing at
 /// MSAA 8x. The particles, the screen-space reflections, the sharpening, the
 /// glow and Aurora's effects (bloom, contact shadows, indirect light) stay
@@ -184,6 +197,7 @@ pub fn boosted(user: Values) -> Values {
         antialiasing: MSAA_8X,
         draw_distance: user.draw_distance.max(top.draw_distance),
         lod_factor: user.lod_factor.max(top.lod_factor),
+        tree_lod_factor: user.tree_lod_factor.max(top.tree_lod_factor),
         max_avatars: user.max_avatars.max(top.max_avatars),
         max_complexity: top.max_complexity,
         shadow_quality: user.shadow_quality.max(top.shadow_quality),
@@ -281,6 +295,9 @@ const MB: u64 = 1 << 20;
 /// `Renderer::make_targets`, with some room; also what a photo's pass
 /// counts (`app::snapshot`).
 pub const BYTES_PER_SAMPLE: u64 = 18;
+/// What the G-buffer takes more per sample in 16 bits per channel
+/// (Rgba16Unorm, 8: "Reflection precision", [`Screen::wide_normals`]).
+const WIDE_NORMALS_BYTES_PER_SAMPLE: u64 = 4;
 
 /// Bytes per square metre of ground a longer draw distance brings in
 /// (geometry, the textures' share the budget lets through), from a grid
@@ -299,6 +316,13 @@ pub struct Screen {
     pub pixels: u64,
     /// The most MSAA samples the GPU supports (the renderer takes no more).
     pub max_samples: u32,
+    /// Bytes a pixel of the render targets takes now
+    /// (`RenderStats::target_bytes_per_pixel`): what a step that changes
+    /// the MSAA replaces ([`made_bytes`]).
+    pub target_bytes: u64,
+    /// The reflections, once on, keep their normals in 16 bits
+    /// (`Settings::normals_high`).
+    pub wide_normals: bool,
 }
 
 /// Estimated video memory the settings `v` hold that grows with the boost.
@@ -306,7 +330,12 @@ fn held_bytes(v: &Values, screen: Screen) -> u64 {
     let px = screen.pixels as f64;
     let n = samples(v.antialiasing).min(screen.max_samples.max(1));
     let msaa = if n > 1 {
-        u64::from(n) * BYTES_PER_SAMPLE * screen.pixels
+        let wide = if v.ssr && screen.wide_normals {
+            WIDE_NORMALS_BYTES_PER_SAMPLE
+        } else {
+            0
+        };
+        u64::from(n) * (BYTES_PER_SAMPLE + wide) * screen.pixels
     } else {
         0
     };
@@ -317,13 +346,45 @@ fn held_bytes(v: &Values, screen: Screen) -> u64 {
     let ground = std::f64::consts::PI * f64::from(v.draw_distance).powi(2) * GROUND_BYTES_PER_M2;
     // HDR colour and depth at a fraction of the screen
     let reflection = |step: u8| (px * f64::from(Settings::reflection_scale(step)).powi(2) * 12.0) as u64;
-    let probes = u64::from(v.probe_count.clamp(8, 64)) * PROBE_BYTES;
+    let probes = u64::from(v.probe_count.clamp(8, 256)) * PROBE_BYTES;
     msaa + shadows + ground as u64 + reflection(v.water_reflections) + reflection(v.mirrors) + probes
 }
 
 /// Estimated bytes the values `v` take beyond the user's own.
 pub fn extra_bytes(user: &Values, v: &Values, screen: Screen) -> u64 {
     held_bytes(v, screen).saturating_sub(held_bytes(user, screen))
+}
+
+/// Bytes a change from `from` to `to` keeps alive beyond the new step's
+/// own cost, for a frame or two: the frames in flight hold what the change
+/// replaces until the GPU is done with them, while the new ones are in
+/// already. Another MSAA replaces every render target (their measured
+/// bytes a pixel now), the shadows their atlas, the reflections their
+/// targets, the probes their slots. The ground grows as the scene loads,
+/// and frees as it unloads, never at once.
+pub fn made_bytes(from: &Values, to: &Values, screen: Screen) -> u64 {
+    let px = screen.pixels as f64;
+    let n = |v: &Values| samples(v.antialiasing).min(screen.max_samples.max(1));
+    let targets = if n(from) != n(to) { screen.pixels * screen.target_bytes } else { 0 };
+    let shadows = if from.shadow_quality != to.shadow_quality {
+        let res = u64::from(Settings::shadow_params_of(from.shadow_quality).0);
+        17 * res * res
+    } else {
+        0
+    };
+    let reflection = |a: u8, b: u8| {
+        if a == b {
+            0
+        } else {
+            (px * f64::from(Settings::reflection_scale(a)).powi(2) * 12.0) as u64
+        }
+    };
+    let probes = if from.probe_count != to.probe_count {
+        u64::from(from.probe_count.clamp(8, 256)) * PROBE_BYTES
+    } else {
+        0
+    };
+    targets + shadows + reflection(from.water_reflections, to.water_reflections) + reflection(from.mirrors, to.mirrors) + probes
 }
 
 /// Video memory as the driver tells it, and the textures' pressure step
@@ -353,14 +414,26 @@ pub fn hysteresis(budget: u64) -> u64 {
     (budget / 20).max(256 * MB)
 }
 
-/// The step of [`ladder`] to draw with: the first whose estimated cost
-/// (`costs`, by step, beyond the user's own values) fits in the budget
-/// with its [`margin`]. `current` is the step in use (its cost is in
-/// `usage` already; None: the boost is not on yet). Down at once, as far
-/// as needed; up one step at a time, only with [`hysteresis`] of room to
-/// spare and when `may_raise`. Without figures from the driver, the whole
-/// boost, as before.
-pub fn choose(memory: Option<Memory>, costs: &[u64], current: Option<usize>, may_raise: bool) -> usize {
+/// The step of [`ladder`] to draw with. `costs` are the steps' estimated
+/// bytes beyond the user's own values, `made(from, to)` what a change of
+/// step allocates while the old one lives ([`made_bytes`]); `current` the
+/// step in use (its cost is in `usage` already; None: the boost is not on
+/// yet).
+///
+/// Switched on, the first step that fits with its cost doubled, what it
+/// makes anew and the [`hysteresis`]: the estimate leaves out the levels
+/// of detail, the avatars drawn in full and the textures at full
+/// resolution, which the readings show only once they are in. Then up one
+/// step at a time when `may_raise`, with room for the next step's cost,
+/// what it makes and the hysteresis; doubled for the whole boost (step 0),
+/// which loads the textures in view at full resolution. Down at once, as
+/// far as needed. The whole boost at once was taken from the estimate alone
+/// and lost the GPU on Agni (2026-11-02, RTX 5070: 6,436 MB taken of
+/// 9,025, MSAA 8x and the full-resolution textures brought 2.2 GB in a
+/// second for 1.6 GB estimated, and the step down to 4x made its targets
+/// while the 8x ones were still alive). Without figures from the driver,
+/// the whole boost, as before.
+pub fn choose(memory: Option<Memory>, costs: &[u64], made: impl Fn(usize, usize) -> u64, current: Option<usize>, may_raise: bool) -> usize {
     let Some(m) = memory else {
         return 0;
     };
@@ -371,10 +444,18 @@ pub fn choose(memory: Option<Memory>, costs: &[u64], current: Option<usize>, may
     let base = m.usage.saturating_sub(held);
     let room = m.budget.saturating_sub(margin(m)).saturating_sub(base);
     let fits = |i: usize| costs[i] <= room;
+    let need = |from: usize, to: usize, unseen: bool| {
+        let cost = if unseen || to == 0 {
+            costs[to].saturating_mul(2)
+        } else {
+            costs[to]
+        };
+        cost + made(from, to) + hysteresis(m.budget)
+    };
     match current {
-        None => (0..=last).find(|&i| fits(i)).unwrap_or(last),
+        None => (0..last).find(|&i| need(last, i, true) <= room).unwrap_or(last),
         Some(c) if !fits(c) => (c..=last).find(|&i| fits(i)).unwrap_or(last),
-        Some(c) if may_raise && c > 0 && costs[c - 1] + hysteresis(m.budget) <= room => c - 1,
+        Some(c) if may_raise && c > 0 && need(c, c - 1, false) <= room => c - 1,
         Some(c) => c,
     }
 }
@@ -401,7 +482,8 @@ impl Plan {
 pub fn plan(memory: Option<Memory>, user: Values, screen: Screen, current: Option<usize>, may_raise: bool) -> Plan {
     let steps = ladder(user);
     let costs: Vec<u64> = steps.iter().map(|v| extra_bytes(&user, v, screen)).collect();
-    let step = choose(memory, &costs, current, may_raise);
+    let made = |from: usize, to: usize| made_bytes(&steps[from], &steps[to], screen);
+    let step = choose(memory, &costs, made, current, may_raise);
     Plan {
         step,
         steps: steps.len(),
@@ -459,6 +541,65 @@ mod tests {
         assert_eq!((s.draw_distance, s.antialiasing, s.shadow_quality), (128.0, 6, 1));
     }
 
+    /// Every setting of the photo quality's set that a Preferences row (or
+    /// a Phototools one) can change while the boost is on becomes the
+    /// user's: kept when the boost ends.
+    #[test]
+    fn every_value_changed_during_the_boost_becomes_the_users() {
+        let changes: Vec<(&str, Box<dyn Fn(&mut Settings)>)> = vec![
+            ("draw_distance", Box::new(|s| s.draw_distance = 640.0)),
+            ("lod_factor", Box::new(|s| s.lod_factor = 5.0)),
+            ("tree_lod_factor", Box::new(|s| s.tree_lod_factor = 0.25)),
+            ("max_avatars", Box::new(|s| s.max_avatars = 7)),
+            ("max_particles", Box::new(|s| s.max_particles += 1)),
+            (
+                "projector_shadow_limit",
+                Box::new(|s| s.projector_shadow_limit = if s.projector_shadow_limit == 3 { 2 } else { 3 }),
+            ),
+            ("ssao", Box::new(|s| s.ssao = if s.ssao == 1 { 0 } else { 1 })),
+            ("ao_method", Box::new(|s| s.ao_method ^= 1)),
+            ("gtao_quality", Box::new(|s| s.gtao_quality = (s.gtao_quality + 1) % 4)),
+            ("blend_order", Box::new(|s| s.blend_order = if s.blend_order == 1 { 2 } else { 1 })),
+            ("anisotropy", Box::new(|s| s.anisotropy = if s.anisotropy == 4 { 2 } else { 4 })),
+            ("sharpen", Box::new(|s| s.sharpen += 0.1)),
+            ("avatar_physics_detail", Box::new(|s| s.avatar_physics_detail -= 0.25)),
+            ("hdr_emissive", Box::new(|s| s.hdr_emissive = !s.hdr_emissive)),
+            ("local_light_count", Box::new(|s| s.local_light_count -= 1)),
+        ];
+        for (name, change) in changes {
+            let mut s = Settings::default();
+            let mut held = boost(&mut s);
+            let mut changed = s.clone();
+            change(&mut changed);
+            assert_ne!(Values::read(&changed), Values::read(&s), "{name}: the change must differ");
+            s = changed;
+            let mine = Values::read(&s);
+            held.sync(&s);
+            held.restore(&mut s);
+            let after = Values::read(&s);
+            // the boost's own values do not come back over the user's
+            let now_equal = match name {
+                "draw_distance" => after.draw_distance == mine.draw_distance,
+                "lod_factor" => after.lod_factor == mine.lod_factor,
+                "tree_lod_factor" => after.tree_lod_factor == mine.tree_lod_factor,
+                "max_avatars" => after.max_avatars == mine.max_avatars,
+                "max_particles" => after.max_particles == mine.max_particles,
+                "projector_shadow_limit" => after.projector_shadow_limit == mine.projector_shadow_limit,
+                "ssao" => after.ssao == mine.ssao,
+                "ao_method" => after.ao_method == mine.ao_method,
+                "gtao_quality" => after.gtao_quality == mine.gtao_quality,
+                "blend_order" => after.blend_order == mine.blend_order,
+                "anisotropy" => after.anisotropy == mine.anisotropy,
+                "sharpen" => after.sharpen == mine.sharpen,
+                "avatar_physics_detail" => after.avatar_physics_detail == mine.avatar_physics_detail,
+                "hdr_emissive" => after.hdr_emissive == mine.hdr_emissive,
+                "local_light_count" => after.local_light_count == mine.local_light_count,
+                _ => unreachable!(),
+            };
+            assert!(now_equal, "{name} was not kept when the boost ended");
+        }
+    }
+
     #[test]
     fn photos_up_to_4k_are_drawn_at_twice_their_size() {
         assert_eq!(supersample((3840, 2160)), 2);
@@ -470,9 +611,12 @@ mod tests {
     const MB: u64 = 1 << 20;
 
     fn screen(w: u64, h: u64) -> Screen {
+        // the targets measured on Agni without MSAA (2026-11-02)
         Screen {
             pixels: w * h,
             max_samples: 8,
+            target_bytes: 87,
+            wide_normals: false,
         }
     }
 
@@ -530,6 +674,19 @@ mod tests {
         assert_eq!(only_msaa(MSAA_8X), 8 * 18 * 3440 * 1369);
         assert_eq!(only_msaa(MSAA_4X), only_msaa(MSAA_8X) / 2);
         assert_eq!(only_msaa(user.antialiasing), 0);
+        // the reflections' normals in 16 bits: 4 bytes more per sample,
+        // with the screen-space reflections only
+        let wide = Screen { wide_normals: true, ..s };
+        let msaa_8x = |ssr| {
+            let user = Values { ssr, ..user };
+            let boosted = Values {
+                antialiasing: MSAA_8X,
+                ..user
+            };
+            extra_bytes(&user, &boosted, wide)
+        };
+        assert_eq!(msaa_8x(true), 8 * 22 * 3440 * 1369);
+        assert_eq!(msaa_8x(false), only_msaa(MSAA_8X));
         // a GPU with 4 samples at most
         let four = Screen { max_samples: 4, ..s };
         assert_eq!(
@@ -585,11 +742,23 @@ mod tests {
         let p = plan(memory(10_312, 10_415, 7), user, screen(1920, 1080), None, false);
         assert_eq!(p.values, user);
         // the same card earlier, budget still 7,249 MB and the textures
-        // fine: part of the boost, the MSAA first
-        let p = plan(memory(7_249, 5_800, 0), user, screen(3440, 1369), None, false);
+        // fine: 724 MB of room, not enough for a step with its estimate
+        // doubled at once; it climbs to part of the boost, the MSAA first
+        let (m, s) = (memory(7_249, 5_800, 0), screen(3440, 1369));
+        let mut step = plan(m, user, s, None, false).step;
+        for _ in 0..10 {
+            let held = plan(m, user, s, Some(step), false).extra;
+            let reading = memory(7_249, 5_800 + (held >> 20), 0);
+            let next = plan(reading, user, s, Some(step), true).step;
+            if next == step {
+                break;
+            }
+            step = next;
+        }
+        let p = plan(m, user, s, Some(step), false);
         assert!(p.reduced() && p.step < p.steps - 1, "{p:?}");
         assert!(p.values.antialiasing != MSAA_8X);
-        assert!(p.extra <= 7_249 * MB - margin(memory(7_249, 5_800, 0).expect("m")) - 5_800 * MB);
+        assert!(p.extra <= 7_249 * MB - margin(m.expect("m")) - 5_800 * MB);
     }
 
     #[test]
@@ -606,24 +775,70 @@ mod tests {
         // the usage that leaves `room` MB above the user's own settings,
         // with `held` bytes of the boost in it
         let usage = |room: u64, held: u64| budget - margin0 - room * MB + held;
+        // (no render target made anew between these steps)
+        let none = |_: usize, _: usize| 0;
         // the boost on at step 0 with its 1,000 MB, the budget shrinks:
         // straight to the step that fits
-        assert_eq!(choose(reading(usage(250, costs[0]), 0), &costs, Some(0), true), 3);
+        assert_eq!(choose(reading(usage(250, costs[0]), 0), &costs, none, Some(0), true), 3);
         // held at step 3: 500 MB would fit in 600, not with the hysteresis
-        assert_eq!(choose(reading(usage(600, costs[3]), 0), &costs, Some(3), true), 3);
+        assert_eq!(choose(reading(usage(600, costs[3]), 0), &costs, none, Some(3), true), 3);
         // with room to spare: one step up, and only when allowed
-        assert_eq!(choose(reading(usage(1_000, costs[3]), 0), &costs, Some(3), true), 2);
-        assert_eq!(choose(reading(usage(1_000, costs[3]), 0), &costs, Some(3), false), 3);
+        assert_eq!(choose(reading(usage(1_000, costs[3]), 0), &costs, none, Some(3), true), 2);
+        assert_eq!(choose(reading(usage(1_000, costs[3]), 0), &costs, none, Some(3), false), 3);
         // the same room read again once that step holds its 500 MB: it stays
-        assert_eq!(choose(reading(usage(1_000, costs[2]), 0), &costs, Some(2), true), 2);
+        assert_eq!(choose(reading(usage(1_000, costs[2]), 0), &costs, none, Some(2), true), 2);
         // readings between the two never move it either way
         for room in [500, 600, 700, 800, 900] {
-            assert_eq!(choose(reading(usage(room, costs[3]), 0), &costs, Some(3), true), 3, "{room}");
+            assert_eq!(choose(reading(usage(room, costs[3]), 0), &costs, none, Some(3), true), 3, "{room}");
         }
         // the textures pressed hard: more margin, a step down
-        assert_eq!(choose(reading(usage(250, costs[3]), 7), &costs, Some(3), true), 4);
+        assert_eq!(choose(reading(usage(250, costs[3]), 7), &costs, none, Some(3), true), 4);
         // over the budget: the last step
-        assert_eq!(choose(reading(budget + 500 * MB, 0), &costs, None, false), 4);
+        assert_eq!(choose(reading(budget + 500 * MB, 0), &costs, none, None, false), 4);
+        // into the whole boost (step 0) the cost counts twice: 1,000 MB
+        // would fit in 1,500 with the hysteresis, 2,000 does not
+        assert_eq!(choose(reading(usage(1_500, costs[1]), 0), &costs, none, Some(1), true), 1);
+        assert_eq!(choose(reading(usage(2_500, costs[1]), 0), &costs, none, Some(1), true), 0);
+        // what a step makes anew needs room too
+        let made = |_: usize, to: usize| if to == 2 { 400 * MB } else { 0 };
+        assert_eq!(choose(reading(usage(1_000, costs[3]), 0), &costs, made, Some(3), true), 3);
+        assert_eq!(choose(reading(usage(1_400, costs[3]), 0), &costs, made, Some(3), true), 2);
+    }
+
+    #[test]
+    fn the_agni_case_climbs_from_the_users_settings_instead_of_jumping() {
+        // 2026-11-02, RTX 5070 at 3840 x 2054: 6,436 MB taken of 9,025, the
+        // textures fine; the user's own settings without MSAA
+        let user = user();
+        let s = screen(3840, 2054);
+        let m = memory(9_025, 6_436, 0);
+        let p = plan(m, user, s, None, false);
+        assert!(p.step > 0, "the whole boost at once lost the GPU there: {p:?}");
+        assert_ne!(p.values.antialiasing, MSAA_8X);
+        // then a step at a time, never two, while the readings (the user's
+        // own 6,436 MB and the step's estimate) leave room
+        let reading = |usage: u64| {
+            Some(Memory {
+                budget: 9_025 * MB,
+                usage,
+                pressure: 0,
+            })
+        };
+        let mut step = p.step;
+        for _ in 0..p.steps {
+            let held = plan(m, user, s, Some(step), false).extra;
+            let next = plan(reading(6_436 * MB + held), user, s, Some(step), true).step;
+            assert!(next + 1 >= step, "{step} -> {next}");
+            if next == step {
+                break;
+            }
+            step = next;
+        }
+        // where it settles, the step fits under the budget with its margin,
+        // and the whole boost is not reached on this card
+        assert!(step > 0);
+        let usage = 6_436 * MB + plan(m, user, s, Some(step), false).extra;
+        assert!(usage <= 9_025 * MB - margin(reading(usage).expect("a reading")), "{step}");
     }
 
     #[test]

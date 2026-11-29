@@ -1,8 +1,20 @@
-//! The tabs of the Aurora profile after Profile (the tabs mock-up, variant A
-//! of each, human choice of 2026-10-14): Favorite places as a featured
-//! place over thumbnails, Classifieds as cards that unfold, First life as a
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h, newview/llslurl.cpp, newview/llslurl.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The Aurora profile tabs show the featured pick above its thumbnails,
+//! classifieds as cards that unfold, First life as a
 //! portrait beside its text, Web in a browser card, Notes in the turquoise
-//! card of the Profile tab. The data and the actions are Firestorm's
+//! card of the Profile tab. The data and the actions follow the Legacy Viewer
 //! (LLPanelProfilePicks / LLPanelProfilePick, LLPanelProfileClassifieds /
 //! LLPanelProfileClassified with LLPublishClassifiedFloater,
 //! LLPanelProfileFirstLife, LLPanelProfileWeb, LLPanelProfileNotes in
@@ -19,6 +31,7 @@ use crate::ui::widgets::ActionKind;
 use crate::ui::{menu, widgets};
 use crate::world::World;
 use crate::world::profiles;
+use crate::world::worldmap::WorldMap;
 use aurora_llsd::llsd_map;
 use aurora_net::profile::{ClassifiedClick, MINIMUM_PRICE_FOR_LISTING, classified_flags};
 use aurora_net::{ClassifiedInfo, NetCommand, ParcelSummary};
@@ -26,7 +39,7 @@ use egui::{Color32, FontId, Rect, RichText, Sense, Vec2, pos2};
 use glam::DVec3;
 use uuid::Uuid;
 
-/// Heights of the featured place's picture and of a thumbnail's.
+/// Heights of the featured pick's picture and of a thumbnail's.
 const FEATURE_H: f32 = 196.0;
 const FEATURE_W: f32 = 300.0;
 const THUMB_IMG_H: f32 = 62.0;
@@ -42,15 +55,15 @@ const NOTES_MAX: usize = 65_530;
 
 /// "Place, Region (x, y, z)" of the mock-up: the parts known, then the
 /// position in the region.
-fn place_line(parcel: &str, sim: &str, pos: DVec3) -> String {
+fn place_line(parcel: &str, sim: &str, pos: DVec3, map: &WorldMap) -> String {
     let names: Vec<&str> = [parcel, sim].into_iter().filter(|s| !s.trim().is_empty()).collect();
     let mut s = names.join(" · ");
     if pos != DVec3::ZERO {
-        let local = |v: f64| (v.rem_euclid(256.0)).round() as i64;
+        let (x, y) = map.local_xy(pos.x, pos.y);
         if !s.is_empty() {
             s.push(' ');
         }
-        s.push_str(&format!("({}, {}, {})", local(pos.x), local(pos.y), pos.z.round() as i64));
+        s.push_str(&format!("({}, {}, {})", x.round() as i64, y.round() as i64, pos.z.round() as i64));
     }
     s
 }
@@ -71,6 +84,9 @@ fn maturity_of(parcel: Option<&ParcelSummary>) -> Option<&'static str> {
 /// LLPanelProfileClassified::isValidName: a name, starting with a letter
 /// from A to Z or a digit (isalnum of its first byte).
 pub(super) fn classified_name_error(name: &str) -> Option<&'static str> {
+    // LLPanelProfileClassified::isValidName checks only the first byte on
+    // Save. The field prevalidates new insertions separately; received
+    // Unicode elsewhere in an existing title must not block other edits.
     match name.bytes().next() {
         None => Some(aurora_i18n::tr!("ui-profile-aurora-classified-blank-name")),
         Some(b) if !b.is_ascii_alphanumeric() => Some(aurora_i18n::tr!("ui-profile-aurora-classified-alphanumeric")),
@@ -246,9 +262,9 @@ fn strip(ui: &mut egui::Ui, p: &Palette, color: Color32, body: impl FnOnce(&mut 
     let _ = p;
 }
 
-// ------------------------------------------------------------- favorite places
+// ------------------------------------------------------------- picks
 
-/// What the featured place shows.
+/// What the featured pick shows.
 struct PickView {
     name: String,
     desc: String,
@@ -272,7 +288,7 @@ fn pick_view(env: &mut Env, w: &mut Window, id: Uuid) -> Option<PickView> {
         let parcel = info.and_then(|i| world.profiles.parcels.get(&i.parcel));
         let place = match (&e.location, info) {
             (Some(l), _) => l.clone(),
-            (None, Some(i)) => place_line(parcel.map_or("", |p| p.name.as_str()), &i.sim_name, e.pos),
+            (None, Some(i)) => place_line(parcel.map_or("", |p| p.name.as_str()), &i.sim_name, e.pos, &env.world.map),
             (None, None) => String::new(),
         };
         return Some(PickView {
@@ -300,7 +316,12 @@ fn pick_view(env: &mut Env, w: &mut Window, id: Uuid) -> Option<PickView> {
         desc: info.desc.clone(),
         snapshot: info.snapshot,
         pos: info.pos_global,
-        place: place_line(parcel.map_or("", |p| p.name.as_str()), &info.sim_name, info.pos_global),
+        place: place_line(
+            parcel.map_or("", |p| p.name.as_str()),
+            &info.sim_name,
+            info.pos_global,
+            &env.world.map,
+        ),
         sim: info.sim_name.clone(),
         maturity: maturity_of(parcel),
     })
@@ -308,7 +329,7 @@ fn pick_view(env: &mut Env, w: &mut Window, id: Uuid) -> Option<PickView> {
 
 /// Start a new pick at our position (LLPanelProfilePicks::onClickNewBtn).
 fn start_new_pick(w: &mut Window, world: &World) {
-    if world.rlva.has("showloc") {
+    if world.rlva.has("showloc") || w.pick_save_waits() {
         return;
     }
     w.editing = true;
@@ -317,7 +338,7 @@ fn start_new_pick(w: &mut Window, world: &World) {
     w.confirm_delete = false;
 }
 
-/// Favorite places: the chosen one featured, the others as thumbnails under
+/// Picks: the chosen one featured, the others as thumbnails under
 /// it; our own edited in place (name, description, snapshot, our position
 /// here, delete), with the account's limit on the card that adds one.
 pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bool) {
@@ -339,7 +360,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
         items.push((Uuid::nil(), e.name.clone()));
     }
     if items.is_empty() {
-        let name = display_name(world, &w.id);
+        let name = display_name(world, w.scope, &w.id);
         let count = aurora_i18n::tr!("ui-profile-aurora-picks-count", count = 0, limit = limit as i64);
         let clicked = if own {
             empty(
@@ -377,21 +398,7 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
     }
     // our selected pick is edited in a copy of the server's
     if editing && let Some(i) = world.profiles.picks.get(&sel) {
-        let server = PickEdit {
-            id: i.id,
-            name: i.name.clone(),
-            desc: i.desc.clone(),
-            snapshot: i.snapshot,
-            pos: i.pos_global,
-            location: None,
-        };
-        let follow = match &w.pick_edit {
-            Some((e, base)) => e.id != i.id || (e == base && *base != server),
-            None => true,
-        };
-        if follow {
-            w.pick_edit = Some((server.clone(), server));
-        }
+        w.follow_pick(i);
     }
     match pick_view(env, w, sel) {
         Some(v) => feature(ui, env, w, &v, editing, compact),
@@ -412,11 +419,15 @@ pub(in super::super) fn picks(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, 
             None => {}
         }
     }
-    let add = editing && !world.rlva.has("showloc") && pr.picks.len() < limit && !items.iter().any(|(id, _)| id.is_nil());
+    // LLPanelProfilePicks::updateButtons greys New under @showloc; here the
+    // add tile is hidden instead (the human's choice, 2026-11-20): no new
+    // pick either way, only the look differs
+    let add =
+        editing && !w.pick_save_waits() && !world.rlva.has("showloc") && pr.picks.len() < limit && !items.iter().any(|(id, _)| id.is_nil());
     thumbs(ui, env, w, &items, add.then_some((pr.picks.len(), limit)), compact);
 }
 
-/// The featured place: its snapshot and rating, name, place, description
+/// The featured pick: its snapshot and rating, name, place, description
 /// and actions; the edit form on our own when editing.
 fn feature(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView, editing: bool, compact: bool) {
     let p = env.p;
@@ -497,7 +508,7 @@ fn pick_read(ui: &mut egui::Ui, env: &mut Env, v: &PickView, compact: bool) {
     let top = ui.cursor().top();
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.label(RichText::new(&v.name).font(semibold(ui, 16.0)).color(p.ink));
-    place_row(ui, p, &world.rlva_filter_text(&v.place));
+    place_row(ui, p, &v.place);
     if !v.desc.trim().is_empty() {
         rich(ui, p, env.emoji, world, env.want_names, &v.desc);
     }
@@ -508,6 +519,10 @@ fn pick_read(ui: &mut egui::Ui, env: &mut Env, v: &PickView, compact: bool) {
 }
 
 /// "map-pin" and the place, in the muted color.
+/// A pick's or a classified's place, as it is written: the Legacy Viewer's
+/// LLPanelProfilePick::setPickLocation and LLPanelProfileClassified
+/// (indra/newview/llpanelprofilepicks.cpp, llpanelprofileclassifieds.cpp)
+/// show it with no RLVa filter (`@showloc` only takes New away).
 fn place_row(ui: &mut egui::Ui, p: &Palette, place: &str) {
     if place.is_empty() {
         return;
@@ -544,7 +559,7 @@ fn pick_buttons(ui: &mut egui::Ui, env: &mut Env, pos: DVec3, region: &str) {
         if widgets::action_button_if(ui, p, "map", aurora_i18n::tr!("common-map"), ActionKind::Flat, size, has_pos).clicked() {
             env.actions.push(ProfileAction::ShowOnMap(pos));
         }
-        if let Some(slurl) = slurl(region, pos)
+        if let Some(slurl) = slurl(region, pos, &env.world.map)
             && widgets::action_button(ui, p, "copy-filled", "", ActionKind::Flat, Vec2::new(30.0, 28.0))
                 .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-copy-slurl"))
                 .clicked()
@@ -555,16 +570,16 @@ fn pick_buttons(ui: &mut egui::Ui, env: &mut Env, pos: DVec3, region: &str) {
 }
 
 /// The place link of a position in a region (LLSLURL's maps address).
-fn slurl(region: &str, pos: DVec3) -> Option<String> {
+fn slurl(region: &str, pos: DVec3, map: &WorldMap) -> Option<String> {
     if pos == DVec3::ZERO || region.trim().is_empty() {
         return None;
     }
-    let local = |v: f64| v.rem_euclid(256.0).round() as i64;
+    let (x, y) = map.local_xy(pos.x, pos.y);
     Some(format!(
         "http://maps.secondlife.com/secondlife/{}/{}/{}/{}",
         region.trim().replace(' ', "%20"),
-        local(pos.x),
-        local(pos.y),
+        x.round() as i64,
+        y.round() as i64,
         pos.z.round() as i64
     ))
 }
@@ -603,7 +618,7 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
             false,
         );
     });
-    place_row(ui, p, &world.rlva_filter_text(&v.place));
+    place_row(ui, p, &v.place);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
         let size = Vec2::new(0.0, 28.0);
@@ -621,6 +636,7 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
             // onClickSetLocation: our position, parcel and region now
             let here = new_pick(world);
             e.pos = here.pos;
+            e.parcel = here.parcel;
             e.location = here.location;
         }
         let has_pos = e.pos != DVec3::ZERO;
@@ -648,7 +664,7 @@ fn pick_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, v: &PickView) {
     });
 }
 
-/// The other places as thumbnails; the card that adds one, with the
+/// The other picks as thumbnails; the card that adds one, with the
 /// account's limit (LLAgentBenefitsMgr picks_limit).
 fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, String)], add: Option<(usize, usize)>, compact: bool) {
     let p = env.p;
@@ -706,7 +722,7 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
         }
         if let Some((count, limit)) = add {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(col_w, THUMB_IMG_H + 40.0), Sense::click());
-            dashed(ui, rect, p.violet_light.gamma_multiply(0.45));
+            crate::ui::widgets::dashed_outline(ui.painter(), rect, p.violet_light.gamma_multiply(0.45));
             let c = rect.center();
             paint_icon(ui, "plus", c - Vec2::new(0.0, 22.0), 18.0, p.violet_light);
             let g = ui.painter().layout(
@@ -741,14 +757,6 @@ fn thumbs(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, items: &[(Uuid, Stri
     if adding {
         start_new_pick(w, env.world);
     }
-}
-
-/// A dashed outline (the cards that add something, the Give zone).
-fn dashed(ui: &egui::Ui, rect: Rect, color: Color32) {
-    let r = rect.shrink(0.75);
-    let path = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
-    ui.painter()
-        .extend(egui::Shape::dashed_line(&path, egui::Stroke::new(1.5, color), 5.0, 4.0));
 }
 
 // ------------------------------------------------------------------ classifieds
@@ -817,7 +825,7 @@ pub(in super::super) fn classifieds(ui: &mut egui::Ui, env: &mut Env, w: &mut Wi
         ids.push(Uuid::nil());
     }
     if ids.is_empty() {
-        let name = display_name(world, &w.id);
+        let name = display_name(world, w.scope, &w.id);
         let clicked = if own {
             empty(
                 ui,
@@ -950,8 +958,10 @@ fn publish_strip(ui: &mut egui::Ui, p: &Palette, publish: &mut Publish, name: &s
                         .font(semibold(ui, 12.0))
                         .color(p.amber),
                 );
-                ui.add(egui::TextEdit::singleline(&mut publish.price).desired_width(56.0).char_limit(9));
-                ui.label(RichText::new("L$").font(semibold(ui, 12.0)).color(p.amber));
+                widgets::restricted_text_field(ui, true, &mut publish.price, widgets::TextPolicy::Digits, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(56.0).char_limit(9)
+                });
+                ui.label(RichText::new(aurora_i18n::currency()).font(semibold(ui, 12.0)).color(p.amber));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let size = Vec2::new(0.0, 24.0);
                     if widgets::action_button(
@@ -1085,7 +1095,7 @@ fn classified_head(ui: &mut egui::Ui, env: &mut Env, c: &ClassifiedInfo, compact
                 let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 16.0), Sense::hover());
                 paint_icon(ui, "map-pin-filled", r.center(), 11.0, p.muted);
                 ui.label(
-                    RichText::new(world.rlva_filter_text(&place_line(&c.parcel_name, &c.sim_name, c.pos_global)))
+                    RichText::new(place_line(&c.parcel_name, &c.sim_name, c.pos_global, &world.map))
                         .size(11.5)
                         .color(p.muted),
                 );
@@ -1104,7 +1114,7 @@ fn classified_head(ui: &mut egui::Ui, env: &mut Env, c: &ClassifiedInfo, compact
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                 ui.label(
-                    RichText::new(format!("L$ {}", aurora_i18n::integer(c.price as i64)))
+                    RichText::new(format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(c.price as i64)))
                         .font(semibold(ui, 12.5))
                         .color(p.amber),
                 );
@@ -1122,7 +1132,7 @@ fn classified_head(ui: &mut egui::Ui, env: &mut Env, c: &ClassifiedInfo, compact
             picture(ui, env, Vec2::new(ui.available_width(), 110.0));
             text(ui);
             ui.label(
-                RichText::new(format!("L$ {}", aurora_i18n::integer(c.price as i64)))
+                RichText::new(format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(c.price as i64)))
                     .font(semibold(ui, 12.0))
                     .color(p.amber),
             );
@@ -1241,7 +1251,7 @@ fn stats(ui: &mut egui::Ui, env: &Env, c: &ClassifiedInfo) {
             aurora_i18n::tr!("ui-profile-aurora-stat-profiles").to_owned(),
         ),
         (
-            format!("L$ {}", aurora_i18n::integer(c.price as i64)),
+            format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(c.price as i64)),
             aurora_i18n::tr!("ui-profile-aurora-stat-cost", date = profiles::slt_date(c.creation_date)),
         ),
     ];
@@ -1310,11 +1320,11 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-title"), |ui| {
-                let typed = ui.add(
-                    egui::TextEdit::singleline(&mut e.name)
+                let typed = widgets::restricted_text_field(ui, true, &mut e.name, widgets::TextPolicy::Ascii, |b, ui| {
+                    egui::TextEdit::singleline(b)
                         .desired_width(ui.available_width())
-                        .font(semibold(ui, 12.5)),
-                );
+                        .font(semibold(ui, 12.5))
+                });
                 if typed.changed() {
                     clip_bytes(&mut e.name, CLASSIFIED_NAME_BYTES);
                 }
@@ -1414,8 +1424,10 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
     );
     e.category = category;
     e.mature = mature;
-    let place = e.location.clone().unwrap_or_else(|| place_line(&e.parcel_name, &e.sim_name, e.pos));
-    let place = world.rlva_filter_text(&place);
+    let place = e
+        .location
+        .clone()
+        .unwrap_or_else(|| place_line(&e.parcel_name, &e.sim_name, e.pos, &env.world.map));
     let mut here = false;
     let mut renew = e.auto_renew;
     row(
@@ -1423,16 +1435,18 @@ fn classified_form(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, compact: bo
         &mut |ui| {
             field(ui, p, aurora_i18n::tr!("ui-profile-aurora-place"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(RichText::new(place.as_ref()).size(12.0).color(p.muted)).truncate());
+                    ui.add(egui::Label::new(RichText::new(place.as_str()).size(12.0).color(p.muted)).truncate());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        here = widgets::action_button_if(
+                        // LLPanelProfileClassified::onSetLocationClick
+                        // (llpanelprofileclassifieds.cpp): no RLVa test, under
+                        // @showloc too (a pick's is greyed under it)
+                        here = widgets::action_button(
                             ui,
                             p,
                             "current-location-filled",
                             aurora_i18n::tr!("ui-profile-aurora-here"),
                             ActionKind::Flat,
                             Vec2::new(0.0, 24.0),
-                            !world.rlva.has("showloc"),
                         )
                         .clicked();
                     });
@@ -1552,7 +1566,7 @@ pub(in super::super) fn first_life(ui: &mut egui::Ui, env: &mut Env, w: &mut Win
         env.wanted_images.insert(image);
     }
     if !editing && image.is_nil() && w.fl_about.text.trim().is_empty() {
-        let name = display_name(world, &w.id);
+        let name = display_name(world, w.scope, &w.id);
         let (title, text) = if own {
             (
                 aurora_i18n::tr!("ui-profile-aurora-first-life-empty-own"),
@@ -1584,7 +1598,7 @@ pub(in super::super) fn first_life(ui: &mut egui::Ui, env: &mut Env, w: &mut Win
         match env.images.get(&image).filter(|_| !image.is_nil()) {
             Some(t) => cover(ui, t, rect, radius),
             None => {
-                dashed(ui, rect, env.p.ink.gamma_multiply(0.16));
+                crate::ui::widgets::dashed_outline(ui.painter(), rect, env.p.ink.gamma_multiply(0.16));
                 paint_icon(ui, "camera-filled", rect.center() - Vec2::new(0.0, 14.0), 22.0, env.p.muted_dim);
                 ui.painter().text(
                     rect.center() + Vec2::new(0.0, 12.0),
@@ -1730,7 +1744,7 @@ pub(in super::super) fn web(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
         );
         return;
     };
-    let Some(username) = web_username(world, &w.id) else {
+    let Some(username) = web_username(world, w.scope, &w.id) else {
         loading(ui, p);
         return;
     };
@@ -1764,7 +1778,7 @@ pub(in super::super) fn web(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
                     )
                     .clicked()
                     {
-                        context::request(ui.ctx(), CtxAction::OpenUrl(page.clone()));
+                        context::request(ui.ctx(), CtxAction::OpenUrlExternal(page.clone()));
                     }
                     if widgets::action_button(ui, p, "refresh", "", ActionKind::Flat, Vec2::new(28.0, 24.0))
                         .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-reload"))
@@ -1797,7 +1811,7 @@ pub(in super::super) fn notes(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) 
         loading(ui, p);
         return;
     }
-    let name = display_name(world, &w.id);
+    let name = display_name(world, w.scope, &w.id);
     let dirty = w.notes.dirty();
     let saved = w.notes_saved && !dirty;
     let mut save = false;
@@ -1873,7 +1887,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_classified_name_like_firestorm() {
+    fn a_classified_name_like_the_legacy_viewer() {
         assert!(classified_name_error("").is_some());
         assert!(classified_name_error("« Atelier »").is_some(), "punctuation first");
         assert!(
@@ -1882,6 +1896,10 @@ mod tests {
         );
         assert!(classified_name_error("Atelier ouvert").is_none());
         assert!(classified_name_error("3 chalets").is_none());
+        assert!(
+            classified_name_error("A 桜龍 Été").is_none(),
+            "existing titles are checked by their first byte on Save"
+        );
         // 30 bytes at most, never through a character
         let mut s = "Cours de construction du samedi".to_owned();
         clip_bytes(&mut s, 30);
@@ -1904,13 +1922,14 @@ mod tests {
 
     #[test]
     fn a_place_line_like_the_mockup() {
+        let map = WorldMap::default();
         let pos = DVec3::new(256_000.0 + 140.2, 256_000.0 + 119.6, 25.4);
         assert_eq!(
-            place_line("Place d'Aurora", "Aurora Démo", pos),
+            place_line("Place d'Aurora", "Aurora Démo", pos, &map),
             "Place d'Aurora · Aurora Démo (140, 120, 25)"
         );
-        assert_eq!(place_line("", "Sablière", pos), "Sablière (140, 120, 25)");
-        assert_eq!(place_line("", "Sablière", DVec3::ZERO), "Sablière");
+        assert_eq!(place_line("", "Sablière", pos, &map), "Sablière (140, 120, 25)");
+        assert_eq!(place_line("", "Sablière", DVec3::ZERO, &map), "Sablière");
     }
 
     #[test]

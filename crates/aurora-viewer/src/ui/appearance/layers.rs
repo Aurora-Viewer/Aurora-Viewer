@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llcofwearables.cpp, newview/llcofwearables.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Worn clothing layers in the outfit editor: shown furthest from the body
 //! first, moved one step by their arrows or dragged within their wearable
 //! type. Port of LLCOFWearables::populateClothingList, buildClothingListItem
@@ -21,13 +33,6 @@ pub(super) fn clothing_kind(inv: &Inventory, link: &OutfitLink) -> Option<u32> {
         .get(&link.target)
         .filter(|it| it.asset_type == 5)
         .map(|it| it.flags & 0xff)
-}
-
-/// A link's place in the outfit, `@<type * 100 + index>` in its
-/// description (LLAppearanceMgr::updateClothingOrderingInfo), compared as
-/// a number: as text, "@1400" (a tattoo) would come before "@500" (pants).
-pub(super) fn order(link: &OutfitLink) -> Option<u32> {
-    link.desc.strip_prefix('@').and_then(|n| n.parse().ok())
 }
 
 /// `links`, sorted closest to the body first, with each clothing type's
@@ -316,12 +321,5 @@ mod tests {
         furthest_first(&inv, &mut links);
         let order: Vec<_> = links.iter().map(|l| l.target.as_u128()).collect();
         assert_eq!(order, [1, 5, 3, 4, 2]);
-        // a tattoo's place comes after the pants', as a number
-        let placed = |desc: &str| OutfitLink {
-            desc: desc.into(),
-            ..link(1)
-        };
-        assert!(super::order(&placed("@1400")) > super::order(&placed("@500")));
-        assert_eq!(super::order(&placed("")), None);
     }
 }

@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llagent.cpp, newview/llagent.h, llcharacter/llanimationstates.cpp,
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp,
+//   newview/llviewercontrol.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/skins/default/xui/en/strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Online status and automatic responses, after Firestorm (originally LGPL 2.1):
 //! Communicate > Online status (away, do not disturb, autorespond to
 //! everyone / to non-friends, reject teleports, group invitations and
@@ -9,6 +34,7 @@
 //! applyGlobalOnlineStatusChange in llviewercontrol.cpp), moved to the
 //! status choices at the human's request.
 
+use super::contact_sets::ResponseMode;
 use super::notifications::im as d;
 use super::social::{Friend, Social, rights};
 use super::{ChatKind, ChatLine, Origin, World};
@@ -51,6 +77,8 @@ pub struct StatusModes {
 }
 
 /// Texts and options (DoNotDisturbModeResponse, FSAutorespondModeResponse...).
+/// Most are per account, like the Legacy Viewer's; which ones and where they
+/// are kept: settings/autoresponse_account.rs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoResponse {
@@ -89,7 +117,9 @@ pub struct AutoResponse {
 
 impl Default for AutoResponse {
     fn default() -> Self {
-        // Firestorm's French defaults (strings.xml), [APP_NAME] = Aurora Viewer
+        // The Legacy Viewer's defaults (strings.xml) without their [APP_NAME]: a
+        // text sent to other residents names no software unless its user wrote
+        // it there (Linden Lab's policy on third-party viewers, 2.j)
         AutoResponse {
             autorespond: false,
             autorespond_nonfriends: false,
@@ -100,15 +130,15 @@ impl Default for AutoResponse {
             report_ignored_adhoc: false,
             adhoc_from_friends: false,
             dnd_text: aurora_i18n::tr!("world-status-this-resident-has-enabled-do-not-disturb-and-will").into(),
-            autorespond_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
-            nonfriends_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
+            autorespond_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
+            nonfriends_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
             send_away: false,
             away_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-is-away-your-message-will").into(),
             send_muted: false,
             muted_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-blocked-all-messages-from").into(),
-            reject_teleports_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-2").into(),
+            reject_teleports_text: aurora_i18n::tr!("world-status-auto-reply-rejects-teleports").into(),
             dont_reject_friends_teleports: false,
-            reject_friendship_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s").into(),
+            reject_friendship_text: aurora_i18n::tr!("world-status-auto-reply-rejects-friendship").into(),
             away_after_minutes: 0,
             sit_when_away: false,
             quit_after_away_minutes: 0,
@@ -271,17 +301,19 @@ impl Status {
         }
     }
 
-    /// Some automatic response mode is on (getAutoresponseTextForAvatar).
-    fn response_for(&self, friend: bool) -> Option<&str> {
+    /// Some automatic response mode is on (getAutoresponseTextForAvatar):
+    /// its global text, and the mode a contact set may answer with its own
+    /// (none for the away response).
+    fn response_for(&self, friend: bool) -> Option<(Option<ResponseMode>, &str)> {
         let c = &self.cfg;
         if self.dnd {
-            Some(&c.dnd_text)
+            Some((Some(ResponseMode::Busy), &c.dnd_text))
         } else if c.autorespond_nonfriends && !friend {
-            Some(&c.nonfriends_text)
+            Some((Some(ResponseMode::NonFriends), &c.nonfriends_text))
         } else if c.autorespond {
-            Some(&c.autorespond_text)
+            Some((Some(ResponseMode::Autorespond), &c.autorespond_text))
         } else if self.away && c.send_away {
-            Some(&c.away_text)
+            Some((None, &c.away_text))
         } else {
             None
         }
@@ -291,6 +323,34 @@ impl Status {
 impl World {
     pub(super) fn is_friend(&self, id: &Uuid) -> bool {
         self.social.friends.iter().any(|f| f.id == *id)
+    }
+
+    /// The automatic response `from` gets, if any: the text of their
+    /// smallest contact set that has its own for the mode, else the global
+    /// one (getAutoresponseTextForAvatar, getAutoresponseForFriend).
+    ///
+    /// RLVa @sendim changes none of it: LLIMProcessing::
+    /// getAutoresponseTextForAvatar (indra/newview/llimprocessing.cpp) and
+    /// LGGContactSets::getAutoresponseForFriend (indra/newview/
+    /// lggcontactsets.cpp) never test it, and the response leaves as an
+    /// IM_DO_NOT_DISTURB_AUTO_RESPONSE packed outside the IM path the
+    /// restriction filters. RlvBehaviourToggleHandler<RLV_BHVR_SENDIM>
+    /// (indra/newview/rlvhandler.cpp) only hides the global do not disturb
+    /// text from the settings editor, and Preferences greys its field.
+    pub(super) fn response_to(&self, from: &Uuid) -> Option<String> {
+        let (mode, text) = self.status.response_for(self.is_friend(from))?;
+        let own = mode.and_then(|m| self.contact_sets.response_for(from, m));
+        Some(own.unwrap_or(text).to_owned())
+    }
+
+    /// The do not disturb response `from` gets (send_do_not_disturb_message,
+    /// indra/newview/llviewermessage.cpp, asks getAutoresponseTextForAvatar
+    /// in the BUSY mode only): their set's own text under @sendim too.
+    pub(super) fn dnd_response_to(&self, from: &Uuid) -> String {
+        self.contact_sets
+            .response_for(from, ResponseMode::Busy)
+            .unwrap_or(&self.status.cfg.dnd_text)
+            .to_owned()
     }
 
     pub(super) fn auto_im(&mut self, to: Uuid, session: Uuid, text: &str) {
@@ -319,13 +379,20 @@ impl World {
         });
         if on {
             self.status.away_since = Some(Instant::now());
-            if self.status.cfg.sit_when_away && !self.agent.is_sitting() {
+            // LLAgent::setAFK (llagent.cpp): no sit under @sit, so nothing
+            // is asked that the send would refuse with a notice
+            if self.status.cfg.sit_when_away && !self.agent.is_sitting() && !self.rlva.has("sit") {
                 self.groups.out.push(NetCommand::OneShotControl(control::SIT_ON_GROUND));
                 self.status.afk_sitting = true;
             }
         } else {
             self.status.away_since = None;
-            if std::mem::take(&mut self.status.afk_sitting) && self.status.cfg.sit_when_away && self.agent.ground_sit {
+            // LLAgent::clearAFK: the avatar stays seated under @unsit
+            if std::mem::take(&mut self.status.afk_sitting)
+                && self.status.cfg.sit_when_away
+                && self.agent.ground_sit
+                && !self.rlva.has("unsit")
+            {
                 self.groups.out.push(NetCommand::OneShotControl(control::STAND_UP));
             }
         }
@@ -394,7 +461,7 @@ impl World {
             let t = self.status.cfg.muted_text.clone();
             self.auto_im(im.from_agent_id, im.session_id, &t);
         } else if self.status.dnd && !self.social.has_session(&im.from_agent_id) {
-            let t = self.status.cfg.dnd_text.clone();
+            let t = self.dnd_response_to(&im.from_agent_id);
             self.auto_im(im.from_agent_id, im.session_id, &t);
         }
     }
@@ -426,7 +493,7 @@ impl World {
                     self.auto_im(from, im.session_id, &t);
                     return true;
                 }
-                if let Some(t) = self.status.response_for(friend).map(str::to_owned) {
+                if let Some(t) = self.response_to(&from) {
                     self.auto_im(from, Uuid::nil(), &t);
                 }
                 false
@@ -455,8 +522,21 @@ impl World {
                         kind: ChatKind::Im,
                         source: from,
                         origin: Origin::Live,
+                        blocked: false,
+                        beyond_range: false,
+                        speaker: Default::default(),
+                        private_history: false,
                     };
+                    let (line_time, line_text) = (line.time, line.text.clone());
                     self.conversation_push(from, line, true);
+                    // captured like an ordinary incoming IM (the Legacy
+                    // Viewer's LLIMProcessing::processNewMessage, case
+                    // IM_DO_NOT_DISTURB_AUTO_RESPONSE, gives it to
+                    // gIMMgr->addMessage like any IM): the service keeps
+                    // dialog 20, and its copy, the raw body on the receipt
+                    // clock, pairs with this line instead of coming back
+                    // as a history line (#4691)
+                    self.direct_incoming(from, line_time, &line_text, &im.message, false, im.timestamp);
                 }
                 true
             }
@@ -479,7 +559,7 @@ impl World {
         if !self.rlva_allows_im("recvim", im.from_agent_id) || super::mutes::is_linden(&im.from_name) {
             return None;
         }
-        self.status.response_for(self.is_friend(&im.from_agent_id)).map(str::to_owned)
+        self.response_to(&im.from_agent_id)
     }
 
     /// Send it and note it in the conversation (FIRE-5389).
@@ -496,6 +576,10 @@ impl World {
             kind: ChatKind::System,
             source: Uuid::nil(),
             origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         self.conversation_push(im.from_agent_id, line, false);
     }
@@ -704,11 +788,73 @@ mod tests {
         s.away = true;
         assert!(s.response_for(false).is_none(), "away answers only with the option");
         s.cfg.send_away = true;
-        assert_eq!(s.response_for(false), Some(s.cfg.away_text.as_str()));
+        assert_eq!(s.response_for(false), Some((None, s.cfg.away_text.as_str())));
         s.cfg.autorespond_nonfriends = true;
-        assert_eq!(s.response_for(false), Some(s.cfg.nonfriends_text.as_str()));
-        assert_eq!(s.response_for(true), Some(s.cfg.away_text.as_str()));
+        assert_eq!(
+            s.response_for(false),
+            Some((Some(ResponseMode::NonFriends), s.cfg.nonfriends_text.as_str()))
+        );
+        assert_eq!(s.response_for(true), Some((None, s.cfg.away_text.as_str())));
         s.dnd = true;
-        assert_eq!(s.response_for(true), Some(s.cfg.dnd_text.as_str()));
+        assert_eq!(s.response_for(true), Some((Some(ResponseMode::Busy), s.cfg.dnd_text.as_str())));
+    }
+
+    /// getAutoresponseTextForAvatar: a member of a set with its own text for
+    /// the mode gets it, anyone else the global text; the away response has
+    /// no set text. RLVa @sendim changes none of them: the Legacy Viewer
+    /// tests it neither there nor in send_do_not_disturb_message.
+    #[test]
+    fn a_contact_set_answers_its_members_with_its_own_text() {
+        use crate::world::contact_sets::SetResponse;
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(99);
+        let (member, other) = (Uuid::from_u128(7), Uuid::from_u128(8));
+        let sets = &mut world.contact_sets;
+        sets.add_set("Close");
+        sets.add_to_set(&[member], "Close", |_| true);
+        for (mode, text) in [
+            (ResponseMode::Busy, "Busy, close"),
+            (ResponseMode::Autorespond, "Auto, close"),
+            (ResponseMode::NonFriends, "Hello, close"),
+        ] {
+            let response = SetResponse {
+                enabled: true,
+                text: text.into(),
+            };
+            sets.set_response("Close", mode, response);
+        }
+        assert_eq!(world.response_to(&member), None, "no mode on");
+        world.status.away = true;
+        world.status.cfg.send_away = true;
+        assert_eq!(world.response_to(&member), Some(world.status.cfg.away_text.clone()));
+        world.status.cfg.autorespond = true;
+        assert_eq!(world.response_to(&member).as_deref(), Some("Auto, close"));
+        assert_eq!(world.response_to(&other), Some(world.status.cfg.autorespond_text.clone()));
+        world.status.cfg.autorespond_nonfriends = true;
+        assert_eq!(world.response_to(&member).as_deref(), Some("Hello, close"));
+        world.status.dnd = true;
+        assert_eq!(world.response_to(&member).as_deref(), Some("Busy, close"));
+        assert_eq!(world.dnd_response_to(&member), "Busy, close");
+        assert_eq!(world.dnd_response_to(&other), world.status.cfg.dnd_text);
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Controller".into(),
+            source_id: Uuid::from_u128(0x5e),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@sendim=n".into(),
+        }));
+        assert!(world.rlva.has("sendim"));
+        assert_eq!(world.dnd_response_to(&member), "Busy, close");
+        assert_eq!(world.dnd_response_to(&other), world.status.cfg.dnd_text);
+        assert_eq!(world.response_to(&member).as_deref(), Some("Busy, close"));
+        world.status.dnd = false;
+        assert_eq!(world.response_to(&member).as_deref(), Some("Hello, close"));
+        world.status.cfg.autorespond_nonfriends = false;
+        assert_eq!(world.response_to(&member).as_deref(), Some("Auto, close"));
+        assert_eq!(world.response_to(&other), Some(world.status.cfg.autorespond_text.clone()));
     }
 }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterabout.cpp, newview/llfloaterabout.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the computer is (LLFloaterAbout::getInfo's CPU, memory, concurrency
 //! and OS lines, indra/newview/llfloaterabout.cpp, originally LGPL 2.1),
 //! read with sysinfo. Shared by About (`app/about.rs`) and the Dev
@@ -57,6 +68,26 @@ impl Machine {
 }
 
 const MIB: u64 = 1024 * 1024;
+
+/// The system as the login names it (`aurora_net::login::Platform`): the
+/// Windows build, the macOS product version or the Linux kernel release.
+/// Read once, at the first login (one registry value, sysctl or uname).
+pub fn login_platform() -> aurora_net::login::Platform {
+    use aurora_net::login::Platform;
+    use sysinfo::System;
+    static PLATFORM: OnceLock<Platform> = OnceLock::new();
+    PLATFORM
+        .get_or_init(|| {
+            if cfg!(windows) {
+                Platform::windows(&System::kernel_version().unwrap_or_default(), cfg!(target_arch = "x86_64"))
+            } else if cfg!(target_os = "macos") {
+                Platform::macos(&System::os_version().unwrap_or_default())
+            } else {
+                Platform::linux(&System::kernel_version().unwrap_or_default())
+            }
+        })
+        .clone()
+}
 
 /// A `Machine` a thread is reading; empty until it is read.
 #[derive(Clone, Debug, Default)]

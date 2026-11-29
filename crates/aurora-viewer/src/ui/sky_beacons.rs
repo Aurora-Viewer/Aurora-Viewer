@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, newview/llsky.cpp, newview/llsky.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The sun and moon beacons ("Show Beacon" of the sky editors' Sun & Moon
 //! tab, the sunbeacon / moonbeacon settings): LLSky::renderSunMoonBeacons
 //! (newview/llsky.cpp, llglsandbox.cpp, originally LGPL 2.1) draws a line

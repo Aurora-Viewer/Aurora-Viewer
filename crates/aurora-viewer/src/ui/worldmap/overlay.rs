@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/lllandmarklist.cpp, newview/lllandmarklist.h,
+//   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The full-frame world map (Preferences › Aurora › World map, the
 //! default): the map fills the window and everything else floats over it,
 //! in the panels of the theme (`widgets::overlay_frame`: the map is behind
@@ -24,6 +37,7 @@ use crate::world::place_details::Source;
 use crate::world::social::rights;
 use crate::world::tphistory::{self, HistoryItem};
 use crate::world::worldmap::location_label;
+use aurora_i18n::UiUpper;
 use aurora_net::map_item;
 use egui::{Align, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -65,7 +79,7 @@ const FOLDER_LANDMARKS: i32 = 3;
 const FOLDER_TRASH: i32 = 14;
 const FOLDER_FAVORITES: i32 = 23;
 
-fn search_id() -> egui::Id {
+pub(super) fn search_id() -> egui::Id {
     egui::Id::unique("worldmap-search")
 }
 
@@ -132,12 +146,12 @@ impl LandmarkList {
         };
         let name_of = |id: &Uuid| inv.folders.get(id).map(|f| f.info.name.clone()).unwrap_or_default();
         let mut folders: Vec<Uuid> = by_folder.keys().copied().collect();
-        folders.sort_by_key(|id| (rank(id), name_of(id).to_lowercase(), *id));
+        folders.sort_by_key(|id| (rank(id), crate::natural_order::key(&name_of(id)), *id));
         self.items.clear();
         self.folders.clear();
         for id in folders {
             let mut list = by_folder.remove(&id).unwrap_or_default();
-            list.sort_by_key(|i| (i.name.to_lowercase(), i.id));
+            list.sort_by_key(|i| (crate::natural_order::key(&i.name), i.id));
             let start = self.items.len();
             self.items.extend(list.into_iter().map(|i| Lm {
                 item: i.id,
@@ -225,7 +239,7 @@ enum Selection {
 /// The floating panels' state.
 #[derive(Default)]
 pub(super) struct Overlay {
-    query: String,
+    pub(super) query: String,
     /// The suggestions show (typing, focus); a touch of the map closes them.
     suggest: bool,
     highlight: usize,
@@ -387,7 +401,7 @@ fn build_suggestions(world: &World, list: &LandmarkList, query: &str) -> Vec<Sug
         .map(|f| (f.id, world.social.name_of(&f.id)))
         .filter(|(_, n)| n.to_lowercase().contains(&q))
         .collect();
-    friends.sort_by_key(|f| f.1.to_lowercase());
+    friends.sort_by_key(|f| crate::natural_order::key(&f.1));
     for (id, name) in friends.into_iter().take(SUGGESTIONS) {
         out.push(Suggestion {
             group: Group::Friends,
@@ -615,6 +629,7 @@ impl WorldMapUi {
         pictures: &MapPictures,
         actions: &mut Vec<WorldMapAction>,
     ) {
+        let focus_search = std::mem::take(&mut self.focus_search);
         let now = ui.input(|i| i.time);
         let area = ui.available_rect_before_wrap();
         let size = vec2(area.width().max(160.0).floor(), area.height().max(160.0).floor());
@@ -654,14 +669,14 @@ impl WorldMapUi {
         }
         let fade = if dragging { 0.55 } else { 1.0 };
         let card = self.place_card(ui, p, world, tiles, cam, pictures, map, fade, actions);
-        self.nav(ui, p, map, fade, actions);
+        self.nav(ui, p, map, fade, world.rlva_home_button_enabled(), actions);
         self.layers(ui, p, opts, map, fade);
         if let Some(tab) = self.ov.drawer {
             let top = map.top() + EDGE + self.ov.sizes.get("search").map_or(40.0, |s| s.y) + GAP;
             let bottom = card.map_or(map.bottom() - EDGE, |c| c.top() - GAP);
             self.drawer(ui, p, world, tiles, cam, pictures, map, tab, top, bottom, fade, actions);
         }
-        self.search_panel(ui, p, world, cam, pictures, map, fade, now);
+        self.search_panel(ui, p, world, cam, pictures, map, fade, now, focus_search);
     }
 
     /// Ask the folders of Landmarks and Favorites not fetched yet.
@@ -781,10 +796,13 @@ impl WorldMapUi {
             }
             Pick::History(i) => {
                 if let Some(h) = world.tp_storage.items.get(i).cloned() {
-                    world.map.track_location(h.global.x, h.global.y, h.global.z as f32, true);
+                    // tracked here for its label; the app teleports (its grid
+                    // may be another one, LLTeleportHistoryStorage::goToItem)
+                    world.map.track_location(h.global.x, h.global.y, h.global.z as f32, false);
                     if let Some(t) = world.map.track.as_mut() {
                         t.label = h.title;
                     }
+                    actions.push(WorldMapAction::TeleportHistory(h.global));
                 }
             }
             Pick::Region(_) | Pick::Friend(..) => {}
@@ -804,6 +822,7 @@ impl WorldMapUi {
         map: Rect,
         fade: f32,
         now: f64,
+        focus_search: bool,
     ) {
         let mut panel = self.ov.open(
             ui,
@@ -830,17 +849,19 @@ impl WorldMapUi {
                 icon(ui.painter(), "search-filled", r.center(), 15.0, p.muted);
                 let hint_w = if self.ov.query.is_empty() { 0.0 } else { 44.0 };
                 let w = (ui.available_width() - 26.0 - hint_w).max(60.0);
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.ov.query)
-                        .id(id)
-                        .frame(egui::Frame::NONE.inner_margin(crate::ui::widgets::field_text_margin(
-                            ui.ctx(),
-                            &egui::TextStyle::Body.resolve(ui.style()),
-                        )))
+                let margin = widgets::field_text_margin(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()));
+                let r = widgets::search_text_edit_with_margin(ui, p, &mut self.ov.query, margin, |edit| {
+                    edit.id(id)
+                        .frame(egui::Frame::NONE)
                         .hint_text(aurora_i18n::tr!("ui-worldmap-search-anything"))
-                        .desired_width(w),
-                );
-                if !self.ov.query.is_empty() {
+                        .desired_width(w)
+                });
+                if focus_search {
+                    r.request_focus();
+                }
+                // only where room was kept before the field: the first
+                // characters typed fill the query after `hint_w` was measured
+                if hint_w > 0.0 {
                     let (hr, _) = ui.allocate_exact_size(Vec2::new(hint_w - 6.0, 22.0), Sense::hover());
                     ui.painter().text(
                         hr.right_center(),
@@ -1118,7 +1139,12 @@ impl WorldMapUi {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0.0, |d| d.as_secs_f64());
-                for (section, items) in crate::ui::places::history_sections(&world.tp_storage.items, filter, now) {
+                for (section, items) in crate::ui::places::history_sections(
+                    &world.tp_storage.items,
+                    filter,
+                    now,
+                    crate::ui::places::history_offset(self.history_zone, now),
+                ) {
                     rows.push(Row::Section(section));
                     rows.extend(items.into_iter().map(Row::History));
                 }
@@ -1143,7 +1169,7 @@ impl WorldMapUi {
                     .filter(|(_, n, _)| n.to_lowercase().contains(filter))
                     .collect();
                 // those we can find on the map first
-                friends.sort_by_key(|f| (!f.2, f.1.to_lowercase()));
+                friends.sort_by_key(|f| (!f.2, crate::natural_order::key(&f.1)));
                 rows.extend(friends.into_iter().map(|(id, name, mappable)| Row::Friend { id, name, mappable }));
                 if rows.is_empty() {
                     rows.push(Row::Note(
@@ -1190,7 +1216,7 @@ impl WorldMapUi {
             }
             Row::Section(i) => {
                 let font = egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx()));
-                let name = tphistory::history_sections()[(*i).min(8)].to_uppercase();
+                let name = tphistory::history_sections()[(*i).min(8)].ui_upper();
                 widgets::paint_elided(ui, &name, pos2(rect.left() + 2.0, rect.center().y), rect.width(), font, p.muted_dim);
                 None
             }
@@ -1252,13 +1278,21 @@ impl WorldMapUi {
                 widgets::paint_elided(ui, &name, pos2(name_x, rect.top() + 14.5), w - (name_x - x), bold, p.ink);
                 let region = place.map_or_else(|| aurora_i18n::tr!("common-loading-2").to_owned(), |p| p.1);
                 widgets::paint_elided(ui, &region, pos2(x, rect.bottom() - 12.5), w, small, p.muted);
-                if go_resp.hovered() {
+                // greyed under RLVa @tplm (LLLandmarksPanel "teleport")
+                let allowed = world.rlva_landmark_button_enabled();
+                if go_resp.hovered() && allowed {
                     ui.painter().rect_filled(go, ui.visuals().widgets.inactive.corner_radius, p.raised);
                 }
-                let go_ink = if go_resp.hovered() { p.ink } else { p.muted };
+                let go_ink = if !allowed {
+                    p.muted_dim
+                } else if go_resp.hovered() {
+                    p.ink
+                } else {
+                    p.muted
+                };
                 icon(ui.painter(), "location-filled", go.center(), 14.0, go_ink);
                 let go_resp = go_resp.on_hover_text(aurora_i18n::tr!("common-teleport-3"));
-                if go_resp.clicked() {
+                if go_resp.clicked() && allowed {
                     Some(Ask::Teleport(Pick::Landmark(*i)))
                 } else if resp.clicked() {
                     Some(Ask::Pick(Pick::Landmark(*i)))
@@ -1285,18 +1319,22 @@ impl WorldMapUi {
                     body,
                     p.ink,
                 );
-                if go_resp.hovered() {
+                // greyed as LLTeleportHistoryPanel greys it
+                // (canTeleportToLocation, whatever the distance)
+                let allowed = world.rlva_can_teleport_location();
+                if go_resp.hovered() && allowed {
                     ui.painter().rect_filled(go, ui.visuals().widgets.inactive.corner_radius, p.raised);
                 }
-                icon(
-                    ui.painter(),
-                    "location-filled",
-                    go.center(),
-                    14.0,
-                    if go_resp.hovered() { p.ink } else { p.muted },
-                );
+                let go_ink = if !allowed {
+                    p.muted_dim
+                } else if go_resp.hovered() {
+                    p.ink
+                } else {
+                    p.muted
+                };
+                icon(ui.painter(), "location-filled", go.center(), 14.0, go_ink);
                 let go_resp = go_resp.on_hover_text(aurora_i18n::tr!("common-teleport-3"));
-                if go_resp.clicked() {
+                if go_resp.clicked() && allowed {
                     Some(Ask::Teleport(Pick::History(*i)))
                 } else if resp.clicked() {
                     Some(Ask::Pick(Pick::History(*i)))
@@ -1544,7 +1582,9 @@ impl WorldMapUi {
     }
 
     /// Bottom right: zoom in and out, back to our position, home.
-    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, fade: f32, actions: &mut Vec<WorldMapAction>) {
+    /// `can_go_home`: RLVa leaves Teleport Home allowed (the Go Home button
+    /// of LLFloaterWorldMap).
+    fn nav(&mut self, ui: &mut egui::Ui, p: &Palette, map: Rect, fade: f32, can_go_home: bool, actions: &mut Vec<WorldMapAction>) {
         let mut panel = self.ov.open(
             ui,
             p,
@@ -1566,7 +1606,7 @@ impl WorldMapUi {
         let me = widgets::action_button(ui, p, "current-location-filled", "", ActionKind::Flat, size)
             .on_hover_text(aurora_i18n::tr!("ui-worldmap-center-map-on-my-position"))
             .clicked();
-        let home = widgets::action_button(ui, p, "home-filled", "", ActionKind::Flat, size)
+        let home = widgets::action_button_if(ui, p, "home-filled", "", ActionKind::Flat, size, can_go_home)
             .on_hover_text(aurora_i18n::tr!("common-go-home"))
             .clicked();
         self.ov.close(panel);
@@ -1683,7 +1723,10 @@ impl WorldMapUi {
             .and_then(|(item, ..)| world.inventory.items.get(item))
             .map_or(Uuid::nil(), |i| i.thumbnail);
         let tex = self.thumbnail(tiles, pictures, thumb_id, region.as_ref().map(|r| r.0));
-        // what its buttons do
+        // what its buttons do: the map's Teleport button follows the
+        // tracking alone (LLFloaterWorldMap::draw); RLVa refuses the
+        // teleport itself, with its notice (teleportViaLandmark,
+        // teleportViaLocation)
         let can_teleport = landmark.is_some() || track.as_ref().is_some_and(|t| !t.pending && !t.invalid);
         let local = |t: &crate::world::worldmap::Track, (sx, sy): (u32, u32)| {
             glam::Vec3::new((t.x - sx as f64 * 256.0) as f32, (t.y - sy as f64 * 256.0) as f32, t.z)
@@ -1781,8 +1824,9 @@ impl WorldMapUi {
         }
         Self::friend_altitude_hint(ui, p, world);
         ui.add_space(8.0);
-        let (mut go, mut copy, mut info, mut show, mut clear) = (false, false, false, false, false);
-        ui.horizontal(|ui| {
+        let (mut go, mut copy, mut info, mut show, mut clear, mut track_region) = (false, false, false, false, false, false);
+        // wraps: Track region makes the row wider than a narrow card
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let h = Vec2::new(0.0, BUTTON_H);
             let icon_only = Vec2::new(30.0, BUTTON_H);
@@ -1820,6 +1864,16 @@ impl WorldMapUi {
             show = widgets::action_button_if(ui, p, "focus-centered", "", ActionKind::Flat, icon_only, track.is_some())
                 .on_hover_text(aurora_i18n::tr!("ui-worldmap-show-selection"))
                 .clicked();
+            track_region = widgets::action_button_if(
+                ui,
+                p,
+                "location-filled",
+                aurora_i18n::tr!("region-tracker-track-region"),
+                ActionKind::Flat,
+                h,
+                region.is_some() && !world.rlva.has("showloc"),
+            )
+            .clicked();
             clear = widgets::action_button(ui, p, "backspace-filled", "", ActionKind::Flat, icon_only)
                 .on_hover_text(format!(
                     "{}\n{}",
@@ -1831,6 +1885,13 @@ impl WorldMapUi {
         let ctx = ui.ctx().clone();
         let rect = self.ov.close(panel);
 
+        if track_region
+            && !world.rlva.has("showloc")
+            && let Some((_, sim)) = &region
+        {
+            actions.push(WorldMapAction::TrackRegion(sim.name.clone()));
+        }
+
         if let Some((x, y, z, moved)) = edited {
             // another spot: no landmark nor friend any more; a height only:
             // the same spot
@@ -1840,8 +1901,8 @@ impl WorldMapUi {
                 let label = track.as_ref().map(|t| t.label.clone()).unwrap_or_default();
                 world.map.track_location(x, y, z, false);
                 let name = world.map.sim_at_global(x, y).map(|(_, s)| s.name.clone());
+                let (lx, ly) = world.map.local_xy(x, y);
                 if let (Some(t), Some(n)) = (world.map.track.as_mut(), name) {
-                    let (lx, ly) = (x.rem_euclid(256.0), y.rem_euclid(256.0));
                     t.label = if label.starts_with(&n) {
                         location_label(&n, lx, ly, z)
                     } else {
@@ -1900,7 +1961,7 @@ fn section_head(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let font = egui::FontId::new(10.5, crate::ui::fonts::semibold(ui.ctx()));
     widgets::paint_elided(
         ui,
-        &text.to_uppercase(),
+        &text.ui_upper(),
         pos2(rect.left() + 8.0, rect.center().y + 2.0),
         rect.width() - 16.0,
         font,
@@ -2007,6 +2068,7 @@ mod tests {
             favorite: false,
             favorite_known: false,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
         }
     }
 

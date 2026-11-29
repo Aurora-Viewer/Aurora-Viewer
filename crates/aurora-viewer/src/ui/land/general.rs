@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/llslurl.cpp,
+//   newview/llslurl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "General" (LLPanelLandGeneral::refresh / onCommitAny).
 
 use super::dialogs::{Confirm, SellForm};
@@ -23,19 +35,9 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
 
     crate::ui::widgets::section_header(ui, p, "file-info-filled", aurora_i18n::tr!("workspace-land-identity"));
     row(ui, p, aurora_i18n::tr!("common-name-2"), |ui| {
-        s.name.sync(&parcel.name);
-        let r = crate::ui::widgets::text_field(ui, can_identity, &mut s.name.text, |b, _| {
-            egui::TextEdit::singleline(b).desired_width(f32::INFINITY)
-        });
-        // validateASCIIPrintableNoPipe, on what is typed (a name set
-        // elsewhere keeps its other characters)
-        if r.changed() {
-            let base = s.name.base.clone();
-            s.name.text.retain(|c| ((' '..='~').contains(&c) && c != '|') || base.contains(c));
-        }
-        if let Some(name) = s.name.after(&r) {
-            world.land.update(|u| u.name = name);
-        }
+        let r = super::parcel_name_field(ui, can_identity, &mut s.name, f32::INFINITY);
+        let pending = s.name.after(&r);
+        s.apply_name(world, pending);
     });
     row(ui, p, aurora_i18n::tr!("ui-land-general-land-id"), |ui| {
         let id = match world.land.sel.as_ref().and_then(|s| s.parcel_uuid) {
@@ -312,7 +314,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         if v.region.as_ref().is_some_and(|r| r.has_land_resources)
             && button(ui, p, aurora_i18n::tr!("ui-land-general-script-info"), true).clicked()
         {
-            s.scripts.open();
+            s.scripts.open(ui.ctx());
         }
         if button(ui, p, aurora_i18n::tr!("ui-land-general-buy-a-pass"), use_pass)
             .on_hover_text(aurora_i18n::tr!("ui-land-general-a-pass-grants-temporary-access-to-this-land"))

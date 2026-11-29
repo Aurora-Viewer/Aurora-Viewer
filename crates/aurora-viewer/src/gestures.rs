@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   llcharacter/llmultigesture.cpp, llcharacter/llmultigesture.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Active gestures and nonblocking playback, port of LLGestureMgr
 //! (Firestorm indra/newview/llgesturemgr.cpp, originally LGPL 2.1).
 
@@ -28,6 +41,7 @@ pub struct Entry {
 struct Playing {
     definition: Gesture,
     step: usize,
+    preloaded: bool,
     wait: Option<Instant>,
     requested: BTreeSet<Uuid>,
     observed: BTreeSet<Uuid>,
@@ -86,6 +100,7 @@ impl Manager {
             Playing {
                 definition,
                 step: 0,
+                preloaded: false,
                 wait: None,
                 requested: BTreeSet::new(),
                 observed: BTreeSet::new(),
@@ -204,7 +219,7 @@ impl Manager {
             })
             .map(|e| (e.definition.trigger.clone(), e.definition.replacement.clone()))
             .collect();
-        found.sort_by_cached_key(|(t, _)| (t.to_lowercase(), t.clone()));
+        found.sort_by_cached_key(|(t, _)| (crate::natural_order::key(t), t.clone()));
         found.dedup_by(|a, b| a.0.to_lowercase() == b.0.to_lowercase());
         found
     }
@@ -249,19 +264,19 @@ impl Manager {
         (words.join(" "), found)
     }
 
-    pub fn similar(&self, item: Uuid, definition: &Gesture) -> Vec<Uuid> {
-        self.active
-            .iter()
-            .copied()
-            .filter(|id| {
-                *id != item
-                    && self.entries.get(id).is_some_and(|entry| {
-                        let g = &entry.definition;
-                        (!g.trigger.is_empty() && g.trigger == definition.trigger)
-                            || (g.key != KEY_NONE && g.key == definition.key && g.mask == definition.mask)
-                    })
-            })
-            .collect()
+    /// LLGestureMgr::replaceGesture, after a save from the editor: the
+    /// gesture's playback stops and its new definition takes its place. The
+    /// other active gestures stay as they are, even with the same shortcut
+    /// or trigger (#4167): replaceGesture loads with mDeactivateSimilar off,
+    /// and the one caller that asks for it (activateGestures, an outfit's
+    /// gestures) has already marked each item active, so its
+    /// deactivateSimilarGestures never runs. Two gestures on one key both
+    /// stay, and a press plays one of them at random ([`Manager::key_trigger`]).
+    pub fn replace(&mut self, item: Uuid, entry: Entry) -> Vec<Effect> {
+        let effects = self.stop(item);
+        self.entries.insert(item, entry);
+        self.changed();
+        effects
     }
 
     /// Requested animations remain pending until a simulator signal confirms
@@ -274,8 +289,14 @@ impl Manager {
     pub fn tick_ready(&mut self, now: Instant, signaled: &BTreeSet<Uuid>, mut ready: impl FnMut(&Step) -> bool) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.playing.retain(|_, p| {
-            if p.definition.steps.iter().any(|step| !ready(step)) {
-                return true;
+            // LLGestureMgr::playGesture / hasLoadingAssets tracks the batch
+            // requested by this playback. A later retry or sound-cache eviction
+            // must not suspend steps that have already started (#2931).
+            if !p.preloaded {
+                if p.definition.steps.iter().any(|step| !ready(step)) {
+                    return true;
+                }
+                p.preloaded = true;
             }
             p.observed.retain(|id| signaled.contains(id));
             let started: Vec<_> = p.requested.intersection(signaled).copied().collect();

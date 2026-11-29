@@ -78,6 +78,7 @@ fn legacy_build_tabs_reuse_native_panels_and_ignore_hidden_aurora_sections() {
     for label in [
         aurora_i18n::tr!("rez-under-land-group"),
         aurora_i18n::tr!("build-ui-tools-follow-edit-object"),
+        aurora_i18n::tr!("build-wheel-on-hover"),
     ] {
         assert!(
             texts.iter().any(|(text, _)| text == label),
@@ -143,6 +144,31 @@ fn legacy_build_radios_and_tool_buttons_follow_native_transitions() {
     );
 }
 
+/// #3648: the block above the tabs grew with the window's width, so a wide
+/// window pushed the tabs down and left their panel 30 points.
+#[test]
+fn legacy_build_tabs_keep_their_place_and_height_when_the_window_widens() {
+    let mut inspector = legacy();
+    let label = aurora_i18n::tr!("build-compact-general");
+    let mut measure = |width: f32| {
+        let (window, texts) = resize_inspector(&mut inspector, vec2(width, 820.0));
+        let tab = texts.iter().find(|(text, _)| text == label).unwrap().1;
+        let collapse = inspector
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("legacy-build-collapse")))
+            .unwrap();
+        (tab.top() - window.top(), collapse.top() - tab.bottom())
+    };
+    let (narrow_top, narrow_body) = measure(400.0);
+    let (wide_top, wide_body) = measure(700.0);
+    let (wider_top, wider_body) = measure(1100.0);
+    assert!((wide_top - narrow_top).abs() <= 1.0, "tabs at {narrow_top} then {wide_top}");
+    assert!((wide_body - narrow_body).abs() <= 1.0, "body {narrow_body} then {wide_body}");
+    assert!((wider_top - narrow_top).abs() <= 1.0, "tabs at {narrow_top} then {wider_top}");
+    assert!((wider_body - narrow_body).abs() <= 1.0, "body {narrow_body} then {wider_body}");
+    assert!(narrow_body > 300.0, "the tabs keep their room: {narrow_body}");
+}
+
 #[test]
 fn legacy_build_collapse_restores_geometry_and_scrolling_keeps_the_tabs_visible() {
     let mut inspector = legacy();
@@ -179,6 +205,101 @@ fn legacy_build_collapse_restores_geometry_and_scrolling_keeps_the_tabs_visible(
             assert!(rect.height() < expanded.height() * 0.65);
         }
     }
+}
+
+#[test]
+fn legacy_selection_shows_the_link_or_the_faces_of_one_prim() {
+    use crate::build::face_buttons::FaceButton;
+    let mut inspector = legacy();
+    for event in crate::demo::selection_cycle_events() {
+        inspector.world.apply(event);
+    }
+    let prim = |inspector: &Inspector, id| inspector.world.objects.index_of_uuid(&crate::demo::action_id(id)).unwrap();
+    let (root, child) = (prim(&inspector, 99610), prim(&inspector, 99611));
+    let link = |n: usize| aurora_i18n::tr!("build-ui-tools-link-number", n = n);
+    let faces = |list: &str| aurora_i18n::tr!("build-ui-tools-faces", list = list);
+    let shown = |inspector: &mut Inspector, text: &str| inspector.show(vec![]).1.iter().any(|(t, _)| t == text);
+    let line = |inspector: &Inspector| {
+        inspector
+            .tool
+            .legacy_part_line(&inspector.world, &inspector.settings, Mods::default())
+    };
+
+    // A whole linkset: several prims, no line (enable_link_count = false).
+    inspector.settings.edit_linked = false;
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(child), false);
+    assert!(inspector.tool.sel_prims(&inspector.world).len() > 1);
+    assert_eq!(line(&inspector), None);
+
+    // One linked prim: its link number, on screen too.
+    inspector.settings.edit_linked = true;
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(child), false);
+    assert_eq!(line(&inspector), Some(link(2)));
+    assert!(shown(&mut inspector, &link(2)));
+
+    // Several linked prims: no number, though the first still has one.
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(root), true);
+    assert_eq!(line(&inspector), None);
+    assert!(!shown(&mut inspector, &link(1)) && !shown(&mut inspector, &link(2)));
+
+    // The root is link 1.
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(root), false);
+    assert_eq!(line(&inspector), Some(link(1)));
+
+    // The face tool wins over the link number.
+    inspector.tool.edit_mode = EditMode::Face;
+    assert_eq!(line(&inspector), Some(faces("ALL_SIDES")));
+    let key = inspector.tool.selection[0];
+    let count = inspector.tool.num_faces(&inspector.world, root);
+    assert!(count >= 3, "a demo root with several faces");
+    inspector.tool.faces.insert(key, vec![2, 0]);
+    assert_eq!(line(&inspector), Some(faces("0, 2")));
+    // on screen, the face buttons 0 to 8 take the line's place
+    assert!(!shown(&mut inspector, &faces("0, 2")));
+    let texts = inspector.show(vec![]).1;
+    assert!((0..9).all(|face| texts.iter().any(|(t, _)| t == &face.to_string())));
+    assert_eq!(
+        inspector.tool.face_buttons(&inspector.world)[..3],
+        [FaceButton::On, FaceButton::Off, FaceButton::On]
+    );
+    // Invert and All after them
+    let action = |inspector: &Inspector, invert: bool| {
+        inspector
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("build_face_action", invert))))
+            .expect("drawn in the Legacy style")
+    };
+    let (invert, all) = (action(&inspector, true), action(&inspector, false));
+    assert!(all.left() >= invert.right() && invert.width() > 4.0);
+    inspector.show(vec![egui::Event::PointerMoved(invert.center())]);
+    for pressed in [true, false] {
+        inspector.show(vec![egui::Event::PointerButton {
+            pos: invert.center(),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+    }
+    let mut want: Vec<u8> = (0..count as u8).filter(|face| ![0, 2].contains(face)).collect();
+    want.sort_unstable();
+    let mut got = inspector.tool.sel_faces(&inspector.world, root);
+    got.sort_unstable();
+    assert_eq!(got, want, "Invert gives the other faces");
+    inspector.tool.faces.insert(key, (0..count as u8).collect());
+    assert_eq!(line(&inspector), Some(faces("ALL_SIDES")));
+
+    // Outside both, nothing.
+    inspector.tool.edit_mode = EditMode::Move;
+    inspector.settings.edit_linked = false;
+    assert_eq!(line(&inspector), None);
 }
 
 #[test]
@@ -389,6 +510,7 @@ fn legacy_pbr_keeps_all_maps_left_of_live_inline_factors() {
     let asset = uuid::Uuid::from_u128(0x7993);
     inspector.world.objects.get_mut(index).unwrap().extra.render_materials = vec![(u8::MAX, asset)];
     inspector.scene.materials.insert(asset, Default::default());
+    inspector.list_contents(index);
     for _ in 0..5 {
         inspector.show(vec![]);
     }
@@ -419,4 +541,274 @@ fn legacy_pbr_keeps_all_maps_left_of_live_inline_factors() {
     assert_eq!(BuildTool::gltf_override(&inspector.world, index, 0).double_sided, Some(true));
     click(&mut inspector, maps[1].center());
     assert_eq!(inspector.tool.ui.pick_target, Some(super::super::super::PickTarget::PbrMap(0)));
+}
+
+fn scroll_shape(inspector: &mut Inspector, delta: f32) {
+    let (window, _) = inspector.show(vec![]);
+    // A wheel over a number field steps that field. The reserved scrollbar
+    // strip is beside the columns, and it stays clear while the content moves.
+    let at = inspector
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("legacy-build-scroll")))
+        .map(|content| egui::pos2(content.right() + 4.0, content.center().y))
+        .unwrap_or(egui::pos2(window.right() - 16.0, window.bottom() - 80.0));
+    inspector.show(vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::MouseWheel {
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    for _ in 0..20 {
+        inspector.show(vec![]);
+    }
+}
+
+#[test]
+fn legacy_shape_exposes_all_parametric_controls_at_minimum_size() {
+    let mut inspector = legacy();
+    inspector.tool.tab = 5;
+    resize_inspector(&mut inspector, crate::build::ui::legacy::MIN_SIZE);
+    let index = inspector.tool.sel_prims(&inspector.world)[0];
+    for (ty, (name, path, profile)) in super::super::object::types().into_iter().enumerate() {
+        if ty == 7 {
+            continue; // Sculpties have their own texture/stitching controls.
+        }
+        let volume = &mut inspector.world.objects.get_mut(index).unwrap().volume;
+        *volume = aurora_prim::params::VolumeParams::default();
+        volume.path.curve_type = path;
+        volume.profile.curve_type = profile;
+        let before = *volume;
+        inspector.tool.out.clear();
+        scroll_shape(&mut inspector, 2000.0);
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..7 {
+            let (window, texts) = inspector.show(vec![]);
+            let tab = texts
+                .iter()
+                .find(|(text, _)| text == aurora_i18n::tr!("build-legacy-object"))
+                .unwrap()
+                .1;
+            for (text, rect) in texts {
+                if window.contains_rect(rect) && rect.top() > tab.bottom() && rect.bottom() < window.bottom() - 25.0 {
+                    seen.insert(text);
+                }
+            }
+            scroll_shape(&mut inspector, -100.0);
+        }
+        for label in [
+            aurora_i18n::tr!("build-compact-path-cut"),
+            aurora_i18n::tr!("build-ui-object-hollow"),
+            aurora_i18n::tr!("build-ui-object-hollow-shape"),
+            aurora_i18n::tr!("build-ui-object-bias"),
+            aurora_i18n::tr!("build-compact-twist"),
+            aurora_i18n::tr!("build-ui-object-tilt"),
+            aurora_i18n::tr!("build-ui-object-radius"),
+            aurora_i18n::tr!("build-ui-object-revolutions"),
+        ] {
+            assert!(seen.contains(label), "{name}: {label} must be reachable by scrolling");
+        }
+        assert_eq!(inspector.world.objects.get(index).unwrap().volume, before);
+        assert!(
+            !inspector
+                .tool
+                .out
+                .iter()
+                .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::SetShape { .. })))
+        );
+    }
+}
+
+#[test]
+fn legacy_shape_restored_fields_commit_typed_values_for_extended_prims() {
+    let mut inspector = legacy();
+    inspector.tool.tab = 5;
+    resize_inspector(&mut inspector, crate::build::ui::legacy::MIN_SIZE);
+    let index = inspector.tool.sel_prims(&inspector.world)[0];
+    let volume = &mut inspector.world.objects.get_mut(index).unwrap().volume;
+    volume.path.curve_type = aurora_prim::params::LL_PCODE_PATH_CIRCLE2;
+    volume.profile.curve_type = aurora_prim::params::LL_PCODE_PROFILE_SQUARE;
+    for (label, value) in [
+        (aurora_i18n::tr!("build-ui-object-bias"), "0.25"),
+        (aurora_i18n::tr!("build-ui-object-radius"), "0.30"),
+        (aurora_i18n::tr!("build-ui-object-revolutions"), "2.50"),
+    ] {
+        scroll_shape(&mut inspector, 2000.0);
+        let mut field = None;
+        for _ in 0..7 {
+            let (window, texts) = inspector.show(vec![]);
+            if let Some((_, caption)) = texts.iter().find(|(text, rect)| text == label && window.contains_rect(*rect)) {
+                field = texts
+                    .iter()
+                    .find(|(text, rect)| {
+                        aurora_i18n::parse_number(text).is_some()
+                            && rect.top() >= caption.bottom()
+                            && rect.top() < caption.bottom() + 30.0
+                            && rect.left() >= caption.left()
+                            && rect.left() < caption.left() + 160.0
+                            && rect.bottom() < window.bottom() - 30.0
+                    })
+                    .map(|(_, rect)| *rect);
+            }
+            if field.is_some() {
+                break;
+            }
+            scroll_shape(&mut inspector, -100.0);
+        }
+        let field = field.unwrap_or_else(|| panic!("Missing editable field: {label}"));
+        inspector.tool.out.clear();
+        click(&mut inspector, field.center());
+        inspector.show(vec![egui::Event::Text(value.into())]);
+        inspector.show(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }]);
+        let sent = inspector
+            .tool
+            .out
+            .iter()
+            .filter_map(|cmd| match cmd {
+                aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::SetShape { shape, .. }) => Some(shape.to_params()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), 1, "{label} must send exactly one committed shape");
+        let actual = super::super::object::ui_from_volume(&sent[0]);
+        let got = if label == aurora_i18n::tr!("build-ui-object-bias") {
+            actual.skew
+        } else if label == aurora_i18n::tr!("build-ui-object-radius") {
+            actual.radius
+        } else {
+            actual.revolutions
+        };
+        assert!((got - value.parse::<f32>().unwrap()).abs() < 0.001, "{label}: {got}");
+    }
+}
+
+#[test]
+fn legacy_texture_blinn_phong_keeps_rows_apart_at_large_text_size() {
+    let mut inspector = legacy();
+    crate::theme::Theme::default().apply(&inspector.ctx, 1.75);
+    crate::ui::fonts::apply(&inspector.ctx, crate::ui::fonts::DEFAULT);
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    inspector.screen = vec2(1600.0, 1400.0);
+    // Keep the normal Legacy width. Height is only enough to show the scaled
+    // Blinn-Phong canvas at 1.75×; the floater min_size itself does not grow.
+    let min = crate::build::ui::legacy::MIN_SIZE;
+    resize_inspector(&mut inspector, vec2(min.x, 900.0));
+    let (_, texts) = inspector.show(vec![]);
+    let glossiness = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("build-legacy-glossiness"))
+        .expect("Glossiness stays reachable at 1.75× text size")
+        .1;
+    let channel = [
+        aurora_i18n::tr!("build-ui-texture-diffuse"),
+        aurora_i18n::tr!("build-ui-texture-normal"),
+        aurora_i18n::tr!("build-ui-texture-specular"),
+    ]
+    .map(|label| {
+        texts
+            .iter()
+            .rev()
+            .find(|(text, rect)| *text == label && rect.top() >= glossiness.bottom() - 1.0)
+            .unwrap_or_else(|| panic!("{label} channel tab must sit below Glossiness"))
+            .1
+    });
+    assert!(
+        channel.windows(2).all(|pair| (pair[0].top() - pair[1].top()).abs() < 2.0),
+        "UV channel tabs stay on one row below the Blinn-Phong properties"
+    );
+    let maps = ["Diffuse", "Normal", "Specular"].map(|target| {
+        inspector
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("material_preview", target.to_string()))))
+            .unwrap()
+    });
+    assert!(maps.windows(2).all(|pair| pair[0].bottom() <= pair[1].top() + 1.0));
+}
+
+/// The Create options (human requests, 2026-11-25): the Aurora window has
+/// "Keep creating" and its own Center and Rotate, for every shape, and no
+/// "Copy selection"; the Legacy style's window keeps floater_tools.xml's.
+#[test]
+fn the_aurora_create_window_has_its_own_center_and_rotate_and_the_legacy_one_copy_selection() {
+    let find = |texts: &[(String, egui::Rect)], label: &str| texts.iter().find(|(text, _)| text == label).map(|(_, rect)| rect.center());
+    let mut inspector = Inspector::new();
+    inspector.settings.copy_selection = true;
+    inspector.tool.open_build(Tool::Create);
+    for _ in 0..3 {
+        inspector.show(vec![]);
+    }
+    let window = inspector
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("build_tool_create")))
+        .expect("the Create window");
+    // the Create window's own labels ("Rotate" is a main-window word too)
+    let (_, mut texts) = inspector.show(vec![]);
+    texts.retain(|(_, rect)| window.contains_rect(*rect));
+    assert!(find(&texts, aurora_i18n::tr!("build-create-keep-creating")).is_some());
+    assert!(find(&texts, aurora_i18n::tr!("build-ui-tools-copy-selection")).is_none());
+    assert!(find(&texts, aurora_i18n::tr!("build-ui-tools-keep-selection-tool")).is_none());
+    assert!(!inspector.settings.copy_selection, "no copy from a window that has no such option");
+    assert!(find(&texts, aurora_i18n::tr!("build-ui-tools-center")).is_none());
+    let options = |inspector: &Inspector| {
+        let s = &inspector.settings;
+        (s.create_centers, s.create_rotates, s.create_aligns)
+    };
+    // "Copy prim rotation" and "Align to surface" are one or the other
+    for (label, after) in [
+        (aurora_i18n::tr!("build-create-center-on-prim"), (true, false, false)),
+        (aurora_i18n::tr!("build-create-copy-prim-rotation"), (true, true, false)),
+        (aurora_i18n::tr!("build-create-align-to-surface"), (true, false, true)),
+        (aurora_i18n::tr!("build-create-copy-prim-rotation"), (true, true, false)),
+    ] {
+        let at = find(&texts, label).unwrap_or_else(|| panic!("{label}"));
+        click(&mut inspector, at);
+        assert_eq!(options(&inspector), after, "{label} with the cube chosen");
+    }
+    // "Keep creating" turned on puts Create in use
+    inspector.tool.set_tool(Tool::Edit);
+    assert!(!inspector.settings.keep_tool);
+    let (_, mut texts) = inspector.show(vec![]);
+    texts.retain(|(_, rect)| window.contains_rect(*rect));
+    click(
+        &mut inspector,
+        find(&texts, aurora_i18n::tr!("build-create-keep-creating")).expect("Keep creating"),
+    );
+    assert!(inspector.settings.keep_tool);
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    assert_eq!(
+        (inspector.settings.copy_centers, inspector.settings.copy_rotates),
+        (BuildSettings::default().copy_centers, BuildSettings::default().copy_rotates),
+        "Copy selection's own options are left alone"
+    );
+
+    let mut inspector = legacy();
+    inspector.settings.copy_centers = false;
+    let rect = inspector
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("legacy-build-tool", Tool::Create as u8))))
+        .expect("the Create tool button");
+    click(&mut inspector, rect.center());
+    let (_, texts) = inspector.show(vec![]);
+    assert!(find(&texts, aurora_i18n::tr!("build-ui-tools-keep-selection-tool")).is_some());
+    let copy = find(&texts, aurora_i18n::tr!("build-ui-tools-copy-selection")).expect("Copy selection");
+    assert!(find(&texts, aurora_i18n::tr!("build-create-keep-creating")).is_none());
+    click(&mut inspector, copy);
+    assert!(inspector.settings.copy_selection);
+    let (_, texts) = inspector.show(vec![]);
+    click(
+        &mut inspector,
+        find(&texts, aurora_i18n::tr!("build-ui-tools-center")).expect("Center"),
+    );
+    assert!(inspector.settings.copy_centers);
+    assert!(!inspector.settings.create_centers, "the Legacy style's Center is Copy selection's");
 }

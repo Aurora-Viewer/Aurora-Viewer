@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/lldriverparam.cpp, llappearance/lldriverparam.h,
+//   llappearance/llpolymorph.cpp, llappearance/llpolyskeletaldistortion.cpp,
+//   llappearance/llpolyskeletaldistortion.h,
+//   llappearance/llviewervisualparam.h, llappearance/llwearable.cpp,
+//   llappearance/llwearable.h, llappearance/llwearabletype.cpp,
+//   llappearance/llwearabletype.h, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/llvisualparam.cpp,
+//   llcharacter/llvisualparam.h, llmath/llquantize.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llvoavatar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar shape: the visual parameters of `avatar_lad.xml` applied to the
 //! skeleton, ported from LLVisualParam / LLDriverParam /
 //! LLPolySkeletalDistortion and LLAvatarAppearance::computeBodySize
@@ -51,11 +74,23 @@ enum Kind {
 
 #[derive(Debug, Clone)]
 struct Param {
+    /// `name=` (an appearance XML writes it next to the id).
+    name: Box<str>,
+    /// `label=`, or the name without one: LLViewerVisualParamInfo's display
+    /// name, the `display=` of an appearance XML.
+    display: Box<str>,
+    /// The element that defines it (`param_morph`, `param_skeleton`,
+    /// `param_driver`, `param_color`, `param_alpha`), the `type=` of an
+    /// appearance XML (dump_visual_param, indra/newview/llvoavatar.cpp).
+    element: &'static str,
     group: u8,
     min: f32,
     max: f32,
     default: f32,
     sex: u8,
+    /// The wearable type that carries it (`wearable=`), as an index of
+    /// LLWearableType.
+    wearable: Option<u8>,
     kind: Kind,
 }
 
@@ -65,6 +100,20 @@ pub struct ShapeParams {
     params: BTreeMap<i32, Param>,
     /// Ids of the parameters sent in AvatarAppearance, in message order.
     transmitted: Vec<i32>,
+}
+
+/// One parameter of a wearable type, as [`ShapeParams::wearable_params`]
+/// lists them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WearableParam<'a> {
+    pub id: i32,
+    pub name: &'a str,
+    pub display: &'a str,
+    pub element: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub default: f32,
+    pub group: u8,
 }
 
 /// Collision volume offsets (per unit of weight) of a body morph.
@@ -221,19 +270,53 @@ impl ShapeParams {
         } else {
             Kind::Other
         };
+        let element = ["param_morph", "param_skeleton", "param_driver", "param_color", "param_alpha"]
+            .into_iter()
+            .find(|name| e.child(name).is_some())
+            .unwrap_or("unknown");
+        let name = e.attr("name").unwrap_or_default();
         Some(Param {
+            name: name.into(),
+            display: e.attr("label").unwrap_or(name).into(),
+            element,
             group,
             min,
             max,
             default,
             sex,
+            wearable: e.attr("wearable").and_then(crate::world::inventory::wearable::kind_of),
             kind,
         })
     }
 
-    #[cfg(test)]
+    /// Number of bytes in a complete AvatarAppearance parameter block.
     pub fn transmitted_count(&self) -> usize {
         self.transmitted.len()
+    }
+
+    /// Weight range of a parameter that a wearable of `kind` carries, as
+    /// LLWearable::createVisualParams clones the avatar's parameters whose
+    /// wearable type matches (indra/llappearance/llwearable.cpp).
+    pub fn wearable_range(&self, id: i32, kind: u8) -> Option<(f32, f32)> {
+        self.params.get(&id).filter(|p| p.wearable == Some(kind)).map(|p| (p.min, p.max))
+    }
+
+    /// The parameters a wearable of `kind` carries, by id, the same set as
+    /// [`Self::wearable_range`] accepts.
+    pub fn wearable_params(&self, kind: u8) -> impl Iterator<Item = WearableParam<'_>> {
+        self.params
+            .iter()
+            .filter(move |(_, p)| p.wearable == Some(kind))
+            .map(|(&id, p)| WearableParam {
+                id,
+                name: &p.name,
+                display: &p.display,
+                element: p.element,
+                min: p.min,
+                max: p.max,
+                default: p.default,
+                group: p.group,
+            })
     }
 
     /// Range and default weight of a parameter.
@@ -302,6 +385,18 @@ impl ShapeParams {
         }
     }
 
+    /// Shape sex without expanding all visual-parameter drivers each frame.
+    pub(super) fn is_male(&self, values: &[u8]) -> bool {
+        let Some(param) = self.params.get(&PARAM_MALE) else { return false };
+        let weight = self
+            .transmitted
+            .binary_search(&PARAM_MALE)
+            .ok()
+            .and_then(|index| values.get(index))
+            .map_or(param.default, |value| u8_to_f32(*value, param.min, param.max));
+        weight > 0.5
+    }
+
     /// Weights of every parameter from the AvatarAppearance values (empty:
     /// defaults).
     pub fn weights(&self, values: &[u8]) -> HashMap<i32, f32> {
@@ -350,6 +445,26 @@ impl ShapeParams {
                 let range = p.max - p.min;
                 if range > 0.0 {
                     ((w.clamp(p.min, p.max) - p.min) / range * 255.0).round() as u8
+                } else {
+                    0
+                }
+            })
+            .collect()
+    }
+
+    /// The transmitted values of worn wearables' parameters (the others at
+    /// their default), quantised as LLAgent::sendAgentSetAppearance sends
+    /// them: F32_to_U8 truncates (llquantize.h), where `values_with` rounds.
+    pub fn transmit_values(&self, weights: &BTreeMap<i32, f32>) -> Vec<u8> {
+        self.transmitted
+            .iter()
+            .map(|id| {
+                let Some(p) = self.params.get(id) else {
+                    return 0;
+                };
+                let w = weights.get(id).copied().filter(|w| w.is_finite()).unwrap_or(p.default);
+                if p.max > p.min {
+                    ((w.clamp(p.min, p.max) - p.min) / (p.max - p.min) * 255.0) as u8
                 } else {
                     0
                 }
@@ -489,6 +604,22 @@ mod tests {
     }
 
     #[test]
+    fn gait_sex_matches_the_shape_for_partial_and_complete_appearances() {
+        let (_, rig, p) = load();
+        assert!(!ShapeParams::default().is_male(&[]));
+        assert_eq!(p.is_male(&[]), p.shape(&[], &rig).male);
+        let index = p.transmitted.binary_search(&PARAM_MALE).expect("male parameter");
+        let mut values = p.values_with(&[]);
+        for weight in [0, 127, 128, 255] {
+            values[index] = weight;
+            for len in [0, index, index + 1, values.len()] {
+                let values = &values[..len];
+                assert_eq!(p.is_male(values), p.shape(values, &rig).male);
+            }
+        }
+    }
+
+    #[test]
     fn shape_from_appearance_values() {
         let (_, rig, p) = load();
         assert_eq!(p.transmitted_count(), 253);
@@ -543,5 +674,27 @@ mod tests {
                 assert_eq!(edited[index], base[index]);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod transmit_tests {
+    use crate::scene::avatar::AvatarLibrary;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn transmitted_values_truncate_as_the_legacy_viewer_sends_them() {
+        let lib = AvatarLibrary::load();
+        let p = &lib.shape_params;
+        let defaults = p.transmit_values(&BTreeMap::new());
+        assert_eq!(defaults.len(), p.transmitted_count());
+        // a weight a hair under a step goes down, where rounding goes up
+        let id = p.transmitted[0];
+        let param = &p.params[&id];
+        let step = (param.max - param.min) / 255.0;
+        let weight = param.min + step * 10.9;
+        let values = p.transmit_values(&BTreeMap::from([(id, weight)]));
+        assert_eq!(values[0], 10);
+        assert_eq!(p.values_with(&[(id, weight)])[0], 11);
     }
 }

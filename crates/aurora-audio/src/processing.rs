@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! WebRTC microphone processing, off the device callbacks and the UI thread.
 //! Settings follow LLWebRTCImpl::setAudioConfig (indra/llwebrtc/llwebrtc.cpp):
 //! AEC3, high-pass, AGC2 adaptive digital and four noise suppression strengths.

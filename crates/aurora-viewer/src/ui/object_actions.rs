@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbuy.cpp, newview/llfloaterbuy.h,
+//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//   newview/llfloaterpay.cpp, newview/llfloaterpay.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Purchase and object-payment dialogs. Behavior follows LLFloaterBuy and
 //! LLFloaterPay (Firestorm indra/newview, originally LGPL 2.1).
 use super::widgets::{Floater, flat_button_sized};
@@ -17,7 +30,7 @@ pub(crate) use contents_list::demo_select_all as contents_demo_select_all;
 pub(crate) use contents_list::shortcuts as contents_shortcuts;
 
 fn money(amount: i32) -> String {
-    format!("L$ {}", super::hud::group_digits(amount.max(0) as u32))
+    format!("{} {}", aurora_i18n::currency(), super::hud::group_digits(amount.max(0) as u32))
 }
 
 fn permission_name(name: &str, mask: u32) -> String {
@@ -191,7 +204,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut Interactions, world: &
                         ui.horizontal(|ui| {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add(egui::TextEdit::singleline(&mut d.amount).desired_width(110.0).char_limit(10));
-                                ui.label("L$");
+                                ui.label(aurora_i18n::currency());
                             });
                         });
                     }
@@ -277,6 +290,7 @@ fn ui_text_width(ctx: &egui::Context, text: &str) -> f32 {
 
 pub enum ContentsAction {
     Script(uuid::Uuid, uuid::Uuid),
+    /// a notecard, or the preview of a texture, a sound or an animation
     Notecard(uuid::Uuid, uuid::Uuid),
     Copy(Box<CopyRequest>),
     Take(uuid::Uuid, Vec<aurora_net::build::TaskItem>),
@@ -320,9 +334,24 @@ pub fn copy_request(
         None => return Err(aurora_i18n::tr!("ui-object-actions-loading-contents").to_owned()),
     };
     let items: Vec<_> = items.iter().map(|item| task::from_inventory(c.target.object, item)).collect();
-    let transfer = task::contents_transfer(world, c.target.object, &items, task::owned(world, c.target.object, props))?;
+    task_copy_request(c.target.object, items, props, world)
+}
+
+/// The same folder copy for the Open button and the selected-items menus.
+/// Aurora also offers it in the editor, where the Legacy Viewer uses a drag.
+pub fn task_copy_request(
+    object: uuid::Uuid,
+    items: Vec<aurora_net::build::TaskItem>,
+    props: Option<&aurora_net::build::ObjectProps>,
+    world: &World,
+) -> Result<CopyRequest, String> {
+    use crate::build::task_inventory as task;
+    if world.objects.index_of_uuid(&object).is_none() {
+        return Err(aurora_i18n::tr!("ui-object-actions-this-object-is-no-longer-available").to_owned());
+    }
+    let transfer = task::contents_transfer(world, object, &items, task::owned(world, object, props))?;
     Ok(CopyRequest {
-        object: c.target.object,
+        object,
         name: props.map(|props| props.name.clone()).unwrap_or_default(),
         items,
         transfer,

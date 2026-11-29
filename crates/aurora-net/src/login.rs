@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook
+//     originally LGPL 2.1 only
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   viewer_components/login/lllogin.cpp, viewer_components/login/lllogin.h,
+//   newview/lllogininstance.cpp, newview/lllogininstance.h,
+//   newview/llmachineid.cpp, newview/llmachineid.h, llcommon/llsys.cpp,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! XML-RPC login (`login_to_simulator`), modelled on
 //! `newview/lllogininstance.cpp`.
 
@@ -46,6 +72,95 @@ pub struct LoginRequest {
     pub id0: String,
     /// How the previous session of this account ended.
     pub last_exec: LastExec,
+    /// The system the viewer runs on, read by the viewer.
+    pub platform: Platform,
+    /// The other login servers (`login_authority`) the user agreed to
+    /// continue this login on (`LoginError::NextServer`).
+    pub accepted_next_servers: Vec<String>,
+    /// The login servers (`login_authority`) the user agreed to log in to
+    /// without encryption (`LoginError::Unencrypted`).
+    pub accepted_unencrypted: Vec<String>,
+}
+
+/// The system a login names (LLAppViewer::init's setPlatformInfo with
+/// LLOSInfo, indra/llcommon/llsys.cpp): `platform_version`, the dotted
+/// "major.minor.build" of getOSVersionString, and `platform_string`, the
+/// short name of getOSStringSimple. Read by the viewer, which has the
+/// system probe; an unknown version is left out of the request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Platform {
+    pub version: String,
+    pub name: String,
+}
+
+impl Platform {
+    /// Windows from its build number (the registry's CurrentBuildNumber):
+    /// every build from 10240 (Windows 10) on is NT 10.0, and LLOSInfo
+    /// names builds from 22000 on Windows 11; "64-bit" on x86-64, as it
+    /// adds for PROCESSOR_ARCHITECTURE_AMD64. Rust programs need Windows 10.
+    pub fn windows(build: &str, x86_64: bool) -> Platform {
+        let bits = if x86_64 { " 64-bit" } else { "" };
+        match build.trim().parse::<u32>() {
+            Ok(build) if build >= 10240 => Platform {
+                version: format!("10.0.{build}"),
+                name: format!("Microsoft Windows {}{bits}", if build >= 22000 { 11 } else { 10 }),
+            },
+            _ => Platform {
+                version: String::new(),
+                name: format!("Microsoft Windows{bits}"),
+            },
+        }
+    }
+
+    /// macOS from its product version ("14.5"): "14.5.0" and "macOS
+    /// 14.5.0", as LLGetDarwinOSInfo's major, minor and bugfix numbers.
+    pub fn macos(product: &str) -> Platform {
+        match dotted(product) {
+            Some(version) => Platform {
+                name: format!("macOS {version}"),
+                version,
+            },
+            None => Platform {
+                version: String::new(),
+                name: "macOS".into(),
+            },
+        }
+    }
+
+    /// Linux from its kernel release (uname's, "6.8.0-45-generic"): the
+    /// version "6.8.0", and "Linux 6.8", LLOSInfo's name cut at the second
+    /// dot. Deliberate difference: the Legacy Viewer's version on Linux is
+    /// glibc's; the kernel's is the system's own.
+    pub fn linux(release: &str) -> Platform {
+        match dotted(release) {
+            Some(version) => Platform {
+                name: format!("Linux {}", version.rsplit_once('.').map_or(version.as_str(), |(head, _)| head)),
+                version,
+            },
+            None => Platform {
+                version: String::new(),
+                name: "Linux".into(),
+            },
+        }
+    }
+}
+
+/// The first one to three numbers of `s` ("14.5", "6.8.0-45-generic"),
+/// as "major.minor.build" with zeros for the missing ones.
+fn dotted(s: &str) -> Option<String> {
+    let numbers: Vec<u32> = s
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .take_while(|part| !part.is_empty())
+        .take(3)
+        .map_while(|part| part.parse().ok())
+        .collect();
+    let major = *numbers.first()?;
+    Some(format!(
+        "{major}.{}.{}",
+        numbers.get(1).copied().unwrap_or(0),
+        numbers.get(2).copied().unwrap_or(0)
+    ))
 }
 
 /// What the login server is told of the previous run (lllogininstance.cpp
@@ -110,8 +225,23 @@ impl LoginResponse {
 pub enum LoginError {
     #[error("network error: {0}")]
     Http(String),
+    /// The login server answered with an HTTP error status (a 500 when it
+    /// fails on its side). The Legacy Viewer shows its "server_is_down"
+    /// text for it (LLXMLRPCTransaction::Impl::setStatus,
+    /// indra/newview/llxmlrpctransaction.cpp), not the raw status; the code
+    /// stays in the text for support.
+    #[error("{}", server_error_text(*.0))]
+    Server(u16),
     #[error("{0}")]
     XmlRpc(#[from] xmlrpc::XmlRpcError),
+    /// The address answered (HTTP 200), but not with an XML-RPC login reply:
+    /// most often a web page, when the grid's web site address was given as
+    /// its login URI (#3884). The Legacy Viewer shows its catch-all
+    /// "server_is_down" text there (StatusXMLRPCError with no message,
+    /// LLXMLRPCTransaction::Impl::setStatus, indra/newview/llxmlrpctransaction.cpp),
+    /// never the parser's words; the parser's error goes to the log.
+    #[error("{}", aurora_i18n::tr!("login-not-a-login-server"))]
+    NotALoginServer,
     #[error("login refused ({reason}): {message}")]
     Refused {
         reason: String,
@@ -127,6 +257,24 @@ pub enum LoginError {
     CriticalMessage(String),
     #[error("malformed login response: {0}")]
     Malformed(&'static str),
+    /// The login server sends the login on to another server (its
+    /// `login_authority`): the user decides, and the next attempt names it
+    /// in `LoginRequest::accepted_next_servers`.
+    #[error("the login continues on {0}")]
+    NextServer(String),
+    /// The login would go to this server (its `login_authority`) over plain
+    /// `http`: nothing is sent until the user agrees, and the next attempt
+    /// names it in `LoginRequest::accepted_unencrypted` (`unencrypted_server`).
+    #[error("the login to {0} would not be encrypted")]
+    Unencrypted(String),
+    /// The login was not sent on (`NextServer::Refuse`).
+    #[error("{0}")]
+    Stopped(&'static str),
+}
+
+/// The user's text for an HTTP error status of the login server.
+fn server_error_text(status: u16) -> String {
+    aurora_i18n::tr!("login-server-error", status = status.to_string())
 }
 
 impl LoginError {
@@ -262,16 +410,95 @@ pub fn adapter_for(login_uri: &str, node: Option<[u8; 6]>) -> Option<[u8; 6]> {
     Some(out)
 }
 
-fn platform_version() -> String {
-    // Kept generic: the exact build number is not needed by the grid.
-    if cfg!(windows) {
-        "10.0".into()
+/// Whether a login may go on from the server at `from` to `to` (an
+/// "indeterminate" answer's `next_url`, or the `Location` of an HTTP
+/// redirect).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextServer {
+    /// The same server (host and port; `http` to `https` included), or one
+    /// Linden Lab login server to another.
+    Follow,
+    /// Another server, by its `login_authority`: the user is asked first.
+    Ask(String),
+    /// Not sent: an encrypted login would go on unencrypted, or the
+    /// address is not an `http(s)` one.
+    Refuse,
+}
+
+/// Where a login may be sent on to. `accepted` are the servers the user
+/// already agreed to (`LoginRequest::accepted_next_servers`). Deliberate
+/// difference: the Legacy Viewer sends the login on to any `next_url`
+/// (LLLogin::Impl::loginCoro, viewer_components/login/lllogin.cpp) and
+/// through any HTTP redirect (llcorehttp's CURLOPT_FOLLOWLOCATION), with
+/// the password, the second factor and the device ids of the first grid.
+pub fn next_server(from: &str, to: &str, accepted: &[String]) -> NextServer {
+    let (Ok(from_url), Ok(to_url)) = (reqwest::Url::parse(from.trim()), reqwest::Url::parse(to.trim())) else {
+        return NextServer::Refuse;
+    };
+    let encrypted = to_url.scheme() == "https";
+    if !matches!(to_url.scheme(), "https" | "http") || (from_url.scheme() == "https" && !encrypted) {
+        return NextServer::Refuse;
+    }
+    let (Some(here), Some(there)) = (login_authority(from), login_authority(to)) else {
+        return NextServer::Refuse;
+    };
+    if here == there || (is_linden_login(from) && is_linden_login(to)) || accepted.contains(&there) {
+        NextServer::Follow
     } else {
-        std::env::consts::OS.into()
+        NextServer::Ask(there)
     }
 }
 
-fn build_params(req: &LoginRequest) -> Llsd {
+/// The login server of `uri` when a login sent there would travel
+/// unencrypted: an `http` address off this machine, by its
+/// `login_authority`. `None` for `https` and for this machine itself
+/// (`localhost`, a loopback address: a local OpenSim never leaves it).
+/// Deliberate difference, stricter: the Legacy Viewer sends the password
+/// hash to an `http` login address without a word (LLLogin::Impl::loginCoro,
+/// viewer_components/login/lllogin.cpp; FSGridHandler even adds `http://` to
+/// an address typed without a scheme, indra/newview/fsgridhandler.cpp).
+pub fn unencrypted_server(uri: &str) -> Option<String> {
+    let url = reqwest::Url::parse(uri.trim()).ok()?;
+    if url.scheme() != "http" {
+        return None;
+    }
+    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').trim_end_matches('.');
+    let loopback = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost"),
+    };
+    if loopback { None } else { login_authority(uri) }
+}
+
+/// The HTTP redirects of the login request: followed by the client only
+/// when `next_server` follows them on its own; the others come back to
+/// `login`, which asks or refuses (a 307 / 308 resends the request).
+pub fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error(aurora_i18n::tr!("login-too-many-redirects"));
+        }
+        let follow = attempt
+            .previous()
+            .last()
+            .is_some_and(|from| next_server(from.as_str(), attempt.url().as_str(), &[]) == NextServer::Follow);
+        if follow { attempt.follow() } else { attempt.stop() }
+    })
+}
+
+/// `Ok` when the login may go on from `from` to `to`.
+fn go_on(from: &str, to: &str, accepted: &[String]) -> Result<(), LoginError> {
+    match next_server(from, to, accepted) {
+        NextServer::Follow => Ok(()),
+        NextServer::Ask(server) => Err(LoginError::NextServer(server)),
+        NextServer::Refuse => Err(LoginError::Stopped(aurora_i18n::tr!("login-next-server-refused"))),
+    }
+}
+
+/// The login request's parameters for the server at `uri`: the device ids
+/// are those this server gets (`device_id_for`), the password's form that
+/// of the account's grid.
+fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
     let (first, last) = split_username(&req.username);
     let mut p = Map::new();
     p.insert("first".into(), first.into());
@@ -291,12 +518,20 @@ fn build_params(req: &LoginRequest) -> Llsd {
         }
         .into(),
     );
-    p.insert("platform_version".into(), platform_version().into());
-    p.insert("platform_string".into(), std::env::consts::OS.into());
+    // the real system (LLOSInfo), or no version at all when it is unknown
+    if !req.platform.version.is_empty() {
+        p.insert("platform_version".into(), req.platform.version.clone().into());
+    }
+    let name = if req.platform.name.is_empty() {
+        std::env::consts::OS
+    } else {
+        req.platform.name.as_str()
+    };
+    p.insert("platform_string".into(), name.into());
     p.insert("address_size".into(), 64.into());
     // the real hashes on Linden Lab's grids only (device_id_for)
-    p.insert("mac".into(), device_id_for(&req.login_uri, &req.mac).into());
-    p.insert("id0".into(), device_id_for(&req.login_uri, &req.id0).into());
+    p.insert("mac".into(), device_id_for(uri, &req.mac).into());
+    p.insert("id0".into(), device_id_for(uri, &req.id0).into());
     // the HostID setting, empty outside hosted instances (lllogininstance.cpp:240)
     p.insert("host_id".into(), "".into());
     p.insert("agree_to_tos".into(), req.agree_to_tos.into());
@@ -355,10 +590,7 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     let sim_ip: Ipv4Addr = v["sim_ip"].as_str().parse().map_err(|_| LoginError::Malformed("sim_ip"))?;
     let sim_port = u16::try_from(v["sim_port"].as_i32()).map_err(|_| LoginError::Malformed("sim_port"))?;
     let inventory_root = v["inventory-root"][0]["folder_id"].as_uuid();
-    let size = |k: &str| match v[k].as_i32() {
-        n if n >= 256 => n as u32,
-        _ => 256,
-    };
+    let size = |k: &str| crate::session::region_side(u32::try_from(v[k].as_i32()).unwrap_or(256));
     Ok(LoginResponse {
         agent_id,
         session_id: uuid("session_id"),
@@ -372,7 +604,9 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
         region_y: v["region_y"].as_u32(),
         region_size_x: size("region_size_x"),
         region_size_y: size("region_size_y"),
-        seed_capability: v["seed_capability"].as_str().to_owned(),
+        // The login seed is handed to `CURLOPT_URL` as received
+        // (`LLViewerRegion::setSeedCapability`). A missing scheme is guessed.
+        seed_capability: crate::curl_url::ensure_scheme(v["seed_capability"].as_str()).into_owned(),
         look_at: parse_ll_vector(v["look_at"].as_str()).unwrap_or(Vec3::X),
         message: v["message"].as_str().to_owned(),
         agent_appearance_service: v["agent_appearance_service"].as_str().to_owned(),
@@ -385,12 +619,23 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     })
 }
 
-/// Perform the login exchange, following "indeterminate" redirects.
+/// Perform the login exchange, following "indeterminate" redirects where
+/// `next_server` allows. `http` follows its HTTP redirects with
+/// `redirect_policy`.
 pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginResponse, LoginError> {
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
+    let accepted = &req.accepted_next_servers;
     for _attempt in 0..5 {
-        let body = xmlrpc::build_call(&method, &build_params(req));
+        // the first request as the next ones: nothing goes out over plain
+        // http to a server the user has not agreed to (the client's own
+        // redirects stay on this server, or move to https)
+        if let Some(server) = unencrypted_server(&uri)
+            && !req.accepted_unencrypted.contains(&server)
+        {
+            return Err(LoginError::Unencrypted(server));
+        }
+        let body = xmlrpc::build_call(&method, &build_params(req, &uri));
         let resp = http
             .post(&uri)
             .header("Content-Type", "text/xml")
@@ -399,11 +644,33 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             .await
             .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
         let status = resp.status();
+        // where the client's own redirects (same server) ended
+        let at = resp.url().clone();
+        // a redirect the client stopped at: another server, asked or refused
+        if matches!(status.as_u16(), 307 | 308)
+            && let Some(next) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|location| location.to_str().ok())
+                .and_then(|location| at.join(location).ok())
+        {
+            go_on(at.as_str(), next.as_str(), accepted)?;
+            uri = next.into();
+            continue;
+        }
         let bytes = resp.bytes().await.map_err(|e| LoginError::Http(e.without_url().to_string()))?;
         if !status.is_success() {
-            return Err(LoginError::Http(format!("HTTP {status}")));
+            return Err(LoginError::Server(status.as_u16()));
         }
-        let v = xmlrpc::parse_response(&bytes)?;
+        let v = match xmlrpc::parse_response(&bytes) {
+            Ok(v) => v,
+            // a fault is the login server's own answer
+            Err(fault @ xmlrpc::XmlRpcError::Fault { .. }) => return Err(fault.into()),
+            Err(e) => {
+                log::warn!("the login address did not send a login reply ({e}; {} bytes)", bytes.len());
+                return Err(LoginError::NotALoginServer);
+            }
+        };
         match v["login"].to_string_value().as_str() {
             "true" => return parse_success(v),
             "indeterminate" => {
@@ -411,7 +678,12 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
                 if next.is_empty() {
                     return Err(LoginError::Malformed("indeterminate without next_url"));
                 }
-                uri = next.to_owned();
+                // a relative address stays on this server
+                let next = at
+                    .join(next)
+                    .map_err(|_| LoginError::Stopped(aurora_i18n::tr!("login-next-server-refused")))?;
+                go_on(at.as_str(), next.as_str(), accepted)?;
+                uri = next.into();
                 let m = v["next_method"].as_str();
                 if !m.is_empty() {
                     method = m.to_owned();
@@ -427,6 +699,17 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_login_seed_without_a_scheme_is_fetched_as_http() {
+        let mut m = Map::new();
+        m.insert("agent_id".into(), Llsd::Uuid(Uuid::from_u128(1)));
+        m.insert("sim_ip".into(), "127.0.0.1".into());
+        m.insert("sim_port".into(), 9000.into());
+        m.insert("seed_capability".into(), "grid.example:8002/cap/seed".into());
+        let login = parse_success(Llsd::Map(m)).expect("login");
+        assert_eq!(login.seed_capability, "http://grid.example:8002/cap/seed");
+    }
 
     #[test]
     fn username_split() {
@@ -483,15 +766,21 @@ mod tests {
                 duration: 42,
                 session_id: session,
             },
+            platform: Platform::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
         };
-        let p = build_params(&req);
+        let p = build_params(&req, SL_MAIN_GRID);
         assert_eq!(p["last_exec_event"].as_i32(), LastExec::UNKNOWN);
         assert_eq!(p["last_exec_duration"].as_i32(), 42);
         assert_eq!(p["last_exec_session_id"].as_str(), session.to_string());
-        let clean = build_params(&LoginRequest {
-            last_exec: LastExec::default(),
-            ..req
-        });
+        let clean = build_params(
+            &LoginRequest {
+                last_exec: LastExec::default(),
+                ..req
+            },
+            SL_MAIN_GRID,
+        );
         assert_eq!(clean["last_exec_event"].as_i32(), 0);
         assert_eq!(clean["last_exec_duration"].as_i32(), -1);
         assert_eq!(clean["last_exec_session_id"].as_str(), Uuid::nil().to_string());
@@ -559,15 +848,405 @@ mod tests {
             mac: real_mac.clone(),
             id0: real_id0.clone(),
             last_exec: LastExec::default(),
+            platform: Platform::windows("26200", true),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
         };
-        let linden = build_params(&req(SL_MAIN_GRID));
+        let linden = build_params(&req(SL_MAIN_GRID), SL_MAIN_GRID);
         assert_eq!(linden["mac"].as_str(), real_mac);
         assert_eq!(linden["id0"].as_str(), real_id0);
-        let other = build_params(&req("https://grid.example:8002/"));
+        let other = build_params(&req("https://grid.example:8002/"), "https://grid.example:8002/");
         assert_eq!(other["mac"].as_str(), device_id_for("https://grid.example:8002/", &real_mac));
         assert_eq!(other["id0"].as_str(), device_id_for("https://grid.example:8002/", &real_id0));
         assert_ne!(other["mac"].as_str(), real_mac);
         assert_ne!(other["id0"].as_str(), real_id0);
+        // sent on to another grid: that grid's ids, never the first one's
+        let moved = build_params(&req(SL_MAIN_GRID), "https://grid.example:8002/");
+        assert_eq!(moved["mac"].as_str(), other["mac"].as_str());
+        assert_eq!(moved["id0"].as_str(), other["id0"].as_str());
+        // the password keeps the form of the account's grid
+        assert_eq!(moved["passwd"].as_str(), linden["passwd"].as_str());
+    }
+
+    #[test]
+    fn a_login_goes_on_alone_only_to_the_same_server() {
+        let grid = "https://grid.example:8002/login";
+        let none: &[String] = &[];
+        // the same server: its path, the case of its host, http to https
+        assert_eq!(next_server(grid, "https://GRID.example:8002/other", none), NextServer::Follow);
+        assert_eq!(
+            next_server("http://grid.example/", "https://grid.example/", none),
+            NextServer::Follow
+        );
+        assert_eq!(
+            next_server("http://grid.example/", "http://grid.example/next", none),
+            NextServer::Follow
+        );
+        // one Linden Lab login server to another
+        assert_eq!(
+            next_server(SL_MAIN_GRID, "https://login2.lindenlab.com/cgi-bin/login.cgi", none),
+            NextServer::Follow
+        );
+        // another server, another port, a host merely naming the first: asked
+        for to in [
+            "https://other.example/",
+            "https://grid.example:9000/",
+            "https://grid.example.other.example:8002/",
+            "https://grid.example:8002@other.example/",
+        ] {
+            assert!(matches!(next_server(grid, to, none), NextServer::Ask(_)), "{to}");
+        }
+        assert_eq!(
+            next_server(grid, "https://Other.example/", none),
+            NextServer::Ask("other.example".into())
+        );
+        assert!(matches!(
+            next_server(SL_MAIN_GRID, "https://lindenlab.com.other.example/", none),
+            NextServer::Ask(_)
+        ));
+        assert!(matches!(
+            next_server("http://grid.example/", "http://other.example/", none),
+            NextServer::Ask(_)
+        ));
+        // once agreed, that server only
+        let agreed = ["other.example".to_owned()];
+        assert_eq!(next_server(grid, "https://other.example/next", &agreed), NextServer::Follow);
+        assert!(matches!(next_server(grid, "https://third.example/", &agreed), NextServer::Ask(_)));
+        // encrypted to unencrypted, or no web address: never, agreed or not
+        for to in [
+            "http://grid.example:8002/",
+            "http://other.example/",
+            "ftp://other.example/",
+            "file:///login",
+            "",
+            "not an address",
+        ] {
+            assert_eq!(next_server(grid, to, &agreed), NextServer::Refuse, "{to}");
+        }
+        assert_eq!(
+            next_server(SL_MAIN_GRID, "http://login.agni.lindenlab.com/", none),
+            NextServer::Refuse
+        );
+    }
+
+    /// The login names the real system, as LLOSInfo writes it, and leaves
+    /// out a version it does not know.
+    #[test]
+    fn the_login_names_the_real_system() {
+        assert_eq!(
+            Platform::windows("26200", true),
+            Platform {
+                version: "10.0.26200".into(),
+                name: "Microsoft Windows 11 64-bit".into()
+            }
+        );
+        assert_eq!(Platform::windows("19045", false).name, "Microsoft Windows 10");
+        assert_eq!(Platform::windows("", true).version, "");
+        assert_eq!(
+            Platform::macos("14.5"),
+            Platform {
+                version: "14.5.0".into(),
+                name: "macOS 14.5.0".into()
+            }
+        );
+        assert_eq!(Platform::macos("15.1.1").version, "15.1.1");
+        assert_eq!(
+            Platform::linux("6.8.0-45-generic"),
+            Platform {
+                version: "6.8.0".into(),
+                name: "Linux 6.8".into()
+            }
+        );
+        assert_eq!(Platform::linux("6.17-rc1").name, "Linux 6.17");
+        assert_eq!(Platform::linux("unknown").version, "");
+        let req = |platform: Platform| LoginRequest {
+            login_uri: SL_MAIN_GRID.into(),
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: LastExec::default(),
+            platform,
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let p = build_params(&req(Platform::windows("26200", true)), SL_MAIN_GRID);
+        assert_eq!(p["platform_version"].as_str(), "10.0.26200");
+        assert_eq!(p["platform_string"].as_str(), "Microsoft Windows 11 64-bit");
+        let unknown = build_params(&req(Platform::default()), SL_MAIN_GRID);
+        assert!(!unknown.has("platform_version"));
+        assert_eq!(unknown["platform_string"].as_str(), std::env::consts::OS);
+    }
+
+    /// A loopback login server: each connection gets the next reply
+    /// (status line, extra header lines, XML-RPC body); `hits` counts the
+    /// requests it read.
+    async fn login_server(replies: Vec<(&'static str, String, String)>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        tokio::spawn(async move {
+            for (status, headers, body) in replies {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut bytes = Vec::new();
+                loop {
+                    let mut buffer = [0; 8192];
+                    let len = socket.read(&mut buffer).await.expect("read");
+                    assert!(len > 0);
+                    bytes.extend_from_slice(&buffer[..len]);
+                    if let Some(start) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&bytes[..start]).to_ascii_lowercase();
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                            .unwrap_or(0);
+                        if bytes.len() >= start + 4 + length {
+                            break;
+                        }
+                    }
+                }
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(head.as_bytes()).await.expect("write");
+                socket.write_all(body.as_bytes()).await.expect("write");
+                crate::test_http::finish(socket);
+            }
+        });
+        (url, hits)
+    }
+
+    /// An XML-RPC login answer with these string members.
+    fn answer(members: &[(&str, &str)]) -> String {
+        let members: String = members
+            .iter()
+            .map(|(name, value)| format!("<member><name>{name}</name><value><string>{value}</string></value></member>"))
+            .collect();
+        format!(
+            "<?xml version='1.0'?><methodResponse><params><param><value><struct>{members}</struct></value></param></params></methodResponse>"
+        )
+    }
+
+    fn wrong_password() -> String {
+        answer(&[("login", "false"), ("reason", "key"), ("message", "synthetic refusal")])
+    }
+
+    fn synthetic_request(login_uri: &str, accepted: &[String]) -> LoginRequest {
+        LoginRequest {
+            login_uri: login_uri.into(),
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: LastExec::default(),
+            platform: Platform::default(),
+            accepted_next_servers: accepted.to_vec(),
+            accepted_unencrypted: Vec::new(),
+        }
+    }
+
+    fn authority_of(url: &str) -> String {
+        login_authority(url).expect("an authority")
+    }
+
+    #[test]
+    fn plain_http_off_this_machine_is_unencrypted() {
+        assert_eq!(unencrypted_server("http://Grid.Example:8002/"), Some("grid.example:8002".into()));
+        assert_eq!(unencrypted_server(" HTTP://grid.example/login "), Some("grid.example".into()));
+        assert_eq!(unencrypted_server("http://192.168.1.20:9000/"), Some("192.168.1.20:9000".into()));
+        for encrypted in ["https://grid.example:8002/", SL_MAIN_GRID, SL_BETA_GRID] {
+            assert_eq!(unencrypted_server(encrypted), None, "{encrypted}");
+        }
+        // this machine: nothing travels
+        for local in [
+            "http://localhost:9000/",
+            "http://LOCALHOST./",
+            "http://grid.localhost:9000/",
+            "http://127.0.0.1:9000/",
+            "http://127.5.0.1/",
+            "http://[::1]:9000/",
+        ] {
+            assert_eq!(unencrypted_server(local), None, "{local}");
+        }
+        // a name that only mentions localhost is another machine
+        assert_eq!(
+            unencrypted_server("http://localhost.grid.example/"),
+            Some("localhost.grid.example".into())
+        );
+        assert_eq!(unencrypted_server("not an address"), None);
+    }
+
+    #[tokio::test]
+    async fn plain_http_gets_the_login_only_once_agreed() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        // the first request: nothing is sent, whatever else was agreed to
+        let grid = "http://grid.example:8002/";
+        let mut req = synthetic_request(grid, &["grid.example:8002".into()]);
+        let asked = login(&http, &req).await;
+        assert!(
+            matches!(&asked, Err(LoginError::Unencrypted(server)) if server == "grid.example:8002"),
+            "{asked:?}"
+        );
+        // agreed to another server only: still asked
+        req.accepted_unencrypted = vec!["other.example:8002".into()];
+        let asked = login(&http, &req).await;
+        assert!(
+            matches!(&asked, Err(LoginError::Unencrypted(server)) if server == "grid.example:8002"),
+            "{asked:?}"
+        );
+        // a later hop to plain http is asked too, even to a server agreed
+        // to as the next one
+        let next = answer(&[
+            ("login", "indeterminate"),
+            ("next_url", grid),
+            ("next_method", "login_to_simulator"),
+        ]);
+        let (local, hits) = login_server(vec![("200 OK", String::new(), next)]).await;
+        let asked = login(&http, &synthetic_request(&local, &["grid.example:8002".into()])).await;
+        assert!(
+            matches!(&asked, Err(LoginError::Unencrypted(server)) if server == "grid.example:8002"),
+            "{asked:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // a server on this machine gets the login as before
+        let (local, hits) = login_server(vec![("200 OK", String::new(), wrong_password())]).await;
+        let refused = login(&http, &synthetic_request(&local, &[])).await;
+        assert!(
+            matches!(&refused, Err(LoginError::Refused { reason, .. }) if reason == "key"),
+            "{refused:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn another_server_gets_the_login_only_once_agreed() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        // "indeterminate" to another server: nothing sent there, the user is asked
+        let (other, other_hits) = login_server(vec![("200 OK", String::new(), wrong_password())]).await;
+        let next = answer(&[
+            ("login", "indeterminate"),
+            ("next_url", &other),
+            ("next_method", "login_to_simulator"),
+        ]);
+        let (grid, _) = login_server(vec![("200 OK", String::new(), next.clone()), ("200 OK", String::new(), next)]).await;
+        let asked = login(&http, &synthetic_request(&grid, &[])).await;
+        assert!(
+            matches!(&asked, Err(LoginError::NextServer(server)) if *server == authority_of(&other)),
+            "{asked:?}"
+        );
+        assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // agreed: the login goes on there
+        let agreed = login(&http, &synthetic_request(&grid, &[authority_of(&other)])).await;
+        assert!(
+            matches!(agreed, Err(LoginError::Refused { ref reason, .. }) if reason == "key"),
+            "{agreed:?}"
+        );
+        assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // an HTTP 307 to another server: stopped by the client, asked the same way
+        let (other, other_hits) = login_server(vec![("200 OK", String::new(), wrong_password())]).await;
+        let (grid, _) = login_server(vec![("307 Temporary Redirect", format!("Location: {other}\r\n"), String::new())]).await;
+        let asked = login(&http, &synthetic_request(&grid, &[])).await;
+        assert!(
+            matches!(&asked, Err(LoginError::NextServer(server)) if *server == authority_of(&other)),
+            "{asked:?}"
+        );
+        assert_eq!(other_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// #3884: a grid's web site given as its login URI answers 200 with a
+    /// page, and the login error was the XML parser's ("mismatched end tag").
+    #[tokio::test]
+    async fn a_web_page_instead_of_a_login_reply_is_told_as_a_wrong_address() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        let page = "<!DOCTYPE html><html><head><title>A grid</title></head><body><p>Welcome<br></body></html>";
+        let not_a_reply = "<?xml version=\"1.0\"?><rss><channel/></rss>";
+        for body in [page, not_a_reply, ""] {
+            let (grid, _) = login_server(vec![("200 OK", String::new(), body.to_owned())]).await;
+            let failed = login(&http, &synthetic_request(&grid, &[])).await;
+            assert!(matches!(failed, Err(LoginError::NotALoginServer)), "{body:?}: {failed:?}");
+            let text = failed.expect_err("an error").to_string();
+            assert_eq!(text, aurora_i18n::tr!("login-not-a-login-server").to_string());
+            assert!(!text.contains("xml") && !text.contains("byte"), "{text}");
+        }
+        // a fault stays the login server's own answer
+        let fault = "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>\
+            <member><name>faultCode</name><value><int>4</int></value></member>\
+            <member><name>faultString</name><value><string>Too many parameters.</string></value></member>\
+            </struct></value></fault></methodResponse>";
+        let (grid, _) = login_server(vec![("200 OK", String::new(), fault.to_owned())]).await;
+        let failed = login(&http, &synthetic_request(&grid, &[])).await;
+        assert!(
+            matches!(failed, Err(LoginError::XmlRpc(xmlrpc::XmlRpcError::Fault { code: 4, .. }))),
+            "{failed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_http_error_of_the_login_server_is_told_as_the_server_s_problem() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        let (grid, _) = login_server(vec![("500 Internal Server Error", String::new(), String::new())]).await;
+        let failed = login(&http, &synthetic_request(&grid, &[])).await;
+        assert!(matches!(failed, Err(LoginError::Server(500))), "{failed:?}");
+        let text = failed.expect_err("an error").to_string();
+        assert!(text.contains("500"), "{text}");
+        assert!(!text.contains("Internal Server Error"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_same_server_is_followed_without_a_question() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        // a 307 to another path, then a relative next_url: the same server
+        let (grid, hits) = login_server(vec![
+            ("307 Temporary Redirect", "Location: /login2\r\n".into(), String::new()),
+            (
+                "200 OK",
+                String::new(),
+                answer(&[("login", "indeterminate"), ("next_url", "/login3")]),
+            ),
+            ("200 OK", String::new(), wrong_password()),
+        ])
+        .await;
+        let refused = login(&http, &synthetic_request(&grid, &[])).await;
+        assert!(
+            matches!(refused, Err(LoginError::Refused { ref reason, .. }) if reason == "key"),
+            "{refused:?}"
+        );
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[test]

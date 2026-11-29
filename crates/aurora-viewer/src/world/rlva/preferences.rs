@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvcommon.cpp, newview/rlvcommon.h, newview/rlvhelper.cpp,
+//   newview/rlvinventory.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! User choices from the Legacy Viewer's RLVa settings. Actual
 //! settings.xml defaults take precedence over fallback values in helpers.
 use serde::{Deserialize, Serialize};
@@ -21,6 +42,9 @@ pub struct Preferences {
     pub experimental_commands: bool,
     pub debug_commands: bool,
     pub debug_hide_unset_duplicate: bool,
+    /// RLVaDebugDeprecateExplicitPoint: rez_attachment no longer takes the
+    /// point an item or its folder names while a point is locked.
+    pub debug_deprecate_explicit_point: bool,
     pub compatibility_list: String,
     pub legacy_naming: bool,
     pub shared_wear: bool,
@@ -49,6 +73,7 @@ impl Default for Preferences {
             experimental_commands: true,
             debug_commands: false,
             debug_hide_unset_duplicate: false,
+            debug_deprecate_explicit_point: false,
             compatibility_list: String::new(),
             legacy_naming: true,
             shared_wear: true,

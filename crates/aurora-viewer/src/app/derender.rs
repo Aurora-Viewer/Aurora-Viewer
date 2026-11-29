@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Derender temporarily" / "Derender & blacklist" of the menus and the
 //! Asset blacklist window: what is derendered, under which name, and the
 //! requests for what comes back (world/derender.rs, ui/blacklist.rs).
@@ -10,15 +22,68 @@ use crate::world::objects::ObjKey;
 use uuid::Uuid;
 
 impl App {
-    /// derenderObject on the menu's object (its linkset or the worn
-    /// object, from its root) or LLAvatarActions::derender on an avatar,
-    /// in view or only in a list.
+    /// derenderObject on the menu's object, and on every other linkset of
+    /// the selection when the object is one of them (the Legacy Viewer
+    /// takes each selected root), or LLAvatarActions::derender on an
+    /// avatar, in view or only in a list. With "Edit linked parts", only
+    /// the selected prims go (#3384): an individual selection has no root
+    /// node, so getFirstRootObject(true) hands derenderObject each prim.
     pub(super) fn derender(&mut self, id: Uuid, permanent: bool) {
+        let w = &self.world;
+        let (targets, part) = match w.objects.index_of_uuid(&id) {
+            Some(idx) if w.objects.get(idx).is_some_and(|o| !o.is_avatar()) => {
+                let part = self.build.selection_linked && w.objects.get(idx).is_some_and(|o| self.build.is_selected(&o.key));
+                let units: Vec<usize> = if part {
+                    self.build.selection.iter().filter_map(|k| w.objects.index_of(k)).collect()
+                } else {
+                    self.build.menu_roots(w, idx)
+                };
+                let ids = units
+                    .into_iter()
+                    .filter_map(|i| w.objects.get(i))
+                    .filter(|o| !o.is_avatar())
+                    .map(|o| o.full_id)
+                    .collect();
+                (ids, part)
+            }
+            _ => (vec![id], false),
+        };
+        for id in targets {
+            // a prim already gone with a linkset derendered before it
+            if part && self.world.objects.index_of_uuid(&id).is_none() {
+                continue;
+            }
+            self.derender_one(id, permanent, part);
+        }
+    }
+
+    /// derenderObject on one linkset or worn object (from its root), or on
+    /// one prim alone (`part`), or LLAvatarActions::derender on an avatar.
+    fn derender_one(&mut self, id: Uuid, permanent: bool, part: bool) {
         let w = &self.world;
         if id == w.agent_id || id.is_nil() {
             return;
         }
         let idx = w.objects.index_of_uuid(&id);
+        // with RLVa on, never one of our own attachments, whatever path
+        // asked (derenderObject's RLVa-1.4.5 check)
+        if w.rlva.enabled() && idx.is_some_and(|i| crate::ui::context::wearer(w, i) == Some(w.agent_id)) {
+            log::info!("derender {id} refused: our own attachment while RLVa is on");
+            return;
+        }
+        // the seat held by @unsit keeps its root prim
+        if let Some(prims) = idx.and_then(|i| w.rlva_seat_derender(i, part))
+            && !(part && prims == [id])
+        {
+            log::info!(
+                "derender {id}: the root of the seat held by @unsit stays, {} linked prim(s) go",
+                prims.len()
+            );
+            for prim in prims {
+                self.derender_one(prim, permanent, true);
+            }
+            return;
+        }
         let avatar = idx.and_then(|i| w.objects.get(i)).is_none_or(|o| o.is_avatar());
         let (target, entry) = if avatar {
             // FirstName / LastName of the avatar, or its user name
@@ -32,13 +97,15 @@ impl App {
             };
             (id, entry)
         } else {
-            let Some(root) = idx.map(|i| context_menu::linkset_root(w, i)) else {
+            let Some(root) = idx.map(|i| if part { i } else { context_menu::linkset_root(w, i) }) else {
                 return;
             };
             let Some(o) = w.objects.get(root) else {
                 return;
             };
-            // the selection's root node name (ObjectProperties)
+            // the selection's root node name (ObjectProperties); a prim
+            // alone takes its own name, where the Legacy Viewer leaves the
+            // entry unnamed (an individual selection has no root node)
             let name = self
                 .build
                 .props
@@ -87,10 +154,49 @@ impl App {
         }
     }
 
+    /// Show Friends Only: the account's choice loaded after a login, the
+    /// changes kept in the settings (per account, FSRenderFriendsOnly and
+    /// FSRenderFriendsOnlyPersistsTP), and the friendships followed.
+    pub(super) fn sync_friends_only(&mut self) {
+        let id = self.world.agent_id;
+        if id.is_nil() {
+            return;
+        }
+        if self.friends_only_account != id || std::mem::take(&mut self.world.friends_only.reload) {
+            self.friends_only_account = id;
+            let saved = self.settings.friends_only.get(&id).copied().unwrap_or_default();
+            self.world.friends_only.keep_after_teleport = saved.keep_after_teleport;
+            self.world.set_friends_only(saved.enabled);
+        }
+        self.world.follow_friends_for_friends_only();
+        let now = crate::world::friends_only::Preferences {
+            enabled: self.world.friends_only(),
+            keep_after_teleport: self.world.friends_only.keep_after_teleport,
+        };
+        let saved = self.settings.friends_only.get(&id).copied().unwrap_or_default();
+        if now != saved {
+            if now == Default::default() {
+                self.settings.friends_only.remove(&id);
+            } else {
+                self.settings.friends_only.insert(id, now);
+            }
+            self.settings.save();
+            log::info!(
+                "show friends only: {} (kept after a teleport: {})",
+                now.enabled,
+                now.keep_after_teleport
+            );
+        }
+    }
+
     /// The Asset blacklist window, while open.
     pub(super) fn blacklist_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        let mut open = self.panels.asset_blacklist;
-        let action = self.blacklist_ui.show(ctx, p, &self.world.derender, &mut open);
+        if !self.panels.asset_blacklist {
+            return;
+        }
+        let mut open = true;
+        let ids = crate::world::inventory::asset_ids::AssetIds::per_frame(&self.world);
+        let action = self.blacklist_ui.show(ctx, p, &self.world.derender, &ids, &mut open);
         self.panels.asset_blacklist = open;
         match action {
             Some(ui::blacklist::BlacklistAction::OpenIgnored) => self.open_ignored_list(),
@@ -117,6 +223,36 @@ impl App {
             if let Some(name) = props.map(|p| p.name.clone()).filter(|n| !n.is_empty()) {
                 self.world.derender.rename(&id, &name);
             }
+        }
+    }
+
+    /// AURORA_DEMO_FRIENDS_ONLY: Show Friends Only switched on at frame
+    /// 700, then off at 900 (docs/TESTING.md).
+    pub(super) fn demo_friends_only_steps(&mut self) {
+        if !self.demo {
+            return;
+        }
+        let Ok(mode) = std::env::var("AURORA_DEMO_FRIENDS_ONLY") else {
+            return;
+        };
+        let wolf = crate::demo::DEMO_LOUP;
+        let friend = mode.trim() == "friend";
+        match self.frame_count {
+            // its look (shape and bakes), as an avatar of the grid has: it
+            // must come back dressed (the plain demo's wolf has none)
+            5 => {
+                if let Some(look) = crate::demo::classic_events(&self.world.avatar_lib.shape_params).into_iter().nth(1) {
+                    let _ = self.world.apply(look);
+                }
+            }
+            // (the wolf is a friend: it stays, until the friendship ends)
+            650 if friend => self.world.social.form_friendship(wolf),
+            700 => self.world.set_friends_only(true),
+            800 if friend => {
+                self.world.social.end_friendship(&wolf);
+            }
+            900 => self.world.set_friends_only(false),
+            _ => {}
         }
     }
 

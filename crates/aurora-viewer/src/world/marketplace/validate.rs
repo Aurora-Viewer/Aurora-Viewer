@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplacelistings.cpp, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llinventory/llinventorytype.cpp,
+//   llinventory/llinventorytype.h, newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLMarketplaceValidator: validate_marketplacelistings and the checks it
 //! shares with dragging into the listings (can_move_to_marketplace,
 //! can_move_item_to_marketplace, can_move_folder_to_marketplace,
@@ -99,7 +116,7 @@ pub fn sellable(inv: &Inventory, item: Uuid, worn: &HashSet<Uuid>) -> Result<(),
     if matches!(it.asset_type, 24 | 25) {
         return Err(aurora_i18n::tr!("marketplace-reason-linked").into());
     }
-    if it.owner_mask & TRANSFER == 0 {
+    if crate::world::inventory::actions::held(inv, it) & TRANSFER == 0 {
         return Err(aurora_i18n::tr!("marketplace-reason-no-transfer").into());
     }
     if worn.contains(&item) {
@@ -115,7 +132,9 @@ pub fn sellable(inv: &Inventory, item: Uuid, worn: &HashSet<Uuid>) -> Result<(),
 }
 
 fn copyable(inv: &Inventory, item: Uuid) -> bool {
-    inv.items.get(&item).is_some_and(|it| it.owner_mask & COPY != 0)
+    inv.items
+        .get(&item)
+        .is_some_and(|it| crate::world::inventory::actions::held(inv, it) & COPY != 0)
 }
 
 #[derive(Debug, Clone)]
@@ -376,7 +395,7 @@ impl<'a> Tree<'a> {
             return true;
         }
         let Some(it) = self.item(item) else { return false };
-        if it.owner_mask & COPY != 0 {
+        if crate::world::inventory::actions::held(self.inv, it) & COPY != 0 {
             return false;
         }
         let (kind, next) = (it.inv_type, it.next_owner_mask);
@@ -658,7 +677,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let Some(it) = self.item(*item) else { continue };
-            let key = if it.owner_mask & COPY != 0 {
+            let key = if crate::world::inventory::actions::held(self.inv, it) & COPY != 0 {
                 COPYABLE_KEY
             } else {
                 ((it.inv_type as u32 & 0xFF) << 24) | (it.next_owner_mask & 0xFF_FFFF)

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
+//   newview/llface.cpp, newview/llface.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Independent animated-object skeletons, following LLVOVolume::isAnimatedObject,
 //! LLControlAvatar::updateAnimations and LLVOAvatar::updateAttachmentOverrides
 //! (indra/newview/llvovolume.cpp, llcontrolavatar.cpp, llvoavatar.cpp, LGPL 2.1).
@@ -12,7 +26,7 @@ use uuid::Uuid;
 /// The linkset root owns the control skeleton even when its parent is an avatar.
 /// A flag on a child cannot turn a regular attachment into an animated object.
 pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
-    for _ in 0..16 {
+    for _ in 0..crate::world::objects::MAX_PARENT_DEPTH {
         let o = objects.get(idx)?;
         if o.is_avatar() {
             return Some((o.full_id, idx));
@@ -34,7 +48,7 @@ pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
 /// Same members as keeping the descendants whose `owner` is `root`, without
 /// walking up from each one: below a member, a child belongs to another
 /// skeleton only when it is an avatar, or an animated linkset root worn by
-/// the avatar `root`; `owner` gives up beyond 16 levels.
+/// the avatar `root`; `owner` gives up beyond `MAX_PARENT_DEPTH` levels.
 pub fn members(objects: &ObjectStore, root: usize) -> Vec<usize> {
     let mut result = Vec::new();
     let Some(r) = objects.get(root) else {
@@ -200,7 +214,7 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
                     if let Some(s) = &mut face.skin {
                         s.push(aurora_render::SkinVertex {
                             joints: [joint as u8, 0, 0, 0],
-                            weights: [255, 0, 0, 0],
+                            weights: [u16::MAX, 0, 0, 0],
                         });
                     }
                 }
@@ -257,6 +271,32 @@ impl super::Scene {
                     g.faces.len(),
                     g.rigged,
                     self.debug_alpha
+                );
+            }
+        }
+        // AURORA_DEMO_ANIMESH=far: the fixups of the animesh (ground: an
+        // offset of about 4.3 m back west; worn: none) and how far from its
+        // point the worn root is drawn (3.5 m, sent at 5 m)
+        if crate::demo::animesh_far() {
+            for (local, root) in [(9200, false), (9203, true)] {
+                let Some((i, o)) = world.objects.iter().find(|(_, o)| o.key.local_id == local) else {
+                    continue;
+                };
+                let fixup = world.animesh_fixups.get(&o.full_id).copied().unwrap_or_default();
+                let reach = (root && o.attachment_point() != 0)
+                    .then(|| {
+                        let wearer = world.objects.parent_of(o)?;
+                        let now = Instant::now();
+                        let (wp, wr, _) = Self::object_transform(world, wearer, now, 0)?;
+                        let (p, _, _) = Self::object_transform(world, i, now, 0)?;
+                        let f = super::anchors::attach_frame(world, world.objects.get(wearer)?, o.attachment_point());
+                        Some(p.distance(wp + wr * f.pos))
+                    })
+                    .flatten();
+                log::info!(
+                    "demo animesh far {local}: fixup offset {:.3?} scale {:.3}, drawn from its point {reach:.3?} m",
+                    fixup.offset,
+                    fixup.scale
                 );
             }
         }
@@ -333,7 +373,7 @@ impl super::Scene {
                             if let Some(s) = &mut face.skin {
                                 s.push(SkinVertex {
                                     joints: [j as u8, 0, 0, 0],
-                                    weights: [255, 0, 0, 0],
+                                    weights: [u16::MAX, 0, 0, 0],
                                 });
                             }
                         }
@@ -388,7 +428,7 @@ impl super::Scene {
                     if let Some(s) = &mut face.skin {
                         s.push(SkinVertex {
                             joints: [j as u8, 0, 0, 0],
-                            weights: [255, 0, 0, 0],
+                            weights: [u16::MAX, 0, 0, 0],
                         });
                     }
                 }
@@ -409,7 +449,7 @@ impl super::Scene {
                     skin: Some(vec![
                         SkinVertex {
                             joints: [j as u8, 0, 0, 0],
-                            weights: [255, 0, 0, 0],
+                            weights: [u16::MAX, 0, 0, 0],
                         };
                         (SIDE + 1) * (SIDE + 1)
                     ]),
@@ -491,7 +531,7 @@ impl super::Scene {
                     if let Some(s) = &mut face.skin {
                         s.push(SkinVertex {
                             joints: [j as u8, 0, 0, 0],
-                            weights: [255, 0, 0, 0],
+                            weights: [u16::MAX, 0, 0, 0],
                         });
                     }
                 }
@@ -624,7 +664,7 @@ impl super::Scene {
                 let skin = vec![
                     SkinVertex {
                         joints: [j as u8, 0, 0, 0],
-                        weights: [255, 0, 0, 0],
+                        weights: [u16::MAX, 0, 0, 0],
                     };
                     vertices.len()
                 ];
@@ -699,7 +739,7 @@ impl super::Scene {
             face.skin = Some(vec![
                 SkinVertex {
                     joints: [0, 0, 0, 0],
-                    weights: [255, 0, 0, 0],
+                    weights: [u16::MAX, 0, 0, 0],
                 };
                 face.vertices.len()
             ]);
@@ -756,7 +796,7 @@ impl super::Scene {
                 v.pos = p.to_array();
                 skin.push(SkinVertex {
                     joints: [joint, 0, 0, 0],
-                    weights: [255, 0, 0, 0],
+                    weights: [u16::MAX, 0, 0, 0],
                 });
             }
             face.skin = Some(skin);
@@ -784,7 +824,6 @@ impl super::Scene {
     }
 
     pub fn install_demo_animesh(&mut self, renderer: &mut aurora_render::Renderer) {
-        use super::jobs::JobResult;
         self.install_demo_animesh_mesh(renderer, crate::demo::ANIMESH_MESH);
         if crate::demo::animesh_points() {
             self.install_demo_point_mesh(renderer);
@@ -811,31 +850,15 @@ impl super::Scene {
             crate::demo::ANIMESH_ANIM,
             std::sync::Arc::new(super::anim::BoundAnim::bind(crate::demo::animesh_animation(), &rig)),
         );
+        if crate::demo::animesh_far() {
+            self.anims.insert(
+                crate::demo::ANIMESH_FAR_ANIM,
+                std::sync::Arc::new(super::anim::BoundAnim::bind(crate::demo::far_animation(), &rig)),
+            );
+        }
         self.textures
             .acquire(renderer, crate::demo::ANIMESH_TEXTURE, super::textures::TexSource::Asset);
-        let mut rgba = Vec::new();
-        for y in 0..32 {
-            for x in 0..32 {
-                let alpha = if x < 4 || y < 4 || x > 27 || y > 27 {
-                    0
-                } else if x < 6 || y < 6 || x > 25 || y > 25 {
-                    100
-                } else {
-                    255
-                };
-                rgba.extend([255, 255, 255, alpha]);
-            }
-        }
-        self.textures.on_job(JobResult::Texture {
-            id: crate::demo::ANIMESH_TEXTURE,
-            discard: 0,
-            pick_mask: super::textures::PickMask::from_rgba(32, 32, &rgba),
-            mips: vec![(32, 32, rgba)],
-            staged: None,
-            alpha: super::jobs::AlphaKind::Blend,
-            alpha_channel: true,
-            sculpt: None,
-        });
+        self.textures.feed_demo_animesh();
     }
 }
 

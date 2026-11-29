@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llpanelgrouproles.cpp, newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm's catalogue of group abilities (indra/newview/skins/default/xui/
 //! en/role_actions.xml, read by LLGroupMgr::parseRoleActions, originally
 //! LGPL 2.1), generated: the sets in their order, each ability with its
@@ -18,7 +30,25 @@ pub struct AbilitySet {
     pub abilities: Vec<Ability>,
 }
 
-pub fn catalogue() -> Vec<AbilitySet> {
+/// The power bit of "Post links in chat" (GP_SESSION_POST_LINKS), shown
+/// only where the region applies it.
+pub const POST_LINKS_BIT: u32 = 52;
+
+/// The catalogue; `post_links`: the region we are in applies the ability
+/// to post links in group chat (SimulatorFeatures' GroupChatPostLinksEnabled).
+/// Elsewhere the ability is hidden, as get_unsupported_powers hides it in
+/// LLPanelGroupSubTab::buildActionCategory (indra/newview/llpanelgrouproles.cpp).
+pub fn catalogue(post_links: bool) -> Vec<AbilitySet> {
+    let mut sets = all();
+    if !post_links {
+        for set in &mut sets {
+            set.abilities.retain(|a| a.bit != POST_LINKS_BIT);
+        }
+    }
+    sets
+}
+
+fn all() -> Vec<AbilitySet> {
     vec![
         AbilitySet {
             icon: "users",
@@ -334,6 +364,11 @@ pub fn catalogue() -> Vec<AbilitySet> {
                     bit: 37,
                     name: aurora_i18n::tr!("group-ability-moderate-group-chat"),
                     help: aurora_i18n::tr!("group-ability-moderate-group-chat-help"),
+                },
+                Ability {
+                    bit: POST_LINKS_BIT,
+                    name: aurora_i18n::tr!("group-ability-chat-post-links"),
+                    help: aurora_i18n::tr!("group-ability-chat-post-links-help"),
                 },
             ],
         },

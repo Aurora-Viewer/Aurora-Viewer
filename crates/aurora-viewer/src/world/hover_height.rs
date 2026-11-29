@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterhoverheight.cpp, newview/llfloaterhoverheight.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterHoverHeight / LLVOAvatarSelf::setHoverOffset (Firestorm,
 //! originally LGPL 2.1): preview locally, persist and send on final commit.
 //!
@@ -158,21 +170,15 @@ impl HoverHeight {
                 }
             };
             let _ = loaded_tx.send(saved);
-            while let Ok(mut saved) = writes.recv() {
-                while let Ok(newer) = writes.try_recv() {
-                    saved = newer;
+            // a refused write is tried again, and once more when the
+            // storage goes (save_retry)
+            crate::save_retry::write_latest("hover height", &writes, |saved| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
                 }
-                let save = || -> std::io::Result<()> {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    let json = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
-                    crate::atomic_file::write(&path, &json)
-                };
-                if let Err(error) = save() {
-                    log::warn!("Cannot save hover height: {error}");
-                }
-            }
+                let json = serde_json::to_vec(saved).map_err(std::io::Error::other)?;
+                crate::atomic_file::write(&path, &json)
+            });
         });
         match worker {
             Ok(worker) => Self {

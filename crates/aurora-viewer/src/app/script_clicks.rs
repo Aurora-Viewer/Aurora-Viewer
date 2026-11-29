@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolcomp.cpp, newview/lltoolcomp.h, newview/lltoolgrab.cpp,
+//   newview/lltoolgrab.h, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The left button's clicks for scripts, as the Legacy Viewer sends them:
 //! a script that took the button (llTakeControls, script_controls.rs in
 //! aurora-net) hears it through the control bits of AgentUpdate.
@@ -105,7 +118,7 @@ impl App {
         if self.clicks.replaying() || !self.huds_shown() {
             return false;
         }
-        let Some((idx, point, hud_ray)) = self.scene.hud_pick(&self.world, self.cursor_pos, false) else {
+        let Some((idx, point, hud_ray)) = self.scene.hud_click_pick(&self.world, self.cursor_pos) else {
             return false;
         };
         self.left_down = true;
@@ -124,9 +137,11 @@ impl App {
         self.left_down = true;
         let ray = picked.ray;
         let far = self.settings.draw_distance;
+        // (the modifiers of the press, which a click run again has restored)
+        self.scene.rigged_clicks = self.rigged_clicks();
         let depth = self.scene.touch_depth(&self.world, &picked.drawn, ray, picked.depth, far);
         let hit = self.scene.action_point(&self.world, ray, depth, false, far);
-        let shown = self.designate(crate::scene::drawn::Gesture::Touch, &picked, hit);
+        let shown = self.designate(crate::scene::drawn::Gesture::Touch, &picked, hit, None);
         if let Some(d) = shown {
             if let Some(target) = crate::interaction::target(&self.world, d.idx, &self.interactions.props)
                 && gun_acts_on(target.action)
@@ -147,21 +162,7 @@ impl App {
 
     /// Whether `idx` is a prim worn by our avatar (or a child of one).
     pub(super) fn own_attachment(&self, idx: usize) -> bool {
-        let mut current = idx;
-        for _ in 0..64 {
-            let Some(o) = self.world.objects.get(current) else {
-                return false;
-            };
-            let Some(parent) = self.world.objects.parent_of(o) else {
-                return false;
-            };
-            match self.world.objects.get(parent) {
-                Some(p) if p.is_avatar() => return p.full_id == self.world.agent_id,
-                Some(_) => current = parent,
-                None => return false,
-            }
-        }
-        false
+        crate::interaction::own_attachment(&self.world, idx)
     }
 }
 

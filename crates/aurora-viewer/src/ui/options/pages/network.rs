@@ -1,11 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_setup.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Network and cache: the bandwidth, the download
 //! connections and the neighbouring regions, the disk cache (its size, its
 //! folder: the Legacy Viewer's Network & Files › CacheLocation, applied at
-//! the next start), the logs and the Dev Toolbox.
+//! the next start), the web browser, the proxies (`proxy.rs`), the logs and
+//! the Dev Toolbox.
 
 use super::super::cx::{Cx, Nothing, field, fields};
 use super::super::{Folder, FolderChoice, SLIDER_W, format_bytes, path_label};
-use crate::settings::DownloadConnections;
+use crate::settings::{BrowserBehavior, DownloadConnections};
 use crate::ui::widgets::{self, ActionKind, action_button};
 use egui::{RichText, Vec2};
 
@@ -146,6 +158,55 @@ pub fn page(cx: &mut Cx) {
             },
         );
     });
+    cx.group(tr!("ui-options-web-browser"), |cx| {
+        cx.row(
+            tr!("ui-options-browser-behavior"),
+            tr!("ui-options-browser-behavior-help"),
+            &field!(browser_behavior),
+            |ui, s| {
+                let mut changed = false;
+                let selected = s.browser_behavior;
+                ui.vertical(|ui| {
+                    for (behavior, label) in [
+                        (BrowserBehavior::SystemForAll, tr!("ui-options-browser-system-all")),
+                        (BrowserBehavior::BuiltInForSecondLife, tr!("ui-options-browser-second-life")),
+                        (BrowserBehavior::BuiltInForAll, tr!("ui-options-browser-internal-all")),
+                    ] {
+                        if widgets::radio(ui, &p, selected == behavior, label).clicked() {
+                            changed |= s.browser_behavior != behavior;
+                            s.browser_behavior = behavior;
+                        }
+                    }
+                });
+                changed
+            },
+        );
+        // Network & Files › Browser home page (panel_preferences_setup.xml,
+        // FSBrowserHomePage)
+        cx.row(
+            tr!("ui-options-browser-home-page"),
+            tr!("ui-options-browser-home-page-help"),
+            &field!(browser_home_page),
+            |ui, s| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.browser_home_page)
+                        .desired_width(SLIDER_W + 60.0)
+                        .char_limit(4096)
+                        .hint_text(crate::ui::web_browser::DEFAULT_HOME),
+                )
+                .changed()
+            },
+        );
+        // Network & Files › Enable Javascript (panel_preferences_setup.xml,
+        // BrowserJavascriptEnabled); the help says what the Legacy Viewer's
+        // DisableJavascriptBreaksSearch warns of
+        cx.toggle(
+            tr!("ui-options-browser-javascript"),
+            tr!("ui-options-browser-javascript-help"),
+            &field!(media.javascript),
+        );
+    });
+    super::proxy::group(cx);
     cx.group(tr!("ui-options-logs-and-tools"), |cx| {
         cx.row(
             tr!("ui-options-session-log"),

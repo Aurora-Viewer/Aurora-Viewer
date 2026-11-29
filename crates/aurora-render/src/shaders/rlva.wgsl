@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/rlvF.glsl
+//     Copyright (c) 2018-2020, Kitty Barnett
+//     originally LGPL 2.1 only
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Port of deferred/rlvF.glsl (LGPL 2.1): sphere blend, separable Gaussian
 // blur, variable Gaussian blur, chromatic aberration and pixelation.
 struct Params {
@@ -74,8 +88,12 @@ fn color(uv: vec2<f32>) -> vec3<f32> {
             result = mix(original, drift, strength);
         }
         case 4u: {
+            // the grid starts at the bottom-left corner, as GL's texture
+            // coordinates there
             let block = max(vec2<f32>(1.0), round(p.effect.xy * sign(strength))) / p.screen.xy;
-            result = color(block * floor(in.uv / block));
+            let gl = vec2<f32>(in.uv.x, 1.0 - in.uv.y);
+            let snapped = block * floor(gl / block);
+            result = color(vec2<f32>(snapped.x, 1.0 - snapped.y));
         }
         default: {}
     }

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Lock-free network counters shared with the UI.
 
 use parking_lot::Mutex;
@@ -69,11 +81,15 @@ pub struct NetStats {
     pub object_cache_misses: AtomicU64,
     /// Objects received in full (ObjectUpdate, ObjectUpdateCompressed).
     pub objects_full: AtomicU64,
-    /// Sequence numbers skipped by incoming packets, and packets that came
-    /// after a later one (a resend, or out of order): the difference is what
-    /// is still missing.
+    /// ObjectUpdate blocks not read (an ObjectData size the parser does not
+    /// know): those objects never show (issue #2747).
+    pub objects_unread: AtomicU64,
+    /// Provisional sequence holes, and those filled before their deadline.
+    /// These are diagnostics, not confirmed losses.
     pub seq_gaps: AtomicU64,
     pub seq_late: AtomicU64,
+    /// Holes still missing after sixteen smoothed round trips (at most 5 s).
+    pub packets_lost: AtomicU64,
     pub agent_updates: AtomicU64,
     /// Zero-coded packets received, their received bytes and their bytes
     /// once decoded (LLMessageSystem's mCompressedPacketsIn,
@@ -88,6 +104,11 @@ pub struct NetStats {
     /// TEXTURE_NETWORK_DATA_RECEIVED and LLMeshRepository::sBytesReceived).
     pub texture_bytes: AtomicU64,
     pub mesh_bytes: AtomicU64,
+    /// Bytes of the object update packets, and of the terrain, wind and
+    /// cloud layer packets, as received (the statistics' gTotalObjectData
+    /// and gTotalWorldData; `viewer_stats::Download`).
+    pub object_bytes: AtomicU64,
+    pub world_bytes: AtomicU64,
     /// Oldest change of the control flags not sent yet (`note_controls`).
     control_changed: Mutex<Option<Instant>>,
     /// Longest wait of a control change before its AgentUpdate, and longest
@@ -129,8 +150,10 @@ pub struct NetStatsSnapshot {
     pub object_cache_hits: u64,
     pub object_cache_misses: u64,
     pub objects_full: u64,
+    pub objects_unread: u64,
     pub seq_gaps: u64,
     pub seq_late: u64,
+    pub packets_lost: u64,
     pub agent_updates: u64,
 }
 
@@ -201,8 +224,10 @@ impl NetStats {
             object_cache_hits: l(&self.object_cache_hits),
             object_cache_misses: l(&self.object_cache_misses),
             objects_full: l(&self.objects_full),
+            objects_unread: l(&self.objects_unread),
             seq_gaps: l(&self.seq_gaps),
             seq_late: l(&self.seq_late),
+            packets_lost: l(&self.packets_lost),
             agent_updates: l(&self.agent_updates),
         }
     }

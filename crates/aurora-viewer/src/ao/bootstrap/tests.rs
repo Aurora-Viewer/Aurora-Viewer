@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ao::{Cycle, State, Track, demo};
 use crate::world::inventory::{FetchState, Folder, actions};
@@ -560,7 +575,7 @@ fn cached_firestorm_set_waits_for_inventory_services_and_reconstructs_once_when_
 }
 
 #[test]
-fn startup_write_gate_requires_both_services_arrival_and_a_released_cache_hold() {
+fn startup_write_gate_requires_the_fetch_service_arrival_and_a_released_cache_hold() {
     use crate::world::World;
     use std::sync::Arc;
     let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -574,11 +589,11 @@ fn startup_write_gate_requires_both_services_arrival_and_a_released_cache_hold()
     let region = world.main_region.expect("region");
     Arc::make_mut(&mut world.regions.get_mut(&region).expect("region").caps)
         .insert("InventoryAPIv3".into(), "https://inventory.invalid/offline".into());
-    assert!(!Bootstrap::writable(&world), "readback capability is needed too");
+    assert!(!Bootstrap::writable(&world), "AIS alone cannot read the change back");
     demo::inventory_services(&mut world, true);
     assert!(Bootstrap::writable(&world));
     Arc::make_mut(&mut world.regions.get_mut(&region).expect("region").caps).remove("InventoryAPIv3");
-    assert!(!Bootstrap::writable(&world), "readback alone cannot write");
+    assert!(Bootstrap::writable(&world), "a grid without AIS edits over the circuit");
     demo::inventory_services(&mut world, true);
     world.inventory.hold_requests();
     assert!(!Bootstrap::writable(&world));

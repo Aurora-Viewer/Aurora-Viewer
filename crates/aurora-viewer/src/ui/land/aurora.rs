@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterland.cpp, newview/llfloaterland.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's About Land (the default; Preferences › Aurora gives Firestorm's
 //! nine tabs back, `Settings::classic_about_land`): the parcel at a glance
 //! in a header shared by three pages, "Overview" for everyone
@@ -12,7 +23,7 @@ use crate::theme::Palette;
 use crate::ui::sheet::{self, GAUGE_W, PICTURE, PageTab, fact, icon_at};
 use crate::ui::{presence, widgets};
 use crate::world::World;
-use crate::world::land::{PrimRoom, PrimUsage};
+use crate::world::land::{PrimRoom, PrimUsage, powers};
 use aurora_net::ParcelInfo;
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Rect, RichText, Sense, Shape, Vec2};
@@ -159,13 +170,16 @@ fn picture(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, parcel: &Pa
             icon_at(ui, "mountain-filled", rect.center(), 48.0, p.muted_dim);
         }
     }
+    s.texture
+        .drop_target_slot_copy_transfer(ui, rect, overview::can_change_picture(v), 1);
     if overview::can_change_picture(v) {
         let slot = Rect::from_min_size(rect.right_bottom() - Vec2::splat(8.0 + 28.0), Vec2::splat(28.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(slot));
         let r = widgets::action_button(&mut child, p, "camera-filled", "", widgets::ActionKind::Flat, Vec2::splat(28.0));
         if r.on_hover_text(aurora_i18n::tr!("ui-land-overview-change-picture")).clicked() {
             s.texture_snapshot = true;
-            s.texture.open(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
+            s.texture
+                .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
         }
     }
 }
@@ -192,7 +206,10 @@ fn owner(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parc
             (world.land.group_name(&group, &groups).unwrap_or_else(|| "…".to_owned()), None)
         } else {
             world.social.want_name(parcel.owner_id);
-            (world.social.name_of(&parcel.owner_id), Some(parcel.owner_id))
+            (
+                world.social.name_in(crate::world::names::NameScope::Roster, &parcel.owner_id),
+                Some(parcel.owner_id),
+            )
         };
         match person {
             Some(id) => {
@@ -222,7 +239,7 @@ fn owner(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parc
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.clicked() {
                 if let Some(id) = person {
-                    crate::ui::profile::request_open(ui.ctx(), id);
+                    crate::ui::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, id);
                 } else if parcel.is_group_owned {
                     let group = if parcel.group_id.is_nil() {
                         parcel.owner_id
@@ -281,7 +298,14 @@ fn main_column(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
     // name, rating and category
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        ui.add(egui::Label::new(semibold(ui, &parcel.name, 19.0, p.ink)).truncate());
+        if v.can(powers::LAND_CHANGE_IDENTITY) {
+            let width = (ui.available_width() * 0.6).min(330.0);
+            let r = super::parcel_name_field(ui, true, &mut s.name, width).on_hover_text(aurora_i18n::tr!("common-name-2"));
+            let pending = s.name.after(&r);
+            s.apply_name(world, pending);
+        } else {
+            ui.add(egui::Label::new(semibold(ui, &parcel.name, 19.0, p.ink)).truncate());
+        }
         if let Some(r) = v.region.as_ref() {
             widgets::maturity_badge_of(ui, p, r.sim_access, 15.0);
         }
@@ -364,6 +388,8 @@ pub(super) fn show(
     has_xp: bool,
 ) -> bool {
     let mut streams_changed = false;
+    let page_before = s.page;
+    let view_as_visitor_before = s.view_as_visitor;
     let role = manager_role(v);
     if role.is_none() {
         s.view_as_visitor = false;
@@ -381,6 +407,7 @@ pub(super) fn show(
         accent: false,
     });
     sheet::page_tabs(ui, p, &tabs, &mut s.page, role, &mut s.view_as_visitor);
+    s.commit_name_for_transition(page_before, view_as_visitor_before, world);
     ui.add_space(8.0);
     let Some(parcel) = v.parcel.clone() else {
         super::no_selection(ui, p);
@@ -457,6 +484,7 @@ mod tests {
             handle: 0,
             region: None,
             agent: me,
+            god: false,
             groups: vec![aurora_net::GroupMembership {
                 id: group,
                 name: String::new(),

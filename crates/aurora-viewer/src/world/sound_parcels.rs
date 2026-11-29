@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/llviewerparceloverlay.cpp, newview/llviewerparceloverlay.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel sound isolation, after LLViewerParcelMgr::canHearSound and
 //! LLViewerParcelOverlay::isSoundLocal (indra/newview, originally LGPL 2.1).
 
@@ -148,9 +160,9 @@ mod tests {
             assert!(!world.can_hear_sound(pos));
         }
         Arc::make_mut(world.parcel.as_mut().unwrap()).flags = 0;
-        let mut overlay = vec![0; 2048];
-        overlay[i + 1 - 4096] = SOUND_LOCAL;
-        world.map.apply_overlay(handle, (512, 256), 2, &overlay);
+        let mut overlay = vec![0; 1024];
+        overlay[(i + 1) % 1024] = SOUND_LOCAL;
+        world.map.apply_overlay(handle, (512, 256), ((i + 1) / 1024) as i32, &overlay);
         assert!(!world.can_hear_sound(Vec3::new(404.0, 132.0, 30.0)));
     }
 }

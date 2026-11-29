@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llfloaterfixedenvironment.cpp,
+//   newview/llfloaterfixedenvironment.h, llui/lltrans.cpp, llui/lltrans.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Applying edited environment settings to the parcel or the region: the
 //! editors' "Apply To Parcel / Region" and the day cycle editor's commit
 //! (LLFloaterEditEnvironmentBase::doApplyEnvironment, LLFloaterFixedEnvironment::
@@ -39,9 +55,9 @@ impl Target {
 
 /// LLEnvironment::canAgentUpdateParcelEnvironment: an EEP region, a parcel
 /// whose estate allows its own environment, modifiable by the agent with the
-/// group's "environment" power (we are never godlike).
+/// group's "environment" power; a god whatever the estate allows.
 pub fn can_update_parcel(parcel: &ParcelInfo, rights: &AgentRights, extended: bool) -> bool {
-    extended && parcel.region_allow_env_override && modifiable_by_agent(parcel, rights, powers::LAND_ALLOW_ENVIRONMENT)
+    extended && (rights.god || parcel.region_allow_env_override && modifiable_by_agent(parcel, rights, powers::LAND_ALLOW_ENVIRONMENT))
 }
 
 /// doApplyEnvironment's flags: no-modify / no-transfer of the item (none

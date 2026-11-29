@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Destination picker for the inventory's "Move to…" action.
 //! Uses LLFolderBridge's move / protected-folder rules (Firestorm
 //! indra/newview/llinventorybridge.cpp, originally LGPL 2.1). The searchable
@@ -99,7 +110,7 @@ fn destinations(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Vec
     inv.folders
         .par_iter()
         .filter_map(|(&id, _)| {
-            if !rules::move_destination(inv, id) || roots.iter().all(|source| rules::parent(inv, *source) == Some(id)) {
+            if !rules::destination(inv, id) || roots.iter().all(|source| rules::parent(inv, *source) == Some(id)) {
                 return None;
             }
             let mut parts = Vec::new();
@@ -166,7 +177,7 @@ pub(super) fn show(
         ui.add(egui::Label::new(summary).truncate())
             .on_hover_text(picker.ids.iter().map(|id| rules::name(inv, *id)).collect::<Vec<_>>().join("\n"));
         let width = ui.available_width();
-        let filter = search_field(ui, &mut picker.filter, aurora_i18n::tr!("inventory-move-filter"), width);
+        let filter = search_field(ui, p, &mut picker.filter, aurora_i18n::tr!("inventory-move-filter"), width);
         if picker.focus {
             filter.request_focus();
             picker.focus = false;
@@ -190,7 +201,11 @@ pub(super) fn show(
                 ui.label(RichText::new(aurora_i18n::tr!("inventory-move-no-folders")).color(p.muted));
             }
             ui.spacing_mut().item_spacing.y = 0.0;
-            egui::ScrollArea::vertical()
+            let selected_row = picker
+                .visible
+                .iter()
+                .position(|index| Some(picker.destinations[*index].id) == picker.selected);
+            crate::ui::widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 40.0)
                 .id_salt(("inventory_move_destinations", st.ui_id))
                 .max_height(ui.available_height())
                 .auto_shrink([false, false])
@@ -209,7 +224,7 @@ pub(super) fn show(
                                 icon.id(),
                                 egui::Rect::from_min_size(rect.min + egui::vec2(6.0, 5.0), Vec2::splat(16.0)),
                                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                                p.muted,
+                                super::folder_colors::tint(prefs, row.id).unwrap_or(p.muted),
                             );
                         }
                         for (text, offset, size, color) in [
@@ -356,7 +371,7 @@ mod tests {
                 let rows = destinations(&inv, &selection, &protected);
                 for &to in inv.folders.keys() {
                     let expected = rules::under(&inv, to, inv.root)
-                        && rules::move_destination(&inv, to)
+                        && rules::destination(&inv, to)
                         && rules::move_selection(&inv, &selection, to, &protected, &HashSet::new())
                             .is_ok_and(|change| !change.operations.is_empty());
                     assert_eq!(
@@ -747,6 +762,7 @@ mod tests {
                             &Icons::default(),
                             &mut world,
                             &mut st,
+                            None,
                             &mut InventoryPreferences::default(),
                             &mut false,
                             false,

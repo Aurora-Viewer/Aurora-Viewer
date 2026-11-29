@@ -61,17 +61,102 @@ If the agent has not finished everything, it tells you before. If a session
 is interrupted, the agent of the next session first takes up the PRs without
 a review or that left the queue.
 
+## Credits and licences
+
+Aurora is built on other people's work: the Second Life viewer, the Legacy
+Viewer and the residents and projects whose code they hold, shader authors,
+hundreds of Rust crates. We credit all of them, precisely, every time:
+
+- **Ported code**: the authors named in the original file's copyright are
+  listed in [NOTICE.md](NOTICE.md), "Authors of the ported code", with the
+  Aurora files that follow their work. Code under another licence (MIT,
+  BSD…) keeps its full notice there.
+- **Rust crates**: [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists
+  each one with its licence and the notices to keep. Whoever changes
+  `Cargo.lock` runs `./scripts/third-party-licenses.ps1` (it needs
+  `cargo install cargo-about --locked --features cli` once) and commits the
+  file.
+- Both are shown in the viewer, Help › About (Licences and Libraries tabs),
+  and tests fail when they fall behind the code. When in doubt, credit.
+
 ## GitHub in practice
 
 - **`main` is protected**, for everyone, admins included: nobody pushes to it
   directly; everything goes through a PR, then through the merge queue.
 - **CI** (GitHub Actions, on Windows) has two stages:
-  - on each PR, the quick checks: formatting, clippy, secret scan (the
+  - on each PR, the quick checks: formatting, clippy, secret scan, and
+    the translation catalogues' tests, which take seconds (the other
     tests, the agent already ran them on its machine);
   - in the merge queue, everything, tests included, on the PR combined with
     the latest `main`: what lands on `main` is exactly what was tested.
   A PR that only touches documentation or images passes in a minute (no
   build). A red cross = the agent fixes it.
+- **PR description check**: every PR's description must follow the
+  template (`.github/pull_request_template.md`): the issue line, and text
+  under What it is for, Legacy Viewer origin, What changes and Tests. When
+  one is missing, the PR description workflow posts a comment listing what
+  is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
+  `needs-description` label; both go away as soon as the author edits the
+  description. An **outside contributor's** PR still incomplete 3 days
+  later is closed by the workflow's daily sweep (the author can reopen it
+  once it is complete); the team's PRs are never closed. So nobody reads a
+  PR before its author has said what it does and how it was tested.
+- **Review slots**: an outside contributor has at most **10 PRs in review**
+  at a time. The Review slots workflow gives the others the
+  `waiting-for-slot` label and a comment explaining why (they stay open as
+  they are; the PR panel hides them, like `on-hold`); when one of their PRs
+  in review is merged or closed, the oldest waiting one comes back to review
+  on its own, with a comment. To have a waiting PR reviewed first (its
+  author may ask in a comment), remove its label by hand: it takes a slot
+  and the author's newest other PR in review waits instead. PRs a
+  maintainer has started reviewing, or in the merge queue, keep their slot;
+  the team's PRs never wait. To see the
+  plan without changing anything: Actions › Review slots › Run workflow
+  (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
+- **Review claims**: several maintainers review at once, so whoever starts
+  on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
+  <n>` makes you its assignee, and refuses a PR another maintainer has
+  claimed. Release it (`-Release <n>`) once your review is posted with ❌,
+  ⚠️ or "Changes requested", so whoever takes the next round can claim it;
+  a ✅ keeps the claim until the merge. Once the author answers a review,
+  the re-review is held for the maintainer who wrote it for 2 days, then
+  open to anyone. `./scripts/review-claim.ps1` lists the open PRs claimed,
+  by whom and since when, and the re-reviews held; a claim with no word
+  from its maintainer for 3 days shows in yellow: ask them rather than
+  taking it. Your agents do the same (`.claude/skills/review-claim`).
+- **Review queue**: `./scripts/review-queue.ps1` lists the open PRs of
+  other people to review next, without those claimed or held for another
+  maintainer: **re-reviews** first (the author answered a review), then
+  the PRs tied to a **crash** (a linked issue the crash triage signed, or a
+  crash in the title), then the **fixes** (the `fix` label or a
+  `fix(area):` title), then the rest; in each, crash before fix before the
+  rest, then the longest waiting. A PR you claimed comes first. Below it,
+  **what waits on you** (`-Pending` alone): your ✅ PRs nobody merged (no
+  commit since your review; one you did not claim is marked) and your ⚠️
+  PRs on a decision. `-All` lists every PR left out with the reason. It
+  never claims: you claim with `review-claim.ps1`. Your agents work through
+  it with `.claude/skills/review-queue`, and review each PR you pick as
+  above.
+- **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
+  and run" (look first that it does not change `.github/`). Review it only
+  once that CI is green and the description is complete.
+- **Actions policy**: from 2026-12-02 GitHub blocks, by default, the
+  workflows of a public repository that start on `pull_request_target`
+  (the event that runs with the repository's rights on a PR from a fork).
+  The PR description and Review slots workflows need it to label and
+  comment on outside contributors' PRs, and neither runs the PR's code, so
+  a policy of the repository allows it: Settings › Actions › Policies,
+  "Allow pull_request_target for PR description and Review slots". It
+  covers these two workflow files only, and it is an allow-list of the
+  events that start them: `pull_request_target`, `pull_request`,
+  `schedule` and `workflow_dispatch`. The other workflows are not touched.
+  An event added to one of the two files does not start it until the
+  policy lists it, and a new workflow on `pull_request_target` is not
+  covered: GitHub's default may block it. A blocked run fails with an
+  error such as "Event '…' is not allowed to trigger Actions workflows",
+  and Settings › Actions › Policy insights lists the runs a policy blocked
+  or would block. An admin of the repository edits the policy on its page;
+  an agent asks you first, since it is a security setting.
 - **Labels**: each PR has a **type** (`feature`, `fix`, `performance`,
   `maintenance`, `docs`, and `breaking` if it breaks a compatibility), which
   files it in the release notes, and an **area** (`render`, `avatar`,
@@ -89,6 +174,43 @@ a review or that left the queue.
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
+- **Issue lure guard**: malware gets passed off as a fix in the comments of
+  crash reports (on 2026-11-29 three accounts made minutes earlier each
+  posted a zip to download on a new crash report). The Issue lure guard
+  workflow reads every comment written or edited on an issue, and acts
+  when all of this holds: the author is outside the team and has no merged
+  PR, is not the issue's reporter, has an account under 7 days old (or one
+  GitHub no longer knows), and the comment links to a file host, an
+  attached file that is not a picture or a video (a chat attachment), a
+  shortened link, an archive or an executable, or has a link named like
+  one. A file name in the text with no link does not count, nor does a
+  link to the project's own releases. A text made to wear the rule out
+  (thousands of link pieces, a link of thousands of characters) counts as
+  a download link. It then hides the comment as spam, posts a warning for
+  the reporter on the issue (the team never hands out a fix as a download;
+  what to do if they ran it), and sends a message to the team's Discord
+  channel with the link of the comment, never the lure's. The message
+  starts with `@here`: everyone online in the channel is notified.
+  - **What is yours**: look at the hidden comment without opening its
+    link. A lure: an admin blocks the account for the organisation (the
+    guard never does). A genuine comment: show it again (its menu ›
+    Unhide); the guard acts once per comment and will not hide it again.
+  - **The alert** needs the `LURE_GUARD_DISCORD_WEBHOOK` repository secret
+    (Settings › Secrets and variables › Actions): the address of a webhook
+    of the Discord channel. Without it the guard still hides and warns.
+    Actions › Issue lure guard › Run workflow with "test alert" ticked
+    sends a test message there, which pings nobody. For another ping than
+    `@here` (a role, or none), ask an agent: it is one line of
+    `scripts/tools/issue-lure-guard.ps1`.
+  - **To see what the rule says** without writing anything: the same Run
+    workflow with a comment's number (the end of its link), or
+    `./scripts/issue-lure-guard.ps1 -Comment <number>`;
+    `./scripts/issue-lure-guard.ps1 -Since 2026-11-20` lists every comment
+    since that day that has a download link from outside the team.
+  - **What it does not see**: the comments of pull requests, the text of a
+    new issue, and a lure from an older account. Keep an eye on new crash
+    reports, and hide by hand what it missed (the comment's menu › Hide ›
+    Spam).
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -138,8 +260,13 @@ below). They check that `main` is green, suggest the number from the labels
 of the PRs merged since the last version, show these PRs, create the tag and
 follow the publication up to the release link. They are also used to
 **delete** a release (you have to type its tag to confirm; `assets-1`, which
-holds the 3D emoji font older commits download, is protected). Write access to the repository is
-required.
+holds the 3D emoji font older commits download, is protected). Only an
+admin of the repository publishes a release, stable or beta: the ruleset of
+the version tags refuses anyone else's stable tag, and the Release and
+Nightly workflows stop a beta tag pushed, or a Nightly run started, by
+anyone else. Deleting a release needs write access. The viewers install
+only what the Release workflow signed ([signed updates](docs/UPDATES.md#signed-updates)):
+a release created or edited by hand on GitHub is never offered to them.
 
 Before the creation is confirmed, two choices set the effect of the update
 for users: **keep or invalidate the cache**, then **keep and migrate the
@@ -228,6 +355,10 @@ see the news item in the viewer **before** merging, launch it with
    - they install sccache with winget (for your account), the compiler cache
      shared by the repository and the agents' tasks (see
      [Building and launching by hand](#building-and-launching-by-hand));
+   - they install ripgrep (`rg`), `fd`, `jq` and `ast-grep` with winget (for
+     your account): the search tools the agents are told to use
+     ([AGENTS.md](AGENTS.md), section 5, "Tools"). They are optional: one
+     that does not install is reported and nothing else stops;
    - they log you in to GitHub (`gh auth login`, in the browser) if needed,
      and set your git identity in the repository: your GitHub user name and
      your "noreply" address (your e-mail stays private).
@@ -256,14 +387,20 @@ opens. It also works when placed in the project folder, next to
 `aurora-viewer/`; alone in an empty folder, it downloads the installer from
 the `main` of GitHub. On the command line, it passes the arguments to the
 tools and returns their exit code, for example
-`aurora-tools.cmd -Action diagnose`. Exclamation marks in the path stay valid
-even from a prompt with delayed expansion.
+`aurora-tools.cmd -Action diagnose` (`.\aurora-tools.cmd` in PowerShell, which
+does not look in the current folder; Windows PowerShell and PowerShell 7 both
+work). Exclamation marks in the path stay valid even from a prompt with delayed
+expansion.
 
 The active choice carries a **›** mark on a violet background; the text
 cursor stays hidden while navigating. Long lists scroll with the selection
 and the menus adapt when the console is resized. Creating a release splits
-the number, the cache and the settings into three screens, with the chosen
-version and a summary before confirmation.
+the number, the minimum version, the cache and the settings into four
+screens, with the chosen version and a summary before confirmation. The
+minimum version makes the update required for the versions below it: they
+can still log in for a grace period, then not before updating. A new
+minimum asks for that period: 12 hours usually, 24, 72 or 6 hours, or none
+for a release that cannot wait.
 
 When it opens, the tool checks the environment: tools, repository behind
 GitHub, outdated Legacy Viewer sources, Rust not up to date, font, GitHub
@@ -276,7 +413,19 @@ action; a repair that does not change the tools keeps the current session.
 
 To check these behaviours without installing or publishing anything:
 `powershell -NoProfile -File scripts/test-tools.ps1` tests the menus in
-hidden Windows consoles and the restart on isolated temporary scripts.
+hidden Windows consoles (a pseudo-terminal on Linux) and the restart on isolated temporary scripts.
+
+**On Linux**, `aurora-tools.sh` is the same tool: same menus, arguments and
+installation in an empty folder; double-clicked, it opens a terminal. It needs
+PowerShell 7 (`pwsh`). What stands for a Windows part: `pacman` or `apt` through
+`sudo` for `winget`, with rustup.rs for Rust where `apt` has no package; a
+terminal window (`$TERMINAL` or a usual one) for the Debug viewer's console;
+`RELEASE/build-release.sh` for the `.bat`; `notify-send` for the notifications;
+desktop entries for the shortcuts; `~/.local/share/auroraviewer/logs` for the
+logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
+desktop tools like the others. Claude permissions writes the same rules for the
+Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
+there (`scripts/test-tools-console.py`, Python 3).
 
 | Choice | What it does |
 |---|---|
@@ -284,13 +433,13 @@ hidden Windows consoles and the restart on isolated temporary scripts.
 | Dev viewer | Your local repository, default profile (the agents' one) |
 | Debug viewer | Your local repository with a console, the debug controls and full debug information (`debugging` profile, its own folder of a few GB) |
 | Demo | The viewer offline, with the choice of an `AURORA_DEMO_*` scenario (read from [docs/TESTING.md](docs/TESTING.md)) |
-| Agent tasks | The folders of `work\`: PR, changes in progress, last build, size; cleanup of those whose PR is merged |
+| Agent tasks | The folders of `work\`: PR, changes in progress, last build, size; cleanup of those whose PR is merged. A task's PR is found whether its branch was pushed to the main repository or to your own fork (PR opened from the fork), as for `end-task.ps1` and the housekeeping of `new-task.ps1` |
 | Disk | The space taken by the builds, and the cleanup (`clean.ps1`) |
 | Viewer logs | Open the folder, read the end of the last log, copy its path for an agent |
 | PR tracking | The live panel (see below) |
 | Manage releases | Create or delete a release (see [Publishing a release](#publishing-a-release)) |
 | Shortcuts | "Aurora Tools" and "Aurora PR" (the PR panel directly) on the Desktop and in the Start menu, with the logo |
-| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
+| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
 | Check again | The full table of the environment |
 | Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the Legacy Viewer sources are kept |
 
@@ -305,8 +454,8 @@ the PRs **ready to review / merge** (CI with its running duration, verdict of
 the agent's review), the PRs **waiting on the author** (dimmed, with why:
 `■ DRAFT`, `■ CI FAIL`, or `■ CHANGES ASKED` when a GitHub review requests
 changes or a comment opening with `## Maintainer review` or `## Changes
-requested` came after the last commit; a new commit brings the PR back to
-review) and the **recently merged** ones (how long ago: "04 min"). A PR with
+requested` came after the last commit; a new commit of the author brings the
+PR back to review, a merge of main into the branch does not) and the **recently merged** ones (how long ago: "04 min"). A PR with
 the `on-hold` label (put on hold at a human's request, AGENTS.md section 9)
 is left out of the panel, the banner and the notifications until the label
 is removed, unless it is in the merge queue. Each section shows, for
@@ -327,6 +476,29 @@ Each choice also exists without the menu, for a script:
 `reset`, `shortcut`, `claude`); `-DryRun` shows what `releases`, `reset` and
 `claude` would do without doing it.
 
+**Commands Claude Code refuses your agents.** The repository carries a
+Claude Code hook (`.claude/settings.json`, which runs
+`.claude/hooks/shell-rules.sh`). Claude Code reads it by itself in every
+session opened in the repository or in a task folder, once your `main` is up
+to date (Repair / update): there is nothing to install or to switch on.
+Before each shell command of an agent, it refuses the few that AGENTS.md
+forbids and names the command to use instead:
+
+| Refused | Why |
+|---|---|
+| A recursive `grep`, `findstr` or `Get-ChildItem \| Select-String`, once `rg` is installed | `rg` skips the build folders, the others read them (GB) |
+| `cargo test -p <crate>` | one crate alone builds its dependencies a second time; `cargo test --workspace <filter>` |
+| `cargo +<toolchain>` (except `cargo +nightly fuzz`, on Linux) | another toolchain recompiles everything |
+| `RUSTC_WRAPPER=…`, `--config build.rustc-wrapper…` | they go around the build gate and the shared compiler cache |
+
+It only sees the commands of the agents, never what you type in a terminal,
+and takes about 0.05 s per command. It runs in Git Bash, which comes with
+Git for Windows. A missing tool turns its rule off: nothing is refused for
+`grep` on a PC without `rg`. A hook that cannot run (an older bash, a
+missing file) lets every command through. The other agents (Codex…) only
+have the rule written in AGENTS.md. `./scripts/test-agent-hook.ps1` (a step of
+`check.ps1`) tests it on a table of commands.
+
 ## The up-to-date viewer of `main`, in `--release`
 
 The **Release viewer** choice of the tools, or a double-click on
@@ -344,6 +516,9 @@ built.
   as with PowerShell 7.
 - `build-release.bat 42` builds PR no. 42 (to test its performance before
   merging it).
+- The OpenXR loader is built in, like in the published zip, when CMake is
+  installed (`winget install Kitware.CMake`); without CMake the script says so,
+  and VR then needs an `openxr_loader.dll` on the PC.
 - Close the viewer of that folder before rebuilding (the script says so).
 
 ## Building and launching by hand
@@ -361,30 +536,47 @@ cargo run -p aurora-viewer
 - Checking everything like CI: `./scripts/check.ps1`.
 - The agents build in their own folder `..\work\<task>\target`: their open
   viewers do not block yours.
+- **Rust version.** `rust-toolchain.toml` names the version everyone builds
+  with, the CI included: nothing to install or update by hand, rustup
+  downloads it at the first build. Dependabot opens a pull request when a
+  new stable release is out; once it is merged and you pull, the next build
+  downloads that version and recompiles everything once.
 - **Compiler cache.** With sccache installed (Repair / update), the
   repository and every task share the dependencies they already built, kept
   in `.sccache\` in the project folder (10 GB at most; set
   `AURORA_BUILD_CACHE_SIZE`, for example `20G`, then run `check.ps1` or
   `new-task.ps1` again). Cargo finds it through `.cargo\config.toml` in the
-  project folder, which the scripts write while sccache is installed and
-  delete once it is uninstalled. To stop using it, uninstall sccache
-  (`winget uninstall Mozilla.sccache`), then run `check.ps1` once (until then
-  Cargo stops with "could not execute process"). The first build of a new
+  project folder, which the scripts write (with the build gate, below). To
+  stop using it, uninstall sccache (`winget uninstall Mozilla.sccache`),
+  then run `check.ps1` once (the builds go on without the cache in the
+  meantime). The first build of a new
   task takes about a third less processor time (seven crates in ten come from
   the cache; the others depend on a build script that writes into the
   task's own folder), and a task rebuilt after its `target\` was freed about
   half.
-- **One heavy build at a time.** `check.ps1` waits before clippy and the
-  tests while two other heavy builds already run on the PC ("Waiting for a
-  build slot…"): eight agents compiling at once each take every core and
-  all finish later. `AURORA_BUILD_SLOTS` changes the number (2 by default).
+- **Two heavy builds at a time.** One compile of the viewer crate takes 8 to
+  17 GB of memory: eight agents compiling at once ask for several times the
+  PC's memory, and all of them crawl in the page file. Two limits, each of
+  `AURORA_BUILD_SLOTS` slots (2 by default; set it to 1 if the PC still
+  swaps, before opening the agents' sessions, which read it at their start):
+  - the **build gate**: Cargo runs every compiler through
+    `aurora-build-gate` (`.cargo\` in the project folder, built by the
+    scripts), and a compile of the viewer crate waits there for a free slot,
+    whatever the command: `cargo test` or `cargo run` typed by an agent as
+    much as `check.ps1`. It waits without a message; the waiting builds are
+    the `aurora-build-gate-*` processes that have no `rustc` under them;
+  - `check.ps1` also waits before clippy and the tests while two others
+    already run ("Waiting for a build slot…").
 
 ### Disk space
 
-Builds take space: count 3 to 4 GB per `target` folder (the repository, each
-task in progress, `RELEASE`). It is only cache, which can always be deleted:
-it will be rebuilt when needed. A new task frees by itself the `target` of
-the tasks that are merged or inactive for 7 days.
+Builds take space: count 5 to 20 GB per `target` folder (the repository, each
+task in progress, `RELEASE`), three quarters of it the `incremental` cache
+that only speeds up the next small rebuild of that task. It is only cache,
+which can always be deleted: it will be rebuilt when needed. A new task
+frees by itself the incremental cache of the tasks with no build for 24
+hours, and the whole `target` of the tasks that are merged or inactive for
+2 days.
 
 The **Disk** choice of the tools does the same as:
 
@@ -392,6 +584,7 @@ The **Disk** choice of the tools does the same as:
 ./scripts/clean.ps1                 # shows the space taken, deletes nothing
 ./scripts/clean.ps1 -Apply          # frees the builds of the repository (keeps target\release)
 ./scripts/clean.ps1 -Tasks -Apply   # also frees those of the tasks in progress
+./scripts/clean.ps1 -Incremental -Apply   # frees only the incremental caches of the tasks
 ```
 
 The script only deletes Cargo build folders, and refuses to work during a
@@ -406,9 +599,10 @@ default), download automatically or required updates only. The automatic
 download waits for your agreement to install and restart.
 
 The viewer verifies the ZIP, keeps the former folder until the first frame is
-displayed and restores it if the start fails. Use a dedicated folder, with
-write access; folders that contain code or personal files require a manual
-installation. Settings and cache stay in the usual folders. Development and
+displayed and restores it if the start fails. It replaces only its own
+files: anything else you keep in its folder stays, and a viewer copied alone
+(onto the Desktop, for example) has only its executable replaced. The folder
+needs write access. Settings and cache stay in the usual folders. Development and
 demo builds do not check the releases. See [docs/UPDATES.md](docs/UPDATES.md)
 for the format of the packages and their policy.
 
@@ -431,11 +625,22 @@ as `aurora.previous.log`. Demo sessions have their own logs
 
 ## Security
 
+- **No data of our own in shared places.** Second Life's shared experience
+  policy forbids a viewer to store its own data where the grid keeps it or
+  where other residents receive it (asset and object names, descriptions,
+  EEP settings, hidden bits in numbers, chat channels…) so that only that
+  viewer makes something of it; the region weather of Aurora Weather did,
+  and was removed. The agents follow the rule (AGENTS.md, section 2) and
+  stop to ask you when a feature would need it.
 - The agents never connect to the grid and never handle your credentials.
   The remembered password is stored by Windows (Credential Manager), as a
   hash only.
 - CI looks for secrets in each PR (and in the merge queue), and so does the
   agent's review. If you see a credential or a token go by, tell the agent
   to stop and report it.
+- A comment that offers a fix or a tool to download is malware, whoever it
+  seems to come from: the team never hands one out that way. Do not open
+  it; the Issue lure guard hides those of new accounts ("GitHub in
+  practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.

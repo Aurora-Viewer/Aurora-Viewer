@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llvirtualtrackball.cpp, llui/llvirtualtrackball.h
+//     Copyright (C) 2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLVirtualTrackball-style dragging, expressed in the current camera frame.
 //! Axes show the joint's actual world orientation, also in delta mode.
 use crate::build::geom::Cam;
@@ -5,6 +20,10 @@ use glam::{Quat, Vec3};
 
 pub(super) fn project(cam: &Cam, direction: Vec3) -> egui::Vec2 {
     egui::vec2(direction.dot(-cam.left), -direction.dot(cam.up))
+}
+
+pub(super) fn drag_delta(delta: egui::Vec2, sensitivity: f32, fine: bool) -> egui::Vec2 {
+    delta * sensitivity * 0.025 * if fine { 0.1 } else { 1.0 }
 }
 
 pub(super) fn rotate(cam: &Cam, parent: Quat, local: Quat, delta: egui::Vec2) -> Quat {
@@ -53,5 +72,14 @@ mod tests {
                 assert!(movement.normalized().dot(delta.normalized()) > 0.9999);
             }
         }
+    }
+
+    #[test]
+    fn shift_precision_scales_rotation_without_changing_its_direction() {
+        let movement = egui::vec2(20.0, -12.0);
+        let regular = drag_delta(movement, 0.5, false);
+        let fine = drag_delta(movement, 0.5, true);
+        assert!((regular.length() / fine.length() - 10.0).abs() < 1e-5);
+        assert!((regular.normalized() - fine.normalized()).length() < 1e-6);
     }
 }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsyntaxid.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Which LSL keywords the script editor uses: the agent's region names its
 //! syntax in SimulatorFeatures (LSLSyntaxId); a new one is fetched once
 //! (cache, else the LSLSyntax capability) and then used, a region without
@@ -43,10 +54,13 @@ impl World {
     /// The keywords of `id` came (handleFileFetched): used if the agent's
     /// region still names it. A failure keeps the bundled ones
     /// (loadDefaultKeywordsIntoLLSD).
-    pub(super) fn on_lsl_syntax(&mut self, id: Uuid, keywords: Result<Vec<Keyword>, String>) {
+    pub(super) fn on_lsl_syntax(&mut self, id: Uuid, keywords: Result<Vec<Keyword>, String>, lua: Option<Vec<Keyword>>) {
         let wanted = self.main().and_then(|r| r.lsl_syntax_id) == Some(id);
         match keywords {
-            Ok(keywords) if wanted => lsl_keywords::install(Catalog::from_keywords(id, keywords)),
+            Ok(keywords) if wanted => lsl_keywords::install(
+                Catalog::from_keywords(id, keywords),
+                lua.map(|lua| Catalog::lua_from_keywords(id, lua)),
+            ),
             // another region by now: ask again if it comes back
             Ok(_) => {
                 self.lsl_syntax_asked.remove(&id);
@@ -71,13 +85,21 @@ mod tests {
         w.ensure_region(handle, (256, 256));
         w.apply(NetEvent::SimulatorFeatures {
             handle,
+            animated_object_max_tris: 0,
             voice_server_type: String::new(),
             avatar_hover_height: false,
             materials_rate: None,
             materials_max: None,
             lsl_syntax_id: id,
+            lua_scripts: true,
             grid_status_feed: String::new(),
             grid_status_page: String::new(),
+            currency_base_uri: String::new(),
+            opensim: Default::default(),
+            currency_symbol: String::new(),
+            export_supported: false,
+            group_chat_post_links: false,
+            game_control: false,
         });
         w
     }
@@ -86,6 +108,7 @@ mod tests {
     fn a_region_syntax_is_asked_once() {
         let id = Uuid::from_u128(0x1515);
         let mut w = world(id);
+        assert!(w.main().is_some_and(|r| r.lua_scripts));
         match w.follow_lsl_syntax() {
             Some(NetCommand::FetchLslSyntax { id: asked, cache_dir }) => {
                 assert_eq!(asked, id);
@@ -98,6 +121,7 @@ mod tests {
         w.apply(NetEvent::LslSyntax {
             id,
             keywords: Err("status 404".into()),
+            lua: None,
         });
         assert!(w.follow_lsl_syntax().is_none());
         // the answer for a region left meanwhile is asked again later
@@ -106,6 +130,7 @@ mod tests {
         w.apply(NetEvent::LslSyntax {
             id: other,
             keywords: Ok(Vec::new()),
+            lua: None,
         });
         assert!(!w.lsl_syntax_asked.contains(&other));
     }

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
+//   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h, llui/llui.cpp,
+//   llui/llui.h, newview/llviewercamera.cpp, newview/llviewercamera.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera and geometry helpers of the build tools (LLManip / LLViewerCamera
 //! math: screen-size scaling, mouse rays, line / plane intersections,
 //! grid subdivision levels).
@@ -88,7 +104,7 @@ impl Cam {
     /// LLViewerCamera::getPixelMeterRatio: pixels per meter at 1 m.
     pub fn pixel_meter_ratio(&self) -> f32 {
         if let Some(view) = self.hud {
-            return self.height * view.zoom;
+            return view.unit();
         }
         self.height / (2.0 * (self.fov_y * 0.5).tan())
     }
@@ -104,6 +120,15 @@ impl Cam {
             return 1.0;
         }
         range * (px / self.height * self.fov_y).tan()
+    }
+
+    /// World size of `points` interface points at `p`: the pixels of a
+    /// handle at 100 % display scale, grown with it. LLManipTranslate,
+    /// LLManipRotate, LLManipScale and QToolAlign multiply their pixel sizes
+    /// by LLUI::getScaleFactor() for the same reason: at 200 % scaling, a
+    /// 50 px arrow covers 100 window pixels.
+    pub fn meters_for_points(&self, p: Vec3, points: f32) -> f32 {
+        self.meters_for_pixels(p, points * self.ppp)
     }
 
     /// Distance along the view direction (z depth).
@@ -279,14 +304,17 @@ mod tests {
     fn hud_handles_keep_pixel_size_and_parallel_rays_after_zoom_and_resize() {
         for size in [[1280, 720], [720, 1280]] {
             for zoom in [1.0, 0.5, 0.1] {
-                let cam = Cam::for_hud(aurora_render::HudView::new(size, zoom, -3.0, 7.0), 2.0);
-                for p in [Vec3::ZERO, Vec3::new(5.0, 0.3, -0.4)] {
-                    let a = cam.project_px(p).unwrap();
-                    let b = cam.project_px(p + Vec3::Y * cam.meters_for_pixels(p, 50.0)).unwrap();
-                    assert!((a.0 - b.0 - 50.0).abs() < 1e-3);
-                    let (o, d) = cam.ray(a.0, a.1);
-                    assert_eq!(d, Vec3::X);
-                    assert!((o.y - p.y).abs() < 1e-5 && (o.z - p.z).abs() < 1e-5);
+                let full = aurora_render::HudView::new(size, zoom, -3.0, 7.0);
+                for view in [full, full.in_area([0.0, 29.0, size[0] as f32, size[1] as f32])] {
+                    let cam = Cam::for_hud(view, 2.0);
+                    for p in [Vec3::ZERO, Vec3::new(5.0, 0.3, -0.4)] {
+                        let a = cam.project_px(p).unwrap();
+                        let b = cam.project_px(p + Vec3::Y * cam.meters_for_pixels(p, 50.0)).unwrap();
+                        assert!((a.0 - b.0 - 50.0).abs() < 1e-3);
+                        let (o, d) = cam.ray(a.0, a.1);
+                        assert_eq!(d, Vec3::X);
+                        assert!((o.y - p.y).abs() < 1e-5 && (o.z - p.z).abs() < 1e-5);
+                    }
                 }
             }
         }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Day cycle editor: Firestorm's LLFloaterEditExtDayCycle
 //! (newview/llfloatereditextdaycycle.cpp, floater_edit_ext_day_cycle.xml),
 //! in its inventory, parcel and region contexts. Top to bottom like the
@@ -223,7 +234,7 @@ impl DayEditorUi {
 
     /// "Save As" confirmed by the app: the name prompt.
     pub fn ask_save_as(&mut self) {
-        self.save_as = Some(self.name.clone());
+        self.save_as = Some(crate::text_validation::generated_name(&self.name, 63));
     }
 
     /// Import over the current day (loadSettingFromFile: no item, the
@@ -453,9 +464,10 @@ impl DayEditorUi {
             ui.label(RichText::new(aurora_i18n::tr!("ui-day-editor-name")).size(12.0).color(p.ink));
             // refresh: renaming needs modify rights and an item
             let enabled = self.rights.modify && self.rights.save && self.item.is_some();
-            let r = crate::ui::widgets::text_field(ui, enabled, &mut self.name, |b, _| {
-                egui::TextEdit::singleline(b).desired_width(320.0).char_limit(63)
-            });
+            let r =
+                crate::ui::widgets::restricted_text_field(ui, enabled, &mut self.name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(320.0).char_limit(63)
+                });
             if r.changed()
                 && let Some(doc) = &mut self.doc
             {
@@ -685,9 +697,11 @@ impl DayEditorUi {
                 size,
                 can,
             );
-            super::menu::dropdown(&load, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                let order = super::inventory::view::picker_order(ui.ctx(), inv);
-                let items = SettingsCatalog::items_of(inv, SettingsKind::Day, |id| order.rank(id));
+            super::menu::dropdown(&load, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                // the switch stays open in the menu; a name closes it
+                super::environment::order_menu_row(ui, p);
+                let ranks = super::environment::list_ranks(ui.ctx(), inv);
+                let items = SettingsCatalog::items_of(inv, SettingsKind::Day, |id| ranks.rank(id));
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-day-editor-no-days")).size(12.0).color(p.muted));
                 }
@@ -771,10 +785,12 @@ impl DayEditorUi {
                 self.changed(out);
             }
             let l = widgets::action_button_if(ui, p, "briefcase-filled", load, ActionKind::Flat, size, can);
-            super::menu::dropdown(&l, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+            super::menu::dropdown(&l, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
                 let kind = if water { SettingsKind::Water } else { SettingsKind::Sky };
-                let order = super::inventory::view::picker_order(ui.ctx(), inv);
-                let items = SettingsCatalog::items_of(inv, kind, |id| order.rank(id));
+                // the switch stays open in the menu; a name closes it
+                super::environment::order_menu_row(ui, p);
+                let ranks = super::environment::list_ranks(ui.ctx(), inv);
+                let items = SettingsCatalog::items_of(inv, kind, |id| ranks.rank(id));
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-env-editor-no-items")).size(12.0).color(p.muted));
                 }
@@ -992,7 +1008,9 @@ impl DayEditorUi {
                 ui.add_space(6.0);
                 ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
-                ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).char_limit(63));
+                crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let size = Vec2::new(0.0, 26.0);

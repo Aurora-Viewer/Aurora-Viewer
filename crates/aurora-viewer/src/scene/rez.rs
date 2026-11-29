@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The rez effect (Preferences › Aurora, "Rez effect"): nothing shows grey
 //! while it loads. A face whose texture has not come (its slot still points
 //! at the grey placeholder) is drawn as a glowing grid by the shader itself
@@ -225,6 +237,10 @@ pub struct Rez {
     /// Avatars present, since when, and their appearance (their bakes) at
     /// the last look, to see it change.
     avatars_seen: HashMap<Uuid, (Instant, u64)>,
+    /// Avatars the world hides on purpose (derendered, or not a friend with
+    /// Show Friends Only) that were seen before: put back, they simply
+    /// reappear, they are not an arrival.
+    away: HashSet<Uuid>,
     /// Avatars shown by the grid's time limit while still loading: never a
     /// cloud again.
     revealed: HashSet<usize>,
@@ -415,6 +431,46 @@ fn next_step(
 }
 
 impl Rez {
+    /// An avatar of the world seen again: whether it starts a unit and
+    /// whether that one is an outfit change.
+    fn avatar_look(&mut self, id: Uuid, look: u64, now: Instant, watching: bool, ours: bool, lifted: bool) -> (bool, bool) {
+        let Some((since, seen)) = self.avatars_seen.get_mut(&id) else {
+            self.avatars_seen.insert(id, (now, look));
+            return (true, false);
+        };
+        if self.away.remove(&id) {
+            // put back after the world hid it: the same avatar, already on
+            // screen before, with no effect (what it wears is not "put on"
+            // either: it is not settled again for a while)
+            *since = now;
+            *seen = look;
+            return (false, false);
+        }
+        // an outfit change (its bakes), once it has been there a while: one
+        // line over it once its new look is there; ours also when the
+        // loading or teleport screen lifts (as an arrival)
+        let changed = *seen != look && watching && now.duration_since(*since) >= WORN_AFTER;
+        *seen = look;
+        if changed {
+            self.stats.outfits += 1;
+        }
+        let arrival = ours && lifted;
+        (changed || arrival, changed && !arrival)
+    }
+
+    /// The avatars gone from the world are forgotten, except those it keeps
+    /// out on purpose (`hidden`): they are `away`, and put back they are not
+    /// an arrival.
+    fn keep_away(&mut self, present: &HashSet<Uuid>, hidden: impl Fn(&Uuid) -> bool) {
+        self.avatars_seen.retain(|id, _| present.contains(id) || hidden(id));
+        for id in self.avatars_seen.keys() {
+            if !present.contains(id) {
+                self.away.insert(*id);
+            }
+        }
+        self.away.retain(|id| self.avatars_seen.contains_key(id));
+    }
+
     /// An object synced for the first time (`Scene::sync_arrivals`).
     pub fn arrived(&mut self, idx: usize) {
         if self.enabled {
@@ -601,7 +657,9 @@ impl Scene {
                 let Some(att) = world.objects.get(c) else {
                     continue;
                 };
-                if (31..=38).contains(&att.attachment_point()) {
+                // (nor the copies drawn from the cache, world/avatar_cache:
+                // drawn as they are, they never hold the avatar's line)
+                if (31..=38).contains(&att.attachment_point()) || crate::world::avatar_cache::is_copy(att.key) {
                     out.pop();
                     continue;
                 }
@@ -898,10 +956,15 @@ impl Scene {
         let loaded = if u.avatar {
             // (ours, and a new look: its bakes downloaded and shown too)
             let complete = u.id == f.world.agent_id || u.outfit;
+            // (one drawn from the cache shows as it is once out of its
+            // cloud: no grid over what is real while its copies are not,
+            // world/avatar_cache)
+            let cached = f.world.avatar_cache.draws(&u.id);
             !self.loading.indices.contains(&root)
                 && self.gpu.get(root).is_some_and(|g| !g.faces.is_empty())
-                && (!complete || self.avatar_complete(f.world, root) && !self.holds_bake(&u.id))
-                && self.members_loaded(u.members.get(1..).unwrap_or_default())
+                && (cached
+                    || (!complete || self.avatar_complete(f.world, root) && !self.holds_bake(&u.id))
+                        && self.members_loaded(u.members.get(1..).unwrap_or_default()))
         } else {
             self.members_loaded(&u.members)
         };
@@ -1109,30 +1172,20 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
-            let (start, outfit) = match rez.avatars_seen.get_mut(&o.full_id) {
-                None => {
-                    rez.avatars_seen.insert(o.full_id, (now, look));
-                    (true, false)
-                }
-                Some((since, seen)) => {
-                    // an outfit change (its bakes), once it has been there
-                    // a while: one line over it once its new look is
-                    // there; ours also when the loading or teleport screen
-                    // lifts (as an arrival)
-                    let changed = *seen != look && watching && now.duration_since(*since) >= WORN_AFTER;
-                    *seen = look;
-                    if changed {
-                        rez.stats.outfits += 1;
-                    }
-                    let arrival = ours && lifted;
-                    (changed || arrival, changed && !arrival)
-                }
-            };
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // a copy made of what is
+            // already on the screen: no arrival grid or line over it (nor
+            // over what it wears, which comes with it)
+            if world.is_local_copy(&o.full_id) && !rez.avatars_seen.contains_key(&o.full_id) {
+                rez.avatars_seen.insert(o.full_id, (now, look));
+                continue;
+            }
+            let (start, outfit) = rez.avatar_look(o.full_id, look, now, watching, ours, lifted);
             if start && !rez.units.contains_key(&idx) {
                 rez.add_unit(idx, Self::avatar_unit(o.full_id, idx, now, outfit));
             }
         }
-        rez.avatars_seen.retain(|id, _| present.contains(id));
+        rez.keep_away(&present, |id| world.derender.hides_resident(id));
         let revealed: Vec<usize> = rez.revealed.iter().copied().collect();
         for idx in revealed {
             // (back in the store's avatars, or gone: the slot is someone else's)
@@ -1147,7 +1200,9 @@ impl Scene {
 
         // objects synced for the first time
         for idx in std::mem::take(&mut rez.arrivals) {
-            let Some(o) = world.objects.get(idx) else {
+            // (a copy drawn from the cache shows as it is: no grid, no line,
+            // and never one of its avatar's members, world/avatar_cache)
+            let Some(o) = world.objects.get(idx).filter(|o| !crate::world::avatar_cache::is_copy(o.key)) else {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
@@ -1181,6 +1236,15 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
+                // (the region's object of a copy drawn from the cache takes
+                // its place as it is: it was on the screen already)
+                if world
+                    .objects
+                    .get(avatar)
+                    .is_some_and(|a| world.avatar_cache.replaced_by(&a.full_id, o.full_id, o.attachment_item_id()))
+                {
+                    continue;
+                }
                 let settled = world
                     .objects
                     .get(avatar)
@@ -1476,6 +1540,30 @@ mod tests {
 
     const S: Duration = Duration::from_secs(1);
     const MS100: Duration = Duration::from_millis(100);
+
+    #[test]
+    fn an_avatar_the_world_hid_on_purpose_is_not_an_arrival_when_put_back() {
+        let t0 = Instant::now();
+        let id = Uuid::from_u128(5);
+        let mut rez = Rez::default();
+        // seen for the first time: an arrival
+        assert_eq!(rez.avatar_look(id, 1, t0, true, false, false), (true, false));
+        let later = t0 + Duration::from_secs(30);
+        assert_eq!(rez.avatar_look(id, 1, later, true, false, false), (false, false));
+        // hidden on purpose: remembered while away
+        let none = HashSet::new();
+        rez.keep_away(&none, |_| true);
+        assert!(rez.avatars_seen.contains_key(&id));
+        // put back: no unit, and what it wears is not settled for a while
+        let back = later + Duration::from_secs(5);
+        assert_eq!(rez.avatar_look(id, 1, back, true, false, false), (false, false));
+        assert_eq!(rez.avatars_seen[&id].0, back);
+        // killed by the simulator (not hidden by us): forgotten, a new
+        // arrival when it comes again
+        rez.keep_away(&none, |_| false);
+        assert!(rez.avatars_seen.is_empty() && rez.away.is_empty());
+        assert_eq!(rez.avatar_look(id, 1, back, true, false, false), (true, false));
+    }
 
     #[test]
     fn the_record_value_packs_mode_and_bounds() {

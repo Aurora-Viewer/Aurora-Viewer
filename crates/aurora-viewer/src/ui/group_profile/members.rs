@@ -1,17 +1,32 @@
-//! The Members tab, read only: the list of LLPanelGroupMembersSubTab
-//! (name, title, status, and for those who manage members their roles and
-//! donation), its filter, the selected member's roles beside it, and their
-//! profile or a conversation. Inviting, ejecting, banning and changing
-//! roles belong to the members' management.
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The Members tab: the list of LLPanelGroupMembersSubTab (name, title,
+//! status, and for those who manage members their roles and donation), its
+//! filter, the selected member's roles beside it, and their profile or a
+//! conversation; with a management ability, the ticks, Eject, Ban and the
+//! roles of the chosen. In a narrow window (the classic group profile, as
+//! the Legacy Viewer's 333-pixel panel) the cards go under the list and the
+//! list keeps the Legacy columns: name, status, donation.
 
 use super::GroupAction;
 use super::admin_members::{self, Me};
 use super::view::{self, Chip, View};
-use super::{Env, GroupProfileUi};
+use super::{Env, GroupWindow};
 use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::widgets::{self, ActionKind};
+use crate::world::names::NameScope;
+use aurora_i18n::UiUpper;
 use aurora_net::groups::{BuiltinRole, GroupMember, LastSeen, RoleChange, powers};
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use uuid::Uuid;
@@ -76,6 +91,22 @@ impl MembersState {
             self.checked.clone()
         }
     }
+}
+
+/// Below this width the roles and abilities cards go under the list.
+const STACKED: f32 = 620.0;
+
+/// Below this width the list drops its Title and Roles columns, the filter
+/// takes its own line and the profile and conversation buttons their icons.
+const COMPACT: f32 = 520.0;
+
+/// The list's share of the height when the cards are under it.
+const STACKED_LIST: f32 = 0.55;
+
+/// Whether we may manage the group's members: the management of the list
+/// (ticks, Eject, Ban, the roles of the chosen), shown in the classic look.
+pub fn manages(v: &View) -> bool {
+    v.member.is_some() && v.can(MANAGE)
 }
 
 /// Abilities that manage members: with one of them, the list also shows
@@ -165,10 +196,10 @@ pub fn rows(v: &View, names: &dyn Fn(&Uuid) -> String, filter: &str, show: Show,
         .filter(|(m, name)| filter.is_empty() || name.to_lowercase().contains(&filter) || m.title.to_lowercase().contains(&filter))
         .collect();
     rows.sort_by(|(a, an), (b, bn)| {
-        let by_name = an.to_lowercase().cmp(&bn.to_lowercase());
+        let by_name = crate::natural_order::cmp(an, bn);
         let order = match sort {
             Sort::Name => by_name,
-            Sort::Title => a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(by_name),
+            Sort::Title => crate::natural_order::cmp(&a.title, &b.title).then(by_name),
             // most recent first
             Sort::Status => b.last_seen.rank().cmp(&a.last_seen.rank()).then(by_name),
             Sort::Donation => b.contribution.cmp(&a.contribution).then(by_name),
@@ -184,14 +215,14 @@ pub(super) fn pill(ui: &mut egui::Ui, p: &Palette, label: &str, on: bool) -> egu
 }
 
 /// A round picture with its status dot.
-fn avatar(owner: &mut GroupProfileUi, ui: &egui::Ui, c: &Ctx, env: &Env, rect: Rect, id: Uuid, name: &str, online: bool) {
+fn avatar(owner: &mut GroupWindow, ui: &egui::Ui, c: &Ctx, env: &Env, rect: Rect, id: Uuid, name: &str, online: bool) {
     let pic = env.avatar_pics.get(&id);
     if pic.is_none() {
-        owner.want_pic(id, env.now);
+        owner.want_pic(id);
     }
     widgets::avatar_disc(ui, c.p, rect, pic, name, false);
     // what the scene or the friend list says, else what the group says
-    let status = match crate::ui::presence::of(c.world, &id) {
+    let status = match crate::ui::presence::of_in(c.world, NameScope::Roster, &id) {
         crate::ui::presence::Status::Unknown | crate::ui::presence::Status::Offline if online => crate::ui::presence::Status::Online,
         crate::ui::presence::Status::Unknown => crate::ui::presence::Status::Offline,
         s => s,
@@ -201,16 +232,24 @@ fn avatar(owner: &mut GroupProfileUi, ui: &egui::Ui, c: &Ctx, env: &Env, rect: R
 
 const ROW_H: f32 = 30.0;
 
-pub fn show(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, actions: &mut Vec<GroupAction>) {
+pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let manage = v.can(MANAGE);
     let body = Rect::from_min_max(
         ui.cursor().min + Vec2::new(4.0, 0.0),
         ui.max_rect().right_bottom() - Vec2::new(4.0, 0.0),
     );
-    let side_w = 290.0_f32.min(body.width() * 0.4);
-    let main = Rect::from_min_max(body.min, Pos2::new(body.right() - side_w - 12.0, body.bottom()));
-    let side = Rect::from_min_max(Pos2::new(main.right() + 12.0, body.top()), body.max);
+    let (main, side) = if body.width() < STACKED {
+        let split = body.top() + (body.height() * STACKED_LIST).max(220.0);
+        (
+            Rect::from_min_max(body.min, Pos2::new(body.right(), split)),
+            Rect::from_min_max(Pos2::new(body.left(), split + 10.0), body.max),
+        )
+    } else {
+        let side_w = 290.0_f32.min(body.width() * 0.4);
+        let main = Rect::from_min_max(body.min, Pos2::new(body.right() - side_w - 12.0, body.bottom()));
+        (main, Rect::from_min_max(Pos2::new(main.right() + 12.0, body.top()), body.max))
+    };
     ui.allocate_rect(body, Sense::hover());
 
     let mut m = ui.new_child(
@@ -248,12 +287,12 @@ fn me(c: &Ctx, v: &View) -> Me {
 }
 
 /// The confirmations of Firestorm, then the action.
-fn confirm_dialog(st: &mut GroupProfileUi, ctx: &egui::Context, c: &Ctx, v: &View, actions: &mut Vec<GroupAction>) {
+fn confirm_dialog(st: &mut GroupWindow, ctx: &egui::Context, c: &Ctx, v: &View, actions: &mut Vec<GroupAction>) {
     let Some(confirm) = st.members.confirm.clone() else {
         return;
     };
     let p = c.p;
-    let name = |ids: &[Uuid]| c.world.social.name_of(&ids[0]);
+    let name = |ids: &[Uuid]| c.world.social.name_in(NameScope::Roster, &ids[0]);
     let (text, ok, icon) = match &confirm {
         Confirm::Eject(ids) if ids.len() == 1 => (
             aurora_i18n::tr!("ui-group-admin-eject-one", name = name(ids)),
@@ -328,15 +367,34 @@ fn confirm_dialog(st: &mut GroupProfileUi, ctx: &egui::Context, c: &Ctx, v: &Vie
 }
 
 /// The bar, the table, the selection's buttons.
-fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, manage: bool) {
+fn list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, manage: bool) {
     let p = c.p;
     let mut invite = false;
     let mut export = false;
-    ui.horizontal(|ui| {
+    let compact = ui.available_width() < COMPACT;
+    if compact {
+        widgets::search_field(
+            ui,
+            p,
+            &mut st.members.filter,
+            aurora_i18n::tr!("ui-group-profile-filter-members"),
+            ui.available_width(),
+        );
+        ui.add_space(4.0);
+    }
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 5.0;
-        // room for the pills, Invite and Export
-        let w = (ui.available_width() - 350.0).max(120.0);
-        widgets::search_field(ui, &mut st.members.filter, aurora_i18n::tr!("ui-group-profile-filter-members"), w);
+        if !compact {
+            // room for the pills, Invite and Export
+            let w = (ui.available_width() - 350.0).max(120.0);
+            widgets::search_field(
+                ui,
+                p,
+                &mut st.members.filter,
+                aurora_i18n::tr!("ui-group-profile-filter-members"),
+                w,
+            );
+        }
         if pill(ui, p, aurora_i18n::tr!("common-all"), st.members.show == Show::All).clicked() {
             st.members.show = Show::All;
         }
@@ -384,7 +442,7 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         }
         crate::ui::menu::dropdown(&by_role, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             let mut roles: Vec<_> = v.data.map(|d| d.roles.values().collect()).unwrap_or_default();
-            roles.sort_by_cached_key(|r| (!r.id.is_nil(), role_name(&r.name).to_lowercase()));
+            roles.sort_by_cached_key(|r| (!r.id.is_nil(), crate::natural_order::key(&role_name(&r.name))));
             if roles.is_empty() {
                 crate::ui::menu::info(ui, p, "loader-2", aurora_i18n::tr!("common-loading-2"));
             }
@@ -396,11 +454,11 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         });
     });
     if invite {
-        st.open_invite(v.id);
+        st.open_invite();
     }
     if export && let Some(d) = v.data {
         let world = c.world;
-        let csv = admin_members::export_csv(&v.name, d, &|id| world.social.name_of(id));
+        let csv = admin_members::export_csv(&v.name, d, &|id| world.social.name_in(NameScope::Roster, id));
         let file = format!(
             "{}_members.csv",
             v.name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_")
@@ -438,7 +496,7 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         let world = c.world;
         st.members.rows = rows(
             v,
-            &|id| world.social.display_name_of(id),
+            &|id| world.social.display_name_in(NameScope::Roster, id),
             &st.members.filter,
             st.members.show,
             st.members.sort,
@@ -447,22 +505,27 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         // the names still unknown are asked (all of them: the filter and
         // the order need them)
         if let Some(d) = d {
-            c.want_names
-                .extend(d.members.keys().filter(|id| world.social.display_name_of(id) == "…"));
+            c.want_names.extend(
+                d.members
+                    .keys()
+                    .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…"),
+            );
         }
         st.members.made = Some(key);
         st.members.made_at = env.now;
     }
 
     // the columns: name, title, (roles), status, (donation), left of the
-    // list's scroll bar
+    // list's scroll bar; compact: the Legacy panel's name, status, donation
     let width = widgets::scrolled_width(ui);
+    let show_title = !compact;
+    let show_roles = manage && !compact;
     // (label, sort, fixed width, or share of the rest when the width is 0)
-    let mut cols: Vec<(&str, Option<Sort>, f32, f32)> = vec![
-        (aurora_i18n::tr!("ui-group-profile-col-member"), Some(Sort::Name), 0.0, 1.5),
-        (aurora_i18n::tr!("ui-group-profile-col-title"), Some(Sort::Title), 0.0, 1.0),
-    ];
-    if manage {
+    let mut cols: Vec<(&str, Option<Sort>, f32, f32)> = vec![(aurora_i18n::tr!("ui-group-profile-col-member"), Some(Sort::Name), 0.0, 1.5)];
+    if show_title {
+        cols.push((aurora_i18n::tr!("ui-group-profile-col-title"), Some(Sort::Title), 0.0, 1.0));
+    }
+    if show_roles {
         cols.push((aurora_i18n::tr!("ui-group-profile-col-roles"), None, 0.0, 1.3));
     }
     cols.push((aurora_i18n::tr!("ui-group-profile-col-status"), Some(Sort::Status), 110.0, 0.0));
@@ -497,7 +560,7 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         let mut format =
             crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, if on { p.muted } else { p.muted_dim });
         format.extra_letter_spacing = 0.4;
-        job.append(&label.to_uppercase(), 0.0, format);
+        job.append(&label.ui_upper(), 0.0, format);
         let galley = ui.painter().layout_job(job);
         const CARET: f32 = 9.0;
         let caret_w = if on { widgets::caret_room(CARET) } else { 0.0 };
@@ -533,17 +596,29 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
         ui.label(egui::RichText::new(aurora_i18n::tr!("common-loading-2")).size(12.5).color(p.muted));
         return;
     };
-    let footer_h = 44.0;
-    let list_h = (ui.available_height() - footer_h).max(ROW_H * 2.0);
+    // Larger fonts can wrap the actions. Reserve their measured height,
+    // keeping the list and its buttons inside their own column.
+    let (mut list_ui, footer) = widgets::above_footer(ui);
+    let list_h = list_ui.available_height();
     let today = today();
     let count = st.members.rows.len();
     let mut open_profile = None;
-    egui::ScrollArea::vertical()
+    let target = st.members.selected.or_else(|| st.members.checked.first().copied());
+    let selected_row = st.members.rows.iter().position(|(id, _)| Some(*id) == target);
+    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, ROW_H)
         .id_salt("group_members_rows")
         .max_height(list_h)
         .auto_shrink([false, false])
-        .show_rows(ui, ROW_H, count, |ui, range| {
+        .show_rows(&mut list_ui, ROW_H, count, |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            if count == 0 {
+                let text = if d.members_complete {
+                    aurora_i18n::tr!("ui-group-profile-no-member-found")
+                } else {
+                    aurora_i18n::tr!("common-loading-2")
+                };
+                ui.label(egui::RichText::new(text).size(12.5).color(p.muted));
+            }
             for i in range {
                 let (id, name) = st.members.rows[i].clone();
                 let Some(m) = d.members.get(&id) else { continue };
@@ -595,7 +670,7 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
                     open_profile = Some(id);
                 }
                 crate::ui::menu::context_menu(&resp, p, |ui| {
-                    context::avatar_list_menu(ui, p, c.world, id, context::AvatarList::Name);
+                    context::avatar_roster_menu(ui, p, c.world, id, context::AvatarList::Name);
                 });
                 let mut x = row.left() + tick_w;
                 let mut col = 0;
@@ -612,18 +687,19 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
                 );
                 x += widths[col];
                 col += 1;
-                // title
-                widgets::paint_elided(
-                    ui,
-                    &m.title,
-                    Pos2::new(x + 8.0, row.center().y),
-                    widths[col] - 16.0,
-                    FontId::proportional(12.5),
-                    p.muted,
-                );
-                x += widths[col];
-                col += 1;
-                if manage {
+                if show_title {
+                    widgets::paint_elided(
+                        ui,
+                        &m.title,
+                        Pos2::new(x + 8.0, row.center().y),
+                        widths[col] - 16.0,
+                        FontId::proportional(12.5),
+                        p.muted,
+                    );
+                    x += widths[col];
+                    col += 1;
+                }
+                if show_roles {
                     let cell = Rect::from_min_max(Pos2::new(x + 8.0, row.top()), Pos2::new(x + widths[col] - 4.0, row.bottom()));
                     let mut chips = ui.new_child(
                         egui::UiBuilder::new()
@@ -669,25 +745,16 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
                 }
             }
         });
-    if count == 0 {
-        let text = if d.members_complete {
-            aurora_i18n::tr!("ui-group-profile-no-member-found")
-        } else {
-            aurora_i18n::tr!("common-loading-2")
-        };
-        ui.label(egui::RichText::new(text).size(12.5).color(p.muted));
-    }
     if let Some(id) = open_profile {
-        context::request(ui.ctx(), CtxAction::Profile(id));
+        context::request(ui.ctx(), CtxAction::RosterProfile(id));
     }
 
     // the selection's buttons
-    ui.add_space(6.0);
-    st.members.checked.retain(|id| d.members.contains_key(id));
-    let targets: Vec<Uuid> = st.members.targets().into_iter().filter(|id| d.members.contains_key(id)).collect();
-    let (can_eject, can_ban) = admin_members::eject_and_ban(d, &me(c, v), &targets);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
+    footer.show(ui, |ui| {
+        ui.add_space(6.0);
+        st.members.checked.retain(|id| d.members.contains_key(id));
+        let targets: Vec<Uuid> = st.members.targets().into_iter().filter(|id| d.members.contains_key(id)).collect();
+        let (can_eject, can_ban) = admin_members::eject_and_ban(d, &me(c, v), &targets);
         let selected = (targets.len() == 1).then(|| targets[0]);
         let text = if !targets.is_empty() {
             aurora_i18n::tr!("ui-group-admin-selected", count = targets.len() as i64)
@@ -698,8 +765,10 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
                 shown = aurora_i18n::integer(count as i64)
             )
         };
+        // The count stays readable above the actions, even when they wrap.
         ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
             let size = Vec2::new(0.0, 28.0);
             // Eject / Ban with the abilities (handleMemberSelect's rules)
             if v.can(powers::GROUP_BAN_ACCESS)
@@ -731,28 +800,35 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
                 st.members.confirm = Some(Confirm::Eject(targets.clone()));
             }
             let me = selected == Some(c.world.agent_id);
-            if widgets::action_button_if(
-                ui,
-                p,
-                "user-filled",
-                aurora_i18n::tr!("common-profile"),
-                ActionKind::Flat,
-                size,
-                selected.is_some(),
+            // compact: the icons alone, their names on hover
+            let profile = aurora_i18n::tr!("common-profile");
+            let conversation = aurora_i18n::tr!("ui-group-profile-conversation");
+            let (profile_label, conversation_label, icon_size) = if compact {
+                ("", "", Vec2::new(30.0, size.y))
+            } else {
+                (profile, conversation, size)
+            };
+            let hint = |r: egui::Response, text: &str| if compact { r.on_hover_text(text) } else { r };
+            if hint(
+                widgets::action_button_if(ui, p, "user-filled", profile_label, ActionKind::Flat, icon_size, selected.is_some()),
+                profile,
             )
             .clicked()
                 && let Some(id) = selected
             {
-                context::request(ui.ctx(), CtxAction::Profile(id));
+                context::request(ui.ctx(), CtxAction::RosterProfile(id));
             }
-            if widgets::action_button_if(
-                ui,
-                p,
-                "message-circle-filled",
-                aurora_i18n::tr!("ui-group-profile-conversation"),
-                ActionKind::Flat,
-                size,
-                selected.is_some() && !me,
+            if hint(
+                widgets::action_button_if(
+                    ui,
+                    p,
+                    "message-circle-filled",
+                    conversation_label,
+                    ActionKind::Flat,
+                    icon_size,
+                    selected.is_some() && !me,
+                ),
+                conversation,
             )
             .clicked()
                 && let Some(id) = selected
@@ -766,7 +842,7 @@ fn list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &
 /// The chosen members' roles: ticked as they are (and as the waiting
 /// changes make them), changed with the abilities, saved together;
 /// "everyone" for all, the owners' locked when we may not change it.
-fn roles_card(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, p: &Palette, actions: &mut Vec<GroupAction>) {
+fn roles_card(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, p: &Palette, actions: &mut Vec<GroupAction>) {
     let targets: Vec<Uuid> = st
         .members
         .targets()
@@ -780,7 +856,10 @@ fn roles_card(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View,
     }
     let selected = targets.first().copied();
     let title = match selected {
-        Some(id) => aurora_i18n::tr!("ui-group-profile-roles-of", name = c.world.social.display_name_of(&id)),
+        Some(id) => aurora_i18n::tr!(
+            "ui-group-profile-roles-of",
+            name = c.world.social.display_name_in(NameScope::Roster, &id)
+        ),
         None => aurora_i18n::tr!("ui-group-profile-roles").to_owned(),
     };
     if selected.is_some() {
@@ -808,7 +887,7 @@ fn toggle(list: &mut Vec<Uuid>, id: Uuid) {
 /// changes wait.
 #[allow(clippy::too_many_arguments)]
 fn roles_body(
-    st: &mut GroupProfileUi,
+    st: &mut GroupWindow,
     ui: &mut egui::Ui,
     c: &mut Ctx,
     v: &View,
@@ -919,7 +998,7 @@ fn roles_body(
 
 /// "What they can do": the abilities of the chosen through their roles, by
 /// set (buildActionsList with the allowed-by-some powers).
-fn abilities_card(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, p: &Palette) {
+fn abilities_card(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, p: &Palette) {
     let Some(d) = v.data.filter(|d| d.role_members_complete) else {
         return;
     };
@@ -928,7 +1007,7 @@ fn abilities_card(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &V
         return;
     }
     let (some, all) = admin_members::powers_of(d, &targets, &st.members.staged);
-    let catalogue = super::abilities::catalogue();
+    let catalogue = super::abilities::catalogue(v.post_links);
     let total: usize = catalogue.iter().map(|s| admin_members::set_count(s, some).0).sum();
     let title = aurora_i18n::tr!(
         "ui-group-admin-can-do",
@@ -994,12 +1073,17 @@ fn abilities_card(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &V
     });
 }
 
+/// The classic list's least height: what it always had.
+const CLASSIC_LIST_MIN_H: f32 = 260.0;
+
 /// The members in the classic look: name, title, status, as the members
-/// list of Firestorm's "Members and roles".
-pub fn classic_list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View) {
+/// list of Firestorm's "Members and roles", in `fit` of height at the most.
+pub fn classic_list(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, fit: f32) {
     let p = c.p;
+    let top = ui.cursor().top();
     widgets::search_field(
         ui,
+        p,
         &mut st.members.filter,
         aurora_i18n::tr!("ui-group-profile-filter-members"),
         ui.available_width(),
@@ -1012,20 +1096,29 @@ pub fn classic_list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: 
     let world = c.world;
     let rows = rows(
         v,
-        &|id| world.social.display_name_of(id),
+        &|id| world.social.display_name_in(NameScope::Roster, id),
         &st.members.filter,
         Show::All,
         Sort::Status,
         false,
     );
-    for id in rows.iter().map(|(id, _)| id).filter(|id| world.social.display_name_of(id) == "…") {
+    for id in rows
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| world.social.display_name_in(NameScope::Roster, id) == "…")
+    {
         c.want_names.insert(*id);
     }
     let today = today();
     let width = widgets::scrolled_width(ui);
+    // what the filter and the headings above it took
+    let fit = (fit - (ui.cursor().top() - top)).max(CLASSIC_LIST_MIN_H);
     egui::ScrollArea::vertical()
         .id_salt("group_members_classic")
-        .max_height(260.0)
+        // the window's height, as the managed list has (`part(ui, fit)`) and
+        // as panel_group_roles.xml's member_list follows its panel; it stopped
+        // at 260 px for a group one does not manage
+        .max_height(fit)
         .auto_shrink([false, true])
         .show_rows(ui, 22.0, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1036,7 +1129,7 @@ pub fn classic_list(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: 
                     ui.painter().rect_filled(row, 0.0, p.raised.gamma_multiply(0.35));
                 }
                 if resp.double_clicked() {
-                    context::request(ui.ctx(), CtxAction::Profile(*id));
+                    context::request(ui.ctx(), CtxAction::RosterProfile(*id));
                 }
                 let third = row.width() / 3.0;
                 widgets::paint_elided(

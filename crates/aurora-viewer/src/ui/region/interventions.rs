@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llfloatergodtools.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregionrestartschedule.cpp,
+//   newview/llfloaterregionrestartschedule.h
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Manage › Interventions" of the Region / Estate window: what acts at
 //! once on the people in the region or on the region itself, gathered in
 //! one section, each behind a dialog that says what will happen (mockup
@@ -490,7 +505,7 @@ fn show_dialog(
                 // in a row: the field takes its own height
                 ui.horizontal(|ui| {
                     let w = ui.available_width();
-                    widgets::search_box(ui, p, query, aurora_i18n::tr!("region-int-home-search"), w);
+                    widgets::clearable_search_box(ui, p, query, aurora_i18n::tr!("region-int-home-search"), w);
                 });
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
@@ -673,10 +688,13 @@ fn show_dialog(
                         let mut v = f64::from(*value);
                         ui.add_sized(
                             [52.0, 24.0],
-                            egui::DragValue::new(&mut v)
-                                .range(0.0..=f64::from(max))
-                                .speed(0.2)
-                                .custom_formatter(|v, _| format!("{:02}", v.round() as i64)),
+                            widgets::restricted_number(
+                                egui::DragValue::new(&mut v)
+                                    .range(0.0..=f64::from(max))
+                                    .speed(0.2)
+                                    .custom_formatter(|v, _| format!("{:02}", v.round() as i64)),
+                                widgets::TextPolicy::Digits,
+                            ),
                         );
                         *value = v.round() as u32;
                     };

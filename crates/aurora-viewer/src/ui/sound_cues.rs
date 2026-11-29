@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llbutton.cpp, llui/llbutton.h, llui/llfloater.cpp, llui/llfloater.h,
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/llslider.cpp,
+//   llui/llslider.h, llui/lltextbase.cpp, llui/lltextbase.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h, llui/llui.cpp, llui/llui.h,
+//   llui/llview.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Interface sounds caused by the widgets themselves, found from egui's
 //! interaction state instead of at every call site, after Firestorm's llui:
 //!

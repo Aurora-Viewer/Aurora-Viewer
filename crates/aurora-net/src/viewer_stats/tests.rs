@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerstats.cpp, newview/llviewerstats.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 fn viewer() -> ViewerSide {
@@ -33,12 +44,23 @@ fn viewer() -> ViewerSide {
                 api: "Vulkan".into(),
                 vram_mb: 24_564,
                 max_texture_size: 16_384,
+                vulkan: Some(VulkanLimits {
+                    // 1.4.309
+                    instance_version: (1 << 22) | (4 << 12) | 309,
+                    max_samples: 8,
+                    texture_units: 1_048_576,
+                    sample_mask_words: 1,
+                    color_samples: 8,
+                    depth_samples: 8,
+                    integer_samples: 8,
+                }),
             },
         },
         shader_level: 5,
         display_names: true,
         show_usernames: false,
         inventory_usable: true,
+        position_snaps: 1.5,
     }
 }
 
@@ -110,8 +132,6 @@ fn the_report_has_every_field_of_the_legacy_viewer_with_its_type() {
         ("system.gl.max_color_texture_samples", "int"),
         ("system.gl.max_depth_texture_samples", "int"),
         ("system.gl.max_integer_samples", "int"),
-        ("system.gl.max_vertex_range", "int"),
-        ("system.gl.max_index_range", "int"),
         ("system.gl.max_texture_size", "int"),
         ("system.gl.is_ati", "bool"),
         ("system.gl.is_nvidia", "bool"),
@@ -159,7 +179,22 @@ fn the_report_has_every_field_of_the_legacy_viewer_with_its_type() {
         assert_eq!(kind(value), expected, "{path}");
     }
     if cfg!(windows) {
-        assert_eq!(kind(at(&report, "stats.misc.VulkanMaxApiVersion")), "string");
+        assert_eq!(at(&report, "stats.misc.VulkanMaxApiVersion").as_str(), "1.4.309.0");
+        assert_eq!(at(&report, "stats.misc.string_1").as_str(), "Vulkan driver is detected");
+    }
+    // the Vulkan counterparts of the OpenGL limits; none for these two
+    assert_eq!(at(&report, "system.gl.max_samples").as_i32(), 8);
+    assert_eq!(at(&report, "system.gl.num_texture_image_units").as_i32(), 1_048_576);
+    assert_eq!(kind(at(&report, "system.gl.max_vertex_range")), "undef");
+    assert_eq!(kind(at(&report, "system.gl.max_index_range")), "undef");
+    assert_eq!(report["AgentPositionSnaps"].as_f64(), 1.5);
+    // without Vulkan the limits are left out, the probe says so
+    let mut metal = viewer();
+    metal.system.gpu.vulkan = None;
+    let other = body(&metal, &NetCounters::default(), 61.5, 1_800_000_000, 2);
+    assert_eq!(kind(at(&other, "system.gl.max_samples")), "undef");
+    if cfg!(windows) {
+        assert_eq!(at(&other, "stats.misc.VulkanMaxApiVersion").as_str(), "0.0");
     }
     // the session id is added by the caller, after any logging
     assert_eq!(kind(&report["session_id"]), "undef");
@@ -201,6 +236,8 @@ fn the_report_carries_the_values_it_was_given() {
         invalid: 6,
         texture_bytes: 1024 * 1024,
         mesh_bytes: 512,
+        object_bytes: 3 * 1024,
+        world_bytes: 2048,
         ping_ms: 87.0,
     };
     let report = body(&viewer(), &counters, 61.5, 1_800_000_000, 2);
@@ -217,12 +254,38 @@ fn the_report_carries_the_values_it_was_given() {
     assert_eq!(at(&report, "system.opengl_version").as_str(), "Vulkan");
     assert_eq!(at(&report, "downloads.texture_kbytes").as_f64(), 1024.0);
     assert_eq!(at(&report, "downloads.mesh_kbytes").as_f64(), 0.5);
+    assert_eq!(at(&report, "downloads.object_kbytes").as_f64(), 3.0);
+    assert_eq!(at(&report, "downloads.world_kbytes").as_f64(), 2.0);
     assert_eq!(at(&report, "stats.net.in.kbytes").as_f64(), 10.0);
     assert_eq!(at(&report, "stats.net.in.compressed_packets").as_i32(), 100);
     assert_eq!(at(&report, "stats.net.in.savings").as_f64(), 2.0);
     assert_eq!(at(&report, "stats.failures.dropped").as_i32(), 2);
     assert_eq!(at(&report, "stats.failures.failed_resends").as_i32(), 4);
     assert_eq!(at(&report, "stats.failures.invalid").as_i32(), 6);
+}
+
+/// The Legacy Viewer measures both download counters: the object updates
+/// and the layer packets, each as received and without its appended acks.
+#[test]
+fn object_updates_and_layer_packets_feed_the_download_counters() {
+    use aurora_msg::Msg;
+    use aurora_msg::msgs::{
+        ImprovedTerseObjectUpdate, KillObject, LayerData, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed, PacketAck,
+    };
+    for id in [
+        ObjectUpdate::ID,
+        ObjectUpdateCompressed::ID,
+        ObjectUpdateCached::ID,
+        ImprovedTerseObjectUpdate::ID,
+    ] {
+        assert_eq!(Download::of(id), Some(Download::Object));
+    }
+    assert_eq!(Download::of(LayerData::ID), Some(Download::World));
+    assert_eq!(Download::of(KillObject::ID), None, "process_kill_object counts nothing");
+    assert_eq!(Download::of(PacketAck::ID), None);
+    assert_eq!(counted_size(1200, 0), 1200);
+    assert_eq!(counted_size(1200, 3), 1200 - 13, "three acks of four bytes and their count");
+    assert_eq!(counted_size(4, 10), 0, "never below zero");
 }
 
 #[test]
@@ -289,22 +352,23 @@ fn the_vendor_short_name_comes_from_the_pci_id() {
 }
 
 #[test]
-fn dropped_packets_are_the_gaps_no_late_packet_filled() {
+fn dropped_packets_are_confirmed_losses_not_provisional_gaps() {
     let stats = NetStats::default();
     stats.seq_gaps.store(10, Ordering::Relaxed);
     stats.seq_late.store(7, Ordering::Relaxed);
+    stats.packets_lost.store(2, Ordering::Relaxed);
     stats.ping_avg_ms.store(120, Ordering::Relaxed);
     let n = NetCounters::read(&stats);
-    assert_eq!(n.dropped, 3);
+    assert_eq!(n.dropped, 2);
     assert_eq!(n.ping_ms, 120.0);
-    // a late packet counted before its gap never wraps the counter
+    // Recoveries from another period do not undo already confirmed losses.
     stats.seq_late.store(12, Ordering::Relaxed);
-    assert_eq!(NetCounters::read(&stats).dropped, 0);
+    assert_eq!(NetCounters::read(&stats).dropped, 2);
 }
 
 #[tokio::test]
 async fn a_post_that_fails_is_only_logged() {
-    let http = reqwest::Client::new();
+    let http = crate::test_http_client();
     let report = body(&viewer(), &NetCounters::default(), 0.0, 0, 0);
     // nothing listens on the discard port of localhost
     assert!(!post(&http, "http://127.0.0.1:9/cap", &report).await);
@@ -343,7 +407,7 @@ async fn any_2xx_answer_is_a_post_even_with_an_empty_body() {
             crate::test_http::finish(stream);
         }
     });
-    let http = reqwest::Client::new();
+    let http = crate::test_http_client();
     let report = body(&viewer(), &NetCounters::default(), 0.0, 0, 0);
     assert!(post(&http, &url, &report).await);
 }
@@ -373,7 +437,7 @@ fn post_counted(rt: &tokio::runtime::Runtime, posts: &std::sync::Arc<PostsInFlig
     let report = body(&viewer(), &NetCounters::default(), 0.0, 0, 0);
     posts.begin();
     rt.spawn(async move {
-        post(&reqwest::Client::new(), &url, &report).await;
+        post(&crate::test_http_client(), &url, &report).await;
         posts.end();
     });
 }

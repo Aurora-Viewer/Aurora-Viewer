@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llexperiencelog.cpp, newview/llexperiencelog.h,
+//   newview/llpanelexperiencelog.cpp, newview/llpanelexperiencelog.h,
+//   llui/lltrans.cpp, llui/lltrans.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_experience_log.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The experience event log: what objects did with the permissions the agent
 //! gave to experiences. Port of LLExperienceLog (indra/newview/
 //! llexperiencelog.cpp, originally LGPL 2.1): an event equal to the previous
@@ -103,7 +119,24 @@ impl Writer {
                         Err(_) => break,
                     }
                 }
-                write(&path, &stored);
+                // a refused write is tried again, waiting longer each time
+                // (save_retry), at once with a newer state, and once more
+                // when the log goes (the logout, the exit)
+                let mut backoff = crate::save_retry::Backoff::default();
+                while let Err(error) = write(&path, &stored) {
+                    let wait = backoff.failed(Instant::now());
+                    log::warn!("Cannot save the experience log ({error}); tried again in {} s", wait.as_secs());
+                    match changes.recv_timeout(wait) {
+                        Ok(newer) => stored = changes.try_iter().last().unwrap_or(newer),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            if let Err(error) = write(&path, &stored) {
+                                log::warn!("Cannot save the experience log at exit: {error}");
+                            }
+                            return;
+                        }
+                    }
+                }
             }
         });
         match worker {
@@ -289,17 +322,12 @@ fn read(path: &Path) -> Stored {
     }
 }
 
-fn write(path: &Path, stored: &Stored) {
-    let save = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let bytes = serde_json::to_vec(stored).map_err(std::io::Error::other)?;
-        crate::atomic_file::write(path, &bytes)
-    };
-    if let Err(error) = save() {
-        log::warn!("Cannot save the experience log: {error}");
+fn write(path: &Path, stored: &Stored) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
+    let bytes = serde_json::to_vec(stored).map_err(std::io::Error::other)?;
+    crate::atomic_file::write(path, &bytes)
 }
 
 /// "YYYY-MM-DD" and "HH:MM:SS" of now, local time.

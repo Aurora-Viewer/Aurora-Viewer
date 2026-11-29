@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llterrainpaintmap.cpp, newview/llterrainpaintmap.h
+//     Copyright (C) 2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Local terrain paintmaps, following LLTerrainPaintMap::bakeHeightNoiseIntoPBRPaintMapRGB
 //! and LLAdvancedTerrainCreateLocalPaintMap (LGPL 2.1). The region protocol still
 //! uses height/noise composition. A local bake freezes its four blend weights;
@@ -64,6 +75,19 @@ impl SurfaceState {
         if !self.paint_busy() {
             self.paint_requested = true;
             self.paint_failed = false;
+        }
+    }
+
+    /// After a GPU recovery: what was staged went with the lost device's
+    /// pool. The paint map stages again from its own levels (`prepare`), and
+    /// a bake under way is asked for again.
+    pub fn gpu_reset(&mut self) {
+        if let Some(paint) = &mut self.paintmap {
+            paint.staged = None;
+            paint.restage = None;
+        }
+        if self.paint_job.take().is_some() {
+            self.paint_requested = true;
         }
     }
 

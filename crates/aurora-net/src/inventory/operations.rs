@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
+//   newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
+//   llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
+//   llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
+//   newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
+//   llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
+//   newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
+//   llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
+//   newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
+//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory mutations following AISAPI::{CreateInventory, UpdateItem,
 //! UpdateCategory, RemoveItem, RemoveCategory, PurgeDescendents} and
 //! copy_inventory_item (Firestorm indra/newview, originally LGPL 2.1).
@@ -48,12 +73,283 @@ pub enum Operation {
     Purge(Uuid),
 }
 
+/// What the viewer holds of the items and folders a mutation patches. UDP
+/// updates carry the whole record, and the simulator keeps what it is told
+/// (`HandleUpdateInventoryFolder`, OpenSim's Scene.PacketHandlers.cs): the
+/// session must not guess a parent or a type.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    pub items: HashMap<Uuid, super::InvItem>,
+    pub folders: HashMap<Uuid, super::InvFolder>,
+}
+
+/// One inventory change over the reliable circuit, for grids without AIS,
+/// as the Legacy Viewer's `[UDP-Msg]` paths in llviewerinventory.cpp send it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UdpEdit {
+    CreateFolder {
+        id: Uuid,
+        parent: Uuid,
+        name: String,
+        type_default: i8,
+    },
+    UpdateFolder {
+        id: Uuid,
+        parent: Uuid,
+        name: String,
+        type_default: i8,
+    },
+    UpdateItem(Box<super::InvItem>),
+    Link {
+        parent: Uuid,
+        target: Uuid,
+        name: String,
+        desc: String,
+        folder: bool,
+        inv_type: i8,
+    },
+    RemoveItem(Uuid),
+    RemoveFolder(Uuid),
+    Purge(Uuid),
+}
+
+/// Waits until a folder made over the circuit shows in its parent. The
+/// simulator handles inventory packets on several threads, and files an item
+/// whose folder does not exist yet in a default folder without a word
+/// (`Scene.AddInventoryItem`, OpenSim's Scene.Inventory.cs). The Legacy Viewer
+/// fills a new folder from the creation's callback; UDP has no answer, so the
+/// fetch service stands in for it.
+pub(crate) async fn folder_landed(http: &reqwest::Client, fetch_cap: &str, owner: Uuid, parent: Uuid, folder: Uuid) -> bool {
+    const RETRIES: u32 = 6;
+    for attempt in 0..=RETRIES {
+        let body = super::fetch_request_body(&[parent], owner);
+        if let Ok(doc) = crate::caps::post_llsd(http, fetch_cap, &body).await
+            && super::parse_fetch_response(&doc)
+                .iter()
+                .any(|contents| contents.folders.iter().any(|f| f.id == folder))
+        {
+            return true;
+        }
+        if attempt < RETRIES {
+            tokio::time::sleep(std::time::Duration::from_millis(100 << attempt.min(3))).await;
+        }
+    }
+    false
+}
+
+/// LLInventoryModel::createNewCategory without AIS (createNewCategoryCoro):
+/// the region's `CreateInventoryCategory` capability, whose answer is the
+/// folder; only without it, CreateInventoryFolder over the circuit, which
+/// has no answer, so the fetch service confirms it (`folder_landed`). The
+/// folder's id, as the server made it; None when it was not confirmed.
+///
+/// `announce` gets the folder as soon as it is confirmed, before anything
+/// is put in it: createNewCategoryCoro adds it to the inventory model at
+/// once, and an item arriving for a folder the viewer does not know is
+/// filed in Lost And Found (LLInventoryModel::updateItem).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn create_folder_without_ais<E, EFut>(
+    http: &reqwest::Client,
+    create_cap: Option<&str>,
+    fetch_cap: &str,
+    owner: Uuid,
+    id: Uuid,
+    parent: Uuid,
+    name: &str,
+    type_default: i8,
+    send_edit: &mut E,
+    announce: &(dyn Fn(super::InvFolder) + Sync),
+) -> Result<Option<Uuid>, String>
+where
+    E: FnMut(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
+{
+    let made = if let Some(cap) = create_cap {
+        let body = llsd_map! {
+            "folder_id" => id, "parent_id" => parent, "type" => i32::from(type_default), "name" => name,
+        };
+        let Ok(reply) = crate::caps::post_llsd(http, cap, &body).await else {
+            return Ok(None);
+        };
+        Some(reply["folder_id"].as_uuid()).filter(|folder| !folder.is_nil())
+    } else {
+        send_edit(UdpEdit::CreateFolder {
+            id,
+            parent,
+            name: name.to_owned(),
+            type_default,
+        })
+        .await?;
+        folder_landed(http, fetch_cap, owner, parent, id).await.then_some(id)
+    };
+    if let Some(folder) = made {
+        announce(super::InvFolder {
+            id: folder,
+            parent,
+            name: name.to_owned(),
+            type_default: i32::from(type_default),
+            version: 1,
+            ..Default::default()
+        });
+    }
+    Ok(made)
+}
+
+/// `op` with the folders made before it under the ids the server gave them.
+fn remap(op: &Operation, created: &HashMap<Uuid, Uuid>) -> Operation {
+    let at = |id: &Uuid| created.get(id).copied().unwrap_or(*id);
+    let mut op = op.clone();
+    match &mut op {
+        Operation::Folder { parent, .. } | Operation::Links { parent, .. } => *parent = at(parent),
+        Operation::Patch { id, body, .. } => {
+            *id = at(id);
+            if body.has("parent_id") {
+                let parent = at(&body["parent_id"].as_uuid());
+                if let Llsd::Map(fields) = body {
+                    fields.insert("parent_id".into(), parent.into());
+                }
+            }
+        }
+        Operation::Delete { id, .. } | Operation::Purge(id) => *id = at(id),
+    }
+    op
+}
+
+fn not_on_this_grid() -> String {
+    aurora_i18n::tr!("session-inventory-change-not-supported-on-this-grid").into()
+}
+
+/// Whether an item field of an AIS patch fits in `UpdateInventoryItem`
+/// (LLViewerInventoryItem::packMessage, indra/newview/llviewerinventory.cpp):
+/// the permission masks the properties change (LLSidepanelItemInfo::
+/// updatePermissions), the sale info (updateSaleInfo) and the flags they set.
+/// Numbers must be integers: `as_u32` / `as_i32` read anything else as 0,
+/// which would clear every flag or put the item off sale.
+fn udp_item_field(key: &str, value: &Llsd) -> bool {
+    let integer = |value: &Llsd| matches!(value, Llsd::Integer(_));
+    let only = |keys: &[&str]| {
+        value
+            .as_map()
+            .is_some_and(|fields| fields.keys().all(|key| keys.contains(&key.as_str())))
+    };
+    match key {
+        "flags" => integer(value),
+        "permissions" => only(&["next_owner_mask", "group_mask", "everyone_mask"]),
+        // LLSaleInfo::EForSale: FS_NOT, FS_ORIGINAL, FS_COPY, FS_CONTENTS
+        "sale_info" => {
+            only(&["sale_type", "sale_price"])
+                && (!value.has("sale_type") || integer(&value["sale_type"]) && (0..=3).contains(&value["sale_type"].as_i32()))
+        }
+        _ => false,
+    }
+}
+
+/// The UDP messages of an operation, moves apart. AIS metadata (favorites,
+/// thumbnails) has no message: such a change fails rather than half apply.
+pub(crate) fn udp_edits(op: &Operation, known: &Known) -> Result<Vec<UdpEdit>, String> {
+    Ok(match op {
+        Operation::Folder {
+            id,
+            parent,
+            name,
+            type_default,
+        } => vec![UdpEdit::CreateFolder {
+            id: *id,
+            parent: *parent,
+            name: folder_name(name),
+            type_default: *type_default as i8,
+        }],
+        Operation::Patch { id, folder, body } => {
+            let Some(fields) = body.as_map() else {
+                return Err(not_on_this_grid());
+            };
+            if fields
+                .iter()
+                .any(|(key, value)| !matches!(key.as_str(), "parent_id" | "name" | "desc") && (*folder || !udp_item_field(key, value)))
+            {
+                return Err(not_on_this_grid());
+            }
+            if !fields.keys().any(|key| key != "parent_id") {
+                return Ok(Vec::new());
+            }
+            // the move comes after this update: send the parent it will have
+            let parent = fields.contains_key("parent_id").then(|| body["parent_id"].as_uuid());
+            let name = fields.contains_key("name").then(|| body["name"].to_string_value());
+            if *folder {
+                let Some(known) = known.folders.get(id) else {
+                    return Err(not_on_this_grid());
+                };
+                vec![UdpEdit::UpdateFolder {
+                    id: *id,
+                    parent: parent.unwrap_or(known.parent),
+                    name: name.unwrap_or_else(|| known.name.clone()),
+                    type_default: known.type_default as i8,
+                }]
+            } else {
+                let Some(known) = known.items.get(id) else {
+                    return Err(not_on_this_grid());
+                };
+                let mut item = known.clone();
+                if let Some(parent) = parent {
+                    item.parent = parent;
+                }
+                if let Some(name) = name {
+                    item.name = name;
+                }
+                if fields.contains_key("desc") {
+                    item.desc = body["desc"].to_string_value();
+                }
+                // update_inventory_item's [UDP-Msg] branch sends the whole
+                // item: what the patch leaves out stays as the viewer holds it
+                let (masks, sale) = (&body["permissions"], &body["sale_info"]);
+                for (key, mask) in [
+                    ("next_owner_mask", &mut item.next_owner_mask),
+                    ("group_mask", &mut item.group_mask),
+                    ("everyone_mask", &mut item.everyone_mask),
+                ] {
+                    if masks.has(key) {
+                        *mask = masks[key].as_u32();
+                    }
+                }
+                if sale.has("sale_type") {
+                    item.sale_type = sale["sale_type"].as_i32() as u8;
+                }
+                if sale.has("sale_price") {
+                    item.sale_price = sale["sale_price"].as_i32();
+                }
+                if fields.contains_key("flags") {
+                    item.flags = body["flags"].as_u32();
+                }
+                vec![UdpEdit::UpdateItem(Box::new(item))]
+            }
+        }
+        Operation::Links { parent, links } => links
+            .iter()
+            .map(|link| UdpEdit::Link {
+                parent: *parent,
+                target: link.target,
+                name: link.name.clone(),
+                desc: link.desc.clone(),
+                folder: link.folder,
+                inv_type: link.inv_type as i8,
+            })
+            .collect(),
+        // remove_inventory_category's [UDP-Msg] branch: "RemoveInventoryFolder
+        // does not remove children, so must clear descendents first"
+        Operation::Delete { id, folder: true } => vec![UdpEdit::Purge(*id), UdpEdit::RemoveFolder(*id)],
+        Operation::Delete { id, folder: false } => vec![UdpEdit::RemoveItem(*id)],
+        Operation::Purge(id) => vec![UdpEdit::Purge(*id)],
+    })
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Mutation {
     pub operations: Vec<Operation>,
     pub copies: Vec<CopyItem>,
     pub refresh: Vec<Uuid>,
     pub removed: Vec<Uuid>,
+    /// Filled by the viewer as the command leaves, for grids without AIS.
+    pub known: Known,
     /// Interactive inventory commands can display AIS-created folders before
     /// fetching their contents. Dependent construction jobs keep readback.
     pub defer_folder_contents: bool,
@@ -149,12 +445,104 @@ pub(crate) async fn mutate_with_progress<F, Fut, P>(
     fetch_cap: &str,
     owner: Uuid,
     change: Mutation,
-    mut send_move: F,
-    mut progress: P,
+    send_move: F,
+    progress: P,
 ) -> Result<Reply, String>
 where
     F: FnMut(InventoryMove) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
+    P: FnMut(Progress),
+{
+    let no_udp: Option<fn(UdpEdit) -> std::future::Ready<Result<(), String>>> = None;
+    apply(http, cap, None, fetch_cap, owner, change, send_move, no_udp, progress, &|_| {}).await
+}
+
+/// The same on a grid without AIS: the changes go over the circuit, and the
+/// fetch service confirms them as it does for AIS. New folders go through
+/// `create_cap` (CreateInventoryCategory) when the region grants it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn mutate_udp<F, Fut, E, EFut, P>(
+    http: &reqwest::Client,
+    create_cap: Option<&str>,
+    fetch_cap: &str,
+    owner: Uuid,
+    change: Mutation,
+    send_move: F,
+    send_edit: E,
+    progress: P,
+    announce: &(dyn Fn(super::InvFolder) + Sync),
+) -> Result<Reply, String>
+where
+    F: FnMut(InventoryMove) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+    E: FnMut(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
+    P: FnMut(Progress),
+{
+    apply(
+        http,
+        "",
+        create_cap,
+        fetch_cap,
+        owner,
+        change,
+        send_move,
+        Some(send_edit),
+        progress,
+        announce,
+    )
+    .await
+}
+
+/// What an operation asks of AIS, for the log: its kind and, for a patch,
+/// the field names (never their values nor the capability).
+fn describe(op: &Operation) -> String {
+    match op {
+        Operation::Folder { .. } => "create folder".into(),
+        Operation::Patch { folder, body, .. } => {
+            let fields: Vec<_> = body.as_map().into_iter().flat_map(|m| m.keys().map(String::as_str)).collect();
+            format!("patch {} [{}]", if *folder { "category" } else { "item" }, fields.join(", "))
+        }
+        Operation::Links { links, .. } => format!("create {} link(s)", links.len()),
+        Operation::Delete { folder, .. } => format!("delete {}", if *folder { "category" } else { "item" }),
+        Operation::Purge(_) => "purge folder".into(),
+    }
+}
+
+/// One AIS request of a mutation. A refusal stops the mutation; its step and
+/// the reply's error fields go to the log, the user sees only the status.
+async fn ais(req: reqwest::RequestBuilder, body: &Llsd, (index, total, op): (usize, usize, &Operation)) -> Result<Llsd, String> {
+    crate::outfits::send_detailed(req, body).await.map_err(|refusal| {
+        log::warn!(
+            "inventory operation {}/{total} ({}) failed: HTTP {}, error_code={:?}, error_description={:?}",
+            index + 1,
+            describe(op),
+            refusal.status.map_or_else(|| "no reply".into(), |s| s.to_string()),
+            refusal.code,
+            refusal.description,
+        );
+        refusal.message
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn apply<F, Fut, E, EFut, P>(
+    http: &reqwest::Client,
+    cap: &str,
+    create_cap: Option<&str>,
+    fetch_cap: &str,
+    owner: Uuid,
+    change: Mutation,
+    mut send_move: F,
+    mut udp: Option<E>,
+    mut progress: P,
+    announce: &(dyn Fn(super::InvFolder) + Sync),
+) -> Result<Reply, String>
+where
+    F: FnMut(InventoryMove) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+    E: FnMut(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
     P: FnMut(Progress),
 {
     if change.operations.len() > 2048 || change.copies.len() > 2048 || change.refresh.is_empty() {
@@ -171,6 +559,70 @@ where
             completed: index,
             total: change.operations.len(),
         });
+        if let Some(send_edit) = udp.as_mut() {
+            let requested = op;
+            let op = &remap(op, &created);
+            if let Operation::Folder {
+                parent,
+                name,
+                type_default,
+                ..
+            } = op
+            {
+                let Operation::Folder { id, .. } = requested else {
+                    unreachable!("remap keeps the kind")
+                };
+                let name = folder_name(name);
+                let made = create_folder_without_ais(
+                    http,
+                    create_cap,
+                    fetch_cap,
+                    owner,
+                    *id,
+                    *parent,
+                    &name,
+                    *type_default as i8,
+                    send_edit,
+                    announce,
+                )
+                .await?;
+                let Some(actual) = made else {
+                    return Err(aurora_i18n::tr!("inventory-operations-the-server-did-not-confirm-the-new-folder-reload").into());
+                };
+                created.insert(*id, actual);
+                folders.push(super::InvFolder {
+                    id: actual,
+                    parent: *parent,
+                    name,
+                    type_default: *type_default,
+                    version: 1,
+                    ..Default::default()
+                });
+                continue;
+            }
+            for edit in udp_edits(op, &change.known)? {
+                send_edit(edit).await?;
+            }
+            // a new folder went its own way above
+            match op {
+                Operation::Patch { id, folder, body } if body.has("parent_id") => {
+                    let parent = body["parent_id"].as_uuid();
+                    if id.is_nil() || parent.is_nil() {
+                        return Err(aurora_i18n::tr!("inventory-move-invalid-target").into());
+                    }
+                    send_move(InventoryMove {
+                        id: *id,
+                        parent,
+                        folder: *folder,
+                    })
+                    .await?;
+                    moved = true;
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let step = (index, change.operations.len(), op);
         match op {
             Operation::Folder {
                 id,
@@ -182,7 +634,7 @@ where
                 let body = llsd_map! { "categories" => Llsd::Array(vec![llsd_map! {
                     "category_id" => Uuid::nil(), "parent_id" => parent, "name" => folder_name(name), "type_default" => *type_default,
                 }]) };
-                let reply = crate::outfits::send(http.post(format!("{cap}/category/{parent}?tid={}", Uuid::new_v4())), &body).await?;
+                let reply = ais(http.post(format!("{cap}/category/{parent}?tid={}", Uuid::new_v4())), &body, step).await?;
                 let actual = reply["_created_categories"].at(0).as_uuid();
                 if actual.is_nil() {
                     return Err(aurora_i18n::tr!("inventory-operations-the-server-did-not-confirm-the-new-folder-reload").into());
@@ -217,13 +669,13 @@ where
                 }
                 if !fields.is_empty() {
                     let kind = if *folder { "category" } else { "item" };
-                    crate::outfits::send(http.patch(format!("{cap}/{kind}/{id}")), &Llsd::Map(fields)).await?;
+                    ais(http.patch(format!("{cap}/{kind}/{id}")), &Llsd::Map(fields), step).await?;
                 }
             }
             Operation::Links { parent, links } => {
                 let parent = resolve(&created, *parent);
                 let body = llsd_map! { "links" => crate::outfits::links_body(links) };
-                let response = crate::outfits::send(http.post(format!("{cap}/category/{parent}?tid={}", Uuid::new_v4())), &body).await?;
+                let response = ais(http.post(format!("{cap}/category/{parent}?tid={}", Uuid::new_v4())), &body, step).await?;
                 if response["_created_items"].as_array().len() < links.len()
                     || response["_created_items"].as_array().iter().any(|id| id.as_uuid().is_nil())
                 {
@@ -232,10 +684,10 @@ where
             }
             Operation::Delete { id, folder } => {
                 let kind = if *folder { "category" } else { "item" };
-                crate::outfits::send(http.delete(format!("{cap}/{kind}/{id}")), &Llsd::new_map()).await?;
+                ais(http.delete(format!("{cap}/{kind}/{id}")), &Llsd::new_map(), step).await?;
             }
             Operation::Purge(id) => {
-                crate::outfits::send(http.delete(format!("{cap}/category/{id}/children")), &Llsd::new_map()).await?;
+                ais(http.delete(format!("{cap}/category/{id}/children")), &Llsd::new_map(), step).await?;
             }
         }
     }
@@ -280,7 +732,8 @@ where
         .operations
         .iter()
         .any(|op| matches!(op, Operation::Patch { body, .. } if body.has("thumbnail")));
-    let retries = if moved || !created.is_empty() || favorite_changed || thumbnail_changed {
+    // (no answer comes on the circuit: a read shows when a change landed)
+    let retries = if udp.is_some() || moved || !created.is_empty() || favorite_changed || thumbnail_changed {
         5
     } else {
         0
@@ -410,7 +863,14 @@ fn confirmed(operations: &[Operation], created: &HashMap<Uuid, Uuid>, contents: 
                         .iter()
                         .filter(|c| c.folder_id == resolve(*parent))
                         .flat_map(|c| &c.items)
-                        .any(|it| it.asset_id == l.target && it.asset_type == if l.folder { 25 } else { 24 } && it.name == l.name)
+                        // the name as it was sent (`links_body`, the UDP
+                        // LinkInventoryItem): a name outside plain ASCII
+                        // otherwise never reads back the same
+                        .any(|it| {
+                            it.asset_id == l.target
+                                && it.asset_type == if l.folder { 25 } else { 24 }
+                                && (it.name == l.name || it.name == crate::outfits::link_name(&l.name))
+                        })
                 }) {
                     return false;
                 }
@@ -444,6 +904,7 @@ fn confirmed(operations: &[Operation], created: &HashMap<Uuid, Uuid>, contents: 
             };
             llsd_map! { "name" => it.name.clone(), "desc" => it.desc.clone(), "parent_id" => it.parent, "linked_id" => it.asset_id,
             "favorite" => metadata_favorite(it.favorite)["favorite"].clone(), "thumbnail" => metadata_thumbnail(it.thumbnail)["thumbnail"].clone(),
+            "flags" => it.flags as i32,
             "permissions" => llsd_map! { "next_owner_mask" => it.next_owner_mask as i32, "group_mask" => it.group_mask as i32, "everyone_mask" => it.everyone_mask as i32 },
             "sale_info" => llsd_map! { "sale_type" => i32::from(it.sale_type), "sale_price" => it.sale_price } }
         };
@@ -459,6 +920,13 @@ fn confirmed(operations: &[Operation], created: &HashMap<Uuid, Uuid>, contents: 
                     .flatten()
                     .all(|(key, value)| observed["permissions"][key.as_str()] == *value)
                 {
+                    return false;
+                }
+            } else if key == "flags" {
+                // the sent bits are set: the server may add its own (an
+                // object's slam and overwrite flags, llinventorydefines.h)
+                let (sent, held) = (value.as_u32(), observed["flags"].as_u32());
+                if held & sent != sent {
                     return false;
                 }
             } else if observed[key.as_str()] != *value {
@@ -565,8 +1033,68 @@ pub(crate) fn checksum_in_folder(it: &InvItem, folder: Uuid) -> u32 {
 }
 
 pub async fn preview(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, String> {
+    preview_attempt(http, cap, kind, asset).await.map_err(|failure| failure.message)
+}
+
+/// [`preview`] with the retries of the Legacy Viewer's asset requests
+/// (LLViewerAssetStorage over llcorehttp: HttpPolicy::stageAfterCompletion
+/// retries an HttpStatus::isRetryable failure 5 times, 1 s doubling
+/// backoff). A gesture loaded at login gave up at its first timeout or 503
+/// and stayed inactive for the session (#4178).
+pub async fn preview_retried(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, String> {
+    preview_with_retries(http, cap, kind, asset, crate::fetch::RetryPolicy::FIRESTORM).await
+}
+
+async fn preview_with_retries(
+    http: &reqwest::Client,
+    cap: &str,
+    kind: &str,
+    asset: Uuid,
+    policy: crate::fetch::RetryPolicy,
+) -> Result<Vec<u8>, String> {
+    let mut retry = 0;
+    loop {
+        match preview_attempt(http, cap, kind, asset).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(failure) if failure.retryable && retry < policy.retries => {
+                log::debug!(
+                    "asset {asset} ({kind}): {}, retry {} of {}",
+                    failure.message,
+                    retry + 1,
+                    policy.retries
+                );
+                tokio::time::sleep(policy.delay(retry, failure.retry_after)).await;
+                retry += 1;
+            }
+            Err(failure) => return Err(failure.message),
+        }
+    }
+}
+
+/// A failed attempt of [`preview`], and whether llcorehttp would try it
+/// again (HttpStatus::isRetryable).
+struct PreviewFailure {
+    message: String,
+    retryable: bool,
+    retry_after: Option<u64>,
+}
+
+impl PreviewFailure {
+    fn new(message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            message: message.into(),
+            retryable,
+            retry_after: None,
+        }
+    }
+}
+
+async fn preview_attempt(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, PreviewFailure> {
     if kind.is_empty() || asset.is_nil() {
-        return Err(aurora_i18n::tr!("inventory-operations-this-item-has-no-viewable-contents").into());
+        return Err(PreviewFailure::new(
+            aurora_i18n::tr!("inventory-operations-this-item-has-no-viewable-contents"),
+            false,
+        ));
     }
     let url = format!("{cap}{}{kind}={asset}", if cap.contains('?') { "&" } else { "?" });
     let mut response = http
@@ -574,25 +1102,64 @@ pub async fn preview(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid)
         .timeout(std::time::Duration::from_secs(30))
         .send()
         .await
-        .map_err(|_| aurora_i18n::tr!("inventory-operations-could-not-load-contents").to_owned())?;
+        .map_err(|e| {
+            PreviewFailure::new(
+                aurora_i18n::tr!("inventory-operations-could-not-load-contents"),
+                crate::fetch::transport_retryable(&e),
+            )
+        })?;
+    let status = response.status().as_u16();
     if !response.status().is_success() {
-        return Err(aurora_i18n::tr!(
-            "inventory-operations-contents-unavailable-http",
-            value0 = format!("{}", response.status().as_u16())
-        ));
+        let retry_after = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse().ok());
+        return Err(PreviewFailure {
+            message: aurora_i18n::tr!("inventory-operations-contents-unavailable-http", value0 = format!("{status}")),
+            retryable: crate::fetch::status_retryable(status),
+            retry_after,
+        });
     }
     let mut bytes = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|_| aurora_i18n::tr!("inventory-operations-read-interrupted").to_owned())?
+        .map_err(|_| PreviewFailure::new(aurora_i18n::tr!("inventory-operations-read-interrupted"), true))?
     {
         if bytes.len() + chunk.len() > 4 * 1024 * 1024 {
-            return Err(aurora_i18n::tr!("inventory-operations-the-contents-exceed-the-maximum-preview-size").into());
+            return Err(PreviewFailure::new(
+                aurora_i18n::tr!("inventory-operations-the-contents-exceed-the-maximum-preview-size"),
+                false,
+            ));
         }
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+/// The first POST of a content save: a script names its compile target.
+fn content_body(item: Uuid, kind: i32, lua: bool) -> Llsd {
+    let mut body = llsd_map! { "item_id" => item };
+    if kind == 10 {
+        let target = if lua {
+            crate::scripts::CompileTarget::Luau
+        } else {
+            crate::scripts::CompileTarget::Mono
+        };
+        body.insert("target", Llsd::String(target.name().into()));
+    }
+    body
+}
+
+/// What `save_content` refuses in a material before anything is sent: more
+/// than 1 MiB, or an asset that does not parse. A new material's upload runs
+/// it before its inventory item is created, so a refusal leaves no empty item.
+pub fn material_content_check(data: &[u8]) -> Result<(), String> {
+    if data.len() > 1024 * 1024 {
+        return Err(aurora_i18n::tr!("inventory-operations-the-document-is-too-large").into());
+    }
+    aurora_assets::parse_material_asset(data).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// LLPreviewNotecard::saveIfNeeded / LLPreviewLSL::saveIfNeeded:
@@ -606,6 +1173,25 @@ pub async fn save_content(
     kind: i32,
     data: Vec<u8>,
 ) -> Result<InvItem, String> {
+    save_content_for(http, cap, fetch, owner, item, kind, false, data).await
+}
+
+/// [`save_content`], for a script written in Lua when `lua`: compiled for
+/// "luau", the only target of a Lua source (LLPreviewLSL::saveIfNeeded).
+#[allow(clippy::too_many_arguments)]
+pub async fn save_content_for(
+    http: &reqwest::Client,
+    cap: &str,
+    fetch: &str,
+    owner: Uuid,
+    item: Uuid,
+    kind: i32,
+    lua: bool,
+    data: Vec<u8>,
+) -> Result<InvItem, String> {
+    if kind == 57 {
+        material_content_check(&data)?;
+    }
     if data.len() > 1024 * 1024 {
         return Err(aurora_i18n::tr!("inventory-operations-the-document-is-too-large").into());
     }
@@ -615,15 +1201,8 @@ pub async fn save_content(
     if kind == 21 {
         aurora_assets::gesture::Gesture::decode(&data).map_err(|_| aurora_i18n::tr!("gesture-invalid").to_owned())?;
     }
-    if kind == 57 {
-        aurora_assets::parse_material_asset(&data).map_err(|e| e.to_string())?;
-    }
-    let mut body = llsd_map! { "item_id" => item };
-    if kind == 10 {
-        body.insert("target", Llsd::String("mono".into()));
-    }
-    let ack = upload_content(http, cap, &body, data).await?;
-    if kind == 10 && !ack["compiled"].as_bool() {
+    let ack = upload_content(http, cap, &content_body(item, kind, lua), data).await?;
+    if kind == 10 && !crate::scripts::compile_ok(&ack) {
         return Err(aurora_i18n::tr!("inventory-operations-the-script-contains-compilation-errors-check-the-code-and").into());
     }
     let asset = ack["new_asset"].as_uuid();
@@ -711,8 +1290,60 @@ async fn upload_content(http: &reqwest::Client, cap: &str, body: &Llsd, data: Ve
 mod tests {
     use super::*;
     use crate::outfits::tests::server;
+
+    #[test]
+    fn a_material_is_checked_before_anything_is_sent() {
+        let valid = aurora_assets::PbrMaterial::default()
+            .encode_asset()
+            .expect("default material encodes");
+        assert_eq!(material_content_check(&valid), Ok(()));
+        assert_eq!(
+            material_content_check(&vec![b' '; 1024 * 1024 + 1]),
+            Err(aurora_i18n::tr!("inventory-operations-the-document-is-too-large").to_string())
+        );
+        assert!(material_content_check(b"not a material").is_err());
+        assert!(material_content_check(&[]).is_err());
+    }
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn a_link_reads_back_with_the_name_it_was_sent_with() {
+        // LinkInventoryItem and AIS both carry `link_name`: an attachment
+        // named outside plain ASCII is confirmed by its plain-ASCII link,
+        // not left to wait through every retry.
+        let link = crate::outfits::OutfitLink {
+            target: id(5),
+            name: "Veste « été » | rouge".into(),
+            desc: String::new(),
+            folder: false,
+            inv_type: 18,
+        };
+        let operations = [Operation::Links {
+            parent: id(1),
+            links: vec![link.clone()],
+        }];
+        let read = |name: String| {
+            vec![FolderContents {
+                folder_id: id(1),
+                owner_id: id(2),
+                version: 3,
+                folders: Vec::new(),
+                items: vec![crate::inventory::InvItem {
+                    id: id(6),
+                    parent: id(1),
+                    asset_id: id(5),
+                    asset_type: 24,
+                    name,
+                    ..Default::default()
+                }],
+            }]
+        };
+        let created = HashMap::new();
+        assert!(confirmed(&operations, &created, &read(crate::outfits::link_name(&link.name))));
+        assert!(confirmed(&operations, &created, &read(link.name.clone())));
+        assert!(!confirmed(&operations, &created, &read("Another".into())));
     }
 
     async fn notecard_server(
@@ -835,14 +1466,14 @@ mod tests {
             let (url, task) = notecard_server(false, false, false, task_save).await;
             if task_save {
                 assert_eq!(
-                    save_task_notecard(&reqwest::Client::new(), &url, id(90), id(3), data.clone())
+                    save_task_notecard(&crate::test_http_client(), &url, id(90), id(3), data.clone())
                         .await
                         .expect("task note save"),
                     id(40)
                 );
             } else {
                 let saved = save_content(
-                    &reqwest::Client::new(),
+                    &crate::test_http_client(),
                     &url,
                     &format!("{url}/fetch"),
                     id(2),
@@ -866,7 +1497,7 @@ mod tests {
         for replace in [false, true] {
             let (url, task) = notecard_server(false, false, replace, false).await;
             let saved = save_content(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &format!("{url}/fetch"),
                 id(2),
@@ -898,7 +1529,7 @@ mod tests {
             .expect("asset");
         for (missing_asset, reject) in [(false, false), (false, true), (true, false)] {
             let (url, task) = notecard_server(missing_asset, reject, false, true).await;
-            let result = save_task_notecard(&reqwest::Client::new(), &url, id(90), id(3), data.clone()).await;
+            let result = save_task_notecard(&crate::test_http_client(), &url, id(90), id(3), data.clone()).await;
             assert_eq!(result.is_ok(), !missing_asset && !reject);
             if let Ok(asset) = result {
                 assert_eq!(asset, id(40));
@@ -912,7 +1543,7 @@ mod tests {
             assert_eq!(requests[1].1, data);
         }
         assert!(
-            save_task_notecard(&reqwest::Client::new(), "http://127.0.0.1:1", Uuid::nil(), id(3), data)
+            save_task_notecard(&crate::test_http_client(), "http://127.0.0.1:1", Uuid::nil(), id(3), data)
                 .await
                 .is_err()
         );
@@ -924,7 +1555,7 @@ mod tests {
         for (stale, reject) in [(true, false), (false, true)] {
             let (url, task) = notecard_server(stale, reject, false, false).await;
             assert!(
-                save_content(&reqwest::Client::new(), &url, &url, id(2), id(3), 7, data.clone())
+                save_content(&crate::test_http_client(), &url, &url, id(2), id(3), 7, data.clone())
                     .await
                     .is_err()
             );
@@ -940,7 +1571,7 @@ mod tests {
             vec![b'a'; super::super::notecard::MAX_TEXT_BYTES + 1],
         ] {
             assert!(
-                save_content(&reqwest::Client::new(), "invalid", "invalid", id(2), id(3), 7, data)
+                save_content(&crate::test_http_client(), "invalid", "invalid", id(2), id(3), 7, data)
                     .await
                     .is_err()
             );
@@ -1036,7 +1667,7 @@ mod tests {
 
     #[tokio::test]
     async fn parent_changes_use_udp_instead_of_the_ais_patch_rejected_with_http_400() {
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let (url, task) = move_server(vec![Llsd::new_map()]).await;
         let error = crate::outfits::send(http.patch(format!("{url}/item/{}", id(3))), &llsd_map! { "parent_id" => id(4) })
             .await
@@ -1077,7 +1708,7 @@ mod tests {
     async fn move_readback_waits_for_storage_without_sending_the_move_twice() {
         let (url, task) = move_server(vec![move_readback(false), move_readback(true)]).await;
         let mut moves = Vec::new();
-        let reply = mutate_with_moves(&reqwest::Client::new(), &url, &url, id(2), move_change(), |movement| {
+        let reply = mutate_with_moves(&crate::test_http_client(), &url, &url, id(2), move_change(), |movement| {
             moves.push(movement);
             std::future::ready(Ok(()))
         })
@@ -1092,7 +1723,7 @@ mod tests {
     async fn an_unconfirmed_move_never_succeeds_and_stops_retrying() {
         let (url, task) = move_server(vec![move_readback(false); 6]).await;
         let mut sent = 0;
-        let result = mutate_with_moves(&reqwest::Client::new(), &url, &url, id(2), move_change(), |_| {
+        let result = mutate_with_moves(&crate::test_http_client(), &url, &url, id(2), move_change(), |_| {
             sent += 1;
             std::future::ready(Ok(()))
         })
@@ -1105,7 +1736,7 @@ mod tests {
     #[tokio::test]
     async fn a_move_without_a_region_connection_fails_before_http_requests() {
         let mut sent = 0;
-        let result = mutate_with_moves(&reqwest::Client::new(), "invalid", "invalid", id(2), move_change(), |_| {
+        let result = mutate_with_moves(&crate::test_http_client(), "invalid", "invalid", id(2), move_change(), |_| {
             sent += 1;
             std::future::ready(Err("closed session".into()))
         })
@@ -1125,6 +1756,14 @@ mod tests {
             refresh: vec![id(1), id(100)],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_lua_script_saved_from_the_inventory_compiles_for_luau() {
+        let item = Uuid::from_u128(5);
+        assert_eq!(content_body(item, 10, false)["target"].as_str(), "mono");
+        assert_eq!(content_body(item, 10, true)["target"].as_str(), "luau");
+        assert!(content_body(item, 7, true).as_map().expect("map").get("target").is_none());
     }
 
     #[test]
@@ -1173,7 +1812,7 @@ mod tests {
             )
             .await;
             let reply = mutate_with_progress(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 "invalid fetch capability must not be used",
                 id(2),
@@ -1208,7 +1847,7 @@ mod tests {
         ])
         .await;
         let reply = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &url,
             id(2),
@@ -1230,9 +1869,15 @@ mod tests {
             folder_readback(name, true),
         ])
         .await;
-        let reply = mutate(&reqwest::Client::new(), &url, &format!("{url}/fetch"), id(2), folder_change(name))
-            .await
-            .expect("eventual creation confirmation");
+        let reply = mutate(
+            &crate::test_http_client(),
+            &url,
+            &format!("{url}/fetch"),
+            id(2),
+            folder_change(name),
+        )
+        .await
+        .expect("eventual creation confirmation");
         assert_eq!(reply.created[&id(100)], id(200));
         let requests = task.await.expect("requests");
         assert_eq!(requests.len(), 3);
@@ -1246,7 +1891,7 @@ mod tests {
         replies.extend(vec![folder_readback("Wrong folder", true); 6]);
         let (url, task) = move_server(replies).await;
         assert!(
-            mutate(&reqwest::Client::new(), &url, &url, id(2), folder_change("Expected folder"))
+            mutate(&crate::test_http_client(), &url, &url, id(2), folder_change("Expected folder"))
                 .await
                 .is_err()
         );
@@ -1282,7 +1927,7 @@ mod tests {
             ..Default::default()
         };
         let mut moves = Vec::new();
-        mutate_with_moves(&reqwest::Client::new(), &url, &url, id(2), change, |movement| {
+        mutate_with_moves(&crate::test_http_client(), &url, &url, id(2), change, |movement| {
             moves.push(movement);
             std::future::ready(Ok(()))
         })
@@ -1312,7 +1957,7 @@ mod tests {
             ..Default::default()
         };
         let mut moves = Vec::new();
-        mutate_with_moves(&reqwest::Client::new(), &url, &url, id(2), change, |movement| {
+        mutate_with_moves(&crate::test_http_client(), &url, &url, id(2), change, |movement| {
             moves.push(movement);
             std::future::ready(Ok(()))
         })
@@ -1333,7 +1978,7 @@ mod tests {
             ])
             .await;
             let result = mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 "invalid",
                 id(2),
@@ -1385,7 +2030,7 @@ mod tests {
     #[tokio::test]
     async fn item_copies_are_sent_without_waiting_for_an_empty_http_snapshot() {
         let reply = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             "invalid",
             "invalid",
             id(2),
@@ -1449,7 +2094,7 @@ mod tests {
             panic!("favorite patch");
         };
         body.insert("name", "New sound");
-        assert!(mutate(&reqwest::Client::new(), &url, &url, id(2), change).await.is_err());
+        assert!(mutate(&crate::test_http_client(), &url, &url, id(2), change).await.is_err());
         assert_eq!(task.await.expect("bounded readback").len(), 7);
     }
 
@@ -1464,7 +2109,7 @@ mod tests {
                 ])
                 .await;
                 let reply = mutate(
-                    &reqwest::Client::new(),
+                    &crate::test_http_client(),
                     &url,
                     &format!("{url}/fetch"),
                     id(2),
@@ -1506,7 +2151,7 @@ mod tests {
                 ])
                 .await;
                 let change = super::super::thumbnail::patch(id(3), folder, id(1), asset);
-                let reply = mutate(&reqwest::Client::new(), &url, &format!("{url}/legacy"), id(2), change)
+                let reply = mutate(&crate::test_http_client(), &url, &format!("{url}/legacy"), id(2), change)
                     .await
                     .expect("eventual thumbnail confirmation");
                 let snapshot = &reply.contents[0];
@@ -1546,7 +2191,7 @@ mod tests {
             responses.extend(vec![snapshot; 6]);
             let (url, task) = move_server(responses).await;
             let error = mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &format!("{url}/legacy"),
                 id(2),
@@ -1626,7 +2271,7 @@ mod tests {
         let (url, task) = move_server(responses).await;
         assert!(
             mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &format!("{url}/fetch"),
                 id(2),
@@ -1648,7 +2293,7 @@ mod tests {
         let (url, task) = server(vec![(403, Llsd::new_map())]).await;
         assert!(
             mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 "invalid fetch capability",
                 id(2),
@@ -1661,11 +2306,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_ais_refusal_keeps_its_error_fields_for_the_log_only() {
+        let reply = llsd_map! {
+            "error_code" => 400,
+            "error_description" => "Invalid field desc\nfor http://sim.example/cap/0123-4567/item/x?token=1",
+        };
+        let (url, task) = server(vec![(400, reply)]).await;
+        let refusal = crate::outfits::send_detailed(
+            crate::test_http_client().patch(format!("{url}/item/{}", id(3))),
+            &llsd_map! { "desc" => "2" },
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(refusal.status, Some(400));
+        assert_eq!(refusal.code, "400");
+        assert_eq!(refusal.description, "Invalid field desc for http://sim.example…");
+        assert!(refusal.message.contains("400") && !refusal.message.contains("Invalid"));
+        task.await.expect("request");
+        let patch = Operation::Patch {
+            id: id(3),
+            folder: false,
+            body: llsd_map! { "desc" => "2" },
+        };
+        assert_eq!(describe(&patch), "patch item [desc]");
+    }
+
+    #[tokio::test]
     async fn a_successful_patch_with_stale_readback_is_not_reported_as_success() {
         let doc = llsd_map! { "folders" => Llsd::Array(vec![llsd_map! { "folder_id" => id(1), "version" => 2, "items" => Llsd::Array(vec![llsd_map! { "item_id" => id(3), "parent_id" => id(1), "name" => "Ancien" }]) }]) };
         let (url, task) = server(vec![(200, Llsd::new_map()), (200, doc)]).await;
         let result = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &url,
             id(2),
@@ -1688,7 +2359,7 @@ mod tests {
         let (url, task) = server(vec![(403, Llsd::new_map())]).await;
         assert!(
             mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &url,
                 id(2),
@@ -1761,7 +2432,7 @@ mod tests {
             removed: vec![id(10)],
             ..Default::default()
         };
-        mutate(&reqwest::Client::new(), &url, &url, id(2), change)
+        mutate(&crate::test_http_client(), &url, &url, id(2), change)
             .await
             .expect("replaced link");
         let requests = task.await.expect("requests");
@@ -1789,7 +2460,417 @@ mod tests {
             refresh: vec![id(1)],
             ..Default::default()
         };
-        assert!(mutate(&reqwest::Client::new(), &url, &url, id(2), change).await.is_err());
+        assert!(mutate(&crate::test_http_client(), &url, &url, id(2), change).await.is_err());
         assert_eq!(task.await.expect("requests").len(), 1);
+    }
+
+    /// Answers each connection with the next status and its body, and counts
+    /// the requests it received.
+    async fn status_server(replies: Vec<(&'static str, &'static [u8])>) -> (String, tokio::task::JoinHandle<usize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+        let url = format!("http://{}/asset", listener.local_addr().expect("address"));
+        let task = tokio::spawn(async move {
+            let mut count = 0;
+            for (status, body) in replies {
+                // (the last replies are never asked for when the client stops)
+                let accepted = tokio::time::timeout(std::time::Duration::from_secs(1), listener.accept()).await;
+                let Ok(Ok((mut socket, _))) = accepted else {
+                    break;
+                };
+                let mut request = Vec::new();
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let mut buffer = [0u8; 1024];
+                    let n = socket.read(&mut buffer).await.expect("read");
+                    assert!(n > 0, "complete request");
+                    request.extend_from_slice(&buffer[..n]);
+                }
+                count += 1;
+                let head = format!("HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len());
+                socket.write_all(head.as_bytes()).await.expect("write");
+                socket.write_all(body).await.expect("write");
+                crate::test_http::finish(socket);
+            }
+            count
+        });
+        (url, task)
+    }
+
+    const FAST: crate::fetch::RetryPolicy = crate::fetch::RetryPolicy {
+        retries: 5,
+        backoff_min: std::time::Duration::from_millis(1),
+        backoff_max: std::time::Duration::from_millis(5),
+    };
+
+    /// #4178: a gesture asset that answers 503 or 500 at first loads once
+    /// the server answers, as llcorehttp retries it; a 404 is not retried,
+    /// and a server still failing after the 5 retries gives up.
+    #[tokio::test]
+    async fn asset_previews_retry_like_the_legacy_viewer() {
+        let http = crate::test_http_client();
+        let (url, task) = status_server(vec![
+            ("503 Service Unavailable", b""),
+            ("500 Internal Server Error", b""),
+            ("200 OK", b"gesture"),
+        ])
+        .await;
+        assert_eq!(
+            preview_with_retries(&http, &url, "gesture_id", id(1), FAST).await.as_deref(),
+            Ok(&b"gesture"[..])
+        );
+        assert_eq!(task.await.expect("server"), 3);
+
+        let (url, task) = status_server(vec![("404 Not Found", b""), ("200 OK", b"gesture")]).await;
+        assert!(preview_with_retries(&http, &url, "gesture_id", id(1), FAST).await.is_err());
+        drop(http);
+        let http = crate::test_http_client();
+        let (more, more_task) = status_server(vec![("503 Service Unavailable", b""); 7]).await;
+        assert!(preview_with_retries(&http, &more, "gesture_id", id(1), FAST).await.is_err());
+        assert_eq!(more_task.await.expect("server"), 6, "the first attempt and 5 retries");
+        assert_eq!(task.await.expect("server"), 1, "a missing asset is asked once");
+    }
+}
+
+#[cfg(test)]
+mod udp_tests {
+    use super::*;
+    use crate::inventory::{InvFolder, InvItem};
+    use aurora_llsd::llsd_map;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn known() -> Known {
+        let item = InvItem {
+            id: id(1),
+            parent: id(2),
+            name: "Old".into(),
+            desc: "Kept".into(),
+            asset_id: id(3),
+            owner_mask: 0x7fff_ffff,
+            sale_price: 25,
+            ..Default::default()
+        };
+        let folder = InvFolder {
+            id: id(4),
+            parent: id(5),
+            name: "Outfits".into(),
+            type_default: 47,
+            ..Default::default()
+        };
+        Known {
+            items: HashMap::from([(item.id, item)]),
+            folders: HashMap::from([(folder.id, folder)]),
+        }
+    }
+
+    fn patch(id: Uuid, folder: bool, body: Llsd) -> Operation {
+        Operation::Patch { id, folder, body }
+    }
+
+    #[test]
+    fn a_rename_keeps_every_other_field_of_the_item() {
+        let edits = udp_edits(&patch(id(1), false, llsd_map! { "name" => "New" }), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        assert_eq!(item.name, "New");
+        let expected = InvItem {
+            name: "New".into(),
+            ..known().items[&id(1)].clone()
+        };
+        assert_eq!(**item, expected);
+    }
+
+    #[tokio::test]
+    async fn without_ais_a_new_folder_comes_from_its_capability_and_what_follows_goes_in_it() {
+        let (requested, assigned, parent) = (id(1), id(9), id(2));
+        let (url, task) = crate::outfits::tests::server(vec![
+            (200, llsd_map! { "folder_id" => assigned, "parent_id" => parent, "type" => -1, "name" => "Boxes" }),
+            (
+                200,
+                llsd_map! { "folders" => Llsd::Array(vec![
+                    llsd_map! {
+                        "folder_id" => parent, "owner_id" => Uuid::nil(), "version" => 3, "items" => Llsd::Array(Vec::new()),
+                        "categories" => Llsd::Array(vec![llsd_map! {
+                            "category_id" => assigned, "parent_id" => parent, "name" => "Boxes", "type_default" => -1, "version" => 1,
+                        }]),
+                    },
+                    llsd_map! {
+                        "folder_id" => assigned, "owner_id" => Uuid::nil(), "version" => 2, "categories" => Llsd::Array(Vec::new()),
+                        "items" => Llsd::Array(vec![llsd_map! {
+                            "item_id" => id(4), "parent_id" => assigned, "asset_id" => id(3), "name" => "Box", "type" => 24, "inv_type" => 6,
+                        }]),
+                    },
+                ]) },
+            ),
+        ])
+        .await;
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let change = Mutation {
+            operations: vec![
+                Operation::Folder {
+                    id: requested,
+                    parent,
+                    name: "Boxes".into(),
+                    type_default: -1,
+                },
+                Operation::Links {
+                    parent: requested,
+                    links: vec![crate::outfits::OutfitLink {
+                        target: id(3),
+                        name: "Box".into(),
+                        desc: String::new(),
+                        folder: false,
+                        inv_type: 6,
+                    }],
+                },
+            ],
+            refresh: vec![parent, requested],
+            ..Default::default()
+        };
+        let reply = mutate_udp(
+            &crate::test_http_client(),
+            Some(&format!("{url}/create")),
+            &format!("{url}/fetch"),
+            Uuid::nil(),
+            change,
+            |_| std::future::ready(Ok(())),
+            move |edit| {
+                log.lock().expect("edits").push(edit);
+                std::future::ready(Ok(()))
+            },
+            |_| {},
+            &|_| {},
+        )
+        .await;
+        task.abort();
+        assert!(reply.is_ok(), "{reply:?}");
+        let sent = sent.lock().expect("edits");
+        assert!(
+            !sent.iter().any(|e| matches!(e, UdpEdit::CreateFolder { .. })),
+            "no CreateInventoryFolder with the capability"
+        );
+        let [UdpEdit::Link { parent: linked, .. }] = sent.as_slice() else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(*linked, assigned);
+    }
+
+    #[test]
+    fn a_folder_update_sends_the_parent_and_type_it_has() {
+        let edits = udp_edits(&patch(id(4), true, llsd_map! { "name" => "Looks" }), &known()).unwrap();
+        assert_eq!(
+            edits,
+            [UdpEdit::UpdateFolder {
+                id: id(4),
+                parent: id(5),
+                name: "Looks".into(),
+                type_default: 47,
+            }]
+        );
+    }
+
+    #[test]
+    fn nothing_is_guessed_for_an_item_or_folder_the_viewer_does_not_hold() {
+        for folder in [false, true] {
+            assert!(udp_edits(&patch(id(9), folder, llsd_map! { "name" => "New" }), &Known::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn what_only_ais_stores_fails_rather_than_half_applies() {
+        for body in [
+            metadata_favorite(true),
+            metadata_thumbnail(id(7)),
+            llsd_map! { "name" => "New", "favorite" => llsd_map! { "toggled" => true } },
+        ] {
+            assert!(udp_edits(&patch(id(1), false, body), &known()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_permissions_change_sends_the_whole_item_with_its_new_masks() {
+        let body = llsd_map! { "permissions" => llsd_map! {
+        "next_owner_mask" => 0x0008_2000, "group_mask" => 0x0000_4000, "everyone_mask" => 0x0000_8000 } };
+        let edits = udp_edits(&patch(id(1), false, body), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let expected = InvItem {
+            next_owner_mask: 0x0008_2000,
+            group_mask: 0x0000_4000,
+            everyone_mask: 0x0000_8000,
+            ..known().items[&id(1)].clone()
+        };
+        assert_eq!(**item, expected);
+        // a mask the patch leaves out stays as the viewer holds it
+        let lone = llsd_map! { "permissions" => llsd_map! { "next_owner_mask" => 0x0000_a000 } };
+        let edits = udp_edits(&patch(id(1), false, lone), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        assert_eq!((item.next_owner_mask, item.group_mask, item.everyone_mask), (0x0000_a000, 0, 0));
+    }
+
+    #[test]
+    fn a_sale_change_and_the_object_flags_go_in_the_item_update() {
+        let body = llsd_map! { "sale_info" => llsd_map! { "sale_type" => 2, "sale_price" => 150 }, "flags" => 0x0010_0000 };
+        let edits = udp_edits(&patch(id(1), false, body), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let expected = InvItem {
+            sale_type: 2,
+            sale_price: 150,
+            flags: 0x0010_0000,
+            ..known().items[&id(1)].clone()
+        };
+        assert_eq!(**item, expected);
+    }
+
+    #[test]
+    fn the_properties_save_of_name_and_permissions_is_one_item_update() {
+        // what the inventory Properties send on each change
+        let body = llsd_map! { "name" => "New", "desc" => "Kept",
+        "permissions" => llsd_map! { "next_owner_mask" => 0x0000_8000, "group_mask" => 0, "everyone_mask" => 0x0000_8000 },
+        "sale_info" => llsd_map! { "sale_type" => 0, "sale_price" => 25 } };
+        let edits = udp_edits(&patch(id(1), false, body), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let expected = InvItem {
+            name: "New".into(),
+            next_owner_mask: 0x0000_8000,
+            everyone_mask: 0x0000_8000,
+            ..known().items[&id(1)].clone()
+        };
+        assert_eq!(**item, expected);
+    }
+
+    #[test]
+    fn what_the_item_update_cannot_carry_still_fails() {
+        for body in [
+            llsd_map! { "permissions" => llsd_map! { "next_owner_mask" => 0x0000_8000 }, "thumbnail" => metadata_thumbnail(id(7))["thumbnail"].clone() },
+            llsd_map! { "sale_info" => llsd_map! { "sale_type" => 1 }, "favorite" => llsd_map! { "toggled" => true } },
+            // the owner and the creator are the server's, not the masks'
+            llsd_map! { "permissions" => llsd_map! { "owner_id" => id(9) } },
+            llsd_map! { "permissions" => 0x0000_8000 },
+            llsd_map! { "sale_info" => llsd_map! { "sale_type" => 7 } },
+        ] {
+            assert!(udp_edits(&patch(id(1), false, body), &known()).is_err());
+        }
+        // UpdateInventoryFolder has no permissions
+        let masks = llsd_map! { "permissions" => llsd_map! { "group_mask" => 0 } };
+        assert!(udp_edits(&patch(id(4), true, masks), &known()).is_err());
+    }
+
+    #[test]
+    fn a_flag_or_sale_type_that_is_not_an_integer_fails() {
+        // `as_u32` / `as_i32` read these as 0: every flag cleared, or off sale
+        for body in [
+            llsd_map! { "flags" => "1048576" },
+            llsd_map! { "flags" => llsd_map! { "slam" => true } },
+            llsd_map! { "flags" => 1048576.0 },
+            llsd_map! { "sale_info" => llsd_map! { "sale_type" => "2" } },
+            llsd_map! { "sale_info" => llsd_map! { "sale_type" => 2.0 } },
+        ] {
+            assert!(udp_edits(&patch(id(1), false, body.clone()), &known()).is_err(), "{body:?}");
+        }
+        let body = llsd_map! { "flags" => 0x0010_0000, "sale_info" => llsd_map! { "sale_type" => 2 } };
+        assert!(udp_edits(&patch(id(1), false, body), &known()).is_ok());
+    }
+
+    #[test]
+    fn a_permissions_and_flags_change_is_confirmed_by_its_read_back() {
+        // bulk permissions on an object: masks and the slam flags it sets
+        let masks = llsd_map! { "next_owner_mask" => 0x0008_2000, "group_mask" => 0, "everyone_mask" => 0x0000_8000 };
+        let operations = [patch(id(1), false, llsd_map! { "permissions" => masks, "flags" => 0x0010_0000 })];
+        let read = |flags: u32, everyone_mask: u32| {
+            vec![FolderContents {
+                folder_id: id(2),
+                owner_id: id(9),
+                version: 4,
+                folders: Vec::new(),
+                items: vec![InvItem {
+                    flags,
+                    next_owner_mask: 0x0008_2000,
+                    everyone_mask,
+                    ..known().items[&id(1)].clone()
+                }],
+            }]
+        };
+        let created = HashMap::new();
+        assert!(confirmed(&operations, &created, &read(0x0010_0000, 0x0000_8000)));
+        // the server adds a bit of its own: the sent ones are still set
+        assert!(confirmed(&operations, &created, &read(0x0030_0000, 0x0000_8000)));
+        // a sent flag missing, or a mask not taken, is not confirmed
+        assert!(!confirmed(&operations, &created, &read(0, 0x0000_8000)));
+        assert!(!confirmed(&operations, &created, &read(0x0010_0000, 0)));
+    }
+
+    #[test]
+    fn a_rename_with_a_move_sends_the_new_parent_and_a_lone_move_sends_no_update() {
+        let body = llsd_map! { "name" => "New", "parent_id" => id(8) };
+        let edits = udp_edits(&patch(id(1), false, body), &known()).unwrap();
+        let [UdpEdit::UpdateItem(item)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        assert_eq!(item.parent, id(8));
+        let lone = llsd_map! { "parent_id" => id(8) };
+        assert!(udp_edits(&patch(id(1), false, lone), &known()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn folders_links_and_removals_become_their_messages() {
+        let folder = Operation::Folder {
+            id: id(1),
+            parent: id(2),
+            name: "New".into(),
+            type_default: -1,
+        };
+        assert_eq!(
+            udp_edits(&folder, &Known::default()).unwrap(),
+            [UdpEdit::CreateFolder {
+                id: id(1),
+                parent: id(2),
+                name: "New".into(),
+                type_default: -1,
+            }]
+        );
+        let links = Operation::Links {
+            parent: id(2),
+            links: vec![crate::outfits::OutfitLink {
+                target: id(3),
+                name: "Hair".into(),
+                desc: String::new(),
+                folder: false,
+                inv_type: 18,
+            }],
+        };
+        assert_eq!(
+            udp_edits(&links, &Known::default()).unwrap(),
+            [UdpEdit::Link {
+                parent: id(2),
+                target: id(3),
+                name: "Hair".into(),
+                desc: String::new(),
+                folder: false,
+                inv_type: 18,
+            }]
+        );
+        let delete = |folder| Operation::Delete { id: id(1), folder };
+        assert_eq!(udp_edits(&delete(false), &Known::default()).unwrap(), [UdpEdit::RemoveItem(id(1))]);
+        // RemoveInventoryFolder leaves the children: they are purged first
+        assert_eq!(
+            udp_edits(&delete(true), &Known::default()).unwrap(),
+            [UdpEdit::Purge(id(1)), UdpEdit::RemoveFolder(id(1))]
+        );
+        assert_eq!(
+            udp_edits(&Operation::Purge(id(1)), &Known::default()).unwrap(),
+            [UdpEdit::Purge(id(1))]
+        );
     }
 }

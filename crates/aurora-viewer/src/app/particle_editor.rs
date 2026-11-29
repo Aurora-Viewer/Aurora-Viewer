@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/particleeditor.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Build › Edit particles on the app's side: the editor opened on the
 //! selection, its target picker, Copy and Inject. Port of
 //! LLEditParticleSource / LLEnableEditParticleSource
@@ -40,6 +58,8 @@ pub(super) struct Inject {
 struct Pending {
     object: Uuid,
     source: String,
+    /// The script leaves the texture key for the user (`texture_key`).
+    texture_left_out: bool,
     step: Step,
     since: Instant,
 }
@@ -111,10 +131,16 @@ impl App {
         }
         match action {
             Some(Action::Copy) => {
+                let key = self.particle_texture_key();
                 let editor = &mut self.particle_editor;
-                ctx.copy_text(editor.params.script(editor.object));
+                ctx.copy_text(editor.params.script(editor.object, key));
+                let text = if key {
+                    aurora_i18n::tr!("particle-editor-copied")
+                } else {
+                    aurora_i18n::tr!("particle-editor-copied-without-texture")
+                };
                 editor.notice = Some(Notice {
-                    text: aurora_i18n::tr!("particle-editor-copied").into(),
+                    text: text.into(),
                     error: false,
                 });
             }
@@ -140,15 +166,25 @@ impl App {
         }
     }
 
+    /// Whether the script may carry the texture's key: the default image, or
+    /// a texture the asset id rule allows (`AssetIds::shown`). The Legacy
+    /// Viewer writes any key; others are left for the user to paste.
+    fn particle_texture_key(&self) -> bool {
+        let texture = self.particle_editor.params.texture;
+        texture.is_nil() || crate::world::inventory::asset_ids::AssetIds::of(&self.world).shown(&texture)
+    }
+
     /// onInjectButtonClicked: our folder, made when missing.
     fn particle_inject_start(&mut self) {
         if self.particle_inject.busy() {
             return;
         }
         let object = self.particle_editor.object;
+        let key = self.particle_texture_key();
         let pending = |step| Pending {
             object,
-            source: self.particle_editor.params.script(object),
+            source: self.particle_editor.params.script(object, key),
+            texture_left_out: !key,
             step,
             since: Instant::now(),
         };
@@ -252,7 +288,7 @@ impl App {
             },
             handle: self.world.main_region.unwrap_or_default(),
             options: ScriptOptions {
-                mono: true,
+                compile: aurora_net::scripts::CompileTarget::Mono,
                 running: true,
                 experience: Uuid::nil(),
             },
@@ -287,12 +323,23 @@ impl App {
             self.particle_inject_failed(aurora_i18n::tr!("particle-editor-object-gone").to_owned());
             return;
         };
-        self.build.send(drop.command);
-        self.flush_build();
+        // (past RLVa's attachment locks, as LLViewerObject::saveScript asks
+        // nothing of it; with RLVa off an actor's command is not sent)
+        let actor = if self.rlva_switch.running() {
+            crate::world::rlva::policy::PARTICLE_EDITOR
+        } else {
+            Uuid::nil()
+        };
+        self.send_from(NetCommand::Build(drop.command), actor);
         self.build.contents_changed(p.object);
         self.particle_editor.busy = false;
+        let text = if p.texture_left_out {
+            aurora_i18n::tr!("particle-editor-injected-without-texture")
+        } else {
+            aurora_i18n::tr!("particle-editor-injected")
+        };
         self.particle_editor.notice = Some(Notice {
-            text: aurora_i18n::tr!("particle-editor-injected").into(),
+            text: text.into(),
             error: false,
         });
     }

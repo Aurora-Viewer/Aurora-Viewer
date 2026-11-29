@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline AO assets, inventory links and simulator state transitions.
 
 use super::*;
@@ -384,9 +399,15 @@ pub fn assets(scene: &mut crate::scene::Scene) {
         } else {
             crate::demo::idle_animation()
         };
-        scene
-            .anims
-            .insert(state.motion(), Arc::new(crate::scene::anim::BoundAnim::bind(a, &rig)));
+        let clip = Arc::new(crate::scene::anim::BoundAnim::bind(a, &rig));
+        scene.anims.insert(state.motion(), clip.clone());
+        if matches!(state, State::Walking | State::Running) {
+            for male in [false, true] {
+                scene
+                    .anims
+                    .insert(crate::scene::default_motions::walk_run_asset(state.motion(), male), clip.clone());
+            }
+        }
     }
     scene.anims.insert(
         SIT_GENERIC,

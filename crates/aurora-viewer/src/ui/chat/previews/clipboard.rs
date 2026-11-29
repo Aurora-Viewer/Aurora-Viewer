@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A copied picture is also a file on Windows, where Explorer cannot paste
 //! a bitmap. Encode/publish the PNG and offer both formats on one worker.
 
@@ -88,7 +100,7 @@ mod native {
                 .name("image-clipboard".into())
                 .spawn(move || {
                     while let Ok((ctx, image)) = rx.recv() {
-                        let result = copy(&crate::settings::cache_dir().join("clipboard-images"), &image);
+                        let result = copy(&crate::settings::asset_cache_dir().join(crate::cache::CLIPBOARD_IMAGES), &image);
                         finish(&ctx, &image, result);
                     }
                 })
@@ -118,7 +130,7 @@ mod native {
             let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
             writer.write_image_data(&rgba).map_err(|error| error.to_string())?;
         }
-        crate::cache::write(&path, &bytes).map_err(|error| error.to_string())?;
+        crate::cache::write_plain(&path, &bytes).map_err(|error| error.to_string())?;
         Ok((path, rgba))
     }
 

@@ -1,13 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Editing the worn shape without replacing authoritative server state.
 //! LLPanelEditWearable / LLAgentWearables (Firestorm, originally LGPL 2.1).
 
 pub mod camera;
 pub mod catalog;
 pub mod demo;
-mod material;
+pub(crate) mod material;
 mod preview;
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod xml_export;
+pub mod xml_import;
 use crate::{
     scene::{Scene, jobs::Jobs},
     world::World,
@@ -43,14 +57,22 @@ impl Draft {
             .inventory
             .items
             .get(&self.item.id)
-            .is_some_and(|i| i.owner == world.agent_id && i.owner_mask & 0x4000 != 0)
+            .is_some_and(|i| crate::world::inventory::actions::agent_mask(i, world.agent_id) & 0x4000 != 0)
+    }
+    /// Export XML: `actions::appearance_xml_export_allowed`.
+    pub fn can_export_xml(&self, world: &World) -> bool {
+        world
+            .inventory
+            .items
+            .get(&self.item.id)
+            .is_some_and(|i| crate::world::inventory::actions::appearance_xml_export_allowed(i, world.agent_id))
     }
     pub fn can_copy(&self, world: &World) -> bool {
         world
             .inventory
             .items
             .get(&self.item.id)
-            .is_some_and(|i| i.owner == world.agent_id && i.owner_mask & 0x8000 != 0)
+            .is_some_and(|i| crate::world::inventory::actions::agent_mask(i, world.agent_id) & 0x8000 != 0)
     }
     pub fn value(&self, param: &catalog::Param) -> f32 {
         self.edited
@@ -112,6 +134,10 @@ pub struct State {
     model_tx: mpsc::Sender<(u64, u64, Vec<Hint>)>,
     model_rx: mpsc::Receiver<(u64, u64, Vec<Hint>)>,
     model_requested: Instant,
+    /// Import of an appearance XML into the draft.
+    pub xml: xml_import::Import,
+    /// Export of the draft to an appearance XML.
+    pub xml_export: xml_export::Export,
 }
 impl Default for State {
     fn default() -> Self {
@@ -156,6 +182,8 @@ impl Default for State {
             model_tx,
             model_rx,
             model_requested: Instant::now() - Duration::from_secs(1),
+            xml: xml_import::Import::default(),
+            xml_export: xml_export::Export::default(),
         }
     }
 }

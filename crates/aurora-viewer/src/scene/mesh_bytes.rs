@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What is held of a mesh asset: the parts of it downloaded or read so far,
 //! each at its place in the asset, and their disk cache file.
 //!
@@ -108,7 +119,7 @@ impl MeshBytes {
         // same file must not cross)
         static WRITING: Mutex<()> = Mutex::new(());
         let _one = WRITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(mut held) = std::fs::read(path).ok().and_then(MeshBytes::decode) else {
+        let Some(mut held) = crate::cache::read(path).ok().and_then(MeshBytes::decode) else {
             return crate::cache::write(path, &self.encode());
         };
         let before = (held.whole, held.parts.len(), held.held());
@@ -259,7 +270,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-mesh-save-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("dir");
         let path = dir.join("asset.mesh");
-        let read = || MeshBytes::decode(std::fs::read(&path).expect("file")).expect("cache file");
+        let read = || MeshBytes::decode(crate::cache::read(&path).expect("file")).expect("cache file");
 
         // a whole asset on disk, then a few of its blocks
         let whole = part(0, 6000);

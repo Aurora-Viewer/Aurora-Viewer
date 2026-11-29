@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::layout::{Edges, TITLE_BAR_H, TITLE_GRIP, keep_title_in};
 
@@ -6,6 +18,7 @@ struct Fixture {
     frame: usize,
     fixed: bool,
     framed: bool,
+    details: bool,
     auto_height: bool,
     body_height: f32,
     open: bool,
@@ -24,6 +37,7 @@ impl Fixture {
             frame: 0,
             fixed,
             framed,
+            details: false,
             auto_height: false,
             body_height: 180.0,
             open: true,
@@ -62,6 +76,10 @@ impl Fixture {
                 }
                 if self.framed {
                     floater = floater.framed_header("box");
+                }
+                if self.details {
+                    floater.header_status.push(("check", "Owned and modifiable".into(), p.ink));
+                    floater.header_summary = Some("Impact 1 - 14951 available    1 object - 1 prim".into());
                 }
                 if self.auto_height {
                     floater = floater.auto_height();
@@ -185,6 +203,10 @@ fn minimized_title_can_be_dragged_and_does_not_expand_on_single_click() {
 #[test]
 fn inspector_header_restores_geometry_and_preserves_hidden_contents() {
     let mut f = Fixture::with_header(false, true);
+    f.details = true;
+    for _ in 0..8 {
+        f.show(vec![]);
+    }
     let expanded = f.show(vec![]);
     let collapsed = f.double_click(f.title());
     assert!(collapsed.height() >= 40.0 && collapsed.height() < 50.0, "{collapsed:?}");
@@ -220,6 +242,69 @@ fn toggling_a_minimized_floater_expands_it_and_a_shown_one_closes() {
     assert!(f.bodies > bodies, "the contents are shown again");
     toggle_floater(&f.ctx, "collapse_fixture", &mut f.open);
     assert!(!f.open, "a window shown closes");
+}
+
+/// The toolbar button of a window the app opens itself (issue #2143):
+/// closed, it asks the app to open it; minimized, it expands; shown, it
+/// closes through the window's own close, as its cross would.
+#[test]
+fn toggling_a_floater_the_app_opens_closes_it_as_its_cross_does() {
+    let mut f = Fixture::new(false);
+    f.double_click(f.title());
+    assert!(floater_minimized(&f.ctx, "collapse_fixture"));
+    assert!(!toggle_floater_closing(&f.ctx, "collapse_fixture", f.open));
+    for _ in 0..8 {
+        f.show(vec![]);
+    }
+    assert!(f.open, "a minimized window stays open");
+    assert!(!floater_minimized(&f.ctx, "collapse_fixture"));
+    assert!(!toggle_floater_closing(&f.ctx, "collapse_fixture", f.open));
+    assert!(f.open, "the window closes itself, when it is drawn");
+    f.show(vec![]);
+    assert!(!f.open, "a window shown closes");
+    assert!(
+        toggle_floater_closing(&f.ctx, "collapse_fixture", f.open),
+        "a closed one asks to be opened"
+    );
+}
+
+/// A close asked for a window not drawn on that frame nor the next is
+/// dropped: it does not close the window when it opens later.
+#[test]
+fn a_close_asked_of_a_window_not_drawn_is_forgotten() {
+    let mut f = Fixture::new(false);
+    f.open = false;
+    f.show(vec![]);
+    close_floater(&f.ctx, "collapse_fixture");
+    f.show(vec![]);
+    f.show(vec![]);
+    f.open = true;
+    f.show(vec![]);
+    f.show(vec![]);
+    assert!(f.open);
+    // drawn on the next frame, it closes
+    close_floater(&f.ctx, "collapse_fixture");
+    f.show(vec![]);
+    assert!(!f.open);
+}
+
+/// With the interface hidden, the toolbar button still closes the window,
+/// as it does the windows it toggles itself.
+#[test]
+fn a_close_asked_of_a_hidden_window_closes_it() {
+    let mut f = Fixture::new(false);
+    hide_windows(&f.ctx, true, HideKeep::None);
+    f.show(vec![]);
+    let bodies = f.bodies;
+    f.show(vec![]);
+    assert_eq!(f.bodies, bodies, "the window is hidden");
+    assert!(f.open);
+    close_floater(&f.ctx, "collapse_fixture");
+    f.show(vec![]);
+    assert!(!f.open);
+    hide_windows(&f.ctx, false, HideKeep::None);
+    f.show(vec![]);
+    assert!(!f.open, "it does not come back with the interface");
 }
 
 /// A window closed while minimized, by its close button or from outside,
@@ -444,4 +529,12 @@ fn a_floater_paints_between_the_bars_only() {
         clip.top() >= room().top() - 0.5 && clip.bottom() <= room().bottom() + 0.5,
         "{clip:?}"
     );
+}
+
+#[test]
+fn ordinary_floater_title_icon_is_square_when_minimized_and_minus_when_expanded() {
+    assert_eq!(minimize_title_icon(false, true), "square");
+    assert_eq!(minimize_title_icon(false, false), "minus");
+    assert_eq!(minimize_title_icon(true, true), "arrows-maximize");
+    assert_eq!(minimize_title_icon(true, false), "arrows-minimize");
 }

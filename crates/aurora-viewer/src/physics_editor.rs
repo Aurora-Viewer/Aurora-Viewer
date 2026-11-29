@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h,
+//   newview/llviewerwearable.cpp, newview/llviewerwearable.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml,
+//   newview/skins/default/xui/en/panel_edit_physics.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Editing the worn physics layer (wearable type 15) and "New physics".
 //! LLPanelEditWearable's physics panel (indra/newview/llpaneleditwearable.cpp,
 //! skins/default/xui/en/panel_edit_physics.xml) and
@@ -9,6 +27,7 @@
 //! physics (`scene/body_physics.rs`): a slider changes the bounce at once,
 //! and nothing reaches the simulator until the layer is saved.
 
+use crate::world::appearance::FT_CLOTHING;
 use crate::{shape_editor::Draft, world::World};
 use aurora_assets::wearable::Wearable;
 use aurora_net::{NetCommand, inventory::InvItem};
@@ -17,9 +36,6 @@ use uuid::Uuid;
 
 /// Wearable type of a physics layer (LLWearableType::WT_PHYSICS).
 pub const KIND: u8 = 15;
-/// Clothing folder, where "New physics" is created
-/// (LLFolderType::assetTypeToFolderType(AT_CLOTHING)).
-const FT_CLOTHING: i32 = 5;
 /// Sex parameter of the shape (above 0.5: male).
 const PARAM_MALE: i32 = 80;
 
@@ -260,6 +276,10 @@ pub struct State {
     edit_when_worn: Option<Uuid>,
     /// AURORA_DEMO_PHYSICS_EDIT=drag: when the sliders start moving.
     pub(crate) demo_drag: Option<std::time::Instant>,
+    /// Import of an appearance XML into the draft.
+    pub xml: crate::shape_editor::xml_import::Import,
+    /// Export of the draft to an appearance XML.
+    pub xml_export: crate::shape_editor::xml_export::Export,
 }
 
 impl State {

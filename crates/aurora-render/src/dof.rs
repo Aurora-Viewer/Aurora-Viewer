@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl,
+//   newview/app_settings/shaders/class1/deferred/dofCombineF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
+//     Copyright (C) 2007-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Depth of field (LLPipeline::renderDoF, newview/pipeline.cpp, and its
 //! shaders cofF.glsl / postDeferredF.glsl / dofCombineF.glsl, originally
 //! LGPL 2.1): the circle of confusion of Firestorm's thin lens, the blur
@@ -182,7 +196,15 @@ impl Dof {
         self.targets = None;
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), hdr: wgpu::TextureFormat, post: &PostInputs) {
+    /// Whether the targets for `size` are made (`ensure_targets` would
+    /// make nothing).
+    pub(crate) fn has_targets(&self, size: (u32, u32)) -> bool {
+        self.targets.as_ref().is_some_and(|t| t.size == size)
+    }
+
+    /// The targets for `size`, made if needed (the renderer makes them
+    /// first, checked: renderer.rs `first_use`).
+    pub(crate) fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), hdr: wgpu::TextureFormat, post: &PostInputs) {
         if self.targets.as_ref().is_none_or(|t| t.size != size) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = |label: &str, w: u32, h: u32, f: wgpu::TextureFormat| crate::renderer::make_view(device, label, w, h, f, 1, usage).1;

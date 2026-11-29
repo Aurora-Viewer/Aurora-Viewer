@@ -1,12 +1,37 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, newview/llaisapi.h, newview/llenvironment.cpp,
+//   newview/llenvironment.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, llinventory/llpermissions.cpp,
+//   llinventory/llpermissions.h, llinventory/llpermissionsflags.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   llinventory/llsaleinfo.cpp, llinventory/llsaleinfo.h,
+//   newview/llsettingsvo.cpp, newview/llsettingsvo.h,
+//   newview/llviewerinventory.cpp, newview/llviewermenufile.cpp,
+//   newview/llviewermenufile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llfloaterscriptrecover.cpp
+//     Copyright (c) 2011-2012, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Materials use CreateInventoryItem followed by UpdateMaterialAgentInventory,
-//! as LLMaterialEditor::createInventoryItem (Firestorm, originally LGPL 2.1).
+//! as LLMaterialEditor::createInventoryItem (indra/newview/llmaterialeditor.cpp, originally LGPL 2.1);
+//! the new item's name and rights go through AIS, or UpdateInventoryItem on a
+//! grid without it (update_inventory_item, indra/newview/llviewerinventory.cpp).
 //! The callback owns its request; unrelated inventory creations cannot finish it.
 
 use super::*;
 use crate::inventory::{
     InvItem,
     operations::{Mutation, Operation},
-    upload::{Error, Kind, Receipt, Request},
+    upload::{Error, Kind, Receipt, Rejection, Request},
 };
 
 #[derive(Default)]
@@ -70,24 +95,94 @@ struct SettingsCreate {
     asset_type: i32,
 }
 
+fn material_save_error(reason: String) -> Error {
+    let rejection = Rejection::from_message(&reason);
+    log::warn!("material inventory save did not confirm: {rejection:?}");
+    Error::Uncertain(rejection)
+}
+
 /// PERM_COPY (llpermissionsflags.h).
 const PERM_COPY: u32 = 0x8000;
 /// LLFloaterPerms::getNextOwnerPerms("Settings") with Firestorm's defaults:
 /// PERM_MOVE, plus SettingsNextOwnerModify and SettingsNextOwnerTransfer
 /// (on); SettingsNextOwnerCopy is not defined, so it reads as off.
 const SETTINGS_NEXT_OWNER: u32 = 0x0008_0000 | 0x4000 | 0x2000;
+/// PERM_MOVE | PERM_TRANSFER, LLScriptRecoverQueue::recoverNext's next
+/// owner rights for a recovered script.
+const SCRIPT_RECOVERY_NEXT_OWNER: u32 = 0x0008_0000 | 0x2000;
+
+/// The capabilities of a material upload (LLObjectsMaterialItemCallback::fire,
+/// indra/newview/llmaterialeditor.cpp).
+#[derive(Debug, Default, PartialEq)]
+struct MaterialCaps {
+    /// UpdateMaterialAgentInventory, then FetchInventory2 to read the saved item.
+    upload: String,
+    fetch: String,
+    /// InventoryAPIv3 and FetchInventoryDescendents2 for the item's name and
+    /// rights; `None` on a grid without AIS (OpenSim), where they go over the
+    /// circuit instead.
+    ais: Option<(String, String)>,
+}
+
+impl MaterialCaps {
+    /// update_inventory_item (indra/newview/llviewerinventory.cpp, `[UDP-Msg]`)
+    /// picks AIS whenever the region offers InventoryAPIv3 (AISAPI::isAvailable),
+    /// UpdateInventoryItem otherwise. Only the material upload itself is required.
+    fn choose(upload: Option<String>, fetch: Option<String>, ais: Option<String>, descendants: Option<String>) -> Option<Self> {
+        let (upload, fetch) = upload.zip(fetch)?;
+        let ais = match ais {
+            Some(ais) => Some((ais, descendants?)),
+            None => None,
+        };
+        Some(Self { upload, fetch, ais })
+    }
+}
+
+/// The `[UDP-Msg]` branch of update_inventory_item(id, updates, NULL) that
+/// LLObjectsMaterialItemCallback::fire sends when the new material item's
+/// name or rights differ from the upload's: the server's item with the new
+/// name and rights, a null transaction and callback 0, as the Legacy Viewer
+/// sends it (LLViewerInventoryItem::packMessage). `None` when nothing changes.
+fn material_item_update(
+    agent: Uuid,
+    session: Uuid,
+    item: &InvItem,
+    name: &str,
+    rights: crate::inventory::upload::Permissions,
+) -> Option<UpdateInventoryItem> {
+    let named = InvItem {
+        name: name.to_owned(),
+        ..item.clone()
+    };
+    let update = permission_update(&named, rights, 0);
+    let changed = field_str(&update.name) != item.name
+        || (update.next_owner_mask, update.group_mask, update.everyone_mask) != (item.next_owner_mask, item.group_mask, item.everyone_mask);
+    if !changed {
+        return None;
+    }
+    let mut message = UpdateInventoryItem::default();
+    message.agent_data.agent_id = agent;
+    message.agent_data.session_id = session;
+    message.agent_data.transaction_id = Uuid::nil();
+    message.inventory_data.push(update);
+    Some(message)
+}
 
 struct Pending {
     started: Instant,
     request: Uuid,
     upload: Request,
-    caps: (String, String, String, String),
+    caps: MaterialCaps,
     legacy_asset: Option<Uuid>,
     permissions_applied: bool,
 }
 
 /// LLViewerInventoryItem::updateServer(false), including the legacy checksum.
-fn permission_update(item: &InvItem, rights: crate::inventory::upload::Permissions, callback: u32) -> update_inventory_item::InventoryData {
+pub(super) fn permission_update(
+    item: &InvItem,
+    rights: crate::inventory::upload::Permissions,
+    callback: u32,
+) -> update_inventory_item::InventoryData {
     let uuid_sum = |id: Uuid| {
         id.as_bytes()
             .as_chunks::<4>()
@@ -352,12 +447,13 @@ impl Session<'_> {
             });
             return;
         }
-        let caps = self
-            .main_cap("UpdateMaterialAgentInventory")
-            .zip(self.main_cap("FetchInventory2"))
-            .zip(self.main_cap("InventoryAPIv3"))
-            .zip(self.main_cap("FetchInventoryDescendents2"));
-        let Some((((cap, fetch), ais), descendants)) = caps else {
+        let caps = MaterialCaps::choose(
+            self.main_cap("UpdateMaterialAgentInventory"),
+            self.main_cap("FetchInventory2"),
+            self.main_cap("InventoryAPIv3"),
+            self.main_cap("FetchInventoryDescendents2"),
+        );
+        let Some(caps) = caps else {
             emit(
                 self.sh,
                 NetEvent::AssetUploaded {
@@ -367,6 +463,19 @@ impl Session<'_> {
             );
             return;
         };
+        // Refused before CreateInventoryItem, so no empty material is left behind
+        // and the reason is certain (nothing was sent).
+        if let Err(reason) = crate::inventory::operations::material_content_check(&upload.data) {
+            log::warn!("material {} not uploaded: {reason}", upload.name);
+            emit(
+                self.sh,
+                NetEvent::AssetUploaded {
+                    request,
+                    result: Err(Error::Refused(Rejection::from_message(&reason))),
+                },
+            );
+            return;
+        }
         if self.asset_imports.creates.len() >= 8 || upload.expected_cost != 0 {
             emit(
                 self.sh,
@@ -396,7 +505,7 @@ impl Session<'_> {
                 started: Instant::now(),
                 request,
                 upload,
-                caps: (cap, fetch, ais, descendants),
+                caps,
                 legacy_asset: None,
                 permissions_applied: false,
             },
@@ -522,6 +631,84 @@ impl Session<'_> {
         self.send_main(&message, true);
     }
 
+    /// LLScriptRecoverQueue::recoverNext (indra/newview/
+    /// llfloaterscriptrecover.cpp): a script item under `parent` with
+    /// PERM_MOVE | PERM_TRANSFER for the next owner and no transaction, its
+    /// text uploaded once the callback names it (onCreateScript).
+    pub(super) fn create_script_item(&mut self, request: Uuid, parent: Uuid, name: String, description: String, source: String) {
+        let cap = self.main_cap("UpdateScriptAgent");
+        let valid = !parent.is_nil() && !name.trim().is_empty() && name.len() <= 255 && source.len() <= crate::scripts::MAX_SOURCE;
+        let Some(cap) = cap.filter(|_| valid && self.asset_imports.settings.len() < 8) else {
+            emit(
+                self.sh,
+                NetEvent::InventoryContentSaved {
+                    request,
+                    item: Uuid::nil(),
+                    result: Err(aurora_i18n::tr!("script-save-unavailable").into()),
+                },
+            );
+            return;
+        };
+        let callback = self.inventory_callback(false);
+        let mut message = CreateInventoryItem::default();
+        message.agent_data.agent_id = self.agent_id();
+        message.agent_data.session_id = self.session_id();
+        message.inventory_block.folder_id = parent;
+        message.inventory_block.callback_id = callback;
+        message.inventory_block.next_owner_mask = SCRIPT_RECOVERY_NEXT_OWNER;
+        // AT_LSL_TEXT, IT_LSL, NO_INV_SUBTYPE
+        message.inventory_block.type_ = 10;
+        message.inventory_block.inv_type = 10;
+        message.inventory_block.wearable_type = 0;
+        message.inventory_block.name = str_field(&name);
+        message.inventory_block.description = str_field(&description);
+        self.asset_imports.settings.insert(
+            callback,
+            SettingsCreate {
+                started: Instant::now(),
+                request,
+                folder: parent,
+                data: source.into_bytes(),
+                // the text goes up through UpdateScriptAgent alone
+                caps: (cap, String::new()),
+                asset_type: 10,
+            },
+        );
+        self.send_main(&message, true);
+    }
+
+    /// onCreateScript / onSavedScript: the recovered text, compiled for Mono.
+    /// A script that does not compile is saved all the same, as the Legacy
+    /// Viewer does (only an HTTP failure fails the recovery).
+    fn recovered_script_created(&mut self, pending: SettingsCreate, item: &InvItem) {
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        let mut item = item.clone();
+        tokio::spawn(async move {
+            let target = crate::scripts::ScriptTarget {
+                object: Uuid::nil(),
+                item: item.id,
+            };
+            let options = crate::scripts::ScriptOptions {
+                compile: crate::scripts::CompileTarget::for_item(item.flags),
+                running: false,
+                experience: Uuid::nil(),
+            };
+            let source = String::from_utf8_lossy(&pending.data).into_owned();
+            let result = crate::scripts::save(&http, &pending.caps.0, target, options, source)
+                .await
+                .map(|saved| {
+                    item.asset_id = saved.asset;
+                    item.clone()
+                });
+            let _ = events.send(NetEvent::InventoryContentSaved {
+                request: pending.request,
+                item: item.id,
+                result,
+            });
+        });
+    }
+
     /// onInventoryItemCreated: everyone may copy the new settings item, then its asset
     /// goes up (updateInventoryItem).
     fn settings_created(&mut self, pending: SettingsCreate, item: &InvItem) {
@@ -535,6 +722,10 @@ impl Session<'_> {
                     result: Err(aurora_i18n::tr!("inventory-operations-the-server-did-not-confirm-the-save").into()),
                 },
             );
+            return;
+        }
+        if pending.asset_type == 10 {
+            self.recovered_script_created(pending, item);
             return;
         }
         if pending.asset_type == 56 && item.everyone_mask != PERM_COPY {
@@ -632,33 +823,47 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         let owner = self.agent_id();
         let item = item.clone();
+        let valid = !item.id.is_nil() && item.parent == pending.upload.folder && item.asset_type == 57 && item.owner == owner;
+        // Without AIS the name and rights go over the circuit before the
+        // material, in the order of LLObjectsMaterialItemCallback::fire.
+        if valid
+            && pending.caps.ais.is_none()
+            && let Some(message) = material_item_update(owner, self.session_id(), &item, &pending.upload.name, pending.upload.permissions)
+        {
+            self.send_main(&message, true);
+        }
         tokio::spawn(async move {
             let request = pending.request;
             let result = async {
-                if item.id.is_nil() || item.parent != pending.upload.folder || item.asset_type != 57 || item.owner != owner {
+                if !valid {
                     return Err(Error::Response);
                 }
-                let (cap, fetch, ais, descendants) = pending.caps;
-                let rights = pending.upload.permissions;
-                let change = Mutation {
-                    operations: vec![Operation::Patch {
-                        id: item.id,
-                        folder: false,
-                        body: aurora_llsd::llsd_map! {
-                            "name" => pending.upload.name.as_str(), "desc" => pending.upload.description.as_str(),
-                            "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => rights.next_owner as i32,
-                                "group_mask" => rights.group as i32, "everyone_mask" => rights.everyone as i32 }
-                        },
-                    }],
-                    refresh: vec![item.parent],
-                    ..Default::default()
-                };
-                crate::inventory::operations::mutate(&http, &ais, &descendants, owner, change)
-                    .await
-                    .map_err(|_| Error::Verification)?;
+                let MaterialCaps { upload: cap, fetch, ais } = pending.caps;
+                // LLObjectsMaterialItemCallback::fire (indra/newview/llmaterialeditor.cpp)
+                // uploads the material whatever becomes of the name and rights
+                // update: an item left without its material would never load.
+                if let Some((ais, descendants)) = ais {
+                    let rights = pending.upload.permissions;
+                    let change = Mutation {
+                        operations: vec![Operation::Patch {
+                            id: item.id,
+                            folder: false,
+                            body: aurora_llsd::llsd_map! {
+                                "name" => pending.upload.name.as_str(), "desc" => pending.upload.description.as_str(),
+                                "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => rights.next_owner as i32,
+                                    "group_mask" => rights.group as i32, "everyone_mask" => rights.everyone as i32 }
+                            },
+                        }],
+                        refresh: vec![item.parent],
+                        ..Default::default()
+                    };
+                    if let Err(reason) = crate::inventory::operations::mutate(&http, &ais, &descendants, owner, change).await {
+                        log::warn!("material item name and rights not confirmed, its material is sent anyway: {reason}");
+                    }
+                }
                 let saved = crate::inventory::operations::save_content(&http, &cap, &fetch, owner, item.id, 57, pending.upload.data)
                     .await
-                    .map_err(|_| Error::Unknown)?;
+                    .map_err(material_save_error)?;
                 if saved.id != item.id
                     || saved.parent != item.parent
                     || saved.owner != owner
@@ -697,6 +902,7 @@ impl Session<'_> {
             if pending.started.elapsed() < Duration::from_secs(60) {
                 return true;
             }
+            log::warn!("asset import creation timed out before the simulator confirmed inventory item creation");
             emit(
                 self.sh,
                 NetEvent::AssetUploaded {
@@ -712,6 +918,167 @@ impl Session<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Properties change on a grid without AIS: the masks and the sale
+    /// info packed as LLViewerInventoryItem::packMessage does, and the
+    /// checksum following them (LLInventoryItem::getCRC32).
+    #[test]
+    fn a_properties_change_over_the_circuit_packs_its_masks_sale_and_checksum() {
+        use crate::inventory::operations::{Known, Operation, UdpEdit, udp_edits};
+        let item = InvItem {
+            id: Uuid::from_u128(1),
+            parent: Uuid::from_u128(2),
+            asset_type: 7,
+            inv_type: 7,
+            name: "Note".into(),
+            owner_mask: 0x7fff_ffff,
+            base_mask: 0x7fff_ffff,
+            next_owner_mask: 0x7fff_ffff,
+            ..Default::default()
+        };
+        let known = Known {
+            items: std::collections::HashMap::from([(item.id, item.clone())]),
+            ..Default::default()
+        };
+        let body = aurora_llsd::llsd_map! {
+            "name" => "Note", "desc" => "",
+            "permissions" => aurora_llsd::llsd_map! { "next_owner_mask" => 0x0008_2000, "group_mask" => 0x0000_4000, "everyone_mask" => 0x0000_8000 },
+            "sale_info" => aurora_llsd::llsd_map! { "sale_type" => 2, "sale_price" => 10 }
+        };
+        let edits = udp_edits(
+            &Operation::Patch {
+                id: item.id,
+                folder: false,
+                body,
+            },
+            &known,
+        )
+        .expect("fits the circuit");
+        let [UdpEdit::UpdateItem(edited)] = edits.as_slice() else {
+            panic!("{edits:?}");
+        };
+        let rights = crate::inventory::upload::Permissions {
+            next_owner: edited.next_owner_mask,
+            group: edited.group_mask,
+            everyone: edited.everyone_mask,
+        };
+        let sent = permission_update(edited, rights, 0);
+        assert_eq!(
+            (sent.next_owner_mask, sent.group_mask, sent.everyone_mask),
+            (0x0008_2000, 0x0000_4000, 0x0000_8000)
+        );
+        assert_eq!((sent.sale_type, sent.sale_price), (2, 10));
+        let before = permission_update(
+            &item,
+            crate::inventory::upload::Permissions {
+                next_owner: 0,
+                group: 0,
+                everyone: 0,
+            },
+            0,
+        );
+        // the group and everyone masks count, the next owner's does not
+        // (LLPermissions::getCRC32), the sale info as LLSaleInfo::getCRC32
+        assert_eq!(sent.crc, before.crc.wrapping_add(0x0000_4000 + 0x0000_8000 + 10 + 2 * 0x0707_3096));
+    }
+
+    #[test]
+    fn material_save_error_keeps_the_server_reason() {
+        assert_eq!(
+            material_save_error("server rejected blend map".into()),
+            Error::Uncertain(Rejection {
+                status: None,
+                identifier: String::new(),
+                messages: vec!["server rejected blend map".into()],
+            })
+        );
+    }
+
+    #[test]
+    fn material_rights_use_ais_when_offered_and_the_circuit_otherwise() {
+        let cap = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            MaterialCaps::choose(cap("up"), cap("fetch"), cap("ais"), cap("desc")),
+            Some(MaterialCaps {
+                upload: "up".into(),
+                fetch: "fetch".into(),
+                ais: Some(("ais".into(), "desc".into())),
+            })
+        );
+        // OpenSim: no InventoryAPIv3, the upload still starts (#4253)
+        for descendants in [None, cap("desc")] {
+            assert_eq!(
+                MaterialCaps::choose(cap("up"), cap("fetch"), None, descendants),
+                Some(MaterialCaps {
+                    upload: "up".into(),
+                    fetch: "fetch".into(),
+                    ais: None,
+                })
+            );
+        }
+        assert_eq!(MaterialCaps::choose(None, cap("fetch"), cap("ais"), cap("desc")), None);
+        assert_eq!(MaterialCaps::choose(cap("up"), None, None, None), None);
+        assert_eq!(MaterialCaps::choose(cap("up"), cap("fetch"), cap("ais"), None), None);
+    }
+
+    #[test]
+    fn material_udp_update_renames_and_applies_rights_like_the_legacy_viewer() {
+        let (agent, session) = (Uuid::from_u128(5), Uuid::from_u128(6));
+        let item = InvItem {
+            id: Uuid::from_u128(1),
+            parent: Uuid::from_u128(2),
+            creator: agent,
+            owner: agent,
+            asset_type: 57,
+            inv_type: 26,
+            name: "Material".into(),
+            desc: "PBR".into(),
+            owner_mask: 0x7fff_ffff,
+            base_mask: 0x7fff_ffff,
+            next_owner_mask: 0x7fff_ffff,
+            created_at: 12,
+            ..Default::default()
+        };
+        let rights = crate::inventory::upload::Permissions {
+            next_owner: 0x8_2000,
+            group: 0,
+            everyone: PERM_COPY,
+        };
+        let message = material_item_update(agent, session, &item, "Brick", rights).unwrap();
+        assert_eq!(message.agent_data.agent_id, agent);
+        assert_eq!(message.agent_data.session_id, session);
+        assert_eq!(message.agent_data.transaction_id, Uuid::nil());
+        let [data] = message.inventory_data.as_slice() else {
+            panic!("one InventoryData block");
+        };
+        let renamed = InvItem {
+            name: "Brick".into(),
+            ..item.clone()
+        };
+        assert_eq!(*data, permission_update(&renamed, rights, 0));
+        assert_eq!((data.item_id, data.folder_id, data.callback_id), (item.id, item.parent, 0));
+        assert_eq!(data.transaction_id, Uuid::nil());
+        assert_eq!((data.type_, data.inv_type), (57, 26));
+        assert_eq!(
+            (field_str(&data.name), field_str(&data.description)),
+            ("Brick".to_owned(), "PBR".to_owned())
+        );
+        assert_eq!(
+            (data.next_owner_mask, data.group_mask, data.everyone_mask),
+            (0x8_2000, 0, PERM_COPY)
+        );
+
+        // fire only updates when the name or the rights differ
+        let applied = InvItem {
+            name: "Brick".into(),
+            next_owner_mask: 0x8_2000,
+            group_mask: 0,
+            everyone_mask: PERM_COPY,
+            ..item.clone()
+        };
+        assert!(material_item_update(agent, session, &applied, "Brick", rights).is_none());
+        assert!(material_item_update(agent, session, &applied, "Stone", rights).is_some());
+    }
 
     #[test]
     fn creation_defaults_only_update_the_expected_owned_item_and_preserve_owner_rights() {

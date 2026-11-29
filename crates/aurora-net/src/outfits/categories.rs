@@ -1,10 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, newview/llaisapi.h,
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llviewerinventory.cpp,
+//   newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outfit category metadata, following AISAPI::UpdateCategory, favorite_send,
 //! LLFloaterChangeItemThumbnail::setThumbnailId and LLInventoryModel::removeCategory
 //! (Firestorm indra/newview, originally LGPL 2.1). Deletion moves to Trash
 //! with MoveInventoryFolder, like LLViewerInventoryCategory::updateParentOnServer:
 //! AIS refuses a `parent_id` in a category PATCH (HTTP 400).
 
-use crate::inventory::operations::InventoryMove;
+use crate::inventory::operations::{InventoryMove, UdpEdit};
 use crate::inventory::{FolderContents, InvFolder};
 use aurora_llsd::{Llsd, llsd_map};
 use uuid::Uuid;
@@ -22,6 +38,9 @@ pub struct Mutation {
     pub folder: Uuid,
     pub parent: Uuid,
     pub update: Update,
+    /// The folder's type, filled by the viewer as the command leaves: a grid
+    /// without AIS keeps the one it is told.
+    pub type_default: Option<i32>,
 }
 
 impl Update {
@@ -47,7 +66,10 @@ impl Update {
                 folder.favorite = *favorite;
                 folder.favorite_known = true;
             }
-            Self::Thumbnail(id) => folder.thumbnail = *id,
+            Self::Thumbnail(id) => {
+                folder.thumbnail = *id;
+                folder.thumbnail_known = true;
+            }
             Self::Trash(parent) => folder.parent = *parent,
         }
     }
@@ -74,7 +96,46 @@ where
     F: FnOnce(InventoryMove) -> Fut,
     Fut: std::future::Future<Output = Result<(), String>>,
 {
+    let no_udp: Option<fn(UdpEdit) -> std::future::Ready<Result<(), String>>> = None;
+    apply(http, cap, fetch_cap, owner, change, send_move, no_udp).await
+}
+
+/// The same on a grid without AIS: a rename is an UpdateInventoryFolder, and
+/// favorites and thumbnails, which only AIS stores, fail.
+pub(crate) async fn mutate_udp<F, Fut, E, EFut>(
+    http: &reqwest::Client,
+    fetch_cap: &str,
+    owner: Uuid,
+    change: Mutation,
+    send_move: F,
+    send_edit: E,
+) -> Result<Vec<FolderContents>, String>
+where
+    F: FnOnce(InventoryMove) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+    E: FnOnce(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
+{
+    apply(http, "", fetch_cap, owner, change, send_move, Some(send_edit)).await
+}
+
+async fn apply<F, Fut, E, EFut>(
+    http: &reqwest::Client,
+    cap: &str,
+    fetch_cap: &str,
+    owner: Uuid,
+    change: Mutation,
+    send_move: F,
+    udp: Option<E>,
+) -> Result<Vec<FolderContents>, String>
+where
+    F: FnOnce(InventoryMove) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+    E: FnOnce(UdpEdit) -> EFut,
+    EFut: std::future::Future<Output = Result<(), String>>,
+{
     let mut parents = vec![change.parent];
+    let over_udp = udp.is_some();
     if let Update::Trash(parent) = change.update {
         if change.folder.is_nil() || parent.is_nil() {
             return Err(aurora_i18n::tr!("inventory-move-invalid-target").into());
@@ -88,6 +149,17 @@ where
         if parent != change.parent {
             parents.push(parent);
         }
+    } else if let Some(send_edit) = udp {
+        let (Update::Rename(name), Some(type_default)) = (&change.update, change.type_default) else {
+            return Err(aurora_i18n::tr!("session-inventory-change-not-supported-on-this-grid").into());
+        };
+        send_edit(UdpEdit::UpdateFolder {
+            id: change.folder,
+            parent: change.parent,
+            name: name.clone(),
+            type_default: type_default as i8,
+        })
+        .await?;
     } else if let Some(body) = change.update.body() {
         let url = format!("{}/category/{}", cap.trim_end_matches('/'), change.folder);
         super::send(http.patch(url), &body).await?;
@@ -95,9 +167,15 @@ where
     let read_error = || aurora_i18n::tr!("outfits-categories-could-not-read-the-outfit-back-refresh-before-trying").to_owned();
     // A reliable UDP move can reach the fetch service after the first read,
     // as in inventory::operations: retry reads, never the move.
-    let retries = if matches!(change.update, Update::Trash(_)) { 5 } else { 0 };
+    let retries = if over_udp || matches!(change.update, Update::Trash(_)) {
+        5
+    } else {
+        0
+    };
     for attempt in 0..=retries {
-        let mut contents = if matches!(change.update, Update::Favorite(_)) {
+        // a legacy listing carries neither favorites nor thumbnails: reading
+        // one back could never confirm them
+        let mut contents = if matches!(change.update, Update::Favorite(_) | Update::Thumbnail(_)) {
             crate::inventory::ais::fetch_folders(http, cap, owner, &parents)
                 .await
                 .map_err(|_| read_error())?
@@ -136,7 +214,7 @@ mod tests {
         for (key, value) in update.body().as_ref().and_then(Llsd::as_map).into_iter().flatten() {
             category.insert(key.clone(), value.clone());
         }
-        if matches!(update, Update::Favorite(_)) {
+        if matches!(update, Update::Favorite(_) | Update::Thumbnail(_)) {
             let mut categories = Llsd::new_map();
             categories.insert(folder.to_string(), category);
             return llsd_map! { "category_id" => parent, "version" => 3,
@@ -166,7 +244,7 @@ mod tests {
         ] {
             let (url, task) = server(vec![(200, Llsd::new_map()), (200, reply(folder, parent, parent, &update))]).await;
             let result = mutate(
-                &reqwest::Client::new(),
+                &crate::test_http_client(),
                 &url,
                 &format!("{url}/fetch"),
                 Uuid::nil(),
@@ -174,6 +252,7 @@ mod tests {
                     folder,
                     parent,
                     update: update.clone(),
+                    type_default: None,
                 },
                 no_move,
             )
@@ -183,7 +262,7 @@ mod tests {
             let requests = task.await.expect("server");
             assert_eq!(requests[0].0, format!("PATCH /category/{folder} HTTP/1.1"));
             assert_eq!(Some(requests[0].1.clone()), update.body());
-            if matches!(update, Update::Favorite(_)) {
+            if matches!(update, Update::Favorite(_) | Update::Thumbnail(_)) {
                 assert!(requests[1].0.starts_with(&format!("GET /category/{parent}/children?depth=0 ")));
             } else {
                 assert!(requests[1].0.starts_with("POST /fetch "));
@@ -210,11 +289,16 @@ mod tests {
         let (url, task) = server(vec![(200, stale), (200, reply(folder, trash, parent, &update))]).await;
         let moves = std::sync::Mutex::new(Vec::new());
         let result = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
-            Mutation { folder, parent, update },
+            Mutation {
+                folder,
+                parent,
+                update,
+                type_default: None,
+            },
             |movement| {
                 moves.lock().expect("moves").push(movement);
                 async { Ok(()) }
@@ -241,7 +325,7 @@ mod tests {
     async fn refused_trash_move_stops_before_any_request() {
         let (url, task) = server(Vec::new()).await;
         let error = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -249,6 +333,7 @@ mod tests {
                 folder: Uuid::from_u128(47),
                 parent: Uuid::from_u128(48),
                 update: Update::Trash(Uuid::from_u128(14)),
+                type_default: None,
             },
             |_| async { Err("offline".to_owned()) },
         )
@@ -268,7 +353,7 @@ mod tests {
         ])
         .await;
         let result = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -276,6 +361,7 @@ mod tests {
                 folder,
                 parent,
                 update: Update::Favorite(true),
+                type_default: None,
             },
             no_move,
         )
@@ -288,7 +374,7 @@ mod tests {
     async fn refused_category_update_stops_before_refresh_and_hides_private_data() {
         let (url, task) = server(vec![(403, llsd_map! { "error" => "private server information" })]).await;
         let error = mutate(
-            &reqwest::Client::new(),
+            &crate::test_http_client(),
             &url,
             &format!("{url}/fetch"),
             Uuid::nil(),
@@ -296,6 +382,7 @@ mod tests {
                 folder: Uuid::from_u128(47),
                 parent: Uuid::from_u128(48),
                 update: Update::Rename("Nom".into()),
+                type_default: None,
             },
             no_move,
         )

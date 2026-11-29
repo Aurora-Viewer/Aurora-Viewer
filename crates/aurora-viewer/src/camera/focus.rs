@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Focus geometry of the alt-camera on an object: where the focus point goes
 //! inside the object, and how close the camera may come before the field of
 //! view narrows instead.
@@ -15,6 +27,8 @@ pub struct FocusObject {
     pub scale: Vec3,
     pub avatar: bool,
     pub mesh: bool,
+    /// The clicked attachment when the camera tracks its wearer instead.
+    pub picked_attachment: Option<uuid::Uuid>,
 }
 
 const AVATAR_ZOOM_MIN: Vec3 = Vec3::new(0.55, 0.7, 1.15);
@@ -142,6 +156,7 @@ mod tests {
             scale: Vec3::splat(size),
             avatar: false,
             mesh: false,
+            picked_attachment: None,
         }
     }
 

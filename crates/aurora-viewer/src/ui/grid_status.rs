@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatergridstatus.cpp, newview/llfloatergridstatus.h
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Help › Grid status (and the toolbar's Grid status command): the grid's
 //! incidents and maintenance (`grid_status.rs`). LLFloaterGridStatus
 //! (indra/newview/llfloatergridstatus.cpp, floater_grid_status.xml,
@@ -246,17 +257,20 @@ mod tests {
 
     #[test]
     fn the_date_is_in_slt() {
-        // the date's order follows the interface language: only the parts
+        // the date's order and separators follow the interface language
+        let date = |year: &str, month: &str, day: &str, hour: &str, minute: &str| {
+            aurora_i18n::tr!(
+                "grid-status-date",
+                year = year,
+                month = month,
+                day = day,
+                hour = hour,
+                minute = minute
+            )
+        };
         // 2026-10-26 17:45 UTC is 10:45 PDT, a week before the switch
-        let summer = date_text(1_793_036_700);
-        assert!(
-            summer.contains("2026") && summer.contains("10") && summer.contains("26"),
-            "{summer}"
-        );
-        assert!(summer.ends_with(" 10:45 SLT"), "{summer}");
+        assert_eq!(date_text(1_793_036_700), date("2026", "10", "26", "10", "45"));
         // 2026-12-01 18:00 UTC is 10:00 PST
-        let winter = date_text(1_796_148_000);
-        assert!(winter.contains("12") && winter.contains("01"), "{winter}");
-        assert!(winter.ends_with(" 10:00 SLT"), "{winter}");
+        assert_eq!(date_text(1_796_148_000), date("2026", "12", "01", "10", "00"));
     }
 }

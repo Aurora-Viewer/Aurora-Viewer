@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lldateutil.cpp,
+//   newview/lldateutil.h, newview/llfloaterlandholdings.cpp,
+//   newview/llfloaterlandholdings.h, newview/llpanelgrouplandmoney.cpp,
+//   newview/llpanelgrouplandmoney.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, llmessage/llqueryflags.h, newview/lluiconstants.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A group's land and L$ (LLPanelGroupLandMoney, indra/newview/
 //! llpanelgrouplandmoney.cpp, llviewermessage.cpp send_places_query /
 //! process_places_reply, llagent.cpp setGroupContribution, originally LGPL
@@ -25,15 +41,8 @@ const CATEGORY_ANY: i8 = -1;
 pub const INTERVAL_DAYS: i32 = 7;
 pub const MAX_INTERVAL: i32 = 8;
 
-/// Transaction types named in the sales (lltransactiontypes.h).
-pub mod trans {
-    pub const OBJECT_SALE: i32 = 5000;
-    pub const GIFT: i32 = 5001;
-    pub const LAND_PASS_SALE: i32 = 5006;
-    pub const PAY_OBJECT: i32 = 5008;
-    pub const EVENT_FEE: i32 = 9003;
-    pub const EVENT_PRIZE: i32 = 9004;
-}
+/// Transaction types named in the sales.
+pub use crate::trans;
 
 /// One parcel of the group (a QueryData block of PlacesReply).
 #[derive(Debug, Clone, PartialEq)]

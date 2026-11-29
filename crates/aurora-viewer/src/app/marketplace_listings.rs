@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the Marketplace listings window: the SLM requests
 //! on the session (never on this thread), their answers, the alerts in the
 //! notifications, and the demo's simulated SLM server.
@@ -6,7 +19,18 @@ use super::*;
 use crate::world::marketplace::{self as mp, demo};
 use crate::world::notifications::{Data, Kind};
 use ui::inventory::InvAction;
-use ui::marketplace_listings::Action;
+use ui::marketplace_listings::{Action, Prompt};
+
+/// The setting of a listing question (Preferences › Confirmations).
+fn ask_setting(s: &mut crate::settings::Settings, prompt: Prompt) -> &mut bool {
+    match prompt {
+        Prompt::MoveInventory => &mut s.confirm_merchant_move,
+        Prompt::ActiveChange => &mut s.confirm_merchant_active_change,
+        Prompt::ClearVersion => &mut s.confirm_merchant_clear_version,
+        Prompt::ListingCutOrDelete => &mut s.confirm_merchant_listing_delete,
+        Prompt::Unlist => &mut s.confirm_merchant_unlist,
+    }
+}
 
 impl App {
     pub(super) fn prepare_inventory_marketplace_commands(&mut self) {
@@ -38,18 +62,17 @@ impl App {
         let Some(root) = mp::root(&self.world.inventory) else { return };
         let worn = self.worn_items();
         let mut actions = Vec::new();
-        self.listings_ui.open = true;
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        ui::widgets::open_floater(&self.egui_ctx, ui::marketplace_listings::WINDOW, &mut self.listings_ui.open);
         self.listings_ui
             .inventory_command(&self.world.inventory, &worn, root, item, command, &mut actions);
         for action in actions {
             match action {
                 Action::Edit(change) => self.apply_inventory_action(InvAction::Edit(change)),
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
-                Action::OpenMarketplace(url) => self.marketplace_ui.open(Some(url)),
-                Action::OpenExternal(url) => self.egui_ctx.open_url(egui::OpenUrl::new_tab(url)),
+                Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
+                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
+                Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
                 Action::CreateRoot => self.open_marketplace_listings(),
             }
@@ -57,19 +80,30 @@ impl App {
     }
     /// Me › Marketplace listings (LLFloaterMarketplaceListings::onOpen).
     pub(super) fn open_marketplace_listings(&mut self) {
-        if self.listings_ui.open() {
+        if self.listings_ui.open(&self.egui_ctx) {
             self.send(NetCommand::RequestMerchantStatus);
         }
     }
 
     /// Every frame: the listings follow the inventory, the queued SLM
-    /// requests go to the session, the alerts to the notifications, and the
-    /// inventory learns which listing folders stay in place.
+    /// requests go to the session, the alerts to the notifications, the
+    /// inventory learns which listing folders stay in place, and the
+    /// listings which questions are still asked.
     pub(super) fn update_marketplace_listings(&mut self) {
         self.listings_ui.reconcile(&self.world.inventory);
         let holds = self.listings_ui.data.holds();
         if self.world.inventory.listing_holds != holds {
             self.world.inventory.listing_holds = holds;
+        }
+        if let Some(prompt) = self.listings_ui.silence.take() {
+            *ask_setting(&mut self.settings, prompt) = false;
+            self.settings.save();
+        }
+        self.listings_ui.silenced.clear();
+        for prompt in Prompt::ALL {
+            if !*ask_setting(&mut self.settings, prompt) {
+                self.listings_ui.silenced.insert(prompt);
+            }
         }
         for request in self.listings_ui.data.take_requests(std::time::Instant::now()) {
             log::info!("SLM request queued: {}", request.name());
@@ -182,12 +216,10 @@ impl App {
                     }));
                 }
                 Action::Edit(change) => self.submit_inventory_change(change),
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
-                Action::OpenMarketplace(url) => self.marketplace_ui.open(Some(url)),
-                Action::OpenExternal(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+                Action::Delete(deletion) => self.submit_inventory_delete(*deletion),
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
+                Action::OpenMarketplace(url) => self.open_web_link(url, Some(crate::link_trust::BrowserEntryPoint::MarketplaceWindow)),
+                Action::OpenExternal(url) => self.on_ctx_action(ui::context::CtxAction::OpenUrlExternal(url)),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
             }
         }
@@ -211,10 +243,7 @@ impl App {
         );
         for action in actions {
             match action {
-                Action::Paste { change, cut } => {
-                    self.inventory_ui.consume_clipboard = cut;
-                    self.submit_inventory_change(change);
-                }
+                Action::Paste { change, cut, editor } => self.submit_marketplace_paste(change, cut, editor),
                 Action::Notify { text, url } => self.marketplace_alert(text, url),
                 _ => {}
             }

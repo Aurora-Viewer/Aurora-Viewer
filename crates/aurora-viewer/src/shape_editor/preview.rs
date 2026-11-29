@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llmodel.cpp, llprimitive/llmodel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Isolated avatar hint geometry. Shared compressed assets are decoded once
 //! per snapshot off the frame thread, then visible min/max hints are morphed
 //! on workers. The existing GPU preview pass draws without a readback.
@@ -637,6 +648,8 @@ mod tests {
                 textures: [Uuid::nil(); 4],
                 material: Material::default(),
                 alpha_explicit: false,
+                gloss: None,
+                fullbright: false,
             }],
         });
         let unknown = snapshot.model(&library, &[], &BTreeMap::new(), 1, 0.0);
@@ -964,6 +977,8 @@ mod tests {
                     textures: [id, Uuid::nil(), Uuid::nil(), Uuid::nil()],
                     material: Material::default(),
                     alpha_explicit: false,
+                    gloss: None,
+                    fullbright: false,
                 }],
             }],
             pose: (vec![Quat::IDENTITY], vec![Vec3::ZERO]),
@@ -996,6 +1011,8 @@ mod tests {
                         ..Default::default()
                     },
                     alpha_explicit: false,
+                    gloss: None,
+                    fullbright: false,
                 }],
             }],
             pose: (vec![Quat::from_rotation_z(1.0)], vec![Vec3::ONE]),
@@ -1075,6 +1092,8 @@ mod tests {
                         ..Default::default()
                     },
                     alpha_explicit: false,
+                    gloss: None,
+                    fullbright: false,
                 }],
             }],
             pose: Default::default(),

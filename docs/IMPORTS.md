@@ -74,11 +74,12 @@ Sources: `llfloaterimagepreview.cpp`, `floater_image_preview.xml`,
   restarts the current audition with that result.
 - Optional maximum piece length creates consecutive `_01`, `_02`, … inventory
   sound assets from the selected interval. Boundaries use sample indices, with
-  no gaps or duplicated samples; the last piece can be shorter. The confirmation
-  includes every piece's fee. Each verified receipt is kept, so restoring a
-  failed split draft does not upload its acknowledged pieces again.
-- Long sources up to 600 seconds and 16 MiB can be decoded for editing;
-  sources above the grid limit automatically enable splitting. Each resulting
+  no gaps or duplicated samples; the last piece can be shorter. Quick and
+  advanced confirmations show how many audio clips the price covers. Each
+  verified receipt is kept, so restoring a failed split draft does not upload
+  its acknowledged pieces again.
+- Long sources up to 600 seconds and 32 MiB per WAV file can be decoded for
+  editing. Sources above the grid limit automatically enable splitting. Each resulting
   asset retains the grid's 30-second (SL) or 60-second limit. WAV format,
   mono conversion and Vorbis codec rules are unchanged.
 
@@ -252,6 +253,15 @@ Sources: `llfloatermodelpreview.cpp`, `llmodelpreview.cpp`,
   The preparation and the installation of the mesh data are independent of
   the graphics context held temporarily by the render loop: applying,
   reloading or placing a support prim also works from the interface.
+  New static files default to **All pieces (fit to prim)** in the preview's
+  gear menu. Every piece keeps its authored placement and proportions; the
+  assembly is centered on the support prim and uniformly scaled to fit its
+  bounding box, following its movement, rotation and resizing. Empty space
+  may remain on two axes. Individual models retain the optional imported
+  dimensions. Saved bindings from older versions keep their previous mode.
+  This extends the Legacy Viewer's one-model local application. Assemblies
+  support up to 45 face slots; rigged files and larger assemblies keep the
+  individual-model path. Uploads continue to use the original file's objects.
 - Environments: EEP settings and old Windlight presets, multiple imports.
 - Legacy Viewer linkset backups: rebuilding of the prims and of the contents,
   reuse/upload of the assets, temporary texture options, offset.

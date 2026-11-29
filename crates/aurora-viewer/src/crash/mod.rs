@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, llcrashlogger/llcrashlogger.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Crash recovery, independent of the viewer's event loop and GPU.
 //! Firestorm reference: llappviewer.cpp (errorCallback, marker files) and
 //! llcrashlogger.cpp (recovery on the next launch). Deliberate difference:
@@ -6,17 +17,25 @@
 //! asked for by default; the full diagnostics stay in the session folder.
 
 pub mod github;
+#[cfg(target_os = "linux")]
+mod linux;
 mod native;
+mod open_files;
+mod os_events;
 pub mod privacy;
 // Bug report form (disabled, see main.rs):
 // mod report;
-mod software;
+pub(crate) mod software;
 mod summary;
 mod threads;
 mod watchdog;
 mod window;
 
-pub use watchdog::{State, note as note_state, watch_window};
+#[cfg(test)]
+pub(crate) use summary::state_value as summary_state_value;
+#[cfg(test)]
+pub(crate) use watchdog::WINDOW_STATES;
+pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -117,6 +136,9 @@ pub fn helper() -> anyhow::Result<bool> {
         return Ok(false);
     };
     let id = args.get(index + 1).ok_or_else(|| anyhow::anyhow!("missing crash session"))?;
+    // a report it sends follows the viewer's proxy rule (Preferences ›
+    // Network › Proxy): this process reads it for itself
+    crate::proxy::install(&crate::settings::Settings::load().proxy);
     let dir = session_dir(&root(), id)?;
     let record = load(&dir)?;
     if args[index] == "--crash-watch" {
@@ -192,10 +214,13 @@ pub fn start() {
 }
 
 fn start_inner() -> anyhow::Result<()> {
+    // the census of open files at a GPU loss needs its directory opened
+    // while descriptors are still free (open_files.rs, #2970)
+    open_files::prime();
     std::fs::create_dir_all(root())?;
     recover();
     let settings = crate::settings::Settings::load();
-    aurora_i18n::select(&settings.language, crate::cli::get().language.as_deref());
+    crate::language_file::select(&settings.language, settings.custom_language);
     let dir = root().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir)?;
     let record = Record {
@@ -244,7 +269,29 @@ fn start_inner() -> anyhow::Result<()> {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
+    note_vulkan_layers(&dir);
     Ok(())
+}
+
+/// Loader-enumerated and known-eligible Vulkan layers are recorded on a
+/// worker. Installed enumeration is available even before instance creation.
+fn note_vulkan_layers(dir: &Path) {
+    let dir = dir.to_owned();
+    let spawned = std::thread::Builder::new().name("aurora-crash-facts".into()).spawn(move || {
+        let names = aurora_render::vulkan_layers::loaded_names();
+        let eligible = aurora_render::vulkan_layers::eligible_known_names(
+            &names,
+            |variable| std::env::var_os(variable).is_some(),
+            std::env::var("VK_LOADER_LAYERS_DISABLE").ok().as_deref(),
+        );
+        if !names.is_empty() {
+            let _ = std::fs::write(dir.join("vulkan-layers.txt"), names.join(","));
+            let _ = std::fs::write(dir.join("vulkan-layers-eligible.txt"), eligible.join(","));
+        }
+    });
+    if let Err(error) = spawned {
+        eprintln!("the Vulkan layers are not noted for a crash report: {error}");
+    }
 }
 
 pub fn update(theme: &crate::theme::Theme, settings: &crate::settings::Settings) {
@@ -280,6 +327,14 @@ pub fn out_of_memory(size: usize) {
     native::out_of_memory(size);
 }
 
+/// The renderer was dropped and its driver is being unloaded: a fatal
+/// signal the driver gave a handler of its own comes back to the crash
+/// handler before that handler's code is gone (crash/linux.rs).
+#[cfg(target_os = "linux")]
+pub fn renderer_dropped() {
+    native::reclaim();
+}
+
 /// The long-lived thread whose panic means the session cannot go on
 /// (`threads.rs`): the app ends the session when it sees one.
 pub fn thread_died() -> Option<&'static str> {
@@ -288,9 +343,22 @@ pub fn thread_died() -> Option<&'static str> {
 
 pub fn finished(success: bool) {
     if let Some(session) = SESSION.get() {
-        let marker = if success { "normal" } else { "failed" };
-        let _ = std::fs::write(session.dir.join(marker), []);
+        end_session(&session.dir, success, GPU_LOST.get().map(Vec::as_slice));
     }
+}
+
+/// The session's end marker. A device lost for good ends it as failed
+/// whatever the event loop returned, with the loss marked again: when the
+/// loss came from running out of open files (#2970), the markers written
+/// at the loss failed, and only `normal` would have reached the disk, a
+/// clean close whose folder the next start deletes.
+fn end_session(dir: &Path, success: bool, gpu_lost: Option<&[u8]>) {
+    if let Some(when) = gpu_lost {
+        write_gpu_lost(dir, when);
+        return;
+    }
+    let marker = if success { "normal" } else { "failed" };
+    let _ = std::fs::write(dir.join(marker), []);
 }
 
 pub fn failure(message: &str) {
@@ -301,7 +369,7 @@ pub fn failure(message: &str) {
 }
 
 /// The GPU has kept a frame for `seconds` while the window still answers:
-/// `gpu-stall.txt` (with the render thread's stack on Windows), so a
+/// `gpu-stall.txt` (with the render thread's stack on Windows and Linux), so a
 /// session ended now is reported as such. [`gpu_answered`] takes it back.
 pub fn gpu_stalled(seconds: u64) {
     if let Some(session) = SESSION.get() {
@@ -312,7 +380,65 @@ pub fn gpu_stalled(seconds: u64) {
 /// The GPU device is lost for good (app/gpu_stall.rs): the session, which
 /// ends now, is reported as such, with the safe graphics offered next.
 pub fn gpu_lost() {
+    gpu_loss_snapshot();
     mark_gpu_lost(b"");
+}
+
+/// The viewer noticed a device loss (app/gpu_stall.rs), once per loss: an
+/// open-file limit reached looks like video memory out (#2970), so the
+/// log says what held the descriptors, for the crash report.
+pub fn open_files_at_loss() {
+    open_files::log_at_loss();
+}
+
+/// The renderer reported a confirmed device loss, including one the viewer
+/// may recover from. Keep only the first loss snapshot for this session.
+pub fn gpu_loss_snapshot() {
+    crate::overlay_hooks::loss_snapshot();
+}
+
+#[cfg(windows)]
+pub(crate) fn overlay_hooks_at_loss(files: &[&str]) {
+    if let Some(session) = SESSION.get() {
+        write_first_overlay_loss_snapshot(&session.dir, files);
+    }
+}
+
+#[cfg(any(windows, test))]
+fn write_first_overlay_loss_snapshot(dir: &Path, files: &[&str]) {
+    let known: Vec<_> = files
+        .iter()
+        .filter(|file| crate::overlay_hooks::known(file).is_some())
+        .copied()
+        .collect();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("overlay-hooks-loss.txt"))
+    {
+        let _ = file.write_all(known.join("\n").as_bytes());
+    }
+}
+
+/// A GPU device loss the viewer recovered from (app/gpu_recovery.rs), `ms`
+/// to its new window and renderer, `safe` with the safe graphics level: one
+/// line each in `gpu-recoveries.txt`, which the session's report counts if
+/// it ends badly later. The session goes on: nothing marks it failed.
+pub fn gpu_recovered(ms: u128, safe: bool) {
+    use std::io::Write;
+    let Some(session) = SESSION.get() else {
+        return;
+    };
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(session.dir.join("gpu-recoveries.txt"));
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{unix} {ms} {}", if safe { "safe" } else { "same" });
+    }
 }
 
 /// The text of `gpu-lost.txt` for a device lost before the first frame.
@@ -321,15 +447,61 @@ const GPU_LOST_AT_START: &str = "start";
 /// The same before the first frame (app.rs): reported under its own title,
 /// apart from the driver resets of a running session.
 pub fn gpu_lost_at_start() {
+    open_files_at_loss();
+    gpu_loss_snapshot();
     mark_gpu_lost(GPU_LOST_AT_START.as_bytes());
 }
 
+/// The device was lost for good, with the text of `gpu-lost.txt`: kept in
+/// memory as well, for [`finished`] to write again ([`end_session`]).
+static GPU_LOST: OnceLock<Vec<u8>> = OnceLock::new();
+
 fn mark_gpu_lost(when: &[u8]) {
+    let _ = GPU_LOST.set(when.to_vec());
     if let Some(session) = SESSION.get() {
-        let _ = std::fs::write(session.dir.join("gpu-lost.txt"), when);
-        let _ = std::fs::write(session.dir.join("failed"), []);
-        ending_in_gpu_trouble(&session.dir);
+        write_gpu_lost(&session.dir, when);
     }
+}
+
+fn write_gpu_lost(dir: &Path, when: &[u8]) {
+    let _ = std::fs::write(dir.join("gpu-lost.txt"), when);
+    let _ = std::fs::write(dir.join("failed"), []);
+    ending_in_gpu_trouble(dir);
+}
+
+/// In the session folder while the photo window's "Photo quality" holds
+/// every graphics setting at its maximum (app/snapshot.rs).
+const PHOTO_QUALITY_ON: &str = "photo-quality";
+/// Left in the crash root when a session ended badly with it on: the next
+/// launch turns the switch off once ([`take_photo_quality_crash`]). A modest
+/// PC that crashes or freezes with the boost would otherwise do it again at
+/// every opening of the photo window, and the switch is only in there.
+const PHOTO_QUALITY_CRASH: &str = "photo-quality-crash";
+
+/// The photo quality raises the graphics (`on`) or gives the user's back.
+pub fn photo_quality(on: bool) {
+    if let Some(session) = SESSION.get() {
+        let path = session.dir.join(PHOTO_QUALITY_ON);
+        if on {
+            let _ = std::fs::write(path, []);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn note_photo_quality(dir: &Path) {
+    if dir.join(PHOTO_QUALITY_ON).exists()
+        && let Some(root) = dir.parent()
+    {
+        let _ = std::fs::write(root.join(PHOTO_QUALITY_CRASH), []);
+    }
+}
+
+/// The last session that ended badly had the photo quality on: true once,
+/// then the mark is gone. Read after [`start`], like [`take_gpu_trouble`].
+pub fn take_photo_quality_crash() -> bool {
+    std::fs::remove_file(root().join(PHOTO_QUALITY_CRASH)).is_ok()
 }
 
 /// A known overlay hook arrived in the process (overlay_hooks.rs): its file
@@ -357,6 +529,10 @@ pub fn gpu_closed() {
 }
 
 pub fn gpu_answered() {
+    // first, so that a stall's stacks still being read do not bring the
+    // file back once it is removed
+    #[cfg(target_os = "linux")]
+    watchdog::gpu_answered();
     if let Some(session) = SESSION.get() {
         let _ = std::fs::remove_file(session.dir.join("gpu-stall.txt"));
     }
@@ -400,6 +576,39 @@ pub fn take_gpu_trouble() -> bool {
     std::fs::remove_file(root().join(GPU_TROUBLE)).is_ok()
 }
 
+/// How long the watcher of a viewer an update started waits for the
+/// update's helper to say it rolled the update back.
+#[cfg(windows)]
+const UPDATE_ROLLBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A viewer an update's helper ended itself, when no first frame came within
+/// its wait: the helper then restores the previous version, which says that
+/// the update did not complete. That is no crash: nothing is reported. Only
+/// the helper's own end (`TerminateProcess` leaves exit code 1), with no
+/// record of the viewer's own ([`own_record`]), and `ended` (the helper's rollback
+/// note, `aurora_updater::install::ended_by_update`). The "ended from
+/// outside, window never shown, 90 s" reports were these. Windows only, as
+/// the helper is; the tests run it everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ended_by_update(dir: &Path, exit_code: u32, ended: impl FnOnce() -> bool) -> bool {
+    exit_code == 1 && !own_record(dir) && ended()
+}
+
+/// Whether the session holds a record of its own end: the `failed` marker
+/// (written empty on purpose), or a trace with something in it. Every session
+/// opens `panic.txt`, `native.txt` and `oom.txt` empty at start, as the
+/// crash window and the report read an empty one as none (`len() > 0`). A GPU
+/// stall before the first frame (`gpu-stall.txt`, after 6 s) or a freeze is
+/// the viewer's too: its report and the safe graphics offered at the next
+/// start must stay.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn own_record(dir: &Path) -> bool {
+    dir.join("failed").exists()
+        || ["panic.txt", "native.txt", "oom.txt", "gpu-stall.txt", "freeze.txt"]
+            .iter()
+            .any(|name| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() > 0))
+}
+
 /// A viewer stopped by Windows ending the session (shutdown, restart, sign
 /// out) did not crash: nothing to report.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
@@ -418,6 +627,7 @@ fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
             .to_string(),
     )?;
     note_gpu_trouble(dir);
+    note_photo_quality(dir);
     Ok(())
 }
 
@@ -459,6 +669,7 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
         {
             // Its watcher died with it: nobody marked it at its end.
             note_gpu_trouble(&dir);
+            note_photo_quality(&dir);
             show(&dir);
         }
     }
@@ -480,6 +691,7 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let record = load(dir)?;
+    collect_os_events_once(dir);
     // What a crash report would publish, kept beside the private files.
     let summary = summary::build(&record, dir);
     if let Err(error) = std::fs::write(dir.join("public-report.md"), format!("# {}\n\n{}", summary.title, summary.body)) {
@@ -492,6 +704,25 @@ fn show_once(dir: &Path) -> anyhow::Result<()> {
     }
     std::fs::write(dir.join("acknowledged"), [])?;
     Ok(())
+}
+
+/// The OS's own GPU reset records around the crash, read once per crash by
+/// the process that shows the report (the watcher right after the exit, or
+/// the helper a later start spawns), never by the viewer's own start: the
+/// queries may take up to their two-second budget.
+fn collect_os_events_once(dir: &Path) {
+    if dir.join("os-gpu-events.status").exists() {
+        return;
+    }
+    let stopped = read_limited(&dir.join("stopped-unix.txt"), 32)
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    let tick = watchdog::read_alive(dir)
+        .iter()
+        .find(|(k, _)| k == "tick")
+        .and_then(|(_, v)| v.parse().ok())
+        .or_else(|| watchdog::alive_written(dir));
+    os_events::collect(dir, stopped.or(tick));
 }
 
 fn trace(dir: &Path) -> String {
@@ -554,23 +785,69 @@ pub fn demo_thread_death() {
 /// `AURORA_DEMO_CRASH=freeze`, once the window shows: the main thread stops
 /// answering, the watchdog saves its stacks, then the process is ended
 /// from outside like Task Manager's End task (exit code 1).
+/// `freeze-answered`: the main thread stops answering for 8 s, answers again,
+/// and 3 s later the process ends with STATUS_APPLICATION_HANG, as Windows
+/// ends a window it took for hung (#5278).
 pub fn demo_freeze() {
-    if std::env::var_os("AURORA_DEMO").is_none() || std::env::var("AURORA_DEMO_CRASH").as_deref() != Ok("freeze") {
+    if std::env::var_os("AURORA_DEMO").is_none() {
         return;
     }
-    std::thread::sleep(std::time::Duration::from_secs(watchdog::HUNG_AFTER + 8));
+    match std::env::var("AURORA_DEMO_CRASH").as_deref() {
+        Ok("freeze") => {
+            std::thread::sleep(std::time::Duration::from_secs(watchdog::HUNG_AFTER + 8));
+            demo_end(1);
+        }
+        Ok("freeze-answered") => {
+            let frozen = std::time::Duration::from_secs(watchdog::HUNG_AFTER + 3);
+            let _ = std::thread::Builder::new().name("aurora-demo-end".into()).spawn(move || {
+                std::thread::sleep(frozen + std::time::Duration::from_secs(3));
+                demo_end(0xCFFF_FFFF);
+            });
+            std::thread::sleep(frozen);
+        }
+        _ => {}
+    }
+}
+
+/// Ends this process with that exit code, as another program would: 1 for
+/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// Unix, which keeps only the low byte).
+fn demo_end(code: u32) -> ! {
     #[cfg(windows)]
     // SAFETY: ends this process, as another program would.
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        TerminateProcess(GetCurrentProcess(), 1);
+        TerminateProcess(GetCurrentProcess(), code);
     }
-    std::process::exit(1);
+    // No exit handlers either: run from a side thread while the main thread
+    // renders, the graphics driver's own crashed in a demo run on NVIDIA
+    // and left a SIGSEGV report in place of the shutdown being shown.
+    #[cfg(unix)]
+    // SAFETY: ends this process at once; nothing runs after it.
+    unsafe {
+        libc::_exit(code as i32);
+    }
+    #[allow(unreachable_code)]
+    {
+        std::process::exit(code as i32)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_hook_loss_snapshot_is_private_to_known_names_and_keeps_the_first_loss() {
+        let dir = scratch_root();
+        write_first_overlay_loss_snapshot(&dir, &["DiscordHook64.dll", "C:\\Users\\Private\\evil.dll"]);
+        write_first_overlay_loss_snapshot(&dir, &["RTSSHooks64.dll"]);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("overlay-hooks-loss.txt")).unwrap(),
+            "DiscordHook64.dll"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn session_snapshot_survives_language_theme_changes_and_rejects_unknown_formats() {
@@ -773,6 +1050,28 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A crashed session with the photo quality on marks the root once; a
+    /// crashed one without it, or one closed normally with it, does not.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_with_the_photo_quality_on_is_marked_for_the_next_launch() {
+        let root = scratch_root();
+        let mark = root.join(PHOTO_QUALITY_CRASH);
+        test_session(&root, std::process::id(), 1, &["normal", PHOTO_QUALITY_ON]);
+        test_session(&root, std::process::id(), 1, &["failed"]);
+        recover_in(&root, |_| {});
+        assert!(!mark.exists());
+        test_session(&root, std::process::id(), 1, &[PHOTO_QUALITY_ON]);
+        recover_in(&root, |_| {});
+        assert!(mark.exists());
+        // the Windows watcher's own note, at the end of the session
+        std::fs::remove_file(&mark).unwrap();
+        let watched = test_session(&root, std::process::id(), 1, &[PHOTO_QUALITY_ON]);
+        preserve(&watched, 0xC0000005).unwrap();
+        assert!(mark.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// Sessions written on Linux before the start time was recorded: the
     /// ones closed normally are removed, the others kept without a window,
     /// and one whose PID still runs is left alone.
@@ -796,6 +1095,30 @@ mod tests {
     }
 
     #[test]
+    fn a_session_ending_after_a_lost_device_is_reported_as_one() {
+        let root = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
+        let dir = root.join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        // the markers written at the loss failed (no open file left, #2970);
+        // the event loop then returned Ok
+        end_session(&dir, true, Some(b""));
+        assert!(!dir.join("normal").exists());
+        assert!(dir.join("failed").exists());
+        assert!(dir.join("gpu-lost.txt").exists());
+        // (on Windows the watcher marks it once the viewer is gone)
+        #[cfg(not(windows))]
+        assert!(root.join(GPU_TROUBLE).exists());
+        assert!(should_report(&dir, 0));
+        // with no loss, the same end is a clean close
+        let clean = root.join("clean");
+        std::fs::create_dir(&clean).unwrap();
+        end_session(&clean, true, None);
+        assert!(clean.join("normal").exists());
+        assert!(!should_report(&clean, 0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn normal_exit_and_crashes_are_distinct() {
         let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
@@ -805,6 +1128,36 @@ mod tests {
         assert!(should_report(&dir, 0xC0000005));
         std::fs::write(dir.join("failed"), []).unwrap();
         assert!(should_report(&dir, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_an_update_helpers_own_end_is_kept_from_the_reports() {
+        let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        // ended by the helper, which rolled the update back
+        assert!(ended_by_update(&dir, 1, || true));
+        // the traces every session opens empty at start are no record
+        for name in ["panic.txt", "native.txt", "oom.txt"] {
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        assert!(ended_by_update(&dir, 1, || true), "the empty traces of a start");
+        // no rollback said, or another exit code (a crash's exception)
+        assert!(!ended_by_update(&dir, 1, || false));
+        assert!(!ended_by_update(&dir, 0xC0000005, || true));
+        assert!(!ended_by_update(&dir, 0, || true));
+        // the viewer's own crash, panic, out-of-memory, GPU stall or freeze,
+        // even then: a trace with something in it, or the `failed` marker
+        for name in ["native.txt", "panic.txt", "oom.txt", "gpu-stall.txt", "freeze.txt"] {
+            std::fs::write(dir.join(name), b"trace").unwrap();
+            assert!(!ended_by_update(&dir, 1, || true), "{name}");
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        std::fs::write(dir.join("failed"), []).unwrap();
+        assert!(!ended_by_update(&dir, 1, || true), "failed");
+        std::fs::remove_file(dir.join("failed")).unwrap();
+        // the helper is not even asked when the exit already says no
+        assert!(!ended_by_update(&dir, 3, || panic!("not asked")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

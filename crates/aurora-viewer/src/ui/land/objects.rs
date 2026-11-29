@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Objects" (LLPanelLandObjects): prim counts, returns, auto-return delay
 //! and the object owners list (ParcelObjectOwnersRequest).
 
@@ -137,11 +148,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             .color(p.muted),
         );
         s.clean_time.sync(&parcel.other_clean_time.to_string());
-        let r = crate::ui::widgets::text_field(ui, any, &mut s.clean_time.text, |b, _| {
-            egui::TextEdit::singleline(b).desired_width(46.0)
-        });
-        // validateNonNegativeS32
-        s.clean_time.text.retain(|c| c.is_ascii_digit());
+        let r =
+            crate::ui::widgets::restricted_text_field(ui, any, &mut s.clean_time.text, crate::ui::widgets::TextPolicy::Digits, |b, _| {
+                egui::TextEdit::singleline(b).desired_width(46.0)
+            });
         if let Some(t) = s.clean_time.after(&r) {
             // onCommitClean: only a changed value is sent
             let minutes: i32 = t.parse().unwrap_or(0);
@@ -247,7 +257,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
                                     .unwrap_or_else(|| aurora_i18n::tr!("status-loading-4").into())
                             } else {
                                 world.social.want_name(o.id);
-                                world.social.name_of(&o.id)
+                                world.social.name_in(crate::world::names::NameScope::Roster, &o.id)
                             };
                             (o.clone(), name)
                         })
@@ -256,7 +266,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
                     rows.sort_by(|a, b| {
                         let o = match col {
                             0 => a.0.is_group.cmp(&b.0.is_group),
-                            1 => a.1.to_lowercase().cmp(&b.1.to_lowercase()),
+                            1 => crate::natural_order::cmp(&a.1, &b.1),
                             2 => a.0.count.cmp(&b.0.count),
                             _ => a.0.most_recent.cmp(&b.0.most_recent),
                         };
@@ -323,7 +333,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
                         }
                         if r.double_clicked() && !o.is_group {
                             // onDoubleClickOwner: the profile (groups have no window yet)
-                            super::super::profile::request_open(ui.ctx(), o.id);
+                            super::super::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, o.id);
                         }
                     }
                 }

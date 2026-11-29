@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLTextureCtrl TEXTURE_CHANGE / SELECT / CANCEL and LLSelectMgr's saved
 //! textures (Firestorm lltexturectrl.cpp / llselectmgr.cpp, LGPL 2.1).
 //! A live picker owns its original faces and can restore mixed selections.
@@ -8,13 +25,28 @@ use crate::scene::legacy_mat::LegacyMaterial;
 use crate::theme::Palette;
 use crate::world::{
     World,
-    objects::{LocalAppearance, ObjKey},
+    inventory::actions as rules,
+    objects::{LocalAppearance, LocalTextureSlot, ObjKey},
 };
 use aurora_assets::material::PbrOverride;
 use aurora_prim::te::TextureFace;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
+
+impl PickTarget {
+    fn local_slot(self) -> Option<LocalTextureSlot> {
+        Some(match self {
+            Self::Diffuse => LocalTextureSlot::Diffuse,
+            Self::PbrMaterial => LocalTextureSlot::Material,
+            Self::Normal => LocalTextureSlot::Normal,
+            Self::Specular => LocalTextureSlot::Specular,
+            Self::PbrMap(channel) => LocalTextureSlot::Pbr(channel),
+            Self::Sculpt => return None,
+            Self::LightTexture => LocalTextureSlot::Light,
+        })
+    }
+}
 
 enum Original {
     Diffuse(Uuid),
@@ -30,6 +62,10 @@ struct Saved {
     face: u8,
     original: Original,
     local: Option<LocalAppearance>,
+    /// For a PBR map, what the face shows: its override's texture, else its
+    /// base material's (`texture::pbr_maps_shown`); `None` while unknown.
+    /// `original` keeps the override alone, which is what Cancel restores.
+    map_shown: Option<Uuid>,
 }
 
 pub(super) struct Session {
@@ -48,6 +84,7 @@ impl Session {
         let mut saved = Vec::new();
         for s in super::texture::selected(tool, world) {
             let Some(object) = world.objects.get(s.idx) else { continue };
+            let mut map_shown = None;
             let original = match target {
                 PickTarget::Diffuse => Original::Diffuse(s.te.texture),
                 PickTarget::Normal | PickTarget::Specular => Original::Legacy(tool.face_legacy(env, world, s.idx, s.face, &s.te)),
@@ -59,6 +96,7 @@ impl Session {
                     if BuildTool::gltf_asset(world, s.idx, s.face).is_none() {
                         continue;
                     }
+                    map_shown = super::texture::pbr_maps_shown(world, env, s.idx, s.face).map(|shown| shown[i]);
                     Original::Map(BuildTool::gltf_override(world, s.idx, s.face).textures[i])
                 }
                 PickTarget::Sculpt => {
@@ -69,9 +107,10 @@ impl Session {
             };
             saved.push(Saved {
                 object: object.full_id,
-                face: s.face,
+                face: if target == PickTarget::LightTexture { 0 } else { s.face },
                 original,
-                local: object.local_appearance(s.face as usize),
+                local: object.local_appearance(if target == PickTarget::LightTexture { 0 } else { s.face as usize }),
+                map_shown,
             });
             // Object parameters, unlike texture entries, affect one prim.
             if matches!(target, PickTarget::Sculpt | PickTarget::LightTexture) {
@@ -92,13 +131,34 @@ impl Session {
 
     /// The value the picker shows for these faces: the first one's.
     fn current(&self) -> Uuid {
-        let Some(saved) = self.saved.first() else { return Uuid::nil() };
-        match (&saved.local, &saved.original) {
-            (Some(LocalAppearance::Texture(id)), Original::Diffuse(_))
-            | (Some(LocalAppearance::Material(id)), Original::Material { .. }) => *id,
-            (_, Original::Diffuse(id) | Original::Map(id) | Original::Sculpt(id)) => *id,
-            (_, Original::Material { asset, .. }) => *asset,
-            (_, Original::Legacy(material)) => material
+        self.saved.first().and_then(|saved| self.value(saved)).unwrap_or_default()
+    }
+
+    /// The faces do not all hold the picker's value: its control is
+    /// tentative, and what it shows is only the first face's
+    /// (LLPanelFace::updateUI's `setTentative(!identical_diffuse)` and its
+    /// normal, specular and PBR counterparts, indra/newview/llpanelface.cpp).
+    fn mixed(&self) -> bool {
+        let Some((first, others)) = self.saved.split_first() else {
+            return false;
+        };
+        let current = self.value(first);
+        // A value still unknown (a PBR material that is loading) is no match.
+        others.iter().any(|saved| current.is_none() || self.value(saved) != current)
+    }
+
+    /// The value of this picker's control on one face; `None` while unknown.
+    fn value(&self, saved: &Saved) -> Option<Uuid> {
+        if let Some(slot) = self.target.local_slot()
+            && let Some(texture) = saved.local.and_then(|appearance| appearance.texture(slot))
+        {
+            return Some(texture);
+        }
+        Some(match &saved.original {
+            Original::Map(_) => return saved.map_shown,
+            Original::Diffuse(id) | Original::Sculpt(id) => *id,
+            Original::Material { asset, .. } => *asset,
+            Original::Legacy(material) => material
                 .as_ref()
                 .map(|m| {
                     if self.target == PickTarget::Normal {
@@ -108,8 +168,8 @@ impl Session {
                     }
                 })
                 .unwrap_or_default(),
-            (_, Original::Light(light)) => light.map(|l| l.texture).unwrap_or_default(),
-        }
+            Original::Light(light) => light.map(|l| l.texture).unwrap_or_default(),
+        })
     }
 
     fn resolve(&self, tool: &BuildTool, world: &World) -> Vec<Sel> {
@@ -128,6 +188,19 @@ impl Session {
 }
 
 impl BuildTool {
+    /// Removing a file also retires rollback and pending bindings to it.
+    pub fn forget_local_picker_asset(&mut self, id: Uuid) {
+        self.ui.picker.forget_local_asset(id);
+        for (_, _, appearance) in &mut self.local_appearance_changes {
+            *appearance = appearance.and_then(|value| value.retain(|entry| entry != id));
+        }
+        if let Some(session) = &mut self.ui.texture_edit {
+            for saved in &mut session.saved {
+                saved.local = saved.local.and_then(|value| value.retain(|entry| entry != id));
+            }
+        }
+    }
+
     /// Global local-appearance removal also retires the picker's rollback
     /// copies, so a later Cancel cannot resurrect the removed applications.
     pub fn forget_local_picker_appearances(&mut self) {
@@ -221,18 +294,15 @@ impl BuildTool {
         if session.last_preview != Some(id) {
             let sel = session.resolve(self, world);
             if let Some((_, material)) = world.local_assets.get(&id) {
-                let appearance = match (session.target, *material) {
-                    (PickTarget::Diffuse, false) => Some(LocalAppearance::Texture(id)),
-                    (PickTarget::PbrMaterial, true) => Some(LocalAppearance::Material(id)),
-                    _ => None,
-                };
-                if let Some(appearance) = appearance {
-                    self.set_local_picker_appearance(world, &sel, Some(appearance));
+                if *material == matches!(session.target, PickTarget::PbrMaterial)
+                    && let Some(slot) = session.target.local_slot()
+                {
+                    self.set_local_picker_channel(world, &sel, slot, Some(id));
                     session.last_preview = Some(id);
                 }
             } else {
-                if matches!(session.target, PickTarget::Diffuse | PickTarget::PbrMaterial) {
-                    self.set_local_picker_appearance(world, &sel, None);
+                if let Some(slot) = session.target.local_slot() {
+                    self.set_local_picker_channel(world, &sel, slot, None);
                 }
                 if session.target == PickTarget::LightTexture
                     && let Some(s) = sel.first()
@@ -258,6 +328,31 @@ impl BuildTool {
             }
         }
         self.ui.texture_edit = Some(session);
+    }
+
+    /// A picker choice (OK, or a live one) with the inventory item behind it:
+    /// the item's rules first (`admit_item`), once per choice.
+    fn apply_choice(&mut self, world: &mut World, env: &mut Env, id: Uuid, item: Option<Uuid>) {
+        if let Some(item) = item
+            && let Some(session) = &self.ui.texture_edit
+            && session.last_preview != Some(id)
+        {
+            let target = session.target;
+            let sel = session.resolve(self, world);
+            if let Err(text) = self.admit_item(world, item, &admit_targets(target, &sel)) {
+                world.system_notice(text, crate::world::notice_topics::Topic::Items);
+                return;
+            }
+        }
+        self.preview_texture(world, env, id);
+    }
+
+    fn set_local_picker_channel(&mut self, world: &mut World, sel: &[Sel], slot: LocalTextureSlot, texture: Option<Uuid>) {
+        for s in sel {
+            let current = world.objects.get(s.idx).and_then(|object| object.local_appearance(s.face as usize));
+            let appearance = LocalAppearance::with_texture(current, slot, texture);
+            self.set_local_picker_appearance(world, std::slice::from_ref(s), appearance);
+        }
     }
 
     pub(super) fn cancel_texture_picker(&mut self, world: &mut World, env: &mut Env) {
@@ -288,6 +383,7 @@ impl BuildTool {
             return;
         }
         self.ui.picker.follow(session.current());
+        self.ui.picker.set_tentative(session.mixed());
         self.ui.texture_edit = Some(session);
     }
 
@@ -296,7 +392,7 @@ impl BuildTool {
         if session.last_preview.is_none() {
             return;
         }
-        if matches!(session.target, PickTarget::Diffuse | PickTarget::PbrMaterial) {
+        if let Some(slot) = session.target.local_slot() {
             for s in session.resolve(self, world) {
                 let object = world.objects.get(s.idx).map(|object| object.full_id);
                 if let Some(saved) = session
@@ -304,7 +400,9 @@ impl BuildTool {
                     .iter()
                     .find(|saved| Some(saved.object) == object && saved.face == s.face)
                 {
-                    self.set_local_picker_appearance(world, std::slice::from_ref(&s), saved.local);
+                    let current = world.objects.get(s.idx).and_then(|object| object.local_appearance(s.face as usize));
+                    let appearance = LocalAppearance::restore(current, slot, saved.local);
+                    self.set_local_picker_appearance(world, std::slice::from_ref(&s), appearance);
                 }
             }
         }
@@ -456,13 +554,36 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
         && tool.ui.texture_edit.is_none()
         && let Some(target) = tool.ui.pick_target
     {
-        tool.ui.texture_edit = Some(Session::capture(tool, world, env, target));
+        let session = Session::capture(tool, world, env, target);
+        // A control can still expose its simulator value while a local file
+        // overrides it. Reopening must keep that file selected in the picker.
+        if let Some(slot) = target.local_slot()
+            && let Some(id) = session
+                .saved
+                .first()
+                .and_then(|saved| saved.local)
+                .and_then(|value| value.texture(slot))
+        {
+            tool.ui.picker.follow(id);
+        }
+        tool.ui.picker.set_tentative(session.mixed());
+        tool.ui.texture_edit = Some(session);
     }
-    tool.ui.picker.allow_local = matches!(tool.ui.pick_target, Some(PickTarget::Diffuse | PickTarget::PbrMaterial));
+    tool.ui.picker.allow_local = tool.ui.pick_target.and_then(PickTarget::local_slot).is_some();
+    if let Some(target) = tool.ui.pick_target {
+        // per frame while a build picker is open: the selected faces only
+        let sel = super::texture::selected(tool, world);
+        let owned = owned_and_not_for_sale(tool, world, &admit_targets(target, &sel));
+        let picker = &mut tool.ui.picker;
+        picker.required_permissions = super::texture::texture_drop::picker_permissions(world, &sel, target);
+        picker.drop_permissions = rules::COPY | rules::TRANSFER;
+        picker.owned_target = owned;
+    }
     tool.ui.picker.prepare_material_preview(ctx, env.scene);
     let accepted = tool.ui.picker.show(ctx, p, world, env.images);
     if let Some(id) = accepted {
-        tool.preview_texture(world, env, id);
+        let item = tool.ui.picker.chosen_item(id);
+        tool.apply_choice(world, env, id, item);
         tool.ui.texture_edit = None;
         tool.ui.pick_target = None;
     } else if !tool.ui.picker.open {
@@ -472,8 +593,30 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world
             tool.dismiss_texture_picker();
         }
     } else if let Some(id) = tool.ui.picker.take_preview() {
-        tool.preview_texture(world, env, id);
+        let item = tool.ui.picker.chosen_item(id);
+        tool.apply_choice(world, env, id, item);
     }
+}
+
+/// The prims a choice for `target` goes on: the first one for the sculpt
+/// map and the projector (one object's parameter), every selected one else.
+pub(super) fn admit_targets(target: PickTarget, sel: &[Sel]) -> Vec<usize> {
+    match target {
+        PickTarget::Sculpt | PickTarget::LightTexture => sel.first().map(|s| s.idx).into_iter().collect(),
+        _ => sel.iter().map(|s| s.idx).collect(),
+    }
+}
+
+/// FSPanelFace::onTextureSelectionChanged's `is_object_owner && not_for_sale`
+/// over the roots of `objects`; unknown properties count as for sale.
+fn owned_and_not_for_sale(tool: &BuildTool, world: &World, objects: &[usize]) -> bool {
+    !objects.is_empty()
+        && objects.iter().all(|&idx| {
+            world.objects.get(crate::build::root_of(world, idx)).is_some_and(|root| {
+                root.update_flags & crate::ui::context::flags::OBJECT_YOU_OWNER != 0
+                    && tool.props.get(&root.full_id).is_some_and(|p| p.sale_type == 0)
+            })
+        })
 }
 
 #[cfg(test)]
@@ -543,6 +686,395 @@ mod tests {
         o.te = Some(Arc::new(te));
     }
 
+    /// The picker opened from a swatch, as the Texture tab does: `show`
+    /// captures the session at the next frame.
+    fn open_from_swatch(tool: &mut BuildTool, target: PickTarget, current: Uuid) {
+        if target == PickTarget::PbrMaterial {
+            tool.ui.picker.open_materials("Material", current);
+        } else {
+            tool.ui.picker.open_with_defaults("Texture", current, None, true);
+        }
+        tool.ui.pick_target = Some(target);
+        tool.ui.texture_edit = None;
+    }
+
+    fn settle(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64) -> HashMap<String, egui::Pos2> {
+        let mut positions = HashMap::new();
+        for i in 0..10 {
+            positions = frame(ctx, tool, world, env, time + i as f64 / 60.0, vec![]);
+        }
+        positions
+    }
+
+    /// What OK could change on face 0 of `idx`, for every picker of the tab.
+    fn face_state(world: &World, tool: &BuildTool, idx: usize) -> (Uuid, Option<Uuid>, PbrOverride, Option<LegacyMaterial>) {
+        let o = world.objects.get(idx).unwrap();
+        (
+            texture(world, idx, 0),
+            BuildTool::gltf_asset(world, idx, 0),
+            BuildTool::gltf_override(world, idx, 0),
+            tool.ui.legacy_pending.get(&(o.full_id, 0)).and_then(|(_, m)| m.clone()),
+        )
+    }
+
+    #[test]
+    fn ok_waits_for_a_choice_while_the_selected_faces_differ() {
+        // LLFloaterTexturePicker::draw: Select is off while the control is
+        // tentative. The value shown is the first face's, not a choice.
+        fixture(|world, tool, env, prims| {
+            for (n, &idx) in prims.iter().enumerate() {
+                let n = n as u128;
+                let o = world.objects.get_mut(idx).unwrap();
+                o.extra.render_materials.push((0, Uuid::from_u128(300 + n)));
+                world.gltf_overrides.insert(
+                    o.key,
+                    Arc::from(vec![(
+                        0,
+                        PbrOverride {
+                            textures: [Uuid::from_u128(400 + n); 4],
+                            ..Default::default()
+                        },
+                    )]),
+                );
+                tool.ui.legacy_pending.insert(
+                    (o.full_id, 0),
+                    (
+                        o.te.as_ref().unwrap().faces[0].material_id,
+                        Some(LegacyMaterial {
+                            normal_map: Uuid::from_u128(800 + n),
+                            specular_map: Uuid::from_u128(810 + n),
+                            ..Default::default()
+                        }),
+                    ),
+                );
+            }
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let before: Vec<_> = prims.iter().map(|&idx| face_state(world, tool, idx)).collect();
+            assert_ne!(before[0], before[1]);
+            for (step, (target, current)) in [
+                (PickTarget::Diffuse, texture(world, prims[0], 0)),
+                (PickTarget::Normal, Uuid::from_u128(800)),
+                (PickTarget::Specular, Uuid::from_u128(810)),
+                (PickTarget::PbrMaterial, Uuid::from_u128(300)),
+                (PickTarget::PbrMap(0), Uuid::from_u128(400)),
+                (PickTarget::PbrMap(3), Uuid::from_u128(400)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let time = step as f64 * 10.0;
+                open_from_swatch(tool, target, current);
+                let positions = settle(&ctx, tool, world, env, time);
+                assert!(tool.ui.picker.tentative(), "{target:?}");
+                assert!(
+                    positions.contains_key(aurora_i18n::tr!("build-ui-common-multiple")),
+                    "{target:?}: the preview says Multiple"
+                );
+                click(&ctx, tool, world, env, time + 1.0, positions[aurora_i18n::tr!("common-ok")]);
+                assert!(tool.ui.picker.open, "{target:?}: OK is greyed out");
+                for (&idx, state) in prims.iter().zip(&before) {
+                    assert_eq!(&face_state(world, tool, idx), state, "{target:?}");
+                }
+                tool.dismiss_texture_picker();
+            }
+        });
+    }
+
+    #[test]
+    fn a_pbr_map_picker_compares_what_the_faces_show() {
+        // LLSelectedTEGetmatId::apply compares the map of each face's base
+        // material under its override, not the overrides alone.
+        use crate::build::ui::texture::{pbr_maps_mixed, pbr_maps_shown};
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let maps = [Uuid::from_u128(520), Uuid::from_u128(521)];
+            let material = |map: Uuid| aurora_assets::material::PbrMaterial {
+                base_color_texture: Some(map),
+                ..Default::default()
+            };
+            let assets: Vec<_> = (0..prims.len() as u128).map(|n| Uuid::from_u128(500 + n)).collect();
+            for (n, &idx) in prims.iter().enumerate() {
+                world.objects.get_mut(idx).unwrap().extra.render_materials.push((0, assets[n]));
+                env.scene.materials.insert(assets[n], material(maps[n]));
+            }
+            let shown = |world: &World, env: &Env| -> Vec<_> { prims.iter().map(|&idx| pbr_maps_shown(world, env, idx, 0)).collect() };
+            let tentative = |tool: &mut BuildTool, world: &mut World, env: &mut Env, time: f64| {
+                let first = super::super::texture::selected(tool, world)[0];
+                let current = pbr_maps_shown(world, env, first.idx, first.face).map_or(Uuid::nil(), |maps| maps[0]);
+                open_from_swatch(tool, PickTarget::PbrMap(0), current);
+                let positions = settle(&ctx, tool, world, env, time);
+                let tentative = tool.ui.picker.tentative();
+                if tentative {
+                    click(&ctx, tool, world, env, time + 1.0, positions[aurora_i18n::tr!("common-ok")]);
+                    assert!(tool.ui.picker.open, "OK is greyed out");
+                }
+                tool.dismiss_texture_picker();
+                tentative
+            };
+
+            // No override anywhere, two base materials with different maps.
+            assert_eq!(pbr_maps_mixed(shown(world, env)), [true, false, false, false]);
+            assert!(tentative(tool, world, env, 0.0));
+            for &idx in prims {
+                assert_eq!(
+                    BuildTool::gltf_override(world, idx, 0),
+                    PbrOverride::default(),
+                    "nothing was written"
+                );
+            }
+
+            // The same map in both base materials: one value to confirm.
+            env.scene.materials.insert(assets[1], material(maps[0]));
+            assert_eq!(pbr_maps_mixed(shown(world, env)), [false; 4]);
+            assert!(!tentative(tool, world, env, 10.0));
+
+            // An override on one face makes them differ again; removing a map too.
+            let key = world.objects.get(prims[1]).unwrap().key;
+            for (n, over) in [maps[1], aurora_assets::material::OVERRIDE_NULL_UUID].into_iter().enumerate() {
+                world.gltf_overrides.insert(
+                    key,
+                    Arc::from(vec![(
+                        0,
+                        PbrOverride {
+                            textures: [over, Uuid::nil(), Uuid::nil(), Uuid::nil()],
+                            ..Default::default()
+                        },
+                    )]),
+                );
+                assert_eq!(pbr_maps_mixed(shown(world, env)), [true, false, false, false]);
+                // each frame later than the last one: egui's input history asserts it
+                assert!(tentative(tool, world, env, 20.0 + 5.0 * n as f64));
+            }
+            world.gltf_overrides.remove(&key);
+
+            // A material still loading is no match, whatever it will hold.
+            world.objects.get_mut(prims[1]).unwrap().extra.render_materials = vec![(0, Uuid::from_u128(599))];
+            assert_eq!(pbr_maps_mixed(shown(world, env)), [true; 4]);
+            assert!(tentative(tool, world, env, 30.0));
+            // One face alone is never tentative, loaded or not.
+            assert_eq!(pbr_maps_mixed([None]), [false; 4]);
+        });
+    }
+
+    #[test]
+    fn a_choice_ends_the_tentative_state_and_ok_confirms_it() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            open_from_swatch(tool, PickTarget::Diffuse, texture(world, prims[0], 0));
+            let positions = settle(&ctx, tool, world, env, 0.0);
+            assert!(tool.ui.picker.tentative());
+            click(&ctx, tool, world, env, 1.0, positions[aurora_i18n::tr!("common-blank")]);
+            assert!(!tool.ui.picker.tentative());
+            for &idx in prims {
+                assert_eq!(texture(world, idx, 0), aurora_prim::te::BLANK_TEXTURE);
+            }
+            let positions = frame(&ctx, tool, world, env, 2.0, vec![]);
+            assert!(!positions.contains_key(aurora_i18n::tr!("build-ui-common-multiple")));
+            click(&ctx, tool, world, env, 3.0, positions[aurora_i18n::tr!("common-ok")]);
+            assert!(!tool.ui.picker.open);
+        });
+    }
+
+    #[test]
+    fn ok_confirms_the_value_shared_by_every_selected_face() {
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let shared = texture(world, prims[0], 0);
+            set_texture(world, prims[1], 0, shared);
+            open_from_swatch(tool, PickTarget::Diffuse, shared);
+            let positions = settle(&ctx, tool, world, env, 0.0);
+            assert!(!tool.ui.picker.tentative());
+            click(&ctx, tool, world, env, 1.0, positions[aurora_i18n::tr!("common-ok")]);
+            assert!(!tool.ui.picker.open);
+            for &idx in prims {
+                assert_eq!(texture(world, idx, 0), shared);
+            }
+        });
+    }
+
+    #[test]
+    fn a_face_added_under_the_open_picker_makes_it_tentative() {
+        // LLPanelFace refreshes its controls when the selection changes:
+        // setImageAssetID then setTentative on the open floater.
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let before: Vec<_> = prims.iter().map(|&idx| texture(world, idx, 0)).collect();
+            let (selection, faces) = (tool.selection.clone(), tool.faces.clone());
+            let one = |tool: &mut BuildTool| {
+                tool.selection.truncate(1);
+                tool.faces.retain(|key, _| *key == selection[0]);
+            };
+            one(tool);
+            let first = super::super::texture::selected(tool, world)[0].te.texture;
+            open_from_swatch(tool, PickTarget::Diffuse, first);
+            settle(&ctx, tool, world, env, 0.0);
+            assert!(!tool.ui.picker.tentative(), "one face is never tentative");
+            tool.selection = selection.clone();
+            tool.faces = faces.clone();
+            let positions = settle(&ctx, tool, world, env, 1.0);
+            assert!(tool.ui.picker.open && tool.ui.picker.tentative());
+            click(&ctx, tool, world, env, 2.0, positions[aurora_i18n::tr!("common-ok")]);
+            assert!(tool.ui.picker.open);
+            for (&idx, &texture_before) in prims.iter().zip(&before) {
+                assert_eq!(texture(world, idx, 0), texture_before);
+            }
+            one(tool);
+            settle(&ctx, tool, world, env, 3.0);
+            assert!(tool.ui.picker.open && !tool.ui.picker.tentative());
+        });
+    }
+
+    #[test]
+    fn a_click_under_a_tentative_picker_applies_the_item_and_enables_ok() {
+        // LLFloaterTexturePicker::onSelectionChange: a click on an inventory
+        // item ends the tentative state, applies the item when it may be
+        // previewed, and OK (draw: `!getTentative()`) takes it.
+        use crate::world::inventory::actions;
+        for owner_mask in [actions::FULL, actions::COPY | actions::MODIFY, actions::MODIFY | actions::TRANSFER] {
+            fixture(|world, tool, env, prims| {
+                let (root, item, asset) = (Uuid::from_u128(10), Uuid::from_u128(11), Uuid::from_u128(12));
+                world.inventory.root = root;
+                world.inventory.folders.insert(
+                    root,
+                    Folder {
+                        info: InvFolder {
+                            id: root,
+                            name: "Textures".into(),
+                            ..Default::default()
+                        },
+                        children: vec![],
+                        items: vec![item],
+                        state: FetchState::Fetched,
+                        library: false,
+                    },
+                );
+                world.inventory.items.insert(
+                    item,
+                    InvItem {
+                        id: item,
+                        parent: root,
+                        asset_id: asset,
+                        inv_type: 0,
+                        name: "A texture".into(),
+                        owner: world.agent_id,
+                        owner_mask,
+                        ..Default::default()
+                    },
+                );
+                for &idx in prims {
+                    let o = world.objects.get_mut(idx).unwrap();
+                    o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+                    let object = o.full_id;
+                    tool.props.insert(
+                        object,
+                        aurora_net::build::ObjectProps {
+                            object_id: object,
+                            full: true,
+                            ..Default::default()
+                        },
+                    );
+                    tool.contents_ready(world, idx);
+                    tool.on_task_inventory(world, object, Some(1), Vec::new());
+                }
+                let ctx = egui::Context::default();
+                crate::theme::Theme::default().apply(&ctx, 1.0);
+                let before: Vec<_> = prims.iter().map(|&idx| texture(world, idx, 0)).collect();
+                let first = super::super::texture::selected(tool, world)[0].te.texture;
+                open_from_swatch(tool, PickTarget::Diffuse, first);
+                let positions = settle(&ctx, tool, world, env, 0.0);
+                assert!(tool.ui.picker.tentative(), "the faces differ");
+                click(&ctx, tool, world, env, 1.0, positions["A texture"]);
+                assert!(tool.ui.picker.open && !tool.ui.picker.tentative());
+                let copyable = owner_mask & actions::COPY != 0;
+                for (&idx, &texture_before) in prims.iter().zip(&before) {
+                    let expected = if copyable { asset } else { texture_before };
+                    assert_eq!(
+                        texture(world, idx, 0),
+                        expected,
+                        "mask {owner_mask:#x}: a click applies a copyable item"
+                    );
+                }
+                let positions = settle(&ctx, tool, world, env, 2.0);
+                assert!(
+                    !tool.ui.picker.tentative(),
+                    "mask {owner_mask:#x}: still a choice after the preview"
+                );
+                click(&ctx, tool, world, env, 3.0, positions[aurora_i18n::tr!("common-ok")]);
+                if copyable {
+                    assert!(!tool.ui.picker.open, "mask {owner_mask:#x}: OK takes the choice");
+                    for &idx in prims {
+                        assert_eq!(texture(world, idx, 0), asset);
+                    }
+                } else {
+                    // a no-copy item cannot go on several objects
+                    // (LLSelectMgr::selectionSetImage)
+                    for (&idx, &texture_before) in prims.iter().zip(&before) {
+                        assert_eq!(texture(world, idx, 0), texture_before);
+                    }
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn faces_picked_by_all_invert_or_a_face_button_under_the_open_picker_make_it_tentative() {
+        // The face buttons pick faces in every edit mode, and All / Invert
+        // pick many at once: under an open picker, the faces they bring in
+        // are compared like any other selection change, and OK waits for a
+        // choice once they differ (LLFloaterTexturePicker::draw).
+        use crate::build::{EditMode, Tool};
+        fixture(|world, tool, env, prims| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            tool.open = true;
+            tool.tool = Tool::Edit;
+            let all_faces = |world: &World| -> Vec<Uuid> {
+                prims
+                    .iter()
+                    .flat_map(|&idx| world.objects.get(idx).unwrap().te.as_ref().unwrap().faces.iter().map(|f| f.texture))
+                    .collect()
+            };
+            let before = all_faces(world);
+            let selection = tool.selection.clone();
+            let mut time = 0.0;
+            type Pick = fn(&mut BuildTool, &mut World);
+            let picks: [(&str, Pick); 3] = [
+                ("all", |tool, world| tool.select_all_faces(world)),
+                ("invert", |tool, world| tool.invert_faces(world)),
+                ("face button with Ctrl+Shift", |tool, world| tool.pick_face_button(world, 0, true)),
+            ];
+            for mode in [EditMode::Move, EditMode::Face] {
+                for (name, pick) in picks {
+                    tool.edit_mode = mode;
+                    tool.selection = selection.clone();
+                    tool.selection_linked = false;
+                    // face 0 of the first prim alone; the second stays
+                    // selected with no face, as a face button leaves it
+                    tool.faces.clear();
+                    tool.faces.insert(selection[0], vec![0]);
+                    tool.faces.insert(selection[1], Vec::new());
+                    let first = super::super::texture::selected(tool, world)[0].te.texture;
+                    open_from_swatch(tool, PickTarget::Diffuse, first);
+                    settle(&ctx, tool, world, env, time);
+                    assert!(!tool.ui.picker.tentative(), "{name} in {mode:?}: one face is never tentative");
+                    pick(tool, world);
+                    let positions = settle(&ctx, tool, world, env, time + 1.0);
+                    assert!(tool.ui.picker.open && tool.ui.picker.tentative(), "{name} in {mode:?}");
+                    click(&ctx, tool, world, env, time + 2.0, positions[aurora_i18n::tr!("common-ok")]);
+                    assert!(tool.ui.picker.open, "{name} in {mode:?}: OK waits for a choice");
+                    assert_eq!(all_faces(world), before, "{name} in {mode:?}: no face took the first one's texture");
+                    tool.cancel_texture_picker(world, env);
+                    time += 3.0;
+                }
+            }
+        });
+    }
+
     #[test]
     fn local_picker_choices_and_cancel_never_send_local_ids_to_the_simulator() {
         use crate::world::objects::LocalAppearance;
@@ -571,6 +1103,110 @@ mod tests {
                     assert_eq!(world.objects.get(idx).unwrap().local_appearance(0), None);
                 }
             }
+        });
+    }
+
+    #[test]
+    fn local_normal_specular_and_pbr_maps_coexist_without_network_edits() {
+        fixture(|world, tool, env, prims| {
+            let diffuse = Uuid::from_u128(930);
+            for &idx in prims {
+                let object = world.objects.get_mut(idx).unwrap();
+                object.extra.render_materials = vec![(0, Uuid::from_u128(931))];
+                object.render.local_appearance.insert(Some(0), LocalAppearance::Texture(diffuse));
+            }
+            for (channel, target) in [
+                PickTarget::Normal,
+                PickTarget::Specular,
+                PickTarget::PbrMap(0),
+                PickTarget::PbrMap(1),
+                PickTarget::PbrMap(2),
+                PickTarget::PbrMap(3),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = Uuid::from_u128(940 + channel as u128);
+                world.local_assets.insert(id, ("Local channel".into(), false));
+                let before: Vec<_> = prims
+                    .iter()
+                    .map(|&idx| world.objects.get(idx).unwrap().local_appearance(0))
+                    .collect();
+                open(tool, world, env, target);
+                tool.out.clear();
+                tool.preview_texture(world, env, id);
+                assert!(tool.out.is_empty());
+                for &idx in prims {
+                    let object = world.objects.get(idx).unwrap();
+                    assert_eq!(object.local_texture(0, target.local_slot().unwrap()), Some(id));
+                    assert_eq!(object.local_texture(0, LocalTextureSlot::Diffuse), Some(diffuse));
+                    assert_eq!(object.local_appearance(1), None);
+                    assert_ne!(object.te.as_ref().unwrap().faces[0].texture, id);
+                    assert!(!world.gltf_overrides.contains_key(&object.key));
+                }
+                tool.cancel_texture_picker(world, env);
+                assert!(tool.out.is_empty());
+                for (&idx, &original) in prims.iter().zip(&before) {
+                    assert_eq!(world.objects.get(idx).unwrap().local_appearance(0), original);
+                }
+                // Keep this channel and open the next, as OK/closing does.
+                open(tool, world, env, target);
+                tool.preview_texture(world, env, id);
+                tool.dismiss_texture_picker();
+            }
+        });
+    }
+
+    #[test]
+    fn local_projector_preview_keeps_server_parameters_and_cancel_restores() {
+        fixture(|world, tool, env, prims| {
+            let id = Uuid::from_u128(960);
+            world.local_assets.insert(id, ("Local projector".into(), false));
+            open(tool, world, env, PickTarget::LightTexture);
+            tool.out.clear();
+            let idx = prims[0];
+            let original = world.objects.get(idx).unwrap().extra.light_image;
+            tool.preview_texture(world, env, id);
+            let object = world.objects.get(idx).unwrap();
+            assert_eq!(object.visual_light_image().unwrap().texture, id);
+            assert_eq!(object.extra.light_image, original);
+            assert!(tool.out.is_empty());
+            tool.cancel_texture_picker(world, env);
+            assert_eq!(world.objects.get(idx).unwrap().visual_light_image(), original);
+            assert!(tool.out.is_empty());
+        });
+    }
+
+    #[test]
+    fn removing_a_local_file_retires_only_its_channel_from_picker_rollback() {
+        fixture(|world, tool, env, prims| {
+            let diffuse = Uuid::from_u128(970);
+            let normal = Uuid::from_u128(971);
+            let preview = Uuid::from_u128(972);
+            world.local_assets.insert(preview, ("Local normal".into(), false));
+            let original =
+                LocalAppearance::with_texture(Some(LocalAppearance::Texture(diffuse)), LocalTextureSlot::Normal, Some(normal)).unwrap();
+            for &idx in prims {
+                world
+                    .objects
+                    .get_mut(idx)
+                    .unwrap()
+                    .render
+                    .local_appearance
+                    .insert(Some(0), original);
+            }
+            open(tool, world, env, PickTarget::Normal);
+            tool.out.clear();
+            tool.preview_texture(world, env, preview);
+            tool.forget_local_picker_asset(normal);
+            tool.cancel_texture_picker(world, env);
+            for &idx in prims {
+                assert_eq!(
+                    world.objects.get(idx).unwrap().local_appearance(0),
+                    Some(LocalAppearance::Texture(diffuse))
+                );
+            }
+            assert!(tool.out.is_empty());
         });
     }
 
@@ -721,7 +1357,7 @@ mod tests {
             }
             let changes = tool.local_appearance_changes.len();
             let positions = frame(&ctx, tool, world, env, 2.0, vec![]);
-            click(&ctx, tool, world, env, 3.0, positions["OK"]);
+            click(&ctx, tool, world, env, 3.0, positions[aurora_i18n::tr!("common-ok")]);
             assert!(!tool.ui.picker.open);
             assert!(tool.out.is_empty());
             assert_eq!(tool.local_appearance_changes.len(), changes);
@@ -953,6 +1589,36 @@ mod tests {
     }
 
     #[test]
+    fn reopening_a_local_projector_shows_the_file_without_committing_the_server_value() {
+        fixture(|world, tool, env, prims| {
+            tool.selection.truncate(1);
+            let idx = prims[0];
+            let local = Uuid::from_u128(963);
+            world.local_assets.insert(local, ("Local projector".into(), false));
+            world.objects.get_mut(idx).unwrap().render.local_appearance.insert(
+                Some(0),
+                LocalAppearance::with_texture(None, LocalTextureSlot::Light, Some(local)).unwrap(),
+            );
+            let original = world.objects.get(idx).unwrap().extra.light_image;
+            tool.ui
+                .picker
+                .open_with_defaults("Projector", original.map(|v| v.texture).unwrap_or_default(), None, true);
+            tool.ui.pick_target = Some(PickTarget::LightTexture);
+            tool.out.clear();
+            let ctx = egui::Context::default();
+            frame(&ctx, tool, world, env, 0.0, vec![]);
+            assert_eq!(tool.ui.picker.shown(), Some(local));
+            assert!(tool.ui.picker.allow_local);
+            assert!(tool.out.is_empty());
+            tool.cancel_texture_picker(world, env);
+            let object = world.objects.get(idx).unwrap();
+            assert_eq!(object.visual_light_image().unwrap().texture, local);
+            assert_eq!(object.extra.light_image, original);
+            assert!(tool.out.is_empty());
+        });
+    }
+
+    #[test]
     fn light_picker_none_removes_only_projection_and_cancel_restores_its_settings() {
         fixture(|world, tool, env, prims| {
             tool.selection.truncate(1);
@@ -1047,7 +1713,7 @@ mod tests {
             click(&ctx, tool, world, env, 7.0, positions[aurora_i18n::tr!("common-none-2")]);
             let positions = frame(&ctx, tool, world, env, 8.0, vec![]);
             let sent = tool.out.len();
-            click(&ctx, tool, world, env, 9.0, positions["OK"]);
+            click(&ctx, tool, world, env, 9.0, positions[aurora_i18n::tr!("common-ok")]);
             assert!(!tool.ui.picker.open);
             assert_eq!(tool.out.len(), sent, "OK confirms the removal without resending it");
             assert!(world.objects.get(idx).unwrap().extra.light_image.is_none());
@@ -1084,7 +1750,8 @@ mod tests {
                     asset_id: asset,
                     inv_type: 0,
                     name: "A texture".into(),
-                    owner_mask: crate::world::inventory::actions::COPY,
+                    owner: world.agent_id,
+                    owner_mask: crate::world::inventory::actions::COPY | crate::world::inventory::actions::TRANSFER,
                     ..Default::default()
                 },
             );
@@ -1103,7 +1770,7 @@ mod tests {
             }
             let positions = frame(&ctx, tool, world, env, 2.0, vec![]);
             let sent = tool.out.len();
-            click(&ctx, tool, world, env, 3.0, positions["OK"]);
+            click(&ctx, tool, world, env, 3.0, positions[aurora_i18n::tr!("common-ok")]);
             assert!(!tool.ui.picker.open);
             assert!(tool.ui.texture_edit.is_none());
             assert_eq!(tool.out.len(), sent, "OK must not resend a preview");
@@ -1157,8 +1824,12 @@ mod tests {
                 assert_eq!(texture(world, idx, 0), Uuid::from_u128(15));
                 set_texture(world, idx, 0, asset);
             }
-            // Like Firestorm, no-copy items require OK instead of a preview.
-            world.inventory.items.get_mut(&item).unwrap().owner_mask = 0;
+            // Like the Legacy Viewer, no-copy items require OK instead of a
+            // preview. A no-transfer item goes only on objects the agent owns
+            // and does not sell: elsewhere neither a click nor OK applies it.
+            // There a click applies it like OK, and its copy goes into each
+            // object's contents once.
+            world.inventory.items.get_mut(&item).unwrap().owner_mask = crate::world::inventory::actions::COPY;
             world.inventory.items.get_mut(&item).unwrap().asset_id = Uuid::from_u128(16);
             world.inventory.generation += 1;
             open(tool, world, env, PickTarget::Diffuse);
@@ -1168,11 +1839,41 @@ mod tests {
                 assert_eq!(texture(world, idx, 0), asset);
             }
             let positions = frame(&ctx, tool, world, env, 13.0, vec![]);
-            assert!(positions.contains_key(aurora_i18n::tr!("ui-texture-picker-confirm-no-copy")));
-            click(&ctx, tool, world, env, 14.0, positions["OK"]);
+            assert!(positions.contains_key(aurora_i18n::tr!("ui-texture-picker-owner-only")));
+            for &idx in prims {
+                let o = world.objects.get_mut(idx).unwrap();
+                o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+                let object = o.full_id;
+                tool.props.insert(
+                    object,
+                    aurora_net::build::ObjectProps {
+                        object_id: object,
+                        full: true,
+                        ..Default::default()
+                    },
+                );
+                tool.contents_ready(world, idx);
+                tool.on_task_inventory(world, object, Some(1), Vec::new());
+            }
+            let positions = frame(&ctx, tool, world, env, 13.5, vec![]);
+            tool.out.clear();
+            click(&ctx, tool, world, env, 13.75, positions["A texture"]);
+            assert!(tool.ui.picker.open, "single click must keep the picker open");
+            for &idx in prims {
+                assert_eq!(texture(world, idx, 0), Uuid::from_u128(16), "a click applies it");
+            }
+            let positions = frame(&ctx, tool, world, env, 13.9, vec![]);
+            click(&ctx, tool, world, env, 14.0, positions[aurora_i18n::tr!("common-ok")]);
+            assert!(!tool.ui.picker.open);
             for &idx in prims {
                 assert_eq!(texture(world, idx, 0), Uuid::from_u128(16));
             }
+            let copies = tool
+                .out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::UpdateTaskInventory { .. })))
+                .count();
+            assert_eq!(copies, prims.len(), "one copy into each object, not one more on OK");
         });
     }
     #[test]
@@ -1309,6 +2010,57 @@ mod tests {
             assert_eq!(BuildTool::gltf_override(world, idx, 1), Default::default());
             assert_eq!(texture(world, idx, 1), map);
             assert_eq!(BuildTool::gltf_asset(world, idx, 0), None);
+        });
+    }
+
+    #[test]
+    fn blinn_phong_surface_drop_keeps_pbr_and_other_faces_unchanged() {
+        fixture(|world, tool, env, prims| {
+            let idx = prims[0];
+            let material = Uuid::from_u128(1907);
+            let map = Uuid::from_u128(1908);
+            tool.apply_inventory_surface(world, env, idx, &[1], material, true, false);
+            let original = BuildTool::gltf_override(world, idx, 1);
+            let other = texture(world, idx, 0);
+            world.objects.set_blinn_phong_preview(idx, true);
+            tool.out.clear();
+            tool.apply_inventory_surface(world, env, idx, &[1], map, false, false);
+            assert_eq!(texture(world, idx, 1), map);
+            assert_eq!(texture(world, idx, 0), other);
+            assert_eq!(BuildTool::gltf_asset(world, idx, 1), Some(material));
+            assert_eq!(BuildTool::gltf_override(world, idx, 1), original);
+            assert!(!tool.out.iter().any(
+                |cmd| matches!(cmd, aurora_net::NetCommand::Build(crate::build::BuildCmd::Cap { cap, .. }) if cap == "ModifyMaterialParams")
+            ));
+
+            world.objects.set_blinn_phong_preview(idx, false);
+            let pbr_map = Uuid::from_u128(1909);
+            tool.apply_inventory_surface(world, env, idx, &[1], pbr_map, false, false);
+            assert_eq!(texture(world, idx, 1), map);
+            assert_eq!(BuildTool::gltf_override(world, idx, 1).textures[0], pbr_map);
+            world.objects.set_blinn_phong_preview(idx, true);
+            tool.apply_inventory_surface(world, env, idx, &[1], pbr_map, false, true);
+            assert_eq!(BuildTool::gltf_asset(world, idx, 1), None);
+            assert_eq!(texture(world, idx, 1), pbr_map);
+        });
+    }
+
+    #[test]
+    fn a_blinn_phong_preview_face_does_not_divert_a_drop_on_another_face() {
+        fixture(|world, tool, env, prims| {
+            let idx = prims[0];
+            let material = Uuid::from_u128(1910);
+            let map = Uuid::from_u128(1911);
+            tool.apply_inventory_surface(world, env, idx, &[1], material, true, false);
+            let diffuse = texture(world, idx, 1);
+            // Face 0 alone is shown in Blinn-Phong (#4467): a texture dropped
+            // on face 1 still goes into its PBR override, not on the diffuse.
+            world.objects.set_blinn_phong_faces(idx, 1 << 0, true);
+            tool.apply_inventory_surface(world, env, idx, &[1], map, false, false);
+            assert_eq!(BuildTool::gltf_override(world, idx, 1).textures[0], map);
+            assert_eq!(texture(world, idx, 1), diffuse);
+            assert!(world.objects.get(idx).unwrap().is_blinn_phong_preview(0));
+            assert!(!world.objects.get(idx).unwrap().is_blinn_phong_preview(1));
         });
     }
 

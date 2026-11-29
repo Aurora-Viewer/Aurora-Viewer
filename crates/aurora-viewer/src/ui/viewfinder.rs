@@ -109,10 +109,26 @@ pub struct Viewfinder {
     /// The display level drawn last frame (the interface just hidden says
     /// how to show it again).
     shown_display: Option<Display>,
+    /// The last photo's picture on its card, and the place and angle of the
+    /// newest photo in the reel's tray, as drawn last frame: when the card goes,
+    /// its photo flies from one to the other (started then, from there).
+    card_rect: Option<Rect>,
+    reel_slot: Option<(Rect, f32)>,
+    /// The reel's tray being dragged: where it is (kept once let go).
+    reel_drag: Option<Pos2>,
+    /// The filters panel being dragged: where it is (kept once let go).
+    looks_drag: Option<Pos2>,
+    fly: Option<(f64, Rect)>,
+    /// When the last photo landed on the tray, while the pile pulses.
+    pulse: Option<f64>,
+    /// The newest photo of the reel, as of last frame.
+    newest: Option<u64>,
 }
 
 /// What the app gives the viewfinder each frame.
 pub struct Frame<'a> {
+    /// Less motion asked (Reduce motion).
+    pub still: bool,
     /// egui's clock (seconds).
     pub now: f64,
     /// The photo's size in pixels, and the window's.
@@ -142,8 +158,8 @@ pub struct Frame<'a> {
     /// The camera's pitch (degrees, positive up).
     pub pitch: f32,
     pub histogram: Option<&'a [u32; vf::HISTOGRAM_BINS]>,
-    /// The last photo: its thumbnail and what the card says of it.
-    pub review: Option<(&'a egui::TextureHandle, String, Review)>,
+    /// The last photo's picture, for its card.
+    pub review: Option<&'a egui::TextureHandle>,
     pub first_person: bool,
     /// Preferences allow the first person view (EnableMouselook).
     pub first_person_allowed: bool,
@@ -162,6 +178,8 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
+    /// The session's photos (`ui::photo_reel`).
+    pub reel: &'a crate::ui::photo_reel::ReelView<'a>,
 }
 
 /// The keys the help and the hints name.
@@ -169,19 +187,6 @@ pub struct Keys<'a> {
     pub menu: &'a str,
     pub af_mode: &'a str,
     pub first_person: Option<&'a str>,
-}
-
-/// What the last photo's card offers.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Review {
-    /// On disk: open it, show its folder.
-    Disk(std::path::PathBuf),
-    /// In the Photo Album.
-    Inventory,
-    /// On the profile feed.
-    Profile,
-    /// Sent by e-mail.
-    Email,
 }
 
 /// What the viewfinder asks of the app.
@@ -211,6 +216,8 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
+    /// The reel's stack or quick view.
+    Reel(crate::ui::photo_reel::ReelAction),
     /// Out of the photo mode.
     Exit,
 }
@@ -253,7 +260,7 @@ fn gradient(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) 
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn icon(painter: &egui::Painter, name: &str, rect: Rect, tint: Color32) {
+pub(crate) fn icon(painter: &egui::Painter, name: &str, rect: Rect, tint: Color32) {
     if let Some(t) = crate::ui::icons::global(name) {
         painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
     }
@@ -342,6 +349,29 @@ fn icon_text_button(ui: &mut egui::Ui, p: &Palette, name: &str, text: &str, colo
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
 
+/// The kept framing's switch of the top bar: the quick menu's "Keep the
+/// framing", a click away. Lit, the next opening of the photo mode comes
+/// back to this view; struck through, it starts from the camera as it is.
+fn framing_switch(ui: &mut egui::Ui, p: &Palette, prefs: &mut vf::Prefs) -> egui::Response {
+    let (name, color) = if prefs.keep_framing {
+        ("capture-filled", p.ink)
+    } else {
+        ("capture-off", p.muted)
+    };
+    let resp = icon_text_button(
+        ui,
+        p,
+        name,
+        aurora_i18n::tr!("photo-vf-keep-framing"),
+        color,
+        aurora_i18n::tr!("photo-vf-keep-framing-tip"),
+    );
+    if resp.clicked() {
+        prefs.keep_framing = !prefs.keep_framing;
+    }
+    resp
+}
+
 /// The overlay's controls never keep the keyboard: after a click on one,
 /// Enter, I, Tab… are still the viewfinder's.
 fn keep_keys(resp: &egui::Response) {
@@ -357,6 +387,12 @@ pub fn af_label(focus: PhotoFocus) -> &'static str {
         PhotoFocus::Pointer => "AF-C",
         PhotoFocus::Manual => "MF",
     }
+}
+
+/// The values a 360° picture has no use for: the lens (six faces of 90°)
+/// and the focus (no depth of field). Greyed, and not turned, in 360°.
+fn dial_greyed(pano: bool, dial: Dial) -> bool {
+    pano && matches!(dial, Dial::Focal | Dial::Aperture | Dial::Distance)
 }
 
 fn guide_label(g: Guide) -> &'static str {
@@ -385,9 +421,11 @@ fn dot(ui: &mut egui::Ui, p: &Palette) {
     shadow_text(ui.painter(), p, r.center(), Align2::CENTER_CENTER, "·", regular(13.0), p.ink);
 }
 
-fn next_destination(d: Destination) -> Destination {
+fn next_destination(d: Destination, pano: bool) -> Destination {
     match d {
         Destination::Disk => Destination::Inventory,
+        // (a panorama goes to the disk or the inventory only)
+        Destination::Inventory if pano => Destination::Disk,
         Destination::Inventory => Destination::Profile,
         // a postcard needs its e-mail, written in the panel
         Destination::Profile | Destination::Email => Destination::Disk,
@@ -404,7 +442,16 @@ fn next_time(time: Option<u8>) -> Option<u8> {
 
 /// The next size of the destination: the disk's resolutions (the typed
 /// one stays in the drawer), the inventory's textures, the profile's.
-fn next_size(s: &mut Settings, destination: Destination) {
+fn next_size(s: &mut Settings, destination: Destination, pano: bool) {
+    if pano {
+        // a panorama's disk size is its quality; the inventory's is fixed
+        if destination == Destination::Disk {
+            let all = crate::snapshot::capture_360::Quality::ALL;
+            let i = all.iter().position(|q| *q == s.capture_360.quality).unwrap_or(0);
+            s.capture_360.quality = all[(i + 1) % all.len()];
+        }
+        return;
+    }
     match destination {
         Destination::Disk => {
             let all: Vec<Resolution> = Resolution::ALL.into_iter().filter(|r| *r != Resolution::Custom).collect();
@@ -507,6 +554,10 @@ impl Viewfinder {
     ) -> Vec<Out> {
         let mut out = Vec::new();
         panel.looks.hover = None;
+        // (a 360° picture has no lens to turn: the dial left on one goes to the exposure)
+        if dial_greyed(panel.pano, self.dial) {
+            self.dial = Dial::Exposure;
+        }
         let before = s.clone();
         let light_before = panel.light;
         let screen = ctx.content_rect();
@@ -518,13 +569,15 @@ impl Viewfinder {
 
         // the photo's proportions: the rest darkened, a fine frame, the guide
         let ratio = f.photo.0 as f32 / f.photo.1.max(1) as f32;
-        let frame = panel::fit(screen, ratio);
+        // (a 360° picture has no frame: the whole view is taken)
+        let frame = if panel.pano { screen } else { panel::fit(screen, ratio) };
         for r in panel::outside(screen, frame) {
             back.rect_filled(r, 0.0, p.navy.gamma_multiply(0.66));
         }
         let border = if shows { 0.5 } else { 0.25 };
         back.rect_stroke(frame, 0.0, Stroke::new(1.0, p.ink.gamma_multiply(border)), StrokeKind::Inside);
-        if shows && s.guide != Guide::None {
+        // (a 360° picture has no frame to compose in)
+        if shows && s.guide != Guide::None && !panel.pano {
             panel::guide_lines(&back, frame, s.guide, p.ink.gamma_multiply(0.4));
         }
         if !s.looks.is_empty() {
@@ -537,8 +590,12 @@ impl Viewfinder {
         if full {
             self.top_bar(ctx, p, &back, screen, s, panel, f, &mut out);
         }
-        self.af_point(ctx, p, &front, s, f);
-        if shows && !self.hinted && !self.menu && !self.help {
+        if !panel.pano {
+            self.af_point(ctx, p, &front, s, f);
+        }
+        // (the last photo's card takes its place while it shows)
+        let card = f.now < self.review_until && f.review.is_some();
+        if shows && !self.hinted && !self.menu && !self.help && !card {
             hint(ctx, p, screen, if ctl { 156.0 } else { 128.0 }, ctl && !pad);
         }
         if let Some((text, error, until)) = &self.message {
@@ -572,9 +629,40 @@ impl Viewfinder {
         } else {
             self.pad = Pad::default();
         }
-        if f.now < self.review_until && !self.menu {
-            review(ctx, p, screen, f, &mut out, if pad { 300.0 } else { 132.0 });
+        // a new photo while the last one is still on its card or on its way:
+        // that one joins the pile at once, and the pile answers it (as of
+        // last frame: the new photo's own card starts with it)
+        let newest = f.reel.photos.first().map(|photo| photo.id);
+        if cuts_short(self.newest, newest, self.card_rect.is_some() || self.fly.is_some()) {
+            self.fly = None;
+            self.pulse = Some(f.now);
         }
+        self.newest = newest;
+        // the session's photos where they were moved (bottom left at first,
+        // over the camera pad when it shows); the last photo's card centred
+        // over the lens and aperture controls
+        if shows && !self.menu {
+            self.reel_tray(ctx, p, screen, s, f, if pad { 300.0 } else { 132.0 }, &mut out);
+        }
+        if f.now < self.review_until && !self.menu {
+            let (rect, clicked) = review(ctx, p, screen, f, if ctl { 156.0 } else { 128.0 });
+            self.card_rect = rect;
+            // clicked: its photo in the quick view at once, no flight (the
+            // tray shows it behind)
+            if clicked && let Some(newest) = f.reel.photos.first() {
+                self.review_until = f.now;
+                self.card_rect = None;
+                out.push(Out::Reel(crate::ui::photo_reel::ReelAction::Show(newest.id)));
+            }
+        } else if let Some(from) = self.card_rect.take()
+            && f.now >= self.review_until
+            && shows
+        {
+            // the card's time is up (not covered by the menu): its photo
+            // flies into the reel's tray
+            self.fly = Some((f.now, from));
+        }
+        self.fly_to_tray(ctx, p, f);
         self.countdown(ctx, p, screen, f.now);
         if self.menu {
             self.quick_menu(ctx, p, screen, s, panel, f, &mut out);
@@ -587,6 +675,8 @@ impl Viewfinder {
         }
         if self.looks {
             self.looks_panel(ctx, p, screen, s, panel, &mut out);
+            // after the panel, which says what is pointed at this frame
+            self.look_preview(ctx, p, frame, s, panel);
         }
         if self.light {
             self.light_panel(ctx, p, screen, panel, view, &mut out);
@@ -660,18 +750,27 @@ impl Viewfinder {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 18.0;
+                    // (a 360° picture has no frame to compose in: the guides are off)
+                    let guide = if panel.pano { Guide::None } else { s.guide };
                     if icon_text_button(
                         ui,
                         p,
                         "grid-3x3",
-                        guide_label(s.guide),
-                        p.ink,
-                        aurora_i18n::tr!("photo-vf-guide-tip"),
+                        guide_label(guide),
+                        if panel.pano { p.muted_dim } else { p.ink },
+                        if panel.pano {
+                            aurora_i18n::tr!("photo-not-in-360")
+                        } else {
+                            aurora_i18n::tr!("photo-vf-guide-tip")
+                        },
                     )
                     .clicked()
+                        && !panel.pano
                     {
                         s.guide = next_guide(s.guide);
                     }
+                    // (before the states below, which come and go: it keeps its place)
+                    framing_switch(ui, p, &mut s.viewfinder);
                     if s.viewfinder.timer > 0 {
                         let text = format!("{} s", s.viewfinder.timer);
                         icon_text_button(ui, p, "clock-filled", &text, p.amber, aurora_i18n::tr!("photo-vf-timer"));
@@ -716,8 +815,14 @@ impl Viewfinder {
                     {
                         s.huds = !s.huds;
                     }
-                    let quality = if s.quality { p.ink } else { p.muted_dim };
-                    if icon_switch(ui, p, "sparkles-filled", quality, aurora_i18n::tr!("photo-vf-quality-tip")).clicked() {
+                    // (greyed in a 360° picture, as the window's "Photo quality" row)
+                    let quality = if s.quality && !panel.pano { p.ink } else { p.muted_dim };
+                    let tip = if panel.pano {
+                        aurora_i18n::tr!("photo-not-in-360")
+                    } else {
+                        aurora_i18n::tr!("photo-vf-quality-tip")
+                    };
+                    if icon_switch(ui, p, "sparkles-filled", quality, tip).clicked() && !panel.pano {
                         s.quality = !s.quality;
                     }
                     if icon_text_button(
@@ -730,13 +835,18 @@ impl Viewfinder {
                     )
                     .clicked()
                     {
-                        panel.destination = next_destination(panel.destination);
+                        panel.destination = next_destination(panel.destination, panel.pano);
                         out.push(Out::Panel(Action::Changed));
                     }
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let font = bold(ctx, 13.0);
                     // the file's format: the disk's choice (the profile feed takes a PNG)
                     match panel.destination {
+                        Destination::Disk if panel.pano => {
+                            // (the bar starts with 360°: the file is a JPEG)
+                            text_button(ui, p, FileFormat::Jpeg.label(), font.clone(), p.ink, "");
+                            dot(ui, p);
+                        }
                         Destination::Disk => {
                             if text_button(ui, p, s.format.label(), font.clone(), p.ink, aurora_i18n::tr!("photo-vf-file-tip")).clicked() {
                                 let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
@@ -756,8 +866,11 @@ impl Viewfinder {
                     }
                     // a common resolution as its badge (HD, QHD, 4K…), the
                     // pixels in its tip; the window's or a typed size in pixels
-                    let pixels = format!("{} × {}", f.photo.0, f.photo.1);
-                    let preset = (panel.destination == Destination::Disk).then(|| s.resolution.short()).flatten();
+                    let photo = if panel.pano { panel.pano_output(s) } else { f.photo };
+                    let pixels = format!("{} × {}", photo.0, photo.1);
+                    let preset = (panel.destination == Destination::Disk && !panel.pano)
+                        .then(|| s.resolution.short())
+                        .flatten();
                     let clicked = match preset {
                         Some(short) => {
                             let tip = format!("{pixels} · {}", aurora_i18n::tr!("photo-vf-size-tip"));
@@ -766,12 +879,22 @@ impl Viewfinder {
                         None => text_button(ui, p, &pixels, font.clone(), p.ink, aurora_i18n::tr!("photo-vf-size-tip")).clicked(),
                     };
                     if clicked {
-                        next_size(s, panel.destination);
+                        next_size(s, panel.destination, panel.pano);
                     }
                     dot(ui, p);
-                    if text_button(ui, p, aspect_label(s.aspect), font, p.ink, aurora_i18n::tr!("photo-vf-format-tip")).clicked() {
-                        let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
-                        s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], f.window);
+                    let format = if panel.pano {
+                        aurora_i18n::tr!("photo-format-360")
+                    } else {
+                        aspect_label(s.aspect)
+                    };
+                    if text_button(ui, p, format, font, p.ink, aurora_i18n::tr!("photo-vf-format-tip")).clicked() {
+                        if panel.pano {
+                            // (a click on the badge leaves the 360° format)
+                            panel.set_pano(false);
+                        } else {
+                            let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
+                            s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], f.window);
+                        }
                     }
                 });
             });
@@ -1195,7 +1318,10 @@ impl Viewfinder {
         // the confirmation dot
         let dot = Pos2::new(screen.left() + GAP + 6.0, y);
         let t = self.af.phase_time(f.now);
+        // (no focus in a 360° picture: its controls say so instead)
+        let af_on = !panel.pano;
         match self.af.phase {
+            _ if !af_on => {}
             Phase::Lock | Phase::Track => {
                 back.circle_filled(dot, 6.0, p.success);
             }
@@ -1212,7 +1338,7 @@ impl Viewfinder {
                 back.circle_stroke(dot, 5.25, Stroke::new(1.5, p.muted.gamma_multiply(0.8)));
             }
         }
-        if ctl {
+        if ctl && af_on {
             self.af_choices(ctx, p, screen, s, Pos2::new(dot.x + 6.0 + 10.0, y), out);
         }
         let c = af_color(p, self.af.phase, false);
@@ -1221,11 +1347,17 @@ impl Viewfinder {
             p,
             Pos2::new(dot.x + 6.0 + 14.0, y),
             Align2::LEFT_CENTER,
-            if ctl { "" } else { af_label(s.dof.focus) },
+            if !af_on {
+                aurora_i18n::tr!("photo-not-in-360")
+            } else if ctl {
+                ""
+            } else {
+                af_label(s.dof.focus)
+            },
             bold(ctx, 15.0),
-            c,
+            if af_on { c } else { p.muted_dim },
         );
-        let area = if ctl {
+        let area = if ctl || !af_on {
             ""
         } else if s.dof.focus == PhotoFocus::Manual {
             aurora_i18n::tr!("photo-vf-area-manual")
@@ -1246,15 +1378,17 @@ impl Viewfinder {
 
         // the zone kept sharp
         let right = screen.right() - GAP;
-        shadow_text(
-            back,
-            p,
-            Pos2::new(right, y - 4.0),
-            Align2::RIGHT_BOTTOM,
-            aurora_i18n::tr!("photo-vf-sharp-from"),
-            regular(11.0),
-            p.muted,
-        );
+        if af_on {
+            shadow_text(
+                back,
+                p,
+                Pos2::new(right, y - 4.0),
+                Align2::RIGHT_BOTTOM,
+                aurora_i18n::tr!("photo-vf-sharp-from"),
+                regular(11.0),
+                p.muted,
+            );
+        }
         let range = if s.dof.enabled {
             let (near, far) = f.sharp;
             if far >= vf::INFINITY {
@@ -1265,7 +1399,17 @@ impl Viewfinder {
         } else {
             aurora_i18n::tr!("photo-vf-all-sharp").to_owned()
         };
-        if s.dof.enabled {
+        if !af_on {
+            shadow_text(
+                back,
+                p,
+                Pos2::new(right, y - 2.0),
+                Align2::RIGHT_TOP,
+                aurora_i18n::tr!("photo-not-in-360"),
+                regular(13.0),
+                p.muted_dim,
+            );
+        } else if s.dof.enabled {
             shadow_text(
                 back,
                 p,
@@ -1322,12 +1466,13 @@ impl Viewfinder {
                         })
                         .inner
                     };
+                    let hint = aurora_i18n::tr!("photo-not-in-360");
                     let resp = dial(
                         ui,
                         Dial::Focal,
                         &format!("{} mm", f.focal_mm.round() as i32),
-                        false,
-                        aurora_i18n::tr!("photo-vf-focal-tip"),
+                        dial_greyed(panel.pano, Dial::Focal),
+                        if panel.pano { hint } else { aurora_i18n::tr!("photo-vf-focal-tip") },
                         self.dial,
                     );
                     self.dial_input(ui, &resp, Dial::Focal, s, panel, fov, f, out);
@@ -1336,8 +1481,12 @@ impl Viewfinder {
                         ui,
                         Dial::Aperture,
                         &format!("f/{}", aurora_i18n::number(f64::from(n), if n < 10.0 { 1 } else { 0 })),
-                        !s.dof.enabled,
-                        aurora_i18n::tr!("photo-vf-aperture-tip"),
+                        !s.dof.enabled || dial_greyed(panel.pano, Dial::Aperture),
+                        if panel.pano {
+                            hint
+                        } else {
+                            aurora_i18n::tr!("photo-vf-aperture-tip")
+                        },
                         self.dial,
                     );
                     self.dial_input(ui, &resp, Dial::Aperture, s, panel, fov, f, out);
@@ -1444,8 +1593,12 @@ impl Viewfinder {
                         ui,
                         Dial::Distance,
                         &text,
-                        false,
-                        aurora_i18n::tr!("photo-vf-distance-tip"),
+                        dial_greyed(panel.pano, Dial::Distance),
+                        if panel.pano {
+                            hint
+                        } else {
+                            aurora_i18n::tr!("photo-vf-distance-tip")
+                        },
                         self.dial,
                     );
                     self.dial_input(ui, &resp, Dial::Distance, s, panel, fov, f, out);
@@ -1467,6 +1620,9 @@ impl Viewfinder {
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
+        if dial_greyed(panel.pano, dial) {
+            return;
+        }
         if resp.clicked() {
             self.dial = dial;
         }
@@ -1550,8 +1706,9 @@ impl Viewfinder {
                             out.push(Out::Isolate(Isolate::Picking(false)));
                         }
                     }
-                    // six above the shutter, seven under it (the panels of
-                    // the shot together)
+                    // six above the shutter, six under it (the panels of
+                    // the shot together; the session's photos are bottom
+                    // left, `reel_tray`)
                     ui.add_space(6.0);
                     self.shutter_button(ui, p, out);
                     ui.add_space(6.0);
@@ -1609,10 +1766,6 @@ impl Viewfinder {
                     if dock_button(ui, p, Face::Icon("wand"), aurora_i18n::tr!("photo-vf-poser-tip"), f.posing) {
                         out.push(Out::Poser);
                     }
-                    let has_photo = f.review.is_some();
-                    if dock_button(ui, p, Face::Icon("photo-filled"), aurora_i18n::tr!("photo-vf-last-photo"), false) && has_photo {
-                        self.review_until = if f.now < self.review_until { 0.0 } else { f.now + 4.8 };
-                    }
                     if dock_button(ui, p, Face::Text("?"), aurora_i18n::tr!("photo-vf-help-tip"), self.help) {
                         self.help = !self.help;
                         self.menu = false;
@@ -1622,6 +1775,102 @@ impl Viewfinder {
                     }
                 });
             });
+    }
+
+    /// The session's photos (`ui::photo_reel::tray`), floating: dragged by
+    /// their tile anywhere on the screen, kept there between sessions
+    /// (bottom left at first, `bottom` points up); the photo just taken
+    /// joins them once it has flown from its card, wherever they are.
+    #[allow(clippy::too_many_arguments)]
+    fn reel_tray(&mut self, ctx: &egui::Context, p: &Palette, screen: Rect, s: &mut Settings, f: &Frame, bottom: f32, out: &mut Vec<Out>) {
+        use crate::ui::photo_reel::{TRAY_TILE, tray_fraction, tray_place, tray_slot};
+        // no surface of its own: the photos on the world
+        let margin = egui::Margin::same(6);
+        let reel = crate::ui::photo_reel::ReelView {
+            arriving: (f.now < self.review_until && f.review.is_some()) || self.fly.is_some(),
+            ..*f.reel
+        };
+        let id = Id::unique("vf_reel_tray");
+        let size = ctx.memory(|m| m.area_rect(id)).map_or(TRAY_TILE + Vec2::splat(12.0), |r| r.size());
+        let default = Pos2::new(screen.left() + GAP, screen.bottom() - bottom - size.y);
+        let pos = match self.reel_drag {
+            Some(dragged) => tray_place(None, screen, size, dragged),
+            None => tray_place(s.viewfinder.reel_at, screen, size, default),
+        };
+        // where the photo just taken lands: the tray's last place, once it
+        // holds it
+        let inner = pos + Vec2::new(f32::from(margin.left), f32::from(margin.top));
+        self.reel_slot = f.reel.photos.first().map(|photo| tray_slot(inner, photo.id));
+        if reel.photos.len() <= usize::from(reel.arriving) {
+            return;
+        }
+        // the pile answers the photo that landed (not with less motion asked)
+        let since = self
+            .pulse
+            .map(|t0| (f.now - t0) as f32)
+            .filter(|t| *t < crate::ui::photo_reel::PULSE);
+        if since.is_none() {
+            self.pulse = None;
+        }
+        let since = since.filter(|_| !f.still);
+        if since.is_some() {
+            ctx.request_repaint();
+        }
+        let mut asked = Vec::new();
+        let area = egui::Area::new(id)
+            .order(Order::Foreground)
+            .fade_in(false)
+            .movable(true)
+            .current_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .inner_margin(margin)
+                    .show(ui, |ui| crate::ui::photo_reel::tray(ui, p, &reel, since, &mut asked))
+            });
+        out.extend(asked.into_iter().map(Out::Reel));
+        // moved: followed live, kept once let go (not every frame of the
+        // drag: the settings are saved when they change)
+        let resp = &area.response;
+        if resp.dragged() {
+            self.reel_drag = Some(pos + resp.drag_delta());
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if resp.drag_stopped()
+            && let Some(dragged) = self.reel_drag.take()
+        {
+            s.viewfinder.reel_at = Some(tray_fraction(tray_place(None, screen, size, dragged), screen));
+        }
+    }
+
+    /// The card's photo on its way to the tray, across the bottom of the
+    /// screen: it rises in an arc and shrinks to its place, then the tray
+    /// shows it.
+    fn fly_to_tray(&mut self, ctx: &egui::Context, p: &Palette, f: &Frame) {
+        const FLY: f64 = 0.7;
+        let Some((t0, from)) = self.fly else {
+            return;
+        };
+        let (Some((to, angle)), Some(tex)) = (self.reel_slot, f.review) else {
+            self.fly = None;
+            return;
+        };
+        let k = ((f.now - t0) / FLY) as f32;
+        ctx.request_repaint();
+        if k >= 1.0 {
+            self.fly = None;
+            self.pulse = Some(f.now);
+            return;
+        }
+        // eased in and out, the size along the way
+        let ease = k * k * (3.0 - 2.0 * k);
+        let center = crate::ui::photo_reel::arc_point(from.center(), to.center(), ease);
+        let rect = Rect::from_center_size(center, from.size() + (to.size() - from.size()) * ease);
+        let painter = ctx.layer_painter(egui::LayerId::new(Order::Foreground, Id::unique("vf_reel_fly")));
+        // turning as it lands, to lie as a print of the tray
+        use crate::ui::photo_reel::{PRINT_EDGE, print};
+        print(&painter, p, rect, PRINT_EDGE * ease, angle * ease, Some(tex));
     }
 
     /// The round shutter: pressed, the focus; released on it, the photo;
@@ -1988,69 +2237,48 @@ fn ghost_disp(ctx: &egui::Context, p: &Palette, screen: Rect) -> bool {
     clicked
 }
 
-/// The card of the photo just taken.
-fn review(ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, out: &mut Vec<Out>, bottom: f32) {
-    let Some((texture, label, kind)) = &f.review else {
-        return;
+/// A photo newer than `before` arrived while the last one was still `showing`
+/// (on its card or on its way to the tray).
+fn cuts_short(before: Option<u64>, newest: Option<u64>, showing: bool) -> bool {
+    showing && before.is_some() && newest > before
+}
+
+/// How long the card of the photo just taken shows (seconds).
+pub(crate) const CARD_TIME: f64 = 2.0;
+
+/// The card of the photo just taken: its picture alone, centred over the
+/// lens and aperture controls (where the first hint was), framed like the
+/// dock's buttons; where its picture is, and whether it was clicked.
+fn review(ctx: &egui::Context, p: &Palette, screen: Rect, f: &Frame, bottom: f32) -> (Option<Rect>, bool) {
+    let Some(texture) = f.review else {
+        return (None, false);
     };
+    let mut picture = None;
+    let mut clicked = false;
     egui::Area::new(Id::unique("vf_review"))
         .order(Order::Foreground)
         .fade_in(false)
-        .pivot(Align2::LEFT_BOTTOM)
-        .fixed_pos(Pos2::new(screen.left() + GAP, screen.bottom() - bottom))
+        .pivot(Align2::CENTER_BOTTOM)
+        .fixed_pos(Pos2::new(screen.center().x, screen.bottom() - bottom))
         .show(ctx, |ui| {
-            widgets::overlay(ui, p, egui::Margin::same(8), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 100.0), Sense::hover());
-                    // the photo covering the card's picture
-                    let size = texture.size_vec2();
-                    let (r, c) = (size.x / size.y.max(1.0), 1.5);
-                    let uv = if r > c {
-                        let w = c / r;
-                        Rect::from_min_max(Pos2::new(0.5 - w / 2.0, 0.0), Pos2::new(0.5 + w / 2.0, 1.0))
-                    } else {
-                        let h = r / c;
-                        Rect::from_min_max(Pos2::new(0.0, 0.5 - h / 2.0), Pos2::new(1.0, 0.5 + h / 2.0))
-                    };
-                    ui.painter().image(texture.id(), rect, uv, widgets::PICTURE_TINT);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        let title = match kind {
-                            Review::Disk(_) => aurora_i18n::tr!("photo-vf-saved"),
-                            Review::Inventory => aurora_i18n::tr!("photo-uploaded"),
-                            Review::Profile => aurora_i18n::tr!("photo-profile-posted"),
-                            Review::Email => aurora_i18n::tr!("photo-email-sent"),
-                        };
-                        // one line each, like the message at the top
-                        ui.add(egui::Label::new(egui::RichText::new(title).font(bold(ctx, 13.0)).color(p.ink)).extend());
-                        ui.add(egui::Label::new(egui::RichText::new(label).size(12.0).color(p.muted)).extend());
-                        ui.horizontal(|ui| match kind {
-                            Review::Disk(path) => {
-                                if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-open")).clicked() {
-                                    out.push(Out::Panel(Action::OpenPhoto(path.clone())));
-                                }
-                                if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-vf-folder")).clicked() {
-                                    out.push(Out::Panel(Action::OpenFolder));
-                                }
-                            }
-                            Review::Inventory => {
-                                if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-show-in-inventory")).clicked() {
-                                    out.push(Out::Panel(Action::ShowItem));
-                                }
-                            }
-                            Review::Profile => {
-                                if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-profile-show")).clicked() {
-                                    out.push(Out::Panel(Action::ShowProfile));
-                                }
-                            }
-                            Review::Email => {}
-                        });
-                    });
-                });
+            // the dock's face and edge (`dock_button`)
+            let card = dock_frame(p, ui.visuals(), 5).show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(150.0, 100.0), Sense::hover());
+                // the photo covering the card's picture
+                let radius = widgets::inner_radius(ui.visuals());
+                crate::ui::photo_reel::picture(ui.painter(), p, rect, radius, Some(texture));
+                picture = Some(rect);
             });
+            let resp = card
+                .response
+                .interact(Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                resp.surrender_focus();
+                clicked = true;
+            }
         });
-    let _ = screen;
+    (picture, clicked)
 }
 
 /// The face of a dock button.
@@ -2059,22 +2287,43 @@ enum Face<'a> {
     Text(&'a str),
 }
 
-/// A 44-point button of the dock; true when clicked.
-fn dock_button(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-    let radius = ui.visuals().window_corner_radius;
-    let fill = if resp.hovered() || on {
+/// The side of a dock button.
+pub(crate) const DOCK_SIDE: f32 = 44.0;
+
+/// The face of the dock's buttons, shared by everything of photo mode that
+/// sits over the world like them (the reel's tray, its quick view): the
+/// night's blue let through, lighter under the pointer or when on, a thin
+/// edge, teal when on. `alpha` fades it.
+pub(crate) fn dock_face(painter: &egui::Painter, p: &Palette, rect: Rect, lit: bool, on: bool, alpha: f32) {
+    let radius = painter.ctx().global_style().visuals.window_corner_radius;
+    let fill = if lit || on {
         p.panel.gamma_multiply(0.85)
     } else {
         p.navy.gamma_multiply(0.55)
     };
-    ui.painter().rect_filled(rect, radius, fill);
+    painter.rect_filled(rect, radius, fill.gamma_multiply(alpha));
     let edge = if on {
         p.teal.gamma_multiply(0.7)
     } else {
         p.ink.gamma_multiply(0.16)
     };
-    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
+    painter.rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(alpha)), StrokeKind::Inside);
+}
+
+/// The dock's face as a frame, for a panel of photo mode that holds
+/// widgets (the card, the quick view's bars).
+pub(crate) fn dock_frame(p: &Palette, visuals: &egui::Visuals, margin: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(p.navy.gamma_multiply(0.55))
+        .stroke(Stroke::new(1.0, p.ink.gamma_multiply(0.16)))
+        .corner_radius(visuals.window_corner_radius)
+        .inner_margin(egui::Margin::same(margin))
+}
+
+/// A 44-point button of the dock; true when clicked.
+fn dock_button(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(DOCK_SIDE), Sense::click());
+    dock_face(ui.painter(), p, rect, resp.hovered(), on, 1.0);
     match face {
         Face::Icon(name) => icon(ui.painter(), name, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), p.ink),
         Face::Text(text) => {
@@ -2125,8 +2374,17 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
     let window = f.window;
     v.push((
         aurora_i18n::tr!("photo-section-format"),
-        aspect_label(s.aspect).to_owned(),
-        Box::new(move |s, _| {
+        if panel.pano {
+            aurora_i18n::tr!("photo-format-360").to_owned()
+        } else {
+            aspect_label(s.aspect).to_owned()
+        },
+        Box::new(move |s, panel| {
+            if panel.pano {
+                // (as the window's chips: the next click leaves the 360° format)
+                panel.set_pano(false);
+                return Some(Out::Panel(Action::Changed));
+            }
             let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
             s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], window);
             None
@@ -2134,6 +2392,10 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
     ));
     // the size: the disk's resolution, or the destination's own sizes
     let size_value = match panel.destination {
+        _ if panel.pano => {
+            let (w, h) = panel.pano_output(s);
+            format!("{w} × {h}")
+        }
         Destination::Disk => match s.resolution {
             Resolution::Window => aurora_i18n::tr!("photo-resolution-window").to_owned(),
             Resolution::Custom => aurora_i18n::tr!("photo-resolution-custom").to_owned(),
@@ -2152,7 +2414,7 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         aurora_i18n::tr!("photo-section-resolution"),
         size_value,
         Box::new(|s, panel| {
-            next_size(s, panel.destination);
+            next_size(s, panel.destination, panel.pano);
             None
         }),
     ));
@@ -2160,24 +2422,37 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         aurora_i18n::tr!("photo-section-destination"),
         destination_label(panel.destination).to_owned(),
         Box::new(|_, panel| {
-            panel.destination = next_destination(panel.destination);
+            panel.destination = next_destination(panel.destination, panel.pano);
             Some(Out::Panel(Action::Changed))
         }),
     ));
     v.push((
         aurora_i18n::tr!("photo-file-format"),
-        s.format.label().to_owned(),
-        Box::new(|s, _| {
-            let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
-            s.format = FileFormat::ALL[(i + 1) % FileFormat::ALL.len()];
+        if panel.pano {
+            aurora_i18n::tr!("photo-360-format").to_owned()
+        } else {
+            s.format.label().to_owned()
+        },
+        Box::new(|s, panel| {
+            if !panel.pano {
+                let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
+                s.format = FileFormat::ALL[(i + 1) % FileFormat::ALL.len()];
+            }
             None
         }),
     ));
     v.push((
         aurora_i18n::tr!("photo-quality"),
-        yes_no(s.quality),
-        Box::new(|s, _| {
-            s.quality = !s.quality;
+        if panel.pano {
+            aurora_i18n::tr!("photo-vf-off").to_owned()
+        } else {
+            yes_no(s.quality)
+        },
+        Box::new(|s, panel| {
+            // (not in a 360° picture)
+            if !panel.pano {
+                s.quality = !s.quality;
+            }
             None
         }),
     ));
@@ -2272,6 +2547,35 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         }),
     ));
     v.push((
+        aurora_i18n::tr!("photo-look-at-camera"),
+        yes_no(s.look_at_camera),
+        Box::new(|s, _| {
+            s.look_at_camera = !s.look_at_camera;
+            None
+        }),
+    ));
+    v.push((
+        aurora_i18n::tr!("photo-look-others"),
+        yes_no(s.look_at_camera_others),
+        Box::new(|s, _| {
+            s.look_at_camera_others = !s.look_at_camera_others;
+            None
+        }),
+    ));
+    v.push((
+        aurora_i18n::tr!("photo-look-intensity"),
+        format!("{} %", s.look_intensity),
+        Box::new(|s, _| {
+            s.look_intensity = crate::snapshot::next_look_intensity(s.look_intensity);
+            None
+        }),
+    ));
+    v.push((
+        aurora_i18n::tr!("photo-turn-to-camera"),
+        aurora_i18n::tr!("photo-turn-now").to_owned(),
+        Box::new(|_, _| Some(Out::Panel(Action::TurnToCamera))),
+    ));
+    v.push((
         aurora_i18n::tr!("photo-freeze"),
         yes_no(panel.freeze),
         Box::new(|_, panel| {
@@ -2297,6 +2601,14 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         .to_owned(),
         Box::new(|s, _| {
             s.viewfinder.hints = !s.viewfinder.hints;
+            None
+        }),
+    ));
+    v.push((
+        aurora_i18n::tr!("photo-vf-keep-framing"),
+        yes_no(s.viewfinder.keep_framing),
+        Box::new(|s, _| {
+            s.viewfinder.keep_framing = !s.viewfinder.keep_framing;
             None
         }),
     ));
@@ -2329,4 +2641,110 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         Box::new(move |_, _| Some(Out::FirstPerson(!first))),
     ));
     v
+}
+
+#[cfg(test)]
+mod framing_switch_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_on_the_top_bars_switch_turns_the_kept_framing_off_then_on() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+        let mut prefs = vf::Prefs::default();
+        let mut time = 0.0;
+        // one frame of the switch alone: where it is, and its label as painted
+        let mut frame = |prefs: &mut vf::Prefs, events: Vec<egui::Event>| {
+            time += 0.1;
+            let mut rect = Rect::NOTHING;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Area::new(Id::unique("framing_switch_test"))
+                        .fade_in(false)
+                        .fixed_pos(Pos2::new(GAP, 12.0))
+                        .show(ui.ctx(), |ui| rect = framing_switch(ui, &p, prefs).rect);
+                },
+            );
+            output.textures_delta.clear();
+            let label = aurora_i18n::tr!("photo-vf-keep-framing");
+            let painted = output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label));
+            (rect, painted)
+        };
+        let mut click = |prefs: &mut vf::Prefs| {
+            // (the area is laid out first)
+            for _ in 0..3 {
+                frame(prefs, Vec::new());
+            }
+            let (rect, painted) = frame(prefs, Vec::new());
+            assert!(painted, "the switch keeps its label in both states");
+            let pos = rect.center();
+            for pressed in [true, false] {
+                frame(
+                    prefs,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+        };
+        assert!(prefs.keep_framing);
+        click(&mut prefs);
+        assert!(!prefs.keep_framing, "a click turns the kept framing off");
+        click(&mut prefs);
+        assert!(prefs.keep_framing, "and the next one back on");
+    }
+}
+
+#[cfg(test)]
+mod cut_short_tests {
+    use super::cuts_short;
+
+    #[test]
+    fn only_a_photo_over_one_still_showing_cuts_it_short() {
+        // nothing showing: a photo taken on its own, its pulse is for its landing
+        assert!(!cuts_short(Some(1), Some(2), false));
+        assert!(!cuts_short(None, Some(1), false));
+        // the card or the flight of the last one under way
+        assert!(cuts_short(Some(1), Some(2), true));
+        // the same photo, or the newest deleted: nothing landed
+        assert!(!cuts_short(Some(2), Some(2), true));
+        assert!(!cuts_short(Some(2), Some(1), true));
+        assert!(!cuts_short(Some(2), None, true));
+        // the very first photo has nothing to cut short
+        assert!(!cuts_short(None, Some(1), true));
+    }
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+
+    /// In a 360° picture the lens and the focus are greyed and not turned
+    /// (the exposure still is); in an ordinary photo every dial works.
+    #[test]
+    fn the_lens_and_the_focus_are_greyed_in_360() {
+        for dial in [Dial::Focal, Dial::Aperture, Dial::Distance] {
+            assert!(dial_greyed(true, dial), "{dial:?}");
+            assert!(!dial_greyed(false, dial), "{dial:?}");
+        }
+        assert!(!dial_greyed(true, Dial::Exposure));
+    }
 }

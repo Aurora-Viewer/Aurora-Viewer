@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llpanelexperiencelisteditor.cpp,
+//   newview/llpanelexperiencelisteditor.h, newview/llpanellandaudio.cpp,
+//   newview/llpanellandaudio.h, newview/llpanellandmedia.cpp,
+//   newview/llpanellandmedia.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/roles_constants.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Manage" of the Aurora About Land (`aurora.rs`): every setting of
 //! Firestorm's General, Options, Objects, Media, Sound, Access, Experiences
 //! and Environment tabs, grouped by what one wants to do, each group with a
@@ -409,7 +425,7 @@ fn access(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut 
                     egui::DragValue::new(&mut price)
                         .custom_parser(aurora_i18n::parse_number)
                         .range(0..=500)
-                        .suffix(" L$"),
+                        .suffix(format!(" {}", aurora_i18n::currency())),
                 );
                 let active = r.dragged() || r.has_focus() || r2.dragged() || r2.has_focus();
                 if active {
@@ -802,10 +818,10 @@ fn objects(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut
             ui.label(RichText::new("min").size(12.0).color(p.muted));
             s.clean_time.sync(&parcel.other_clean_time.to_string());
             let r = editable(ui, any, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.clean_time.text).desired_width(50.0))
+                widgets::restricted_text_field(ui, true, &mut s.clean_time.text, widgets::TextPolicy::Digits, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(50.0)
+                })
             });
-            // validateNonNegativeS32
-            s.clean_time.text.retain(|c| c.is_ascii_digit());
             if let Some(t) = s.clean_time.after(&r) {
                 // onCommitClean: only a changed value is sent
                 let minutes: i32 = t.parse().unwrap_or(0);
@@ -982,18 +998,9 @@ fn visibility(
         lock_line(ui, p, &m);
     }
     srow(ui, p, aurora_i18n::tr!("ui-land-manage-name"), "", 340.0, |ui| {
-        s.name.sync(&parcel.name);
-        let r = editable(ui, can_identity, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut s.name.text).desired_width(330.0))
-        });
-        // validateASCIIPrintableNoPipe, on what is typed
-        if r.changed() {
-            let base = s.name.base.clone();
-            s.name.text.retain(|c| ((' '..='~').contains(&c) && c != '|') || base.contains(c));
-        }
-        if let Some(name) = s.name.after(&r) {
-            world.land.update(|u| u.name = name);
-        }
+        let r = editable(ui, can_identity, |ui| super::parcel_name_field(ui, true, &mut s.name, 330.0));
+        let pending = s.name.after(&r);
+        s.apply_name(world, pending);
     });
     line(ui, p);
     srow(ui, p, aurora_i18n::tr!("ui-land-overview-description"), "", 340.0, |ui| {
@@ -1036,8 +1043,10 @@ fn visibility(
             }
             if r.on_hover_text(aurora_i18n::tr!("common-click-to-select-an-image")).clicked() {
                 s.texture_snapshot = true;
-                s.texture.open(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
+                s.texture
+                    .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
             }
+            s.texture.drop_target_slot_copy_transfer(ui, rect, can_identity, 1);
         },
     );
 }
@@ -1365,8 +1374,9 @@ fn parcel_media(
             }
             if r.on_hover_text(aurora_i18n::tr!("common-click-to-select-an-image")).clicked() {
                 s.texture_snapshot = false;
-                s.texture.open(aurora_i18n::tr!("ui-land-media-media-texture"), id);
+                s.texture.open_copy_transfer(aurora_i18n::tr!("ui-land-media-media-texture"), id);
             }
+            s.texture.drop_target_slot_copy_transfer(ui, rect, can, 0);
         },
     );
     line(ui, p);
@@ -1816,7 +1826,7 @@ fn sale(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut Wo
             aurora_i18n::tr!("common-everyone").to_owned()
         } else {
             world.social.want_name(parcel.auth_buyer);
-            world.social.name_of(&parcel.auth_buyer)
+            world.social.name_in(crate::world::names::NameScope::Roster, &parcel.auth_buyer)
         };
         t.push_str(&format!(" · {}", aurora_i18n::tr!("ui-land-manage-sold-to", who = to)));
         t.push_str(" · ");
@@ -1911,7 +1921,7 @@ fn sale(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut Wo
             if v.region.as_ref().is_some_and(|r| r.has_land_resources)
                 && button(ui, p, "code", aurora_i18n::tr!("ui-land-general-script-info"), true).clicked()
             {
-                s.scripts.open();
+                s.scripts.open(ui.ctx());
             }
         },
     );
@@ -1929,6 +1939,7 @@ mod tests {
             handle: 0,
             region: None,
             agent,
+            god: false,
             groups,
             same_region: true,
             now: 0,

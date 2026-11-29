@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimagepng.cpp, llimage/llimagepng.h,
+//   newview/llpanelsnapshotprofile.cpp, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewernetwork.cpp,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_snapshot_profile.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos to the profile feed (LLWebProfile::uploadImageCoro / buildPostData
 //! and LLViewerMedia::getOpenIDCookieCoro, LLPanelSnapshotProfile,
 //! indra/newview, originally LGPL 2.1). The web profile is reached with the
@@ -159,10 +181,7 @@ fn request(http: &reqwest::Client, method: reqwest::Method, url: &str, web: &Web
 /// getOpenIDCookieCoro: the web profile with the OpenID cookie, redirects
 /// followed; its Set-Cookie, path stripped, is the auth cookie of the posts.
 pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .build()
-        .map_err(|_| Error::Network)?;
+    let http = aurora_proxy::http_client(|b| b.redirect(reqwest::redirect::Policy::limited(10))).map_err(|_| Error::Network)?;
     let response = http
         .get(&web.profile)
         .header("Accept", "*/*")
@@ -189,10 +208,7 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
 /// then the 303's address.
 pub async fn post(web: &Web, auth: &str, png: Vec<u8>, caption: &str, add_location: bool) -> Result<(), Error> {
     // setFollowRedirects(false): the 303 is read, then followed by hand
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| Error::Network)?;
+    let http = aurora_proxy::http_client(|b| b.redirect(reqwest::redirect::Policy::none())).map_err(|_| Error::Network)?;
     let config_url = format!(
         "{}snapshots/s3_upload_config?caption={}&add_loc={}",
         web.profile,

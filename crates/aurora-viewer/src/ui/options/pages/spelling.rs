@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterautoreplacesettings.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+//   newview/llfloaterautoreplacesettings.h
+//     Copyright (c) 2011 LordGregGreg Back
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat › Spelling: the Legacy Viewer's two floaters in one
 //! tab. Spell checking (floater_spellcheck.xml,
 //! LLFloaterSpellCheckerSettings): on / off, the main dictionary, the
@@ -447,11 +462,9 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
     };
     let mut edited: Option<List> = None;
     ui.vertical(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut st.filter)
-                .desired_width(260.0)
-                .hint_text(tr!("ui-options-auto-replace-filter-hint")),
-        );
+        crate::ui::widgets::search_text_edit(ui, p, &mut st.filter, |edit| {
+            edit.desired_width(260.0).hint_text(tr!("ui-options-auto-replace-filter-hint"))
+        });
         let filter = st.filter.trim().to_lowercase();
         let shown: Vec<(&String, &String)> = list
             .replacements
@@ -462,7 +475,8 @@ fn keywords(ui: &mut egui::Ui, p: &Palette, st: &mut SpellingPage) {
             ui.label(RichText::new(tr!("ui-options-auto-replace-no-keyword")).size(12.0).color(p.muted));
         } else {
             let width = ui.available_width().min(520.0);
-            egui::ScrollArea::vertical()
+            let selected_row = shown.iter().position(|(keyword, _)| st.editing.as_ref() == Some(*keyword));
+            widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, ROW_H)
                 .id_salt(("autoreplace_keywords", st.list))
                 .max_height(TABLE_H)
                 .auto_shrink([false, true])

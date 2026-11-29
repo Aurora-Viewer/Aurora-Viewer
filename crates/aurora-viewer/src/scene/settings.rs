@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsettingsvo.cpp
+//     Copyright (C) 2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Environment settings assets (sky, water, day cycle): fetched through the
 //! ViewerAsset capability (`settings_id`, the AT_SETTINGS type name), kept
 //! in the disk cache and parsed in the background pool. Port of
@@ -93,7 +104,7 @@ impl SettingsStreamer {
     }
 
     fn path(&self, id: &Uuid) -> PathBuf {
-        self.cache_dir.join("settings").join(format!("{id}.settings"))
+        crate::cache::path(&self.cache_dir, "settings", id, "settings")
     }
 
     fn entry(&mut self, id: Uuid) -> &mut Entry {
@@ -178,7 +189,7 @@ impl SettingsStreamer {
             match e.step {
                 Step::New => {
                     e.step = Step::CacheCheck;
-                    let path = self.cache_dir.join("settings").join(format!("{id}.settings"));
+                    let path = crate::cache::path(&self.cache_dir, "settings", id, "settings");
                     let tx = self.tx.clone();
                     let id = *id;
                     jobs.spawn(move || {

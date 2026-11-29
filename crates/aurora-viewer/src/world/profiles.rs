@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavatariconctrl.cpp, newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/lldateutil.cpp,
+//   newview/lldateutil.h, newview/llpanelprofile.cpp,
+//   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_profile_classified.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar profiles: cache of the replies, requests, local edits, and the
 //! texts of the profile window (LLPanelProfileSecondLife::fillAgeData /
 //! fillAccountStatus / processOnlineStatus, LLDateUtil::ageFromDate,
@@ -9,7 +26,25 @@ use aurora_llsd::Llsd;
 use aurora_net::profile::{civil_from_days, days_from_civil, flags};
 use aurora_net::{AvatarProfile, ClassifiedInfo, ParcelSummary, PickInfo};
 use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+/// LLUDP does not correlate pick replies with individual requests. Keep the
+/// location we last set until its owner and horizontal parcel cell agree.
+struct PickLocation {
+    owner: Uuid,
+    position: glam::DVec3,
+    requested: Option<Instant>,
+    confirmed: bool,
+}
+
+const PICK_RETRY_AFTER: Duration = Duration::from_secs(3);
+
+pub enum PickRead {
+    Send,
+    FirstAfterMove,
+    Wait,
+}
 
 #[derive(Default)]
 pub struct Profiles {
@@ -18,8 +53,12 @@ pub struct Profiles {
     requested: HashSet<Uuid>,
     /// Requests sent whose reply has not arrived yet.
     in_flight: HashSet<Uuid>,
+    /// Profiles asked again whose first AvatarGroupsReply replaces the
+    /// groups known; the next packets of the same reply add to them.
+    groups_reset: HashSet<Uuid>,
     /// Pick details (PickInfoReply), by pick id.
     pub picks: HashMap<Uuid, PickInfo>,
+    pick_locations: HashMap<Uuid, PickLocation>,
     /// Classifieds of each avatar (AvatarClassifiedReply).
     pub classified_lists: HashMap<Uuid, Vec<(Uuid, String)>>,
     pub classifieds: HashMap<Uuid, ClassifiedInfo>,
@@ -47,6 +86,8 @@ impl Profiles {
         if !id.is_nil() {
             self.requested.remove(&id);
             self.pending.insert(id);
+            // A newly opened profile may have been edited by another viewer.
+            self.pick_locations.retain(|_, p| p.owner != id || !p.confirmed);
         }
     }
 
@@ -54,6 +95,7 @@ impl Profiles {
         let v: Vec<Uuid> = self.pending.drain().collect();
         self.requested.extend(v.iter().copied());
         self.in_flight.extend(v.iter().copied());
+        self.groups_reset.extend(v.iter().copied());
         v
     }
 
@@ -63,8 +105,57 @@ impl Profiles {
         self.pending.contains(id) || self.in_flight.contains(id)
     }
 
+    /// Picks, notes or groups that came in their own message (grids without
+    /// `AgentProfile`), kept with the profile whichever comes first.
+    pub fn merge_picks(&mut self, target: Uuid, picks: Vec<(Uuid, String)>) {
+        self.entry(target).picks = picks;
+    }
+
+    pub fn merge_notes(&mut self, target: Uuid, notes: String) {
+        self.entry(target).notes = Some(notes);
+    }
+
+    /// A long group list comes in several AvatarGroupsReply packets: each
+    /// adds its groups (LLPanelProfileSecondLife::processGroupProperties).
+    pub fn merge_groups(&mut self, avatar: Uuid, groups: Vec<aurora_net::profile::ProfileGroup>) {
+        let reset = self.groups_reset.remove(&avatar);
+        let known = &mut self.entry(avatar).groups;
+        if reset {
+            known.clear();
+        }
+        for g in groups {
+            match known.iter_mut().find(|k| k.id == g.id) {
+                Some(k) => *k = g,
+                None => known.push(g),
+            }
+        }
+    }
+
+    fn entry(&mut self, id: Uuid) -> &mut AvatarProfile {
+        self.map.entry(id).or_insert_with(|| AvatarProfile {
+            id,
+            legacy: true,
+            ..Default::default()
+        })
+    }
+
     pub fn insert(&mut self, p: AvatarProfile) {
         self.in_flight.remove(&p.id);
+        if !p.legacy {
+            // AgentProfile carries the groups: no AvatarGroupsReply follows
+            self.groups_reset.remove(&p.id);
+        }
+        let old = self.map.get(&p.id);
+        // AvatarPropertiesReply carries no picks nor groups: those that came
+        // in their own message stay
+        let p = match old.filter(|_| p.legacy) {
+            Some(old) => AvatarProfile {
+                picks: if p.picks.is_empty() { old.picks.clone() } else { p.picks },
+                groups: if p.groups.is_empty() { old.groups.clone() } else { p.groups },
+                ..p
+            },
+            None => p,
+        };
         let old = self.map.get(&p.id);
         // the legacy reply has no notes: keep the ones we know
         let notes = p.notes.clone().or_else(|| old.and_then(|o| o.notes.clone()));
@@ -72,7 +163,25 @@ impl Profiles {
     }
 
     /// One of our picks saved (or created): its name in our profile too.
-    pub fn pick_saved(&mut self, owner: Uuid, pick: PickInfo) {
+    pub fn pick_saved(&mut self, owner: Uuid, mut pick: PickInfo) {
+        pick.creator = owner;
+        if pick.parcel.is_nil() {
+            self.pick_locations.insert(
+                pick.id,
+                PickLocation {
+                    owner,
+                    position: pick.pos_global,
+                    requested: None,
+                    confirmed: false,
+                },
+            );
+        }
+        if let Some(old) = self.picks.get(&pick.id)
+            && old.parcel == pick.parcel
+            && old.pos_global == pick.pos_global
+        {
+            pick.sim_name.clone_from(&old.sim_name);
+        }
         if let Some(p) = self.map.get_mut(&owner) {
             match p.picks.iter_mut().find(|(id, _)| *id == pick.id) {
                 Some(e) => e.1 = pick.name.clone(),
@@ -82,7 +191,70 @@ impl Profiles {
         self.picks.insert(pick.id, pick);
     }
 
+    /// No automatic retries. A duplicate request from a reopened window or a
+    /// second click must wait for the same cooldown as the visible Retry.
+    pub fn pick_read(&mut self, owner: Uuid, id: Uuid, now: Instant) -> PickRead {
+        let Some(location) = self.pick_locations.get_mut(&id) else {
+            return PickRead::Send;
+        };
+        if location.owner != owner {
+            return PickRead::Wait;
+        }
+        if location.confirmed {
+            return PickRead::Send;
+        }
+        if location
+            .requested
+            .is_some_and(|at| now.saturating_duration_since(at) < PICK_RETRY_AFTER)
+        {
+            return PickRead::Wait;
+        }
+        match location.requested.replace(now) {
+            None => PickRead::FirstAfterMove,
+            Some(_) => PickRead::Send,
+        }
+    }
+
+    /// When Retry can be shown for this owner's unresolved pick.
+    pub fn pick_retry_in(&self, owner: Uuid, id: Uuid, now: Instant) -> Option<Duration> {
+        let location = self.pick_locations.get(&id).filter(|p| p.owner == owner && !p.confirmed)?;
+        Some(location.requested.map_or(Duration::ZERO, |at| {
+            PICK_RETRY_AFTER.saturating_sub(now.saturating_duration_since(at))
+        }))
+    }
+
+    pub fn pick_received(&mut self, owner: Uuid, pick: PickInfo, now: Instant) {
+        if let Some(location) = self.pick_locations.get_mut(&pick.id) {
+            let cell = |p: glam::DVec3| (p.truncate() / f64::from(super::land::GRID_STEP)).floor();
+            if pick.creator != location.owner || pick.parcel.is_nil() || cell(pick.pos_global) != cell(location.position) {
+                return;
+            }
+            location.confirmed = true;
+            if let Some(saved) = self.picks.get_mut(&pick.id) {
+                // A reply for an earlier point in this same parcel cell can
+                // confirm its parcel, but cannot move the saved destination
+                // (including its height) or replay older text and pictures.
+                saved.parcel = pick.parcel;
+                saved.sim_name = pick.sim_name;
+                return;
+            }
+        } else if pick.creator == owner && pick.parcel.is_nil() {
+            // Some grids do not have a parcel on the first details reply.
+            self.pick_locations.insert(
+                pick.id,
+                PickLocation {
+                    owner,
+                    position: pick.pos_global,
+                    requested: Some(now),
+                    confirmed: false,
+                },
+            );
+        }
+        self.picks.insert(pick.id, pick);
+    }
+
     pub fn pick_deleted(&mut self, owner: Uuid, id: Uuid) {
+        self.pick_locations.remove(&id);
         if let Some(p) = self.map.get_mut(&owner) {
             p.picks.retain(|(pid, _)| *pid != id);
         }
@@ -419,6 +591,75 @@ mod tests {
     }
 
     #[test]
+    fn only_the_requested_pick_owner_and_land_cell_confirm_a_move() {
+        let owner = Uuid::from_u128(41);
+        let id = Uuid::from_u128(42);
+        let now = Instant::now();
+        let mut profiles = Profiles::default();
+        let requested = PickInfo {
+            id,
+            creator: owner,
+            pos_global: glam::DVec3::new(256_008.0, 256_012.0, 30.0),
+            ..Default::default()
+        };
+        profiles.pick_saved(owner, requested.clone());
+        assert!(matches!(profiles.pick_read(owner, id, now), PickRead::FirstAfterMove));
+        assert!(matches!(profiles.pick_read(owner, id, now), PickRead::Wait));
+        assert!(matches!(profiles.pick_read(owner, id, now + PICK_RETRY_AFTER), PickRead::Send));
+        assert!(matches!(profiles.pick_read(owner, id, now + PICK_RETRY_AFTER), PickRead::Wait));
+        let confirmed = PickInfo {
+            parcel: Uuid::from_u128(43),
+            ..requested.clone()
+        };
+        let stale = PickInfo {
+            pos_global: requested.pos_global - glam::DVec3::X,
+            ..confirmed.clone()
+        };
+        profiles.refresh(owner); // reopening keeps the location that has not been confirmed
+        for wrong in [
+            stale.clone(),
+            PickInfo {
+                creator: Uuid::from_u128(45),
+                ..confirmed.clone()
+            },
+            requested.clone(),
+        ] {
+            profiles.pick_received(owner, wrong, now);
+            assert!(profiles.picks[&id].parcel.is_nil());
+        }
+        let unrelated = PickInfo {
+            id: Uuid::from_u128(44),
+            ..confirmed.clone()
+        };
+        profiles.pick_received(owner, unrelated, now);
+        assert!(profiles.picks[&id].parcel.is_nil());
+        let rounded = PickInfo {
+            pos_global: requested.pos_global + glam::DVec3::new(0.01, 0.02, 0.3),
+            ..confirmed
+        };
+        profiles.pick_received(owner, rounded.clone(), now);
+        let mut saved = profiles.picks[&id].clone();
+        assert_eq!(saved.parcel, rounded.parcel);
+        assert_eq!(saved.pos_global, requested.pos_global);
+        assert!(profiles.pick_retry_in(owner, id, now).is_none());
+        saved.name = "Kept name".into();
+        saved.desc = "Kept description".into();
+        saved.snapshot = Uuid::from_u128(47);
+        profiles.pick_saved(owner, saved.clone());
+        profiles.pick_received(owner, stale, now);
+        let older = PickInfo {
+            pos_global: rounded.pos_global + glam::DVec3::new(1.0, 1.0, 600.0),
+            name: "Old name".into(),
+            desc: "Old description".into(),
+            ..rounded
+        };
+        profiles.pick_received(owner, older, now); // same parcel, earlier altitude and content
+        assert_eq!(profiles.picks[&id], saved);
+        profiles.pick_deleted(owner, id);
+        assert!(!profiles.pick_locations.contains_key(&id));
+    }
+
+    #[test]
     fn slt_date_follows_daylight_saving_time() {
         // 2026-10-27 07:30 UTC is 00:30 PDT on the 27th (23:30 PST the day before)
         assert_eq!(
@@ -638,5 +879,90 @@ mod tests {
             assert_eq!(p.groups[0].insignia, Uuid::from_u128(70));
             assert_eq!(p.groups[1].insignia, Uuid::from_u128(60));
         }
+    }
+}
+
+#[cfg(test)]
+mod legacy_merge_tests {
+    use super::*;
+
+    fn properties(id: Uuid) -> AvatarProfile {
+        AvatarProfile {
+            id,
+            sl_about: "About".into(),
+            legacy: true,
+            ..Default::default()
+        }
+    }
+
+    fn group() -> aurora_net::profile::ProfileGroup {
+        aurora_net::profile::ProfileGroup {
+            id: Uuid::from_u128(5),
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+        }
+    }
+
+    #[test]
+    fn picks_groups_and_notes_stay_whichever_comes_first() {
+        let id = Uuid::from_u128(1);
+        let pick = (Uuid::from_u128(9), "Home".to_string());
+        // before the properties
+        let mut before = Profiles::default();
+        before.merge_picks(id, vec![pick.clone()]);
+        before.merge_groups(id, vec![group()]);
+        before.merge_notes(id, "a friend".into());
+        before.insert(properties(id));
+        // after them
+        let mut after = Profiles::default();
+        after.insert(properties(id));
+        after.merge_picks(id, vec![pick.clone()]);
+        after.merge_groups(id, vec![group()]);
+        after.merge_notes(id, "a friend".into());
+        for profiles in [&before, &after] {
+            let p = profiles.get(&id).expect("profile");
+            assert_eq!(p.sl_about, "About");
+            assert_eq!(p.picks, std::slice::from_ref(&pick));
+            assert_eq!(p.groups, [group()]);
+            assert_eq!(p.notes.as_deref(), Some("a friend"));
+        }
+    }
+
+    #[test]
+    fn a_group_list_in_several_packets_is_kept_whole() {
+        let id = Uuid::from_u128(1);
+        let other = aurora_net::profile::ProfileGroup {
+            id: Uuid::from_u128(6),
+            name: "Sailors".into(),
+            insignia: Uuid::nil(),
+        };
+        let mut profiles = Profiles::default();
+        profiles.refresh(id);
+        profiles.take_requests();
+        profiles.merge_groups(id, vec![group()]);
+        profiles.merge_groups(id, vec![other.clone(), group()]);
+        assert_eq!(profiles.get(&id).expect("profile").groups, [group(), other.clone()]);
+        // asked again: the new reply replaces the list, a group left is gone
+        profiles.refresh(id);
+        profiles.take_requests();
+        profiles.merge_groups(id, vec![other.clone()]);
+        assert_eq!(profiles.get(&id).expect("profile").groups, [other]);
+    }
+
+    #[test]
+    fn a_full_profile_replaces_the_pieces() {
+        let id = Uuid::from_u128(1);
+        let mut profiles = Profiles::default();
+        profiles.merge_picks(id, vec![(Uuid::from_u128(9), "Old".into())]);
+        let full = AvatarProfile {
+            id,
+            picks: vec![(Uuid::from_u128(10), "New".into())],
+            ..Default::default()
+        };
+        profiles.insert(full);
+        assert_eq!(
+            profiles.get(&id).expect("profile").picks,
+            [(Uuid::from_u128(10), "New".to_string())]
+        );
     }
 }

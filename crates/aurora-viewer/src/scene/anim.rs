@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llavatarjoint.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, llcharacter/llheadrotmotion.cpp,
+//   llcharacter/llheadrotmotion.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotion.cpp,
+//   llcharacter/llmotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h, llcharacter/llpose.cpp,
+//   llcharacter/llpose.h, llcommon/llcriticaldamp.cpp, llmath/llmath.h,
+//   llmath/llquaternion.cpp, llmath/xform.h, newview/llcontrolavatar.cpp,
+//   newview/llcontrolavatar.h, newview/llemote.cpp, newview/llemote.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skeletal animation: rig built from `avatar_skeleton.xml` (base + Bento
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
@@ -22,9 +50,17 @@ use uuid::Uuid;
 pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 
 /// Palette entries reserved per skeleton instance: its joints, the anchors
-/// of the objects it wears (anchors.rs), then the weights of its live
-/// morphs (live_morphs.rs).
-pub const PALETTE_JOINTS: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
+/// of the objects it wears (anchors.rs), the weights of its live morphs
+/// (live_morphs.rs), then the snow on it (avatar_snow.rs).
+pub const PALETTE_JOINTS: usize = AVATAR_SNOW + 1;
+
+/// The palette entry holding how much snow is on the avatar (x of its
+/// first column): after the live morphs' weights.
+pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
+
+// the shaders find them as these (common.wgsl)
+const _: () = assert!(AVATAR_SNOW == aurora_render::AVATAR_SNOW as usize);
+const _: () = assert!(PALETTE_JOINTS == aurora_render::PALETTE_STRIDE as usize);
 
 /// First anchor matrix of a palette; the joints are below it.
 pub const ANCHOR_BASE: usize = aurora_render::SKELETON_ANCHOR as usize;
@@ -130,6 +166,18 @@ impl Rig {
 
     pub fn len(&self) -> usize {
         self.parent.len()
+    }
+
+    /// Origin of a native translation key in the rig's local coordinates.
+    /// mPelvis and Avatar Center hang from the omitted mRoot, whose rest
+    /// translation is folded into their joints. Every other key is
+    /// already relative to its joint's parent.
+    pub(crate) fn key_origin(&self, bone: usize) -> Vec3 {
+        if bone == self.pelvis || self.parent[bone].is_none() && self.names.get("Avatar Center") == Some(&bone) {
+            self.local_pos[self.pelvis]
+        } else {
+            Vec3::ZERO
+        }
     }
 
     /// LLVOAvatar::initAttachmentPoints (indra/newview/llvoavatar.cpp,
@@ -262,9 +310,80 @@ pub struct BoundAnim {
     /// LLMotion::addJointState's mJointSignature: per joint driven, its
     /// position and rotation bits, `0xff >> (7 - priority)` when keyed.
     signature: Vec<(usize, [u8; 2])>,
+    constraints: Vec<PelvisConstraint>,
+}
+
+/// How far a pelvis constraint may carry the body. The Legacy Viewer's sum has
+/// no such limit and reaches 1e38 m; past any draw distance the result looks
+/// the same, and this keeps the skin matrices usable.
+const PELVIS_CONSTRAINT_REACH: f32 = 1.0e6;
+
+/// The simple positional constraint of LLKeyframeMotion::applyConstraint: no
+/// chain, on a pelvis with position keys. Its step each frame is resolved
+/// when loading; both volumes hang from the pelvis, so it never changes.
+#[derive(Clone, Copy)]
+struct PelvisConstraint {
+    step: Vec3,
+    ease_in: (f32, f32),
+    ease_out: (f32, f32),
+}
+
+/// `clamp_rescale` (indra/llmath/llmath.h).
+fn clamp_rescale(t: f32, from: (f32, f32), to: (f32, f32)) -> f32 {
+    if t <= from.0 {
+        to.0
+    } else if t >= from.1 {
+        to.1
+    } else {
+        to.0 + (t - from.0) / (from.1 - from.0) * (to.1 - to.0)
+    }
+}
+
+impl PelvisConstraint {
+    /// Only what the pelvis-only branch of LLKeyframeMotion::applyConstraint
+    /// handles with both volumes on the pelvis. Later: IK chains, plane and
+    /// ground constraints.
+    fn resolve(c: &aurora_assets::anim::Constraint, anim: &Animation, rig: &Rig) -> Option<Self> {
+        let keyed = anim.joints.iter().any(|j| j.joint_name == "mPelvis" && !j.pos_keys.is_empty());
+        if c.chain_length != 0 || c.constraint_type != 0 || !keyed {
+            return None;
+        }
+        // LLAvatarJointCollisionVolume::getVolumePos below the pelvis.
+        let point = |volume: &str, offset: Vec3| {
+            let j = *rig.names.get(volume)?;
+            (rig.parent[j] == Some(rig.pelvis)).then(|| rig.local_pos[j] + rig.local_rot[j] * (offset * rig.scale[j]))
+        };
+        let step = point(&c.target_volume, c.target_offset)? - point(&c.source_volume, c.source_offset)?;
+        step.is_finite().then_some(Self {
+            step,
+            ease_in: (c.ease_in_start, c.ease_in_stop),
+            ease_out: (c.ease_out_start, c.ease_out_stop),
+        })
+    }
+
+    /// The constraint's own weight at a motion time, None outside its span.
+    fn weight(&self, t: f32) -> Option<f32> {
+        if t < self.ease_in.0 || t > self.ease_out.1 {
+            return None;
+        }
+        Some(if self.ease_out.1 == 0.0 {
+            1.0
+        } else {
+            clamp_rescale(t, self.ease_in, (0.0, 1.0)).min(clamp_rescale(t, self.ease_out, (1.0, 0.0)))
+        })
+    }
 }
 
 impl BoundAnim {
+    /// With the constraints read from the file (`parse_animation_with_constraints`).
+    pub fn with_constraints(mut self, constraints: &[aurora_assets::anim::Constraint], rig: &Rig) -> Self {
+        self.constraints = constraints
+            .iter()
+            .filter_map(|c| PelvisConstraint::resolve(c, &self.anim, rig))
+            .collect();
+        self
+    }
+
     pub fn bind(anim: Animation, rig: &Rig) -> BoundAnim {
         let joints: Vec<Option<usize>> = anim.joints.iter().map(|j| rig.names.get(&j.joint_name).copied()).collect();
         let max_priority = anim.joints.iter().map(|j| j.priority).fold(anim.base_priority, i32::max);
@@ -296,6 +415,7 @@ impl BoundAnim {
             position_top,
             max_priority,
             signature,
+            constraints: Vec::new(),
         }
     }
 }
@@ -326,9 +446,13 @@ fn nlerp(t: f32, a: Quat, b: Quat) -> Quat {
 struct Motion {
     id: Uuid,
     anim: Arc<BoundAnim>,
+    /// Keyframe clock times, re-anchored when animation speed changes.
     activation: Instant,
     /// Loop phase and ease-in use this clock, independent of new sequences.
     continuous_activation: Instant,
+    /// Real-time activations remain available to pointing and sync semantics.
+    activation_real: Instant,
+    continuous_activation_real: Instant,
     signal: PlayingAnimation,
     stop: Option<Instant>,
     /// Weight when the ease out began (mResidualWeight).
@@ -338,6 +462,72 @@ struct Motion {
     /// by the simulator: it ends on its own.
     internal: bool,
     recovery: Option<legacy_grounding::Recovery>,
+}
+
+/// Maps wall time to a continuous animation timeline. Re-anchoring keeps the
+/// current phase unchanged when a user changes playback speed.
+#[derive(Clone, Copy)]
+struct AnimationClock {
+    real_anchor: Option<Instant>,
+    animation_anchor: Option<Instant>,
+    factor: f32,
+}
+
+impl Default for AnimationClock {
+    fn default() -> Self {
+        Self {
+            real_anchor: None,
+            animation_anchor: None,
+            factor: 1.0,
+        }
+    }
+}
+
+impl AnimationClock {
+    fn map(&self, real: Instant) -> Instant {
+        let (Some(real_anchor), Some(animation_anchor)) = (self.real_anchor, self.animation_anchor) else {
+            return real;
+        };
+        if real >= real_anchor {
+            let elapsed = real.duration_since(real_anchor).as_secs_f64() * f64::from(self.factor);
+            animation_anchor
+                .checked_add(Duration::from_secs_f64(elapsed.min(1.0e12)))
+                .unwrap_or(animation_anchor)
+        } else {
+            let elapsed = real_anchor.duration_since(real).as_secs_f64() * f64::from(self.factor);
+            animation_anchor
+                .checked_sub(Duration::from_secs_f64(elapsed.min(1.0e12)))
+                .unwrap_or(animation_anchor)
+        }
+    }
+
+    fn set_factor(&mut self, factor: f32, now: Instant) {
+        let factor = factor.clamp(0.1, 2.0);
+        if self.real_anchor.is_none() {
+            self.real_anchor = Some(now);
+            self.animation_anchor = Some(now);
+        } else if (self.factor - factor).abs() > f32::EPSILON {
+            let animation_now = self.map(now);
+            self.real_anchor = Some(now);
+            self.animation_anchor = Some(animation_now);
+        }
+        self.factor = factor;
+    }
+}
+
+/// Advanced › Animation Speed steps (LLAdvancedAnimTenFaster / Slower):
+/// 0.1..=2.0, rounded to one decimal so repeated steps never drift.
+pub fn adjusted_animation_speed(speed: f32, change: f32) -> f32 {
+    (((speed + change) * 10.0).round() / 10.0).clamp(0.1, 2.0)
+}
+
+/// The factor one skeleton plays at: Slow Motion Animations sets our avatar
+/// to 0.2 (handleSlowMotionAnimation), every other one follows the global
+/// speed. Unlike the Legacy Viewer, a later global step does not silently
+/// undo a ticked Slow Motion, and unticking it returns our avatar to the
+/// global speed where handleSlowMotionAnimation sets 1.0.
+pub fn effective_animation_speed(speed: f32, slow_motion: bool, is_ours: bool) -> f32 {
+    if slow_motion && is_ours { 0.2 } else { speed.clamp(0.1, 2.0) }
 }
 
 impl Motion {
@@ -369,7 +559,12 @@ impl Motion {
         }
         let elapsed = stop.saturating_duration_since(self.continuous_activation).as_secs_f64();
         let span = f64::from(a.loop_out - a.loop_in);
-        let fraction = if span > 0.0 { (elapsed - f64::from(a.loop_in)) % span } else { 0.0 };
+        // fmod, as setStopTime: reversed loop points give a negative span
+        let fraction = if span == 0.0 {
+            0.0
+        } else {
+            (elapsed - f64::from(a.loop_in)) % span
+        };
         let delay = (f64::from(a.duration - a.loop_in - a.ease_out) - fraction).max(0.0);
         stop.checked_add(Duration::from_secs_f64(delay)).unwrap_or(stop)
     }
@@ -385,6 +580,55 @@ impl Motion {
         } else {
             a.local_time(now.saturating_duration_since(start).as_secs_f64())
         }
+    }
+}
+
+/// LiveMesh's elbow and knee bend (Avatar tab): our avatar's elbows and
+/// knees turned on top of what it plays, or of its rest pose when `hold`,
+/// to check how a rigged mesh in progress deforms. Drawn here only: nothing
+/// is sent, animations and uploads are unchanged. The axes are those of the
+/// mesh importer's test bend (`imports/mesh/preview.rs`). Aurora's own.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PreviewBend {
+    /// Degrees, 0..=150.
+    pub elbows: f32,
+    /// Degrees, 0..=150.
+    pub knees: f32,
+    /// The rest pose instead of the animations.
+    pub hold: bool,
+}
+
+impl PreviewBend {
+    /// The largest bend the sliders give, degrees.
+    pub const MAX: f32 = 150.0;
+
+    pub fn active(&self) -> bool {
+        self.hold || self.elbows > 0.0 || self.knees > 0.0
+    }
+
+    /// The local rotations bent, or `None` when there is nothing to bend.
+    pub fn apply(&self, rig: &Rig, rotations: &[Quat]) -> Option<Vec<Quat>> {
+        if !self.active() {
+            return None;
+        }
+        let mut out = if self.hold && rig.local_rot.len() == rotations.len() {
+            rig.local_rot.clone()
+        } else {
+            rotations.to_vec()
+        };
+        let elbows = self.elbows.clamp(0.0, Self::MAX).to_radians();
+        let knees = self.knees.clamp(0.0, Self::MAX).to_radians();
+        for (name, turn) in [
+            ("mElbowLeft", Quat::from_rotation_z(-elbows)),
+            ("mElbowRight", Quat::from_rotation_z(elbows)),
+            ("mKneeLeft", Quat::from_rotation_y(knees)),
+            ("mKneeRight", Quat::from_rotation_y(knees)),
+        ] {
+            if let Some(rotation) = rig.names.get(name).and_then(|&joint| out.get_mut(joint)) {
+                *rotation *= turn;
+            }
+        }
+        Some(out)
     }
 }
 
@@ -417,11 +661,24 @@ pub struct Controller {
     /// Animated joint positions as offsets from the rest skeleton, held
     /// like the rotations (a shape change still moves them).
     pos_delta: Vec<Vec3>,
+    /// The joints (and the pelvis) a playing motion set the position of in
+    /// the last evaluation: the others hold what stopped motions left.
+    pos_driven: Vec<bool>,
+    pelvis_driven: bool,
     pelvis_offset: Option<Vec3>,
     /// The same held translations, using whole-track upper bounds for a
     /// stable upright height. Rotations and sampled bobbing never enter it.
     tag_pos_delta: Vec<f32>,
     tag_pelvis_offset: f32,
+    /// What pelvis constraints added up to, under the root. Only the skin
+    /// matrices receive it: the head, the eyes and the camera stay where the
+    /// avatar stands, and the held pose comes back with the last constraint.
+    constraint_pelvis: Vec3,
+    /// How far the last evaluation moved the pelvis rest from the shaped
+    /// base: `-pelvis_rest` while an animation keys the pelvis position
+    /// (that key replaces a mesh pelvis override), zero otherwise. The
+    /// body-part camera's still reference follows the same rule.
+    pelvis_reference: Vec3,
     pub name_tag_height: Option<f32>,
     /// Look-at point (LookAtPoint): from the head to the target, in the
     /// avatar's root frame; None = look forward.
@@ -431,13 +688,30 @@ pub struct Controller {
     pointing: pointing::Pointing,
     /// The look-at target was cleared: HEAD_ROT stops (eyes keep `look`).
     pub look_cleared: bool,
+    /// The head, neck and eyes take the look-at over every animation
+    /// (`LOOK_OVER_ANIMATIONS`): our avatar under the photo window's "Look
+    /// at camera", so that an AO stand that keys the head does not hold it.
+    /// Aurora's own; the torso keeps the animations' pose.
+    pub look_over_animations: bool,
+    /// Under `look_over_animations`, how much of the turn is left to the
+    /// eyes: 0 the head faces the target (as far as it reaches), 1 the head
+    /// keeps the animation's and only the eyes look, a side glance; ½ a
+    /// three-quarter turn. The photo window's "Look intensity" (1 − it).
+    pub look_glance: f32,
+    /// LiveMesh's elbow and knee bend, on our avatar only.
+    pub preview_bend: PreviewBend,
+    /// `look_over_animations` as last logged, with the head's strongest
+    /// animation priority.
+    look_over_logged: bool,
     procedural: Procedural,
     /// Joints used by the procedural motions, as posed last frame
     /// (skeleton space).
     posed: LookJoints<(Quat, Vec3)>,
     last_eval: Option<Instant>,
+    animation_clock: AnimationClock,
     /// Pose frozen since then (LLCharacter::requestPause).
     paused_at: Option<Instant>,
+    paused_real_at: Option<Instant>,
     /// Default motion joint states of the last frame, held during a pause
     /// (LLMotionController::updateIdleActiveMotions does not run them).
     held_procedural: Vec<ProceduralState>,
@@ -526,6 +800,8 @@ struct Procedural {
     eyes: Fade,
     torso: Quat,
     last_head: Quat,
+    /// `natural_reach`, eased (REACH_BACK / REACH_AWAY_HALF_LIFE).
+    reach: f32,
     jitter_at: Option<Instant>,
     jitter_time: f32,
     jitter_yaw: f32,
@@ -549,6 +825,7 @@ impl Default for Procedural {
             eyes: Fade::default(),
             torso: Quat::IDENTITY,
             last_head: Quat::IDENTITY,
+            reach: 1.0,
             jitter_at: None,
             jitter_time: 0.0,
             jitter_yaw: 0.0,
@@ -625,11 +902,41 @@ const EYE_EASE: f32 = 0.5;
 const MEDIUM_PRIORITY: i32 = 1;
 /// LLBodyNoiseMotion's priority.
 const HIGH_PRIORITY: i32 = 2;
+/// Above any animation's priority: the head and eyes under
+/// `look_over_animations`. LLKeyframeMotion::deserialize brings a base
+/// priority back under ADDITIVE_PRIORITY but takes a joint's own priority
+/// as the file has it, so a joint may key 7 or more (an AO stand did).
+const LOOK_OVER_ANIMATIONS: i32 = i32::MAX;
 
 /// LLSmoothInterpolation::getInterpolant.
 fn interpolant(dt: f32, half_life: f32) -> f32 {
     (1.0 - 2f32.powf(-dt / half_life)).clamp(0.0, 1.0)
 }
+
+/// How far a look-at target, as a rotation from the chest (`rel`), is
+/// within a natural turn of the neck: 1 up to `NATURAL_REACH.0` off the
+/// chest's front, 0 from `NATURAL_REACH.1` on, smooth between. Aurora's own,
+/// for `look_over_animations`: past it the head goes back to the
+/// animation's instead of staring behind the body.
+fn natural_reach(rel: Quat) -> f32 {
+    let f = rel * Vec3::X;
+    let angle = f.x.clamp(-1.0, 1.0).acos();
+    let (from, to) = (NATURAL_REACH.0.to_radians(), NATURAL_REACH.1.to_radians());
+    let t = ((angle - from) / (to - from)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// Degrees off the chest's front where the look over the animations starts
+/// to give up, and where it has (`natural_reach`).
+const NATURAL_REACH: (f32, f32) = (70.0, 110.0);
+/// Over the animations, how fast the head takes the target back as it
+/// comes into reach and gives it up as it leaves (half-lives, s): a body
+/// that turns quickly would otherwise snap the head round with it.
+const REACH_BACK_HALF_LIFE: f32 = 0.35;
+const REACH_AWAY_HALF_LIFE: f32 = 0.15;
+/// Over the animations, the head's lag behind its target (half-life, s):
+/// a deliberate look at the lens, gentler than HEAD_LOOKAT_LAG_HALF_LIFE.
+const OVER_HEAD_LAG_HALF_LIFE: f32 = 0.3;
 
 /// LLQuaternion::constrain: limit a rotation to `angle`.
 fn constrain(q: Quat, angle: f32) -> Quat {
@@ -652,12 +959,19 @@ const EYES_FROM_HEAD: Vec3 = Vec3::new(0.098, 0.0, 0.079);
 /// skeleton, and LLHeadRotMotion turns both); without eyes, mHead with
 /// the default offset.
 fn eyes_between(eyes: Option<(Vec3, Vec3)>, alt: Option<(Vec3, Vec3)>, head: Option<(Quat, Vec3)>) -> Option<Vec3> {
+    eye_pair(eyes, alt)
+        .map(|(l, r)| (l + r) * 0.5)
+        .or_else(|| head.map(|(r, p)| p + r * EYES_FROM_HEAD))
+}
+
+/// The pair of eyes `eyes_between` goes by, left then right: the Bento
+/// ones when a mesh head has moved them away from the system eyes.
+fn eye_pair(eyes: Option<(Vec3, Vec3)>, alt: Option<(Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
     let mid = |(l, r): (Vec3, Vec3)| (l + r) * 0.5;
-    match (eyes.map(mid), alt.map(mid)) {
-        (Some(e), Some(a)) if a.distance(e) > 0.005 => Some(a),
+    match (eyes, alt) {
+        (Some(e), Some(a)) if mid(a).distance(mid(e)) > 0.005 => Some(a),
         (Some(e), _) => Some(e),
-        (None, Some(a)) => Some(a),
-        (None, None) => head.map(|(r, p)| p + r * EYES_FROM_HEAD),
+        (None, a) => a,
     }
 }
 
@@ -675,6 +989,7 @@ impl Controller {
     /// Dev Toolbox J9: the motions playing, newest first, with their local
     /// time (s) and blend weight.
     pub(crate) fn playing(&self, now: Instant) -> Vec<(Uuid, Arc<BoundAnim>, f64, f32)> {
+        let now = self.paused_at.unwrap_or_else(|| self.animation_clock.map(now));
         self.motions
             .iter()
             .map(|m| (m.id, m.anim.clone(), m.local_time(now), m.weight))
@@ -695,12 +1010,21 @@ impl Controller {
         if synchronized && !self.synchronized {
             for m in &mut self.motions {
                 if m.stop.is_none() && !m.internal && !self.preview_start.is_some_and(|(target, _)| target.is_none_or(|id| id == m.id)) {
-                    m.activation = m.signal.sequence_start;
-                    m.continuous_activation = m.signal.continuous_start;
+                    m.activation = self.animation_clock.map(m.signal.sequence_start);
+                    m.continuous_activation = self.animation_clock.map(m.signal.continuous_start);
+                    m.activation_real = m.signal.sequence_start;
+                    m.continuous_activation_real = m.signal.continuous_start;
                 }
             }
         }
         self.synchronized = synchronized;
+    }
+
+    /// Set the keyframe clock rate without changing the current animation phase.
+    /// An import preview follows its own timeline, so it plays at 1.0.
+    pub fn set_time_factor(&mut self, factor: f32, now: Instant) {
+        let factor = if self.preview_start.is_some() { 1.0 } else { factor };
+        self.animation_clock.set_factor(factor, now);
     }
 
     /// Motions playing (`avatar summary`, AURORA_PROFILE).
@@ -724,20 +1048,60 @@ impl Controller {
     /// receipt signals so the next sync does not undo the explicit restart.
     /// Stopped motions and completed one-shots must not be resurrected.
     pub fn resync_animations(&mut self, now: Instant) {
-        let now = if self.synchronized { now } else { self.paused_at.unwrap_or(now) };
+        let now_anim = if self.synchronized {
+            self.animation_clock.map(now)
+        } else {
+            self.paused_at.unwrap_or(self.animation_clock.map(now))
+        };
         let preview = self.preview_start;
         for motion in self
             .motions
             .iter_mut()
             .filter(|m| !m.internal && m.stop.is_none() && !preview.is_some_and(|(target, _)| target.is_none_or(|id| id == m.id)))
         {
-            motion.activation = now;
-            motion.continuous_activation = now;
+            motion.activation = now_anim;
+            motion.continuous_activation = now_anim;
+            motion.activation_real = now;
+            motion.continuous_activation_real = now;
             motion.weight = 0.0;
             motion.residual = 0.0;
             motion.recovery = None;
         }
         self.last_eval = None;
+    }
+
+    /// The joint positions held from motions that stopped (a deformer keeps
+    /// the avatar deformed), as offsets from the rest skeleton, and the
+    /// pelvis's: None where a playing motion sets the position now (a sit,
+    /// a walk's bob), which is that motion's and not a held one.
+    pub(crate) fn held_positions(&self) -> (Vec<Option<Vec3>>, Option<Vec3>) {
+        let positions = self
+            .pos_delta
+            .iter()
+            .enumerate()
+            .map(|(j, p)| (!self.pos_driven.get(j).copied().unwrap_or(false)).then_some(*p))
+            .collect();
+        (positions, self.pelvis_offset.filter(|_| !self.pelvis_driven))
+    }
+
+    /// Take another avatar's held joint positions (the AO window's preview
+    /// copy takes ours: our deformers shape it too); the joints `positions`
+    /// leaves None keep their own. A joint one of this controller's motions
+    /// drives gets its own position at the next frame. Nothing is taken
+    /// until both have posed the same skeleton (the poses are indexed by
+    /// joint).
+    pub(crate) fn hold_positions(&mut self, (positions, pelvis): (&[Option<Vec3>], Option<Vec3>)) {
+        if positions.len() != self.pos_delta.len() {
+            return;
+        }
+        for (held, taken) in self.pos_delta.iter_mut().zip(positions) {
+            if let Some(taken) = taken {
+                *held = *taken;
+            }
+        }
+        if pelvis.is_some() {
+            self.pelvis_offset = pelvis;
+        }
     }
 
     /// Forget the held pose (LLVOAvatar::resetSkeleton): a joint no motion
@@ -751,8 +1115,11 @@ impl Controller {
         self.rot.clear();
         self.pos_delta.clear();
         self.tag_pos_delta.clear();
+        self.pos_driven.clear();
+        self.pelvis_driven = false;
         self.pelvis_offset = None;
         self.tag_pelvis_offset = 0.0;
+        self.constraint_pelvis = Vec3::ZERO;
         self.last_eval = None;
         self.placement = grounding::Placement::default();
         self.legacy_rot.clear();
@@ -770,19 +1137,27 @@ impl Controller {
     /// An import preview drives its own clock and is never paused.
     pub fn set_paused(&mut self, paused: bool, now: Instant) {
         let paused = paused && self.preview_start.is_none();
+        let animation_now = self.animation_clock.map(now);
         match (self.paused_at, paused) {
-            (None, true) => self.paused_at = Some(now),
+            (None, true) => {
+                self.paused_at = Some(animation_now);
+                self.paused_real_at = Some(now);
+            }
             (Some(at), false) => {
                 self.paused_at = None;
-                let duration = now.saturating_duration_since(at);
+                let real_at = self.paused_real_at.take().unwrap_or(now);
+                let duration = animation_now.saturating_duration_since(at);
+                let real_duration = now.saturating_duration_since(real_at);
                 if !self.synchronized {
                     for m in &mut self.motions {
                         m.activation += duration;
                         m.continuous_activation += duration;
                         m.stop = m.stop.map(|stop| stop + duration);
+                        m.activation_real += real_duration;
+                        m.continuous_activation_real += real_duration;
                     }
                 }
-                self.resume_procedural(duration);
+                self.resume_procedural(real_duration);
             }
             _ => {}
         }
@@ -803,9 +1178,42 @@ impl Controller {
         self.pointing.resume(d);
     }
 
+    /// Where `joint` stands with no animation, by the rule the last
+    /// evaluation placed the pelvis: `neutral` is the shaped base skeleton
+    /// with no animation (`Rig::world_with` at rest, as joint positions). An
+    /// animation that keys the pelvis position sets it absolutely, dropping a
+    /// mesh pelvis override (LLJointStateBlender::blendJointStates), so the
+    /// pelvis and everything under it moves by `pelvis_reference`.
+    pub fn still_joint(&self, rig: &Rig, neutral: &[Vec3], joint: usize) -> Option<Vec3> {
+        let mut under_pelvis = false;
+        let mut j = Some(joint);
+        while let Some(at) = j {
+            if at == rig.pelvis {
+                under_pelvis = true;
+                break;
+            }
+            j = rig.parent.get(at).copied().flatten();
+        }
+        let still = *neutral.get(joint)?;
+        Some(if under_pelvis { still + self.pelvis_reference } else { still })
+    }
+
     /// Skeleton-space position of the head as posed last frame.
     pub fn head_pos(&self) -> Option<Vec3> {
         self.posed.head.map(|h| h.1)
+    }
+
+    /// Skeleton-space rotation of the head as posed last frame.
+    pub fn head_rot(&self) -> Option<Quat> {
+        self.posed.head.map(|h| h.0)
+    }
+
+    /// Skeleton-space places of the two eyes as posed last frame, left
+    /// then right (`eye_pair`): the joints the eyeballs turn about.
+    pub fn eyes_each(&self) -> Option<(Vec3, Vec3)> {
+        let p = &self.posed;
+        let pair = |l: Option<(Quat, Vec3)>, r: Option<(Quat, Vec3)>| Some((l?.1, r?.1));
+        eye_pair(pair(p.eye_l, p.eye_r), pair(p.alt_l, p.alt_r))
     }
 
     /// Skeleton-space point between the eyes as posed last frame
@@ -830,8 +1238,16 @@ impl Controller {
         let mut out = Vec::new();
         let p = &self.posed;
         let pr = &mut self.procedural;
+        let look_priority = if self.look_over_animations {
+            LOOK_OVER_ANIMATIONS
+        } else {
+            MEDIUM_PRIORITY
+        };
         let head_w = pr.head.update(!self.look_cleared, now, HEAD_ROT_EASE);
         let eye_w = pr.eyes.update(true, now, EYE_EASE);
+        // how far the target is within a natural reach (1) or out of it (0),
+        // over the animations only (`natural_reach`)
+        let mut reach = 1.0;
         // LLHeadRotMotion::onUpdate (in the root frame)
         if head_w > 0.0 {
             let target = match self.look {
@@ -850,19 +1266,51 @@ impl Controller {
                 }
                 None => Quat::IDENTITY,
             };
-            let head_local = constrain(target, HEAD_ROTATION_CONSTRAINT);
+            // over the animations, the reach is the body's as the
+            // animation poses it (the chest), not the root's: a stand that
+            // turns the body would otherwise leave the head twisted round
+            let chest_rot = p.chest.map(|c| c.0).filter(|_| self.look_over_animations);
+            let head_local = match chest_rot {
+                Some(chest) => {
+                    let rel = chest.inverse() * target;
+                    let wanted = natural_reach(rel);
+                    let half_life = if wanted > pr.reach {
+                        REACH_BACK_HALF_LIFE
+                    } else {
+                        REACH_AWAY_HALF_LIFE
+                    };
+                    pr.reach += (wanted - pr.reach) * interpolant(dt, half_life);
+                    reach = pr.reach;
+                    chest * constrain(rel, HEAD_ROTATION_CONSTRAINT)
+                }
+                None => {
+                    pr.reach = 1.0;
+                    constrain(target, HEAD_ROTATION_CONSTRAINT)
+                }
+            };
             let torso_target = nlerp(TORSO_LAG, Quat::IDENTITY, head_local);
             pr.torso = nlerp(interpolant(dt, TORSO_LOOKAT_LAG_HALF_LIFE), pr.torso, torso_target);
-            pr.last_head = nlerp(interpolant(dt, HEAD_LOOKAT_LAG_HALF_LIFE), pr.last_head, head_local);
+            let lag = if chest_rot.is_some() {
+                OVER_HEAD_LAG_HALF_LIFE
+            } else {
+                HEAD_LOOKAT_LAG_HALF_LIFE
+            };
+            pr.last_head = nlerp(interpolant(dt, lag), pr.last_head, head_local);
             if let Some(t) = j.torso {
                 out.push((t, MEDIUM_PRIORITY, head_w, pr.torso, false));
             }
             if let (Some(neck), Some(head), Some(chest)) = (j.neck, j.head, p.chest) {
                 // what is left after the chest, half to the neck, half to the head
-                let h = chest.0.inverse() * pr.last_head;
+                let mut h = chest.0.inverse() * pr.last_head;
+                if chest_rot.is_some() {
+                    // the lag must not carry it past the reach while the
+                    // body turns; out of reach, back to the animation's head
+                    let turn = reach * (1.0 - self.look_glance.clamp(0.0, 1.0));
+                    h = nlerp(turn, Quat::IDENTITY, constrain(h, HEAD_ROTATION_CONSTRAINT));
+                }
                 let half = nlerp(NECK_LAG, Quat::IDENTITY, h);
-                out.push((neck, MEDIUM_PRIORITY, head_w, half, false));
-                out.push((head, MEDIUM_PRIORITY, head_w, half, false));
+                out.push((neck, look_priority, head_w * reach, half, false));
+                out.push((head, look_priority, head_w * reach, half, false));
             }
         }
         // LLEyeMotion::onUpdate
@@ -904,8 +1352,12 @@ impl Controller {
                 } else {
                     Quat::IDENTITY
                 };
-                out.push((l, MEDIUM_PRIORITY, eye_w, rot * jitter * vq, false));
-                out.push((r, MEDIUM_PRIORITY, eye_w, rot * jitter * vq.inverse(), false));
+                if self.look_over_animations {
+                    // out of reach, the eyes come back ahead with the head
+                    rot = nlerp(reach, Quat::IDENTITY, rot);
+                }
+                out.push((l, look_priority, eye_w, rot * jitter * vq, false));
+                out.push((r, look_priority, eye_w, rot * jitter * vq.inverse(), false));
             }
         }
         // LLBreatheMotionRot (MEDIUM_PRIORITY, normal blend), from the
@@ -955,6 +1407,29 @@ impl Controller {
         self.preview_start = clock;
     }
 
+    /// Avatar playback follows LLVOAvatar::remapMotionID while retaining the
+    /// original signal identities for AO state, stops and diagnostics.
+    pub(super) fn sync_avatar(
+        &mut self,
+        playing: &[PlayingAnimation],
+        male: bool,
+        now: Instant,
+        mut get: impl FnMut(&Uuid) -> Option<Arc<BoundAnim>>,
+    ) -> Vec<Uuid> {
+        // A shape's sex may change while its gait stays signalled. Swap the
+        // loaded asset without restarting its clock or easing; while the new
+        // variant downloads, retain the previous modern variant.
+        for motion in &mut self.motions {
+            let asset = default_motions::walk_run_asset(motion.id, male);
+            if asset != motion.id
+                && let Some(anim) = get(&asset)
+            {
+                motion.anim = anim;
+            }
+        }
+        self.sync(playing, now, |id| get(&default_motions::walk_run_asset(*id, male)))
+    }
+
     /// Follow the server's animation list (LLVOAvatar::processAnimationStateChanges).
     /// `get` gives an animation once it has loaded.
     /// Return timed stops once, like LLMotionController::updateMotionsByType
@@ -963,12 +1438,19 @@ impl Controller {
     pub fn sync(&mut self, playing: &[PlayingAnimation], now: Instant, mut get: impl FnMut(&Uuid) -> Option<Arc<BoundAnim>>) -> Vec<Uuid> {
         let mut completed = Vec::new();
         let frozen = self.paused_at;
-        let now = frozen.unwrap_or(now);
+        let clock = self.animation_clock;
+        let real_now = self.paused_real_at.unwrap_or(now);
+        let now = frozen.unwrap_or_else(|| clock.map(now));
         let preview = self.preview_start;
+        let synchronized = self.synchronized;
         let activation = |id, start: Instant| {
-            preview
-                .filter(|(target, _)| target.is_none_or(|target| target == id))
-                .map_or(if self.synchronized { start } else { now }, |(_, start)| start)
+            if let Some((_, preview_start)) = preview.filter(|(target, _)| target.is_none_or(|target| target == id)) {
+                (clock.map(preview_start), preview_start)
+            } else if synchronized {
+                (clock.map(start), start)
+            } else {
+                (now, real_now)
+            }
         };
         self.aiming = playing.iter().any(|p| default_motions::GUN_AIM_ANIMS.contains(&p.id));
         // stop the motions the server no longer plays
@@ -997,7 +1479,7 @@ impl Controller {
                 if m.anim.anim.looping && m.signal.continuous_start == signal.continuous_start {
                     // LLVOAvatar signals sequence changes, but startMotion
                     // keeps an already active loop running continuously.
-                    m.activation = activation(signal.id, signal.sequence_start);
+                    (m.activation, m.activation_real) = activation(signal.id, signal.sequence_start);
                     m.signal = *signal;
                     self.signals.insert(signal.id, *signal);
                     continue;
@@ -1006,14 +1488,17 @@ impl Controller {
             }
             if let Some(anim) = get(&signal.id) {
                 let emote = default_motions::emote_named(&anim.anim.emote_name);
-                let start = activation(signal.id, signal.sequence_start);
+                let (start, start_real) = activation(signal.id, signal.sequence_start);
+                let (continuous_start, continuous_start_real) = activation(signal.id, signal.continuous_start);
                 self.motions.insert(
                     0,
                     Motion {
                         id: signal.id,
                         anim,
                         activation: start,
-                        continuous_activation: activation(signal.id, signal.continuous_start),
+                        continuous_activation: continuous_start,
+                        activation_real: start_real,
+                        continuous_activation_real: continuous_start_real,
                         signal: *signal,
                         stop: None,
                         residual: 0.0,
@@ -1036,6 +1521,8 @@ impl Controller {
                             anim,
                             activation: start,
                             continuous_activation: start,
+                            activation_real: start_real,
+                            continuous_activation_real: start_real,
                             signal: *signal,
                             stop: None,
                             residual: 0.0,
@@ -1065,6 +1552,34 @@ impl Controller {
                 };
                 let end = m.activation + Duration::from_secs_f64(finish);
                 if now >= end {
+                    m.stop_at(end);
+                    if !m.internal && !preview.is_some_and(|(target, _)| target.is_none_or(|id| id == m.id)) {
+                        completed.push(m.id);
+                    }
+                }
+            }
+            // A 0 s one-shot has no timed stop (activateMotionInstance:
+            // getDuration() != 0), but LLKeyframeMotion::onUpdate returns
+            // false once its time passes 0, so updateMotionsByType stops it
+            // on the next frame and requests the simulator stop. Held, a
+            // single-frame face pose froze a mesh head's expressions and
+            // eyes on its wearer's screen (#3227).
+            if m.stop.is_none() && !m.anim.anim.looping && m.anim.anim.duration <= 0.0 && now > m.activation {
+                m.stop_at(now);
+                if !m.internal && !preview.is_some_and(|(target, _)| target.is_none_or(|id| id == m.id)) {
+                    completed.push(m.id);
+                }
+            }
+            // A "loop" whose raw loop points run past its duration plays
+            // once: LLKeyframeMotion::onUpdate returns false, and
+            // updateMotionsByType stops it and requests the simulator stop
+            // (#2869, scripted clothing jiggling forever).
+            if m.stop.is_none()
+                && m.anim.anim.looping
+                && let Some(after) = m.anim.anim.ends_after
+            {
+                let end = m.continuous_activation + Duration::from_secs_f64(f64::from(after));
+                if now > end {
                     m.stop_at(end);
                     if !m.internal && !preview.is_some_and(|(target, _)| target.is_none_or(|id| id == m.id)) {
                         completed.push(m.id);
@@ -1122,7 +1637,8 @@ impl Controller {
         ground: impl Fn(Vec3) -> Option<grounding::Surface>,
         legacy_ground: impl Fn(Vec3) -> Option<grounding::Surface>,
     ) {
-        let now = self.paused_at.unwrap_or(now);
+        let animation_now = self.paused_at.unwrap_or_else(|| self.animation_clock.map(now));
+        let now = self.paused_real_at.unwrap_or(now);
         let n = rig.len().min(out.len());
         // Keep the displayed pose even if signals stop/change or a file arrives
         // during editing. The first evaluation still initializes an unseen rig.
@@ -1131,6 +1647,11 @@ impl Controller {
             self.rot = rig.local_rot.clone();
             self.pos_delta = vec![Vec3::ZERO; rig.len()];
             self.tag_pos_delta = vec![0.0; rig.len()];
+        }
+        if !hold_pose {
+            self.pos_driven.clear();
+            self.pos_driven.resize(rig.len(), false);
+            self.pelvis_driven = false;
         }
         let rest_pos: &[Vec3] = match base {
             Some(b) => &b.local_pos,
@@ -1172,19 +1693,35 @@ impl Controller {
         if blend_native && self.legacy_rot.len() != rig.len() {
             self.legacy_rot.clone_from(&self.rot);
         }
+        let mut pelvis_steps: Vec<(i32, Vec3)> = Vec::new();
         for m in self.motions.iter_mut().filter(|_| !hold_pose) {
             if m.weight <= 0.0 {
                 continue;
             }
-            let native = native_frame.map_or_else(Vec::new, |frame| legacy_grounding::sample(m, rig, base, frame, &legacy_ground, now));
+            let native = native_frame.map_or_else(Vec::new, |frame| {
+                legacy_grounding::sample(m, rig, base, frame, &legacy_ground, animation_now)
+            });
             // Recovery's ease-in becomes known at its first evaluated support.
             // Subsequent syncs use the same activation snapshot.
             if m.recovery.is_some() && m.stop.is_none() {
-                m.weight = m.ease_in_weight(now);
+                m.weight = m.ease_in_weight(animation_now);
                 m.residual = m.weight;
             }
             let a = &m.anim.anim;
-            let t = m.local_time(now) as f32;
+            let t = m.local_time(animation_now) as f32;
+            if !m.anim.constraints.is_empty()
+                && let Some(jm) = a.joints.iter().find(|j| j.joint_name == "mPelvis")
+            {
+                let prio = if jm.priority >= 0 { jm.priority } else { a.base_priority };
+                // The pelvis takes its keyframe rotation for the measure, or
+                // the identity without one (applyConstraint: "nominal kinematic").
+                let rotation = jm.rotation_at_loop(t, a.loop_range()).unwrap_or(Quat::IDENTITY);
+                for c in &m.anim.constraints {
+                    if let Some(weight) = c.weight(t) {
+                        pelvis_steps.push((prio, rotation * (c.step * weight)));
+                    }
+                }
+            }
             for ((jm, j), top) in a.joints.iter().zip(&m.anim.joints).zip(&m.anim.position_top) {
                 let Some(j) = *j else {
                     continue;
@@ -1205,7 +1742,11 @@ impl Controller {
                 let s = &mut states[j];
                 let at = s.iter().position(|o| prio > o.0).unwrap_or(s.len());
                 if at < JOINT_STATES {
-                    let activation = if a.looping { m.continuous_activation } else { m.activation };
+                    let activation = if a.looping {
+                        m.continuous_activation_real
+                    } else {
+                        m.activation_real
+                    };
                     s.insert(
                         at,
                         (
@@ -1220,6 +1761,17 @@ impl Controller {
                     );
                     s.truncate(JOINT_STATES);
                 }
+            }
+        }
+        if self.look_over_animations != self.look_over_logged {
+            self.look_over_logged = self.look_over_animations;
+            if self.look_over_animations {
+                let top = |name: &str| rig.names.get(name).and_then(|&j| states.get(j)?.first().map(|state| state.0));
+                log::info!(
+                    "look over animations: on; strongest animation priority on mHead {:?}, mNeck {:?}",
+                    top("mHead"),
+                    top("mNeck")
+                );
             }
         }
         // head, eye, breathing and body noise motions, started with the
@@ -1253,6 +1805,34 @@ impl Controller {
                 if at < JOINT_STATES {
                     s.insert(at, (prio, w, Some(r), None, additive, false, None));
                     s.truncate(JOINT_STATES);
+                }
+            }
+        }
+        // LLKeyframeMotion::applyConstraint adds its step to the joint's position
+        // of the last frame, every frame. A stronger position at full weight
+        // leaves it no share of the blend (LLJointStateBlender::blendJointStates).
+        if !hold_pose {
+            if pelvis_steps.is_empty() {
+                self.constraint_pelvis = Vec3::ZERO;
+            }
+            for (prio, step) in pelvis_steps {
+                let stronger: f32 = states
+                    .get(rig.pelvis)
+                    .into_iter()
+                    .flatten()
+                    .filter(|state| state.0 > prio && state.3.is_some())
+                    .map(|state| state.1)
+                    .sum();
+                let sum = self.constraint_pelvis + step;
+                if stronger < 1.0 && sum.is_finite() {
+                    // By its largest component: the squared length of such a
+                    // step overflows, and clamp_length_max then gives zero.
+                    let largest = sum.abs().max_element();
+                    self.constraint_pelvis = if largest > PELVIS_CONSTRAINT_REACH {
+                        sum / largest * PELVIS_CONSTRAINT_REACH
+                    } else {
+                        sum
+                    };
                 }
             }
         }
@@ -1325,9 +1905,14 @@ impl Controller {
                     // the pelvis is animated relative to the avatar root
                     self.pelvis_offset = Some(pos);
                     self.tag_pelvis_offset = top;
+                    self.pelvis_driven = true;
                 } else if let Some(rest) = rest_pos.get(j) {
-                    self.pos_delta[j] = pos - *rest;
-                    self.tag_pos_delta[j] = top - rest.z;
+                    if let Some(driven) = self.pos_driven.get_mut(j) {
+                        *driven = true;
+                    }
+                    let origin = rig.key_origin(j);
+                    self.pos_delta[j] = origin + pos - *rest;
+                    self.tag_pos_delta[j] = origin.z + top - rest.z;
                 }
             }
             if j != rig.pelvis
@@ -1346,6 +1931,7 @@ impl Controller {
         let pelvis_rest =
             rest_pos.get(rig.pelvis).copied().unwrap_or(Vec3::ZERO) - rig.local_pos.get(rig.pelvis).copied().unwrap_or(Vec3::ZERO);
         let pelvis_offset = self.pelvis_offset.map_or(Vec3::ZERO, |position| position - pelvis_rest);
+        self.pelvis_reference = self.pelvis_offset.map_or(Vec3::ZERO, |_| -pelvis_rest);
         let source_rotations = if added_rot.is_empty() {
             None
         } else {
@@ -1455,6 +2041,8 @@ impl Controller {
         let (rotations, positions) = edited.as_ref().map_or((rotations, local_pos.as_slice()), |p| {
             (p.rotations.as_slice(), p.positions.as_slice())
         });
+        let bent = self.preview_bend.apply(rig, rotations);
+        let rotations = bent.as_deref().unwrap_or(rotations);
         let world = self.poser.as_ref().map_or_else(
             || rig.world_with(rotations, pelvis, positions, scale),
             |(pose, model)| pose.matrices(rig, *model),
@@ -1475,6 +2063,19 @@ impl Controller {
         self.name_tag_height = rig.name_tag_height(rest_pos, scale, &self.tag_pos_delta, tag_pelvis_offset);
         for j in 0..n {
             out[j] = world[j].to_cols_array_2d();
+        }
+        if self.constraint_pelvis != Vec3::ZERO {
+            // `order` has parents first: the pelvis and all that hangs from it.
+            let mut moved = vec![false; rig.len()];
+            for &j in &rig.order {
+                moved[j] = j == rig.pelvis || rig.parent[j].is_some_and(|p| moved[p]);
+                if moved[j] && j < n {
+                    let t = &mut out[j][3];
+                    t[0] += self.constraint_pelvis.x;
+                    t[1] += self.constraint_pelvis.y;
+                    t[2] += self.constraint_pelvis.z;
+                }
+            }
         }
         let pose = |j: Option<usize>| {
             let m = world.get(j?)?;
@@ -1567,6 +2168,7 @@ struct Entry {
     state: u8, // 0 new, 1 cache, 2 fetching, 3 ready, 4 failed
     retry_at: Option<Instant>,
     failures: u32,
+    gesture: bool,
 }
 
 pub struct AnimStreamer {
@@ -1598,8 +2200,24 @@ impl AnimStreamer {
             state: 0,
             retry_at: None,
             failures: 0,
+            gesture: false,
         });
         e.anim.clone()
+    }
+
+    /// LLGestureMgr::playGesture's priority preload, including an animation
+    /// already waiting for a download slot on behalf of another avatar.
+    pub fn preload_gesture(&mut self, id: &Uuid, fetcher: &Fetcher) {
+        self.get(id);
+        let entry = self.entries.get_mut(id).expect("get registered the animation");
+        if !entry.gesture {
+            entry.gesture = true;
+            for (&key, asset) in &self.by_key {
+                if asset == id {
+                    fetcher.reprioritise(key, urgent::GESTURE);
+                }
+            }
+        }
     }
 
     /// An animation already loaded, without asking for it (the Animation
@@ -1608,9 +2226,12 @@ impl AnimStreamer {
         self.entries.get(id).and_then(|e| e.anim.clone())
     }
 
-    /// Gestures wait for preloads to succeed or fail before running steps.
+    /// Gestures wait for a decoded asset or a real load failure. A cache
+    /// miss (state 4, no failures) still needs its first HTTP request.
     pub fn asset_settled(&self, id: &Uuid) -> bool {
-        self.entries.get(id).is_some_and(|entry| entry.state >= 3)
+        self.entries
+            .get(id)
+            .is_some_and(|entry| entry.state == 3 || (entry.state == 4 && entry.failures > 0))
     }
 
     /// Register an already-built animation (demo / built-in motions).
@@ -1622,6 +2243,7 @@ impl AnimStreamer {
                 state: 3,
                 retry_at: None,
                 failures: 0,
+                gesture: false,
             },
         );
     }
@@ -1654,15 +2276,19 @@ impl AnimStreamer {
             }
             if e.state == 0 {
                 e.state = 1;
-                let path = self.cache_dir.join("anim").join(format!("{id}.anim"));
+                let path = crate::cache::path(&self.cache_dir, "anim", id, "anim");
                 let tx = self.tx.clone();
                 let rig = rig.clone();
                 let id = *id;
                 jobs.spawn(move || {
-                    let a = crate::cache::read_touch(&path)
-                        .ok()
-                        .and_then(|d| aurora_assets::parse_animation(&d).ok())
-                        .map(|a| Arc::new(BoundAnim::bind(a, &rig)));
+                    // (a failed parse is a cache miss: the animation is downloaded)
+                    let a = super::jobs::caught(|| {
+                        crate::cache::read_touch(&path)
+                            .ok()
+                            .and_then(|d| aurora_assets::anim::parse_animation_with_constraints(&d).ok())
+                            .map(|(a, constraints)| Arc::new(BoundAnim::bind(a, &rig).with_constraints(&constraints, &rig)))
+                    })
+                    .flatten();
                     let _ = tx.send((id, a, true));
                     super::jobs::JobResult::Done
                 });
@@ -1679,7 +2305,7 @@ impl AnimStreamer {
                     url: super::textures::asset_url(base, "animatn_id", id),
                     range: None,
                     // (an avatar stands still until it arrives)
-                    priority: urgent::ANIMATION,
+                    priority: if e.gesture { urgent::GESTURE } else { urgent::ANIMATION },
                     lane: Lane::Urgent,
                     accept: "*/*",
                 });
@@ -1693,17 +2319,22 @@ impl AnimStreamer {
         };
         match r.data {
             Ok(d) => {
-                let path = self.cache_dir.join("anim").join(format!("{id}.anim"));
+                let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
                 let tx = self.tx.clone();
                 let rig = rig.clone();
                 jobs.spawn(move || {
-                    let a = aurora_assets::parse_animation(&d).ok();
-                    if a.is_some() {
-                        let _ = crate::cache::write(path, &d);
-                    } else {
-                        log::debug!("animation {id} failed to parse");
-                    }
-                    let _ = tx.send((id, a.map(|a| Arc::new(BoundAnim::bind(a, &rig))), false));
+                    // (a failed parse counts as a failure: retried later)
+                    let a = super::jobs::caught(|| {
+                        let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();
+                        if a.is_some() {
+                            let _ = crate::cache::write(path, &d);
+                        } else {
+                            log::debug!("animation {id} failed to parse");
+                        }
+                        a.map(|(a, constraints)| Arc::new(BoundAnim::bind(a, &rig).with_constraints(&constraints, &rig)))
+                    })
+                    .flatten();
+                    let _ = tx.send((id, a, false));
                     super::jobs::JobResult::Done
                 });
             }
@@ -1721,6 +2352,110 @@ impl AnimStreamer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gesture_animation_preload_waits_past_a_cache_miss() {
+        let mut streamer = AnimStreamer::new(std::env::temp_dir().join("aurora-gesture-preload-tests"));
+        let id = Uuid::from_u128(2931);
+        streamer.get(&id);
+        assert!(!streamer.asset_settled(&id));
+        let entry = streamer.entries.get_mut(&id).expect("requested");
+        entry.state = 4;
+        assert!(!streamer.asset_settled(&id), "a cache miss still needs its HTTP request");
+        streamer.entries.get_mut(&id).expect("requested").failures = 1;
+        assert!(streamer.asset_settled(&id), "an actual failure must let the gesture continue");
+    }
+
+    /// No Stop Animation step is needed for an authored one-shot. The
+    /// controller notifies the simulator once, its echo completes the gesture,
+    /// and a repeated press plays it again, in both playback modes (#2931).
+    #[test]
+    fn gesture_one_shot_completes_without_an_explicit_stop_step() {
+        use crate::gestures::{Effect, Manager};
+        use aurora_assets::gesture::{Gesture, Step, WAIT_ANIMATIONS};
+        use std::collections::BTreeSet;
+
+        let rig = rig();
+        let id = Uuid::from_u128(2931);
+        let item = Uuid::from_u128(2932);
+        let mut animation = bend(&rig, 0.7, 0.2).anim.clone();
+        animation.looping = false;
+        let animation = Arc::new(BoundAnim::bind(animation, &rig));
+        let definition = Gesture {
+            steps: vec![
+                Step::Animation {
+                    name: String::new(),
+                    asset: id,
+                    flags: 0,
+                },
+                Step::Wait {
+                    seconds: 0.0,
+                    flags: WAIT_ANIMATIONS,
+                },
+                Step::Chat {
+                    text: "done".into(),
+                    flags: 0,
+                },
+            ],
+            ..Default::default()
+        };
+        for synchronized in [false, true] {
+            let mut controller = Controller::default();
+            controller.set_synchronized(synchronized);
+            let mut manager = Manager::default();
+            let epoch = Instant::now();
+            for repeat in 0..2 {
+                let now = epoch + Duration::from_secs(repeat * 5);
+                manager.play(item, definition.clone(), None);
+                assert_eq!(manager.tick(now, &BTreeSet::new()), [Effect::Animation(id, true)]);
+                let signals = [signal(id, repeat as i32 + 1, now)];
+                assert!(controller.sync(&signals, now, |_| Some(animation.clone())).is_empty());
+                assert!(manager.tick(now, &BTreeSet::from([id])).is_empty());
+                let end = now + Duration::from_secs(2);
+                assert_eq!(controller.sync(&signals, end, |_| Some(animation.clone())), [id]);
+                assert!(
+                    controller
+                        .sync(&signals, end + Duration::from_secs(1), |_| Some(animation.clone()))
+                        .is_empty()
+                );
+                assert!(controller.motions.is_empty(), "a still-signaled one-shot must not restart");
+                controller.sync(&[], end + Duration::from_secs(1), |_| Some(animation.clone()));
+                assert_eq!(manager.tick(end, &BTreeSet::new()), [Effect::Chat("done".into())]);
+                assert!(!manager.is_playing(item));
+            }
+        }
+    }
+
+    #[test]
+    fn avatar_center_keys_use_the_root_even_with_a_pelvis_override() {
+        let mut rig = rig();
+        rig.add_attachment_points(&[("Avatar Center".to_owned(), None, Vec3::ZERO, Quat::IDENTITY)]);
+        let center = rig.names["Avatar Center"];
+        let mut base = SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        };
+        base.local_pos[rig.pelvis].z += 0.35;
+        let offset = Vec3::new(0.5, -0.1, 0.22);
+        let mut animation = swing(&rig).anim.clone();
+        animation.joints = vec![aurora_assets::JointMotion {
+            joint_name: "Avatar Center".into(),
+            priority: 4,
+            rot_keys: Vec::new(),
+            pos_keys: vec![aurora_assets::anim::PosKey {
+                time: 0.0,
+                position: offset,
+            }],
+        }];
+        let motion = Arc::new(BoundAnim::bind(animation, &rig));
+        let start = Instant::now();
+        let mut controller = Controller::default();
+        controller.sync(&[signal(Uuid::from_u128(42), 1, start)], start, |_| Some(motion.clone()));
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        controller.evaluate(&rig, start + Duration::from_millis(500), Some(&base), &mut out);
+        let center_world = Mat4::from_cols_array_2d(&out[center]).w_axis.truncate();
+        assert!(center_world.abs_diff_eq(rig.local_pos[rig.pelvis] + offset, 1e-5));
+    }
 
     #[test]
     fn attachment_parity_animation_translations_replace_mesh_joint_positions_including_pelvis() {
@@ -1760,6 +2495,52 @@ mod tests {
         controller.evaluate(&rig, now + Duration::from_secs(4), Some(&base), &mut out);
         let pelvis = Mat4::from_cols_array_2d(&out[rig.pelvis]).w_axis.truncate();
         assert!(pelvis.abs_diff_eq(base.local_pos[rig.pelvis], 1e-6));
+    }
+
+    #[test]
+    fn a_keyed_pelvis_on_a_mesh_pelvis_override_leaves_a_still_joint_where_it_is_posed() {
+        // A mesh that moves the pelvis 10.7 m and a stand that keys the
+        // pelvis at rest: the key replaces the override, so the body-part
+        // camera's still reference must drop it too (grid report on #2307).
+        let rig = rig();
+        let mut base = SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        };
+        base.local_pos[rig.pelvis] += Vec3::new(0.0, 0.0, 10.7);
+        let neutral: Vec<Vec3> = rig
+            .world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale)
+            .iter()
+            .map(|m| m.w_axis.truncate())
+            .collect();
+        let mut animation = swing(&rig).anim.clone();
+        animation.looping = true;
+        animation.joints = vec![aurora_assets::JointMotion {
+            joint_name: "mPelvis".into(),
+            priority: 4,
+            rot_keys: Vec::new(),
+            pos_keys: vec![aurora_assets::anim::PosKey {
+                time: 0.0,
+                position: Vec3::ZERO,
+            }],
+        }];
+        let animation = Arc::new(BoundAnim::bind(animation, &rig));
+        let now = Instant::now();
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let check = |controller: &Controller, out: &[[[f32; 4]; 4]], label: &str| {
+            for name in ["mHead", "mPelvis", "mFootLeft"] {
+                let joint = rig.names[name];
+                let posed = Mat4::from_cols_array_2d(&out[joint]).w_axis.truncate();
+                let still = controller.still_joint(&rig, &neutral, joint).expect("joint");
+                assert!(posed.abs_diff_eq(still, 1e-4), "{label} {name}: posed {posed}, still {still}");
+            }
+        };
+        let mut controller = Controller::for_control_avatar();
+        controller.evaluate(&rig, now, Some(&base), &mut out);
+        check(&controller, &out, "no animation keeps the override");
+        controller.sync(&[signal(Uuid::from_u128(43), 1, now)], now, |_| Some(animation.clone()));
+        controller.evaluate(&rig, now + Duration::from_millis(500), Some(&base), &mut out);
+        check(&controller, &out, "a keyed pelvis drops it");
     }
 
     fn synchronized_controller() -> Controller {
@@ -2000,6 +2781,101 @@ mod tests {
         }
     }
 
+    #[test]
+    fn animation_speed_reanchors_phase_and_freezes_while_paused() {
+        let rig = rig();
+        let animation = Arc::new(BoundAnim::bind(
+            Animation {
+                base_priority: 1,
+                duration: 8.0,
+                emote_name: String::new(),
+                loop_in: 0.0,
+                loop_out: 8.0,
+                looping: true,
+                ends_after: None,
+                ease_in: 0.0,
+                ease_out: 0.0,
+                hand_pose: 0,
+                joints: Vec::new(),
+            },
+            &rig,
+        ));
+        let start = Instant::now();
+        let at = |seconds: f64| start + Duration::from_secs_f64(seconds);
+        let id = Uuid::from_u128(0xA11CE);
+        let mut controller = Controller::default();
+        controller.set_time_factor(0.5, start);
+        controller.sync(&[signal(id, 1, start)], start, |_| Some(animation.clone()));
+        assert!((controller.playing(at(2.0))[0].2 - 1.0).abs() < 1e-6);
+
+        controller.set_time_factor(2.0, at(2.0));
+        assert!(
+            (controller.playing(at(2.0))[0].2 - 1.0).abs() < 1e-6,
+            "speed change keeps the phase"
+        );
+        assert!((controller.playing(at(3.0))[0].2 - 3.0).abs() < 1e-6);
+
+        controller.set_paused(true, at(3.0));
+        controller.set_paused(false, at(5.0));
+        assert!(
+            (controller.playing(at(5.0))[0].2 - 3.0).abs() < 1e-6,
+            "pause does not advance the phase"
+        );
+        assert!((controller.playing(at(5.5))[0].2 - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn animation_speed_controls_clamp_and_slow_motion_only_scales_our_avatar() {
+        assert_eq!(adjusted_animation_speed(1.9, 0.1), 2.0);
+        assert_eq!(adjusted_animation_speed(2.0, 0.1), 2.0);
+        assert_eq!(adjusted_animation_speed(0.2, -0.1), 0.1);
+        assert_eq!(adjusted_animation_speed(0.1, -0.1), 0.1);
+        // ten steps down then ten up land exactly back on 1.0 (no f32 drift)
+        let mut speed = 1.0;
+        for _ in 0..10 {
+            speed = adjusted_animation_speed(speed, -0.1);
+        }
+        assert_eq!(speed, 0.1);
+        for _ in 0..9 {
+            speed = adjusted_animation_speed(speed, 0.1);
+        }
+        assert_eq!(speed, 1.0);
+        assert_eq!(effective_animation_speed(1.5, true, true), 0.2);
+        assert_eq!(effective_animation_speed(1.5, true, false), 1.5);
+        assert_eq!(effective_animation_speed(1.5, false, true), 1.5);
+    }
+
+    /// The import preview's timeline drives its own clock: the session speed
+    /// must not scale the sampled pose against the preview's seek bar.
+    #[test]
+    fn animation_speed_leaves_the_import_preview_timeline_alone() {
+        let rig = rig();
+        let animation = Arc::new(BoundAnim::bind(
+            Animation {
+                base_priority: 1,
+                duration: 8.0,
+                emote_name: String::new(),
+                loop_in: 0.0,
+                loop_out: 8.0,
+                looping: true,
+                ends_after: None,
+                ease_in: 0.0,
+                ease_out: 0.0,
+                hand_pose: 0,
+                joints: Vec::new(),
+            },
+            &rig,
+        ));
+        let start = Instant::now();
+        let id = Uuid::from_u128(0xB0B);
+        let mut controller = Controller::default();
+        controller.set_preview_clock(Some((Some(id), start)));
+        controller.set_time_factor(0.2, start);
+        let sample = start + Duration::from_secs(3);
+        controller.sync(&[signal(id, 1, start)], sample, |_| Some(animation.clone()));
+        assert!((controller.playing(sample)[0].2 - 3.0).abs() < 1e-6);
+    }
+
     /// The rig at rest must give the SL joint world matrices (own scale
     /// included): rigged meshes' inverse bind matrices are built for them.
     #[test]
@@ -2028,6 +2904,7 @@ mod tests {
             loop_in: 0.0,
             loop_out: 1.0,
             looping: true,
+            ends_after: None,
             ease_in: ease,
             ease_out: ease,
             hand_pose: 0,
@@ -2093,6 +2970,166 @@ mod tests {
         Rig::new(&Skeleton::parse(&xml).expect("parse"))
     }
 
+    fn gait_clip(rig: &Rig, priority: i32, angle: f32) -> Arc<BoundAnim> {
+        let mut animation = bend(rig, angle, 0.0).anim.clone();
+        animation.base_priority = 0;
+        animation.joints[0].joint_name = "mKneeLeft".into();
+        animation.joints[0].priority = priority;
+        Arc::new(BoundAnim::bind(animation, rig))
+    }
+
+    #[test]
+    fn native_gaits_do_not_cover_low_priority_hud_animations_on_start_or_restart() {
+        use crate::own_motion::{ANIM_RUN, ANIM_WALK};
+        let rig = rig();
+        let knee = rig.names["mKneeLeft"];
+        let old = gait_clip(&rig, 3, -0.7);
+        let modern = gait_clip(&rig, 0, -0.7);
+        let epoch = Instant::now();
+        let at = |seconds| epoch + Duration::from_secs(seconds);
+        let hud_id = Uuid::from_u128(99001);
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        for (stock, male, asset) in [
+            (ANIM_WALK, false, uuid::uuid!("d60c41d2-7c24-7074-d3fa-6101cea22a51")),
+            (ANIM_WALK, true, uuid::uuid!("33339176-7ddc-9397-94a4-bf3403cbc8f5")),
+            (ANIM_RUN, false, uuid::uuid!("85995026-eade-5d78-d364-94a64512cb66")),
+            (ANIM_RUN, true, uuid::uuid!("1ab1b236-cd08-21e6-0cbc-0d923fc6eca2")),
+        ] {
+            for priority in [1, 2, 3] {
+                let hud = gait_clip(&rig, priority, 0.4);
+                let get = |id: &Uuid| {
+                    Some(if *id == stock {
+                        old.clone()
+                    } else if *id == asset {
+                        modern.clone()
+                    } else {
+                        assert_eq!(*id, hud_id);
+                        hud.clone()
+                    })
+                };
+                let hud_signal = signal(hud_id, 1, epoch);
+                // The old priority-three gait reproduces the loss of the HUD
+                // pose, including an equal-priority HUD when stock starts last.
+                let mut baseline = synchronized_controller();
+                baseline.sync(&[hud_signal], epoch, get);
+                baseline.sync(&[hud_signal, signal(stock, 2, at(1))], at(1), get);
+                baseline.evaluate(&rig, at(1), None, &mut out);
+                assert!(baseline.rot[knee].angle_between(Quat::from_rotation_z(-0.7)) < 1e-5);
+
+                let mut controller = synchronized_controller();
+                controller.sync_avatar(&[hud_signal], male, epoch, get);
+                for sequence in 2..=4 {
+                    let now = at(sequence as u64);
+                    let native = signal(stock, sequence, now);
+                    assert!(controller.sync_avatar(&[hud_signal, native], male, now, get).is_empty());
+                    controller.evaluate(&rig, now, None, &mut out);
+                    assert!(controller.rot[knee].angle_between(Quat::from_rotation_z(0.4)) < 1e-5);
+                    assert_eq!(controller.signals[&stock], native, "keep the protocol UUID and clocks");
+                    assert!(
+                        controller
+                            .motions
+                            .iter()
+                            .any(|motion| motion.id == stock && Arc::ptr_eq(&motion.anim, &modern))
+                    );
+                    controller.sync_avatar(&[hud_signal], male, now + Duration::from_millis(100), get);
+                }
+                // Cycling the HUD does not allow the native gait to return.
+                let next_hud = signal(Uuid::from_u128(99002), 5, at(5));
+                controller.sync_avatar(&[signal(stock, 6, at(5)), next_hud], male, at(5), |id| {
+                    assert_ne!(*id, stock, "never fetch the old priority-three asset");
+                    Some(if *id == asset { modern.clone() } else { hud.clone() })
+                });
+                controller.evaluate(&rig, at(5), None, &mut out);
+                assert!(controller.rot[knee].angle_between(Quat::from_rotation_z(0.4)) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn bundled_native_gaits_are_ready_offline_and_leave_hud_legs_in_charge() {
+        use crate::own_motion::{ANIM_RUN, ANIM_WALK};
+        let rig = rig();
+        let knee = rig.names["mKneeLeft"];
+        let mut streamer = AnimStreamer::new(PathBuf::new());
+        default_motions::register(&mut streamer, &rig);
+        let hud_id = Uuid::from_u128(99003);
+        streamer.insert(hud_id, gait_clip(&rig, 1, 0.4));
+        let epoch = Instant::now();
+        let mut out = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        for stock in [ANIM_WALK, ANIM_RUN] {
+            for male in [false, true] {
+                let asset = default_motions::walk_run_asset(stock, male);
+                assert!(streamer.asset_settled(&asset), "native motion ready before any fetch");
+                let clip = streamer.peek(&asset).expect("bundled gait");
+                assert!(clip.anim.looping);
+                assert_eq!(clip.anim.base_priority, 0);
+                for joint in [
+                    "mPelvis",
+                    "mHipLeft",
+                    "mKneeLeft",
+                    "mAnkleLeft",
+                    "mHipRight",
+                    "mKneeRight",
+                    "mAnkleRight",
+                ] {
+                    let track = clip.anim.joints.iter().find(|track| track.joint_name == joint).expect("leg track");
+                    assert_eq!(track.priority, 0, "{asset}: {joint}");
+                    assert!(!track.rot_keys.is_empty());
+                }
+                let mut controller = synchronized_controller();
+                let signals = [signal(hud_id, 1, epoch), signal(stock, 2, epoch)];
+                controller.sync_avatar(&signals, male, epoch, |id| streamer.get(id));
+                let now = epoch + Duration::from_secs(1);
+                controller.sync_avatar(&signals, male, now, |id| streamer.get(id));
+                controller.evaluate(&rig, now, None, &mut out);
+                assert!(controller.rot[knee].angle_between(Quat::from_rotation_z(0.4)) < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn native_gaits_wait_for_modern_assets_and_change_sex_without_restarting() {
+        use crate::own_motion::ANIM_RUN;
+        let rig = rig();
+        let female = default_motions::walk_run_asset(ANIM_RUN, false);
+        let male = default_motions::walk_run_asset(ANIM_RUN, true);
+        let female_clip = gait_clip(&rig, 0, 0.3);
+        let male_clip = gait_clip(&rig, 0, -0.3);
+        let epoch = Instant::now();
+        let at = |seconds| epoch + Duration::from_secs(seconds);
+        let playing = [signal(ANIM_RUN, 7, epoch)];
+        let mut controller = synchronized_controller();
+        controller.sync_avatar(&playing, false, epoch, |id| {
+            assert_eq!(*id, female, "no old-asset fallback while loading");
+            None
+        });
+        assert!(controller.motions.is_empty());
+        controller.sync_avatar(&playing, false, at(1), |_| Some(female_clip.clone()));
+        let activation = controller.motions[0].continuous_activation;
+        controller.sync_avatar(&playing, true, at(2), |id| {
+            assert_eq!(*id, male);
+            None
+        });
+        assert!(Arc::ptr_eq(&controller.motions[0].anim, &female_clip));
+        controller.sync_avatar(&playing, true, at(3), |id| {
+            assert_eq!(*id, male);
+            Some(male_clip.clone())
+        });
+        assert_eq!(controller.motions.len(), 1);
+        assert!(Arc::ptr_eq(&controller.motions[0].anim, &male_clip));
+        assert_eq!(controller.motions[0].continuous_activation, activation);
+        assert_eq!(controller.motions[0].weight, 1.0);
+        assert_eq!(controller.signals[&ANIM_RUN], playing[0]);
+        // Control avatars keep the exact animation requested, even when it is
+        // a stock UUID. Their caller uses sync, not avatar remapping.
+        let mut control = Controller::for_control_avatar();
+        control.sync(&playing, at(3), |id| {
+            assert_eq!(*id, ANIM_RUN);
+            Some(female_clip.clone())
+        });
+        assert_eq!(control.motions[0].id, ANIM_RUN);
+    }
+
     /// The elbow swings from 0 to 1 rad and back over 2 s, in a loop.
     fn swing(rig: &Rig) -> Arc<BoundAnim> {
         let key = |time: f32, angle: f32| aurora_assets::anim::RotKey {
@@ -2106,6 +3143,7 @@ mod tests {
             loop_in: 0.0,
             loop_out: 2.0,
             looping: true,
+            ends_after: None,
             ease_in: 0.0,
             ease_out: 0.0,
             hand_pose: 0,
@@ -2195,6 +3233,139 @@ mod tests {
         assert!((m.local_time(at(4.5)) - 1.5).abs() < 1e-6);
     }
 
+    /// A file built like the hiding animations: a pelvis barely keyed, and a
+    /// constraint on PELVIS whose source offset is the largest finite value,
+    /// eased in over a time the loop never reaches.
+    fn pelvis_constraint_file() -> Vec<u8> {
+        let mut file = Vec::new();
+        file.extend_from_slice(&1u16.to_le_bytes());
+        file.extend_from_slice(&0u16.to_le_bytes());
+        file.extend_from_slice(&6i32.to_le_bytes());
+        file.extend_from_slice(&0.25f32.to_le_bytes());
+        file.push(0);
+        file.extend_from_slice(&0.0f32.to_le_bytes());
+        file.extend_from_slice(&0.1f32.to_le_bytes());
+        file.extend_from_slice(&1i32.to_le_bytes());
+        file.extend_from_slice(&0.1f32.to_le_bytes());
+        file.extend_from_slice(&0.1f32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(&1u32.to_le_bytes());
+        file.extend_from_slice(b"mPelvis\0");
+        file.extend_from_slice(&4i32.to_le_bytes());
+        file.extend_from_slice(&0i32.to_le_bytes());
+        file.extend_from_slice(&1i32.to_le_bytes());
+        for value in [0u16, 32800, 32767, 32800] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend_from_slice(&1i32.to_le_bytes());
+        file.extend_from_slice(&[0, 0]);
+        let volume = *b"PELVIS\0\0\0\0\0\0\0\0\0\0";
+        file.extend_from_slice(&volume);
+        for value in [0.0, 0.0, f32::MAX] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        file.extend_from_slice(&volume);
+        for value in [0.0f32; 6] {
+            file.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [0.0, 163_840.0, 163_840.0, 163_840.0] {
+            file.extend_from_slice(&f32::to_le_bytes(value));
+        }
+        file
+    }
+
+    /// LLKeyframeMotion::applyConstraint's pelvis-only branch: the body goes
+    /// out of sight while the head, the eyes and the root stay, and it comes
+    /// back with the stop.
+    #[test]
+    fn pelvis_constraint_carries_the_body_away_until_it_stops() {
+        let rig = rig();
+        let (animation, constraints) = aurora_assets::anim::parse_animation_with_constraints(&pelvis_constraint_file()).expect("parse");
+        assert_eq!(constraints.len(), 1);
+        assert_eq!(constraints[0].source_offset.z, f32::MAX);
+        let hide = Arc::new(BoundAnim::bind(animation, &rig).with_constraints(&constraints, &rig));
+        assert_eq!(hide.constraints.len(), 1);
+        let epoch = Instant::now();
+        let playing = [signal(Uuid::from_u128(1), 1, epoch)];
+        let mut controller = synchronized_controller();
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let translation = |pose: &[[[f32; 4]; 4]], j: usize| Mat4::from_cols_array_2d(&pose[j]).w_axis.truncate();
+        controller.evaluate(&rig, epoch, None, &mut pose);
+        let rest = translation(&pose, rig.pelvis);
+        let head = controller.head_pos().expect("head");
+        controller.sync(&playing, epoch, |_| Some(hide.clone()));
+        // Mid-loop: at the loop's start the constraint's weight is 0.
+        let at = epoch + Duration::from_millis(550);
+        controller.sync(&playing, at, |_| Some(hide.clone()));
+        controller.evaluate(&rig, at, None, &mut pose);
+        let hidden = translation(&pose, rig.pelvis);
+        assert!(hidden.is_finite() && hidden.distance(rest) > 1.0e5, "the pelvis left: {hidden}");
+        assert!(
+            translation(&pose, rig.names["mElbowLeft"]).distance(rest) > 1.0e5,
+            "and what hangs from it"
+        );
+        assert!(
+            controller.head_pos().expect("head").distance(head) < 1.0,
+            "the head of the camera stays"
+        );
+        let stopped = at + Duration::from_secs(1);
+        controller.sync(&[], stopped, |_| Some(hide.clone()));
+        let done = stopped + Duration::from_secs(1);
+        controller.sync(&[], done, |_| Some(hide.clone()));
+        controller.evaluate(&rig, done, None, &mut pose);
+        assert!(translation(&pose, rig.pelvis).distance(rest) < 1.0, "it comes back");
+    }
+
+    /// A stronger position at full weight takes the whole blend.
+    #[test]
+    fn pelvis_constraint_yields_to_a_stronger_full_position() {
+        let rig = rig();
+        let (animation, constraints) = aurora_assets::anim::parse_animation_with_constraints(&pelvis_constraint_file()).expect("parse");
+        let hide = Arc::new(BoundAnim::bind(animation, &rig).with_constraints(&constraints, &rig));
+        let strong = Arc::new(BoundAnim::bind(
+            Animation {
+                base_priority: 5,
+                duration: 1.0,
+                emote_name: String::new(),
+                loop_in: 0.0,
+                loop_out: 1.0,
+                looping: true,
+                ends_after: None,
+                ease_in: 0.0,
+                ease_out: 0.0,
+                hand_pose: 0,
+                joints: vec![aurora_assets::JointMotion {
+                    joint_name: "mPelvis".into(),
+                    priority: -1,
+                    rot_keys: Vec::new(),
+                    pos_keys: vec![aurora_assets::anim::PosKey {
+                        time: 0.0,
+                        position: Vec3::ZERO,
+                    }],
+                }],
+            },
+            &rig,
+        ));
+        let epoch = Instant::now();
+        let (hide_id, strong_id) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let playing = [signal(hide_id, 1, epoch), signal(strong_id, 1, epoch)];
+        let mut controller = synchronized_controller();
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let get = |id: &Uuid| Some(if *id == hide_id { hide.clone() } else { strong.clone() });
+        let at = epoch + Duration::from_millis(550);
+        let mut alone = synchronized_controller();
+        alone.sync(&playing[..1], epoch, get);
+        alone.sync(&playing[..1], at, get);
+        alone.evaluate(&rig, at, None, &mut pose);
+        let pelvis = Mat4::from_cols_array_2d(&pose[rig.pelvis]).w_axis.truncate();
+        assert!(pelvis.length() > 1.0e5, "alone, it does carry the pelvis away: {pelvis}");
+        controller.sync(&playing, epoch, get);
+        controller.sync(&playing, at, get);
+        controller.evaluate(&rig, at, None, &mut pose);
+        let pelvis = Mat4::from_cols_array_2d(&pose[rig.pelvis]).w_axis.truncate();
+        assert!(pelvis.length() < 10.0, "the stronger animation keeps the pelvis: {pelvis}");
+    }
+
     #[test]
     fn name_tag_height_clears_a_deformer_without_following_animated_head_or_bob() {
         let rig = rig();
@@ -2268,6 +3439,199 @@ mod tests {
         assert!(left - ahead > 0.4, "eyes back ahead: {left} -> {ahead}");
     }
 
+    /// An AO stand that keys the head and neck at priority 7 holds them
+    /// against the look-at (MEDIUM_PRIORITY, as in the Legacy Viewer); with
+    /// `look_over_animations` (the photo window's "Look at camera") the
+    /// head turns to the target anyway, and the torso keeps the stand.
+    #[test]
+    fn the_look_over_animations_turns_a_head_an_ao_stand_holds() {
+        let rig = rig();
+        let mut animation = swing(&rig).anim.clone();
+        animation.looping = true;
+        animation.joints = ["mHead", "mNeck", "mTorso"]
+            .into_iter()
+            .map(|name| aurora_assets::JointMotion {
+                joint_name: name.into(),
+                // a joint's own priority may pass 6 (the file's, unclamped)
+                priority: if name == "mTorso" { 4 } else { 7 },
+                rot_keys: vec![aurora_assets::anim::RotKey {
+                    time: 0.0,
+                    rotation: Quat::IDENTITY,
+                }],
+                pos_keys: Vec::new(),
+            })
+            .collect();
+        let animation = Arc::new(BoundAnim::bind(animation, &rig));
+        let rot = |pose: &[[[f32; 4]; 4]], name: &str| Mat4::from_cols_array_2d(&pose[rig.names[name]]).to_scale_rotation_translation().1;
+        let yaw = |q: Quat| {
+            let f = q * Vec3::X;
+            f.y.atan2(f.x)
+        };
+        let run = |over: bool| {
+            let t0 = Instant::now();
+            let mut controller = synchronized_controller();
+            controller.sync(&[signal(Uuid::from_u128(7), 1, t0)], t0, |_| Some(animation.clone()));
+            controller.look_over_animations = over;
+            // to the left, within the head's reach
+            controller.look = Some(Vec3::new(1.0, 1.0, 0.0));
+            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+            for i in 0..=60 {
+                controller.evaluate(&rig, t0 + Duration::from_secs_f32(i as f32 * 0.05), None, &mut pose);
+            }
+            (yaw(rot(&pose, "mHead")), yaw(rot(&pose, "mTorso")))
+        };
+        let (held, torso_held) = run(false);
+        let (turned, torso) = run(true);
+        assert!(held.abs() < 0.02, "the stand holds the head: {held}");
+        assert!(turned > 0.4, "the head turns to the target over the stand: {turned}");
+        assert!(
+            torso.abs() < 0.02 && torso_held.abs() < 0.02,
+            "the torso keeps the stand: {torso_held} {torso}"
+        );
+    }
+
+    /// An animation that turns the body round (a walk in circles) with
+    /// the camera behind it: over the animations, the head keeps a natural
+    /// reach from the chest instead of staring backwards, and gives the
+    /// head back to the animation; within reach, it still turns.
+    #[test]
+    fn the_look_over_animations_keeps_a_natural_reach_from_the_chest() {
+        let rig = rig();
+        let turned = |yaw: f32| {
+            let mut animation = swing(&rig).anim.clone();
+            animation.looping = true;
+            animation.joints = [("mTorso", yaw, 4), ("mNeck", 0.0, 7), ("mHead", 0.0, 7)]
+                .into_iter()
+                .map(|(name, yaw, priority)| aurora_assets::JointMotion {
+                    joint_name: name.into(),
+                    priority,
+                    rot_keys: vec![aurora_assets::anim::RotKey {
+                        time: 0.0,
+                        rotation: Quat::from_rotation_z(yaw),
+                    }],
+                    pos_keys: Vec::new(),
+                })
+                .collect();
+            Arc::new(BoundAnim::bind(animation, &rig))
+        };
+        let rot = |pose: &[[[f32; 4]; 4]], name: &str| Mat4::from_cols_array_2d(&pose[rig.names[name]]).to_scale_rotation_translation().1;
+        let yaw = |q: Quat| {
+            let f = q * Vec3::X;
+            f.y.atan2(f.x)
+        };
+        // the head's yaw from the chest, the camera ahead of the root
+        let run = |body: f32| {
+            let animation = turned(body);
+            let t0 = Instant::now();
+            let mut controller = synchronized_controller();
+            controller.sync(&[signal(Uuid::from_u128(7), 1, t0)], t0, |_| Some(animation.clone()));
+            controller.look_over_animations = true;
+            controller.look = Some(Vec3::new(2.0, 0.0, 0.0));
+            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+            for i in 0..=60 {
+                controller.evaluate(&rig, t0 + Duration::from_secs_f32(i as f32 * 0.05), None, &mut pose);
+            }
+            yaw(rot(&pose, "mChest").inverse() * rot(&pose, "mHead"))
+        };
+        // the body turned 40° away: the head turns back to the camera
+        let near = run(40f32.to_radians());
+        assert!(near < -0.4, "within reach the head turns to the camera: {near}");
+        // the body turned round: the head stays with the animation's
+        let behind = run(170f32.to_radians());
+        assert!(behind.abs() < 0.05, "out of reach the head is the animation's: {behind}");
+        // never past the head's constraint from the chest
+        for body in [60f32, 90.0, 120.0] {
+            let h = run(body.to_radians());
+            assert!(h.abs() <= HEAD_ROTATION_CONSTRAINT + 0.02, "{body}°: {h}");
+        }
+        assert_eq!(natural_reach(Quat::IDENTITY), 1.0);
+        assert_eq!(natural_reach(Quat::from_rotation_z(std::f32::consts::PI)), 0.0);
+    }
+
+    /// "Look intensity": the share of the turn the head takes, the eyes
+    /// doing the rest; a glance leaves the head straight on the neck while
+    /// the eyes still turn to the target.
+    /// LiveMesh's bend turns the elbows and knees about the importer's test
+    /// bend axes, over the pose played or the rest pose, and nothing else.
+    #[test]
+    fn the_preview_bend_turns_only_the_elbows_and_knees() {
+        let rig = rig();
+        let played: Vec<Quat> = (0..rig.len()).map(|i| Quat::from_rotation_x(i as f32 * 0.01)).collect();
+        assert!(PreviewBend::default().apply(&rig, &played).is_none(), "nothing to bend");
+        let bend = PreviewBend {
+            elbows: 90.0,
+            knees: 40.0,
+            hold: false,
+        };
+        let bent = bend.apply(&rig, &played).expect("bent");
+        let joint = |name: &str| rig.names[name];
+        for (name, turn) in [
+            ("mElbowLeft", Quat::from_rotation_z(-90f32.to_radians())),
+            ("mElbowRight", Quat::from_rotation_z(90f32.to_radians())),
+            ("mKneeLeft", Quat::from_rotation_y(40f32.to_radians())),
+            ("mKneeRight", Quat::from_rotation_y(40f32.to_radians())),
+        ] {
+            assert!(bent[joint(name)].angle_between(played[joint(name)] * turn) < 1e-3, "{name}");
+        }
+        let untouched = ["mElbowLeft", "mElbowRight", "mKneeLeft", "mKneeRight"].map(joint);
+        for (index, (a, b)) in bent.iter().zip(&played).enumerate() {
+            if !untouched.contains(&index) {
+                assert_eq!(a, b, "joint {index} keeps the pose played");
+            }
+        }
+        // held: the rest pose, bent
+        let held = PreviewBend { hold: true, ..bend }.apply(&rig, &played).expect("held");
+        assert_eq!(held[joint("mTorso")], rig.local_rot[joint("mTorso")]);
+        let knee = joint("mKneeLeft");
+        assert!(held[knee].angle_between(rig.local_rot[knee] * Quat::from_rotation_y(40f32.to_radians())) < 1e-3);
+        // the sliders' range
+        let far = PreviewBend {
+            elbows: 400.0,
+            ..Default::default()
+        }
+        .apply(&rig, &played)
+        .expect("bent");
+        let elbow = joint("mElbowRight");
+        assert!(far[elbow].angle_between(played[elbow] * Quat::from_rotation_z(PreviewBend::MAX.to_radians())) < 1e-3);
+    }
+
+    #[test]
+    fn the_look_glance_leaves_the_turn_to_the_eyes() {
+        let rig = rig();
+        let rot = |pose: &[[[f32; 4]; 4]], name: &str| Mat4::from_cols_array_2d(&pose[rig.names[name]]).to_scale_rotation_translation().1;
+        let yaw = |q: Quat| {
+            let f = q * Vec3::X;
+            f.y.atan2(f.x)
+        };
+        let run = |glance: f32| {
+            let t0 = Instant::now();
+            let mut controller = synchronized_controller();
+            controller.look_over_animations = true;
+            controller.look_glance = glance;
+            // 50° to the left
+            controller.look = Some(Vec3::new(50f32.to_radians().cos(), 50f32.to_radians().sin(), 0.0) * 2.0);
+            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+            for i in 0..=60 {
+                controller.evaluate(&rig, t0 + Duration::from_secs_f32(i as f32 * 0.05), None, &mut pose);
+            }
+            let chest = rot(&pose, "mChest");
+            (
+                yaw(chest.inverse() * rot(&pose, "mHead")),
+                yaw(rot(&pose, "mHead").inverse() * rot(&pose, "mEyeLeft")),
+            )
+        };
+        let (full, _) = run(0.0);
+        let (three_quarter, _) = run(0.5);
+        let (glance, eyes) = run(1.0);
+        assert!(full > 0.4, "full: the head turns {full}");
+        assert!(
+            three_quarter > 0.3 * full && three_quarter < 0.7 * full,
+            "half: about half the turn {three_quarter} of {full}"
+        );
+        assert!(glance.abs() < 0.02, "glance: the head stays {glance}");
+        assert!(eyes > 0.3, "glance: the eyes turn to the target {eyes}");
+    }
+
     #[test]
     fn name_tag_height_updates_with_shape_and_mesh_offsets_but_not_look_at() {
         let rig = rig();
@@ -2301,9 +3665,84 @@ mod tests {
         );
     }
 
+    /// The AO preview's copy takes the joint positions our avatar holds:
+    /// a deformer that stopped long ago shapes the copy too, and a motion of
+    /// the copy's own still sets the joints it drives.
+    #[test]
+    fn held_positions_carry_a_stopped_deformer_to_another_controller() {
+        let rig = rig();
+        let mut deformer = crate::demo::tags::height_animation(&rig);
+        deformer.ease_in = 0.0;
+        deformer.ease_out = 0.0;
+        let deformer = Arc::new(BoundAnim::bind(deformer, &rig));
+        let torso = rig.names["mTorso"];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let torso_z = |c: &mut Controller, t: Instant, pose: &mut Vec<[[f32; 4]; 4]>| {
+            c.evaluate(&rig, t, None, pose);
+            Mat4::from_cols_array_2d(&pose[torso]).w_axis.z
+        };
+        // ours: the deformer played, then stopped
+        let mut ours = synchronized_controller();
+        let id = Uuid::from_u128(0xDEF0);
+        ours.sync(&[signal(id, 1, epoch)], at(0.0), |_| Some(deformer.clone()));
+        torso_z(&mut ours, at(0.5), &mut pose);
+        ours.sync(&[], at(1.0), |_| None);
+        ours.sync(&[], at(2.0), |_| None);
+        let deformed = torso_z(&mut ours, at(2.0), &mut pose);
+        // the copy, playing nothing of its own: the rest skeleton
+        let mut copy = synchronized_controller();
+        let rest = torso_z(&mut copy, at(2.0), &mut pose);
+        assert!(deformed > rest + 0.7, "our avatar stays deformed");
+        // a pose of another size (not posed yet) is not taken
+        let mut fresh = synchronized_controller();
+        let (held, pelvis) = ours.held_positions();
+        fresh.hold_positions((&held, pelvis));
+        assert!(fresh.held_positions().0.is_empty());
+        copy.hold_positions((&held, pelvis));
+        let shared = torso_z(&mut copy, at(2.1), &mut pose);
+        assert!(
+            (shared - deformed).abs() < 1e-3,
+            "the copy takes the deformation: {shared} vs {deformed}"
+        );
+    }
+
+    /// What a motion still playing on our avatar sets (a sit's lowered hip,
+    /// a walk's bob) is that motion's, not a held pose: the copy keeps its
+    /// own there.
+    #[test]
+    fn held_positions_leave_out_what_a_playing_motion_sets() {
+        let rig = rig();
+        let mut lift = crate::demo::tags::height_animation(&rig);
+        lift.ease_in = 0.0;
+        lift.ease_out = 0.0;
+        lift.looping = true;
+        let lift = Arc::new(BoundAnim::bind(lift, &rig));
+        let torso = rig.names["mTorso"];
+        let epoch = Instant::now();
+        let at = |s: f32| epoch + Duration::from_secs_f32(s);
+        let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+        let torso_z = |c: &mut Controller, t: Instant, pose: &mut Vec<[[f32; 4]; 4]>| {
+            c.evaluate(&rig, t, None, pose);
+            Mat4::from_cols_array_2d(&pose[torso]).w_axis.z
+        };
+        let mut ours = synchronized_controller();
+        ours.sync(&[signal(Uuid::from_u128(0x1F7), 1, epoch)], at(0.0), |_| Some(lift.clone()));
+        let lifted = torso_z(&mut ours, at(0.5), &mut pose);
+        let mut copy = synchronized_controller();
+        let rest = torso_z(&mut copy, at(0.5), &mut pose);
+        assert!(lifted > rest + 0.7, "ours plays it");
+        let (held, pelvis) = ours.held_positions();
+        copy.hold_positions((&held, pelvis));
+        let shown = torso_z(&mut copy, at(0.6), &mut pose);
+        assert!((shown - rest).abs() < 1e-3, "the copy keeps its own: {shown} vs {rest}");
+    }
+
     /// A stopped animation leaves its joint positions held (the deformed
     /// avatar of #272); "Reset skeleton" brings the rest skeleton back,
     /// "and animations" also drops the motions still easing out.
+
     #[test]
     fn reset_skeleton_drops_the_pose_a_stopped_animation_left() {
         let rig = rig();
@@ -2510,6 +3949,88 @@ mod tests {
         assert_eq!(c.motions[0].activation, at(3.1));
         assert_eq!(c.motions[1].stop, Some(at(3.1)));
         assert_eq!(c.sync(&[c.signals[&id]], at(4.0), |_| Some(anim.clone())), vec![id]);
+    }
+
+    /// A loop whose raw loop-out runs past its duration plays once, then
+    /// stops and asks the simulator to stop it, once (#2869).
+    #[test]
+    fn a_loop_that_ends_itself_stops_once_and_notifies_the_simulator() {
+        let rig = rig();
+        let id = Uuid::from_u128(21);
+        let mut bound = BoundAnim::bind(bend(&rig, 0.7, 0.2).anim.clone(), &rig);
+        // the reported asset's 1.56 s: its f32 end rounds past loop-out
+        bound.anim.duration = 1.56;
+        bound.anim.loop_out = 1.56;
+        bound.anim.ends_after = Some(1.56);
+        let end = Duration::from_secs_f64(f64::from(1.56f32));
+        let anim = Arc::new(bound);
+        for synchronized in [false, true] {
+            let t0 = Instant::now();
+            let at = |s| t0 + Duration::from_secs_f64(s);
+            let mut c = if synchronized {
+                synchronized_controller()
+            } else {
+                Controller::default()
+            };
+            let playing = [signal(id, 1, t0)];
+            assert!(c.sync(&playing, t0, |_| Some(anim.clone())).is_empty());
+            assert!(c.sync(&playing, at(1.5), |_| Some(anim.clone())).is_empty(), "not before the end");
+            // a new sequence of the still-playing loop does not restart it
+            let resent = [PlayingAnimation {
+                sequence: 2,
+                sequence_start: at(0.5),
+                ..playing[0]
+            }];
+            assert_eq!(c.sync(&resent, at(1.6), |_| Some(anim.clone())), vec![id]);
+            assert_eq!(c.motions[0].stop, Some(t0 + end));
+            // the ease-out holds the last frame instead of wrapping to the start
+            for s in [1.6, 1.7, 1.75] {
+                assert!((c.motions[0].local_time(at(s)) - 1.56).abs() < 1e-6, "frame at {s} s");
+            }
+            assert!(c.sync(&resent, at(1.7), |_| Some(anim.clone())).is_empty());
+            assert!(c.sync(&resent, at(3.0), |_| Some(anim.clone())).is_empty());
+            assert!(c.motions.is_empty(), "eased out, not replayed (synchronized {synchronized})");
+        }
+    }
+
+    /// A non-looping 0 s animation (a mesh head HUD's single-frame face
+    /// pose) applies for one frame, then stops, eases out and asks the
+    /// simulator to stop it, once, as LLKeyframeMotion::onUpdate returning
+    /// false makes the Legacy Viewer do (#3227).
+    #[test]
+    fn a_zero_length_one_shot_stops_after_its_first_frame() {
+        let rig = rig();
+        let id = Uuid::from_u128(22);
+        let mut bound = BoundAnim::bind(bend(&rig, 0.7, 0.0).anim.clone(), &rig);
+        bound.anim.looping = false;
+        bound.anim.duration = 0.0;
+        bound.anim.loop_in = 0.0;
+        bound.anim.loop_out = 0.0;
+        bound.anim.ease_in = 0.0;
+        bound.anim.ease_out = 0.5;
+        let anim = Arc::new(bound);
+        for synchronized in [false, true] {
+            let t0 = Instant::now();
+            let at = |s| t0 + Duration::from_secs_f64(s);
+            let mut c = if synchronized {
+                synchronized_controller()
+            } else {
+                Controller::default()
+            };
+            let playing = [signal(id, 1, t0)];
+            assert!(
+                c.sync(&playing, t0, |_| Some(anim.clone())).is_empty(),
+                "applied on its first frame"
+            );
+            assert!(c.motions[0].weight > 0.99);
+            assert_eq!(c.sync(&playing, at(0.02), |_| Some(anim.clone())), vec![id]);
+            assert_eq!(c.motions[0].stop, Some(at(0.02)));
+            // still listed by the simulator until it handles the stop: not replayed
+            assert!(c.sync(&playing, at(0.3), |_| Some(anim.clone())).is_empty());
+            assert!(c.motions[0].weight < 1.0, "easing out");
+            assert!(c.sync(&playing, at(1.0), |_| Some(anim.clone())).is_empty());
+            assert!(c.motions.is_empty(), "eased out (synchronized {synchronized})");
+        }
     }
 
     #[test]
@@ -2895,6 +4416,7 @@ mod tests {
             loop_in: 0.0,
             loop_out: 1.0,
             looping: true,
+            ends_after: None,
             ease_in: 0.0,
             ease_out: 0.0,
             hand_pose,
@@ -3049,6 +4571,7 @@ mod tests {
             loop_in: 0.0,
             loop_out: 1.0,
             looping: true,
+            ends_after: None,
             ease_in: 0.0,
             ease_out: 0.0,
             hand_pose: 1,

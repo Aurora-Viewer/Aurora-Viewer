@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterimnearbychat.cpp, newview/llfloaterimnearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inline gesture completion from LLFloaterIMNearbyChat::onChatBoxKeystroke
 //! (Firestorm indra/newview/llfloaterimnearbychat.cpp, originally LGPL 2.1).
 
@@ -125,7 +140,9 @@ mod tests {
 
     #[test]
     fn typing_selects_the_suffix_and_enter_sends_the_completed_trigger() {
-        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL, egui::Modifiers::SHIFT] {
+        // (Shift+Enter is the line break now; shout and whisper unbound by
+        // default, so Ctrl+Enter sends at the volume chosen)
+        for modifiers in [egui::Modifiers::NONE, egui::Modifiers::CTRL] {
             let mut f = Fixture::new();
             f.text("/ej");
             assert_eq!(f.chat.input, "/eject");
@@ -133,16 +150,7 @@ mod tests {
             let sent = f.key(egui::Key::Enter, modifiers).expect("completed gesture sent");
             assert_eq!(sent.message, "/eject");
             assert_eq!(sent.channel, 0);
-            assert_eq!(
-                sent.chat_type,
-                if modifiers.ctrl {
-                    aurora_net::ChatType::Shout
-                } else if modifiers.shift {
-                    aurora_net::ChatType::Whisper
-                } else {
-                    aurora_net::ChatType::Normal
-                }
-            );
+            assert_eq!(sent.chat_type, aurora_net::ChatType::Normal);
             assert!(f.chat.input.is_empty());
             let (_, id) = f.gestures.revise(&sent.message);
             assert_eq!(id, Some(Uuid::from_u128(1)));

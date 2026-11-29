@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
+//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llviewerchat.cpp, newview/llviewerchat.h, newview/llworld.cpp,
+//   newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Radar of the People window: the avatars around us, swept once a second
 //! even while the window is closed, with what an entry gathers over time
 //! (first sighting, previous range) and the crossings it reports. Port of
@@ -16,6 +38,58 @@ pub const WHISPER_RANGE: f32 = 10.0;
 pub const CHAT_RANGE: f32 = 20.0;
 /// Range of a shout (CHAT_SHOUT_RADIUS).
 pub const SHOUT_RANGE: f32 = 100.0;
+
+/// How far chat carries on the agent's region: OpenSim regions may say
+/// otherwise in their OpenSimExtras (LFSimFeatureHandler::whisperRange,
+/// sayRange, shoutRange), else the usual 10, 20 and 100 m.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChatRanges {
+    pub whisper: f32,
+    pub say: f32,
+    pub shout: f32,
+}
+
+impl Default for ChatRanges {
+    fn default() -> Self {
+        ChatRanges {
+            whisper: WHISPER_RANGE,
+            say: CHAT_RANGE,
+            shout: SHOUT_RANGE,
+        }
+    }
+}
+
+impl ChatRanges {
+    pub fn from_extras(extras: Option<&aurora_net::OpenSimExtras>) -> Self {
+        let usual = Self::default();
+        let Some(e) = extras else { return usual };
+        ChatRanges {
+            whisper: e.whisper_range.unwrap_or(usual.whisper),
+            say: e.say_range.unwrap_or(usual.say),
+            shout: e.shout_range.unwrap_or(usual.shout),
+        }
+    }
+}
+
+/// The agent's region's ranges, set by the app as it changes: one value for
+/// the whole interface, as the Legacy Viewer's LFSimFeatureHandler.
+static RANGES: std::sync::RwLock<ChatRanges> = std::sync::RwLock::new(ChatRanges {
+    whisper: WHISPER_RANGE,
+    say: CHAT_RANGE,
+    shout: SHOUT_RANGE,
+});
+
+pub fn chat_ranges() -> ChatRanges {
+    RANGES.read().map(|r| *r).unwrap_or_default()
+}
+
+pub fn set_chat_ranges(ranges: ChatRanges) {
+    if let Ok(mut current) = RANGES.write()
+        && *current != ranges
+    {
+        *current = ranges;
+    }
+}
 /// FS_RADAR_LIST_UPDATE_INTERVAL.
 const SWEEP_INTERVAL: f64 = 1.0;
 /// Seconds the avatars of a region left behind by a teleport stay in the
@@ -139,6 +213,17 @@ pub struct Radar {
     script_frame: u32,
 }
 
+/// A nearby chat line said at `position` (region-local, in the region whose
+/// origin sits at `region_offset` in the render frame) reaches us at `me`
+/// from beyond the say range. LLViewerChat::getChatColor
+/// (indra/newview/llviewerchat.cpp) dims such a line: the 3D distance,
+/// strictly beyond the region's say range (20 m, or the OpenSim region's
+/// own), and only for a line that carries a position (an exact zero is
+/// none, as for an IM).
+pub fn beyond_say_range(position: Vec3, region_offset: Vec3, me: Vec3, say: f32) -> bool {
+    position != Vec3::ZERO && (region_offset + position).distance_squared(me) > say * say
+}
+
 /// True when `range` is known and within `limit`.
 fn within(range: Option<f32>, limit: f32) -> bool {
     range.is_some_and(|d| d <= limit)
@@ -190,6 +275,7 @@ impl Radar {
         now: f64,
     ) -> Vec<Event> {
         self.last_sweep = Some(now);
+        let say = chat_ranges().say;
         self.leave_regions(my_region, gaps, draw_distance, now);
         self.arrived.clear();
         self.departed.clear();
@@ -205,18 +291,18 @@ impl Radar {
             let same_region = Some(s.region) == my_region;
             let old = self.entries.get(&s.id);
             let (was_chat, was_draw) = match old {
-                Some(e) => (within(e.range, CHAT_RANGE), within(e.range, draw_distance)),
+                Some(e) => (within(e.range, say), within(e.range, draw_distance)),
                 None => (false, false),
             };
             if let Some(d) = range {
-                if d <= CHAT_RANGE && !was_chat {
+                if d <= say && !was_chat {
                     events.push(Event::ChatEnter(s.id, d));
                 }
                 if d <= draw_distance && !was_draw {
                     events.push(Event::DrawEnter(s.id, d));
                 }
             }
-            if was_chat && !within(range, CHAT_RANGE) {
+            if was_chat && !within(range, say) {
                 events.push(Event::ChatLeave(s.id));
             }
             if was_draw && !within(range, draw_distance) {
@@ -264,7 +350,7 @@ impl Radar {
             if present.contains(id) {
                 return true;
             }
-            if within(e.range, CHAT_RANGE) {
+            if within(e.range, say) {
                 events.push(Event::ChatLeave(*id));
             }
             if within(e.range, draw_distance) {
@@ -399,7 +485,7 @@ fn region_gap(me: glam::Vec2, main: glam::Vec2, offset: glam::Vec2, size: glam::
 
 /// Resolve the complete parent chain, as LLWorld::getAvatars excludes orphaned
 /// avatars. A seat-relative position is never a usable region position.
-fn native_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<Vec3> {
+pub(crate) fn native_position<'a>(world: &'a World, mut object: &'a super::objects::Object) -> Option<Vec3> {
     let mut position = object.position;
     for _ in 0..64 {
         if !position.is_finite() {
@@ -414,15 +500,31 @@ fn native_position<'a>(world: &'a World, mut object: &'a super::objects::Object)
     None
 }
 
+/// The coarse locations of `region` in render space, ours and nil ids left
+/// out: (id, position, altitude known). A coarse altitude of 0 or 1020 (the
+/// byte 0 or 255) means the server does not know it. Nothing while the
+/// region's place is unknown.
+pub fn coarse_in(world: &World, region: RegionHandle) -> impl Iterator<Item = (Uuid, Vec3, bool)> + '_ {
+    let offset = world.region_offset(region);
+    let list = world
+        .coarse
+        .get(&region)
+        .filter(|_| offset.is_some())
+        .map_or(&[][..], Vec::as_slice);
+    let offset = offset.unwrap_or_default();
+    list.iter()
+        .filter(|(id, _)| !id.is_nil() && *id != world.agent_id)
+        .map(move |(id, position)| (*id, offset + *position, position.z != 0.0 && position.z != 1020.0))
+}
+
 /// The avatars around us: the loaded ones first (exact position), then the
-/// coarse locations of every region we see, neighbors included. A coarse
-/// altitude of 0 or 1020 (the byte 0 or 255) means the server does not know
-/// it.
+/// coarse locations of every region we see, neighbors included
+/// (`coarse_in`).
 pub fn sightings(world: &World) -> Vec<Sighting> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for (_, o) in world.objects.avatars() {
-        if o.full_id.is_nil() || o.full_id == world.agent_id || seen.contains(&o.full_id) {
+        if o.full_id.is_nil() || o.full_id == world.agent_id || world.is_local_copy(&o.full_id) || seen.contains(&o.full_id) {
             continue;
         }
         let Some(position) = native_position(world, o) else {
@@ -441,19 +543,16 @@ pub fn sightings(world: &World) -> Vec<Sighting> {
             typing: world.is_typing_nearby(&o.full_id),
         });
     }
-    for (region, list) in &world.coarse {
-        let Some(offset) = world.region_offset(*region) else {
-            continue;
-        };
-        for (id, position) in list {
-            if id.is_nil() || *id == world.agent_id || !seen.insert(*id) {
+    for region in world.coarse.keys() {
+        for (id, position, altitude_known) in coarse_in(world, *region) {
+            if !seen.insert(id) {
                 continue;
             }
             out.push(Sighting {
-                id: *id,
+                id,
                 region: *region,
-                position: offset + *position,
-                altitude_known: position.z != 0.0 && position.z != 1020.0,
+                position,
+                altitude_known,
                 loaded: false,
                 sitting: false,
                 typing: false,
@@ -466,6 +565,18 @@ pub fn sightings(world: &World) -> Vec<Sighting> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opensim_regions_set_their_own_chat_ranges() {
+        assert_eq!(ChatRanges::from_extras(None), ChatRanges::default());
+        let extras = aurora_net::OpenSimExtras {
+            say_range: Some(30.0),
+            shout_range: Some(256.0),
+            ..Default::default()
+        };
+        let r = ChatRanges::from_extras(Some(&extras));
+        assert_eq!((r.whisper, r.say, r.shout), (WHISPER_RANGE, 30.0, 256.0));
+    }
 
     const HERE: RegionHandle = 1;
     const THERE: RegionHandle = 2;
@@ -542,6 +653,34 @@ mod tests {
             sweep(&mut radar, vec![at(1, HERE, 10.0)], 3.0),
             vec![Event::ChatEnter(id(1), 10.0), Event::DrawEnter(id(1), 10.0)]
         );
+    }
+
+    #[test]
+    fn chat_beyond_the_say_range_is_strictly_farther_in_3d() {
+        let me = Vec3::new(128.0, 128.0, 20.0);
+        let here = Vec3::ZERO;
+        // 20 m away on the ground: still in range; a step more: beyond
+        assert!(!beyond_say_range(Vec3::new(148.0, 128.0, 20.0), here, me, 20.0));
+        assert!(beyond_say_range(Vec3::new(148.5, 128.0, 20.0), here, me, 20.0));
+        // the height counts: 15 m across, 15 m up is 21.2 m
+        assert!(beyond_say_range(Vec3::new(143.0, 128.0, 35.0), here, me, 20.0));
+        // an OpenSim region's own say range
+        assert!(!beyond_say_range(Vec3::new(158.0, 128.0, 20.0), here, me, 30.0));
+        // a neighbouring region's speaker, 10 m across the border
+        assert!(!beyond_say_range(
+            Vec3::new(2.0, 128.0, 20.0),
+            Vec3::new(256.0, 0.0, 0.0),
+            Vec3::new(248.0, 128.0, 20.0),
+            20.0
+        ));
+        assert!(beyond_say_range(
+            Vec3::new(30.0, 128.0, 20.0),
+            Vec3::new(256.0, 0.0, 0.0),
+            Vec3::new(248.0, 128.0, 20.0),
+            20.0
+        ));
+        // no position (an exact zero, as an IM's): never dimmed
+        assert!(!beyond_say_range(Vec3::ZERO, here, me, 20.0));
     }
 
     #[test]

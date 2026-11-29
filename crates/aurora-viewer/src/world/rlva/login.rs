@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llstartup.cpp, newview/llstartup.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RlvSettings::updateLoginLastLocation and LLStartUp's start SLURL override
 //! (rlvcommon.cpp, llstartup.cpp, LGPL 2.1). Only avatar UUIDs and next-login
 //! flags persist. Ordered, coalesced writes run off the frame thread; disable
@@ -19,21 +36,15 @@ impl Writer {
         let (sender, writes) = crossbeam_channel::bounded::<Flags>(1);
         let discard = writes.clone();
         let worker = std::thread::Builder::new().name("aurora-rlva-login".into()).spawn(move || {
-            while let Ok(mut flags) = writes.recv() {
-                while let Ok(newer) = writes.try_recv() {
-                    flags = newer;
+            // a refused write is tried again, and once more when the
+            // writer goes (save_retry)
+            crate::save_retry::write_latest("RLVa next-login state", &writes, |flags| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
                 }
-                let save = || -> std::io::Result<()> {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    let bytes = serde_json::to_vec(&flags).map_err(std::io::Error::other)?;
-                    crate::atomic_file::write(&path, &bytes)
-                };
-                if let Err(error) = save() {
-                    log::warn!("Cannot save RLVa next-login state: {error}");
-                }
-            }
+                let bytes = serde_json::to_vec(flags).map_err(std::io::Error::other)?;
+                crate::atomic_file::write(&path, &bytes)
+            });
         });
         match worker {
             Ok(worker) => Some(Self {

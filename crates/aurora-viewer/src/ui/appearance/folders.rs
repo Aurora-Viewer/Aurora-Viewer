@@ -58,7 +58,7 @@ impl AppearanceUi {
     pub(super) fn begin_new_folder(&mut self, parent: Uuid, then_move: Vec<Uuid>) {
         self.folders.dialog = Some(Dialog::New {
             parent,
-            name: aurora_i18n::tr!("common-new-folder").into(),
+            name: crate::text_validation::default_name("common-new-folder").into(),
             then_move,
         });
         self.folders.focus = true;
@@ -244,7 +244,9 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, world: &World, st: &mut 
         ui.add_space(8.0);
         let mut valid = true;
         if let Some(name) = name {
-            let r = ui.add(egui::TextEdit::singleline(name).char_limit(63).desired_width(f32::INFINITY));
+            let r = widgets::restricted_text_field(ui, true, name, widgets::TextPolicy::PrintableNoPipe, |b, _| {
+                egui::TextEdit::singleline(b).char_limit(63).desired_width(f32::INFINITY)
+            });
             if st.folders.focus {
                 r.request_focus();
                 if let Some(mut state) = egui::TextEdit::load_state(ctx, r.id) {
@@ -259,7 +261,7 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, world: &World, st: &mut 
             valid = crate::world::inventory::actions::clean_name(name).is_ok();
         } else if let Dialog::Delete(id) = dialog {
             let name = inv.folders.get(id).map(|f| f.info.name.clone()).unwrap_or_default();
-            let count = folders::tree(inv, "", false, folders::Order::List)
+            let count = folders::tree(inv, "", folders::Sort::default(), folders::Order::List)
                 .iter()
                 .find(|e| e.id == *id)
                 .map_or(0, |e| e.outfits);

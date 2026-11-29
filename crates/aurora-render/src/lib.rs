@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer renderer: wgpu on Vulkan (Metal on macOS), bindless textures,
 //! sub-allocated geometry and multi-draw-indirect submission.
 //!
@@ -6,21 +17,70 @@
 //! of `render_thread`); see main_thread.rs for who owns what.
 
 pub mod adapter_choice;
+#[cfg(test)]
+mod alpha_mask_tests;
 pub mod arena;
 pub mod bc7;
+mod blend_exact;
+#[cfg(test)]
+mod blend_exact_tests;
 #[cfg(test)]
 mod blend_tests;
 mod bloom;
+mod clouds;
+pub mod clouds_noise;
 mod contact_shadows;
+pub mod curvature;
 mod cutout;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
+mod dlss;
+mod dlss_fg;
+/// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
+pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
+/// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
+/// refuse after the device opened for it (`DlssSupport::Failed`). Cheap
+/// once the device is open.
+pub fn dlss_support() -> DlssSupport {
+    dlss::support()
+}
+/// Tries DLSS again after Streamline refused it (Preferences' button,
+/// `DlssSupport::Failed`, or under Ray Reconstruction once refused):
+/// Streamline's start is asked again, Ray Reconstruction too, and each
+/// renderer makes its DLSS anew at its next frame. Preferences shows Ready again
+/// only once a feature is made.
+pub fn dlss_retry() {
+    dlss::retry();
+}
+/// DLSS draws in FSR's place: the setting (`RenderSettings::dlss`), unless
+/// `AURORA_DLSS` overrides it for this launch (dlss.rs). Preferences asks
+/// it too, so that its page names what draws.
+pub fn dlss_wanted(setting: bool) -> bool {
+    dlss::wanted(setting)
+}
+/// DLSS frame generation is wanted, for the setting given:
+/// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
+/// asks), so that Preferences shows its status when the variable turns it on.
+pub fn dlss_fg_wanted(setting: bool) -> bool {
+    dlss::fg_wanted(setting)
+}
+pub use device_lost::{
+    GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
+    is_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+};
 mod dof;
 mod drawn_pick;
+mod equirect;
 mod exposure;
+mod film_readback;
+mod fit_clip;
+pub use fit_clip::FitClipParams;
+mod fog;
 pub mod frame_priority;
+mod fsr;
+pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
 mod gtao;
@@ -29,31 +89,55 @@ mod histogram;
 pub mod hud;
 mod label_depth;
 pub mod light_tiles;
+pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod motion_blur;
 mod motion_debug;
 mod motion_history;
 mod occlusion;
+pub mod oit_stochastic;
+mod outside;
 pub mod pacing;
 mod packet;
+pub mod panorama;
+mod part_pick;
 mod pick;
 pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;
 pub mod preview;
+mod preview_blend;
+mod preview_mesh;
+mod preview_mips;
+mod preview_veil;
 pub mod probes;
+pub mod projector_shadows;
+mod readback;
 mod render_thread;
 mod renderer;
 mod rlva;
+#[cfg(test)]
+mod rt_flags_tests;
+mod rt_gi_counts;
+mod rt_gi_probes;
+mod rt_levels;
+mod rt_light_changes;
+mod rt_shadows;
+pub mod second_view;
 mod selection;
 pub mod shadow_cull;
 mod shadow_merge;
+mod shutter;
+mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
+pub mod spirv_fix;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
+mod sun_shafts;
 #[cfg(test)]
 mod terrain_tests;
 #[cfg(test)]
@@ -61,6 +145,7 @@ mod test_gpu;
 pub mod tex_anim;
 pub mod textures;
 pub mod thread_cpu;
+pub mod thumbnail;
 pub mod types;
 mod ui_blur;
 mod ui_frame;
@@ -74,7 +159,9 @@ pub mod vulkan_layers;
 pub mod water_effects;
 mod water_optics;
 mod water_wake;
-pub use vr_control::VrState;
+pub use rt_shadows::LampQuality;
+pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
+pub use vr_control::{HeadPose, VrState};
 /// Whether a VR headset is ready now (`xr_device::headset_ready`), for the
 /// restart that brings VR when the headset came after startup; not probed
 /// on macOS yet (its Metal path is unvalidated).
@@ -86,6 +173,7 @@ pub fn vr_headset_ready() -> bool {
 }
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod vr_mirror;
+pub mod write_staging;
 pub mod writes;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod xr_device;
@@ -94,26 +182,154 @@ mod xr_device;
 mod xr_device;
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 mod xr_frame;
-pub use water_effects::{WaterEffects, WaterEvent, WaterGround};
+pub use water_effects::{RAIN_GROUND_SIZE, RainGround, WaterEffects, WaterEvent, WaterGround};
 
 pub use arena::MeshAlloc;
 // What a tile of a photo draws around what it keeps, for the bloom, the
 // depth of field and the contact shadows (snapshot tiles in the viewer).
 pub use bloom::tile_reach as bloom_tile_reach;
+pub use clouds::type_of_shadow as clouds_type_of_shadow;
 pub use contact_shadows::tile_reach as contact_tile_reach;
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
+pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};
+pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
-pub use label_depth::{world_label_at, world_line_at};
-pub use main_thread::{GpuInfo, Renderer};
+pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
+pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
+pub use outside::{OutsideEvent, OutsideFrame, same_picture};
+/// The window's settings trace nothing for DLSS Ray Reconstruction
+/// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
+/// chosen and ready.
+pub use renderer::rr_untraced as dlss_rr_untraced;
 pub use renderer::{CASCADES, RenderError};
+
+/// DLSS frame generation can be chosen: Streamline, started on the
+/// device, supports it (Linux's sl-ngx with frame generation, Windows'
+/// Streamline with it loaded; dlss.rs).
+pub fn dlss_fg_ready() -> bool {
+    dlss::fg_ready()
+}
+/// Why DLSS frame generation cannot be chosen, when Streamline said why
+/// (dlss.rs): what Preferences says under it. None while it can, and in a
+/// build or start where Streamline was not asked.
+pub fn dlss_fg_unavailable() -> Option<DlssFgUnavailable> {
+    dlss::fg_unavailable()
+}
+/// The DLSS frame generation setting as the renderer is about to be made
+/// (before `Renderer::new`): on Windows, Streamline loads frame generation
+/// at its start only when it is wanted then.
+pub fn dlss_fg_at_start(setting: bool) {
+    dlss::set_fg_at_start(setting);
+}
+/// The DLSS frame generation setting `setting` takes effect only after a
+/// restart: on Windows, Streamline loaded frame generation, or not, at its
+/// start.
+pub fn dlss_fg_restart(setting: bool) -> bool {
+    dlss::fg_restart(setting)
+}
+/// NVIDIA Reflex as it is asked for, for the setting given
+/// (`RenderSettings::dlss_reflex`): `AURORA_DLSS_REFLEX` wins over it, so
+/// that Preferences shows what runs. Frame generation raises it to On
+/// ([`DlssReflex::with_fg`]).
+pub fn dlss_reflex_wanted(setting: DlssReflex) -> DlssReflex {
+    dlss::reflex_wanted(setting)
+}
+/// Reflex can run, and its setting take effect, in this start: Windows'
+/// Streamline with Reflex loaded and supported; on Linux, a device whose
+/// sl-ngx presenter has `VK_NV_low_latency2` (whether the presenter runs
+/// now is `dlss_fg_status` and `dlss_reflex_alone`) (dlss.rs).
+pub fn dlss_reflex_ready() -> bool {
+    dlss::reflex_ready()
+}
+/// The Reflex setting as the renderer is about to be made (before
+/// `Renderer::new`): on Windows, Streamline loads Reflex at its start only
+/// when it, or frame generation, is wanted then.
+pub fn dlss_reflex_at_start(setting: DlssReflex) {
+    dlss::set_reflex_at_start(setting);
+}
+/// The Reflex setting `setting` takes effect only after a restart: on
+/// Windows, Streamline started without Reflex loaded.
+pub fn dlss_reflex_restart(setting: DlssReflex) -> bool {
+    dlss::reflex_restart(setting)
+}
+/// DLSS frame generation runs in the window, under Fifo: the frame cap
+/// stands aside (dlss_fg.rs; Linux only, Windows' Streamline paces its
+/// own presents).
+pub use dlss_fg::running as dlss_fg_running;
+/// DLSS frame generation as it runs in the window, over the last second:
+/// what shows its frames, Reflex, frames shown per frame drawn and both
+/// rates (dlss_fg.rs), for Preferences.
+pub use dlss_fg::{
+    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
+    reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
+};
+
+/// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one
+/// built for another viewer version is updated in the background at the
+/// start, and used from the next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DlssUpdate {
+    /// nothing to say: the folder has this viewer's sl-ngx, or no DLSS
+    None,
+    /// being built now
+    Running,
+    /// built: used from the next start
+    Done,
+    /// NVIDIA's licence changed since the install: the setup script, run
+    /// by hand, shows it
+    Licence,
+    /// not updated, with the script's last line or why it did not run
+    Failed(String),
+}
+
+/// sl-ngx's update for this viewer, for Preferences.
+pub fn dlss_update() -> DlssUpdate {
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        use dlss::update::State;
+        match dlss::update::state() {
+            State::Unknown | State::Current => DlssUpdate::None,
+            State::Running => DlssUpdate::Running,
+            State::Done(_) => DlssUpdate::Done,
+            State::Licence => DlssUpdate::Licence,
+            State::Failed(why) => DlssUpdate::Failed(why),
+        }
+    }
+    #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+    DlssUpdate::None
+}
+/// DLSS Ray Reconstruction can be chosen: the device was opened with its
+/// extensions and Streamline did not refuse it (dlss.rs).
+pub fn dlss_rr_ready() -> bool {
+    dlss::rr_ready()
+}
+/// The device was opened with DLSS Ray Reconstruction's extensions
+/// (dlss.rs).
+pub fn dlss_rr_device() -> bool {
+    dlss::rr_device()
+}
+/// Streamline offered DLSS Ray Reconstruction on this device, then refused it (its
+/// feature, or the video memory): [`dlss_retry`] asks again. Unlike Streamline
+/// saying it is not available there, which no retry changes (dlss.rs).
+pub fn dlss_rr_refused() -> bool {
+    dlss::rr_refused_here()
+}
+/// DLSS Ray Reconstruction refused for a photo or film frame on this device:
+/// the captures draw super resolution, the window keeps it, until
+/// [`dlss_retry`], another model or the next device (dlss.rs).
+pub fn dlss_rr_snapshot_refused() -> bool {
+    dlss::snapshot_rr_refused_here()
+}
+// What a tile of a photo draws around what it keeps for the soft shadows.
+pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
 pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips_alpha_weighted, preserve_alpha_coverage};
 pub use types::*;
-pub use ui_blur::blurred_backdrop;
+pub use ui_blur::{blurred_backdrop, set_ui_blur};
 pub use ui_frame::{EguiFrame, EguiHandOver, vr_hint_marker};
-pub use ui_glass::{glass_panel, glass_panel_faded, glass_region};
+pub use ui_glass::{glass_diamond, glass_panel, glass_panel_faded, glass_region};
 pub use ui_world::end_world_labels;
 pub use upload::{StagedMesh, StagedTexture, StagingPool, TexelFormat};
 
@@ -160,6 +376,24 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
     water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER)
 }
 
+/// object.wgsl as the device takes it: without the attributes of the early
+/// depth test (`fs_blend_once`; `fs_depth_occlusion`, which then runs for
+/// the texels the depth would have ruled out, and writes the same) where
+/// the device does not know them, as on Metal. naga refuses a whole module
+/// for one entry point it cannot read, so every module made from
+/// object.wgsl (the scene, the stochastic transparency, the impostors)
+/// takes it from here (#3751).
+pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
+    let source = water_shader_source(&["object.wgsl"], include_str!("shaders/object.wgsl"));
+    if features.contains(blend_exact::EARLY_TEST) {
+        source.into_owned()
+    } else {
+        source
+            .replace("@early_depth_test(force)", "")
+            .replace("@early_depth_test(less_equal)", "")
+    }
+}
+
 #[cfg(test)]
 mod shader_tests {
     use crate::pipeline_cache::CachedPipelines;
@@ -170,6 +404,12 @@ mod shader_tests {
         validate(include_str!("shaders/rlva_overlay.wgsl"));
         validate(include_str!("shaders/rlva_resolution.wgsl"));
     }
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn headset_grade_shader_is_valid() {
+        validate(crate::vr_mirror::HEADSET_GRADE_SHADER);
+    }
+
     fn validate(src: &str) {
         let module = match naga::front::wgsl::parse_str(src) {
             Ok(m) => m,
@@ -179,6 +419,16 @@ mod shader_tests {
         if let Err(e) = v.validate(&module) {
             panic!("{}", e.emit_to_string(src));
         }
+    }
+
+    #[test]
+    fn dlss_fg_mix_shader_is_valid() {
+        validate(include_str!("shaders/dlss_fg_mix.wgsl"));
+    }
+
+    #[test]
+    fn dlss_fg_ui_shader_is_valid() {
+        validate(include_str!("shaders/dlss_fg_ui.wgsl"));
     }
 
     #[test]
@@ -236,6 +486,8 @@ mod shader_tests {
     #[test]
     fn asset_preview_shader_is_valid() {
         validate(include_str!("shaders/preview.wgsl"));
+        validate(include_str!("shaders/preview_outline.wgsl"));
+        validate(include_str!("shaders/preview_mips.wgsl"));
     }
 
     #[test]
@@ -266,6 +518,7 @@ mod shader_tests {
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
         };
+        let fragment = crate::test_gpu::fragment_inv_w(fragment, &adapter);
         let features = adapter.features() & wgpu::Features::DEPTH_CLIP_CONTROL;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: features,
@@ -276,6 +529,7 @@ mod shader_tests {
             r#"
 struct ProbeFrame {{view_proj:mat4x4<f32>}};
 @group(0) @binding(0) var<uniform> frame:ProbeFrame;
+fn world_clip(p:vec3<f32>)->vec4<f32> {{return frame.view_proj*vec4<f32>(p,1.0);}}
 struct VsIn {{@builtin(vertex_index) vertex:u32,@builtin(instance_index) layer:u32}};
 struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>,@location(1) level:f32}};
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
@@ -303,7 +557,7 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 8 * 256,
+            size: crate::readback::readback_size(8 * 256),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -570,7 +824,7 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
                 readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("interface order readback"));
                 device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
                 let pixels = readback.get_mapped_range(..).expect("interface order samples");
-                let data: &[f32] = bytemuck::cast_slice(&pixels);
+                let data = crate::readback::f32s(&pixels);
                 let expected = 1.0 / (1.0 + (eye.z - 20.0) / (0.875 * (std::f32::consts::FRAC_PI_3 * 0.5).tan()));
                 let row = data[7 * 64..7 * 64 + 8].to_vec();
                 if let Some(previous) = &reference {
@@ -579,10 +833,12 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
                 reference = Some(row);
                 for x in 0..8 {
                     assert_eq!(data[x], 0.0, "air must not write an interface");
-                    // Clipping a 200 m triangle to this tiny target has sub-mm
-                    // interpolation error, well below the 1 cm sheet spacing.
+                    // Clipping a 200 m triangle to this tiny target leaves an
+                    // interpolation error of about 1 mm (0.00035 at 0.3 m on an
+                    // AMD Vulkan driver), well below the 1 cm sheet spacing
+                    // (0.0078 between the two sheets at 0.3 m).
                     assert!(
-                        (data[7 * 64 + x] - expected).abs() < 0.0002,
+                        (data[7 * 64 + x] - expected).abs() < 0.001,
                         "the nearest interface must win in either order, including before near: delta {delta}, order {order:?}, got {} expected {expected}",
                         data[7 * 64 + x]
                     );
@@ -603,6 +859,7 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
         let env = include_str!("shaders/env.wgsl");
         let depth = &env[env.find("fn water_interface_depth(").expect("depth")..env.find("// Event history").expect("end")];
+        let depth = crate::test_gpu::fragment_inv_w(depth, &adapter);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water exclusion regression"),
             source: wgpu::ShaderSource::Wgsl(
@@ -610,13 +867,16 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
                     r#"
 struct Frame {{view_proj:mat4x4<f32>}};
 @group(0) @binding(0) var<uniform> frame:Frame;
+fn world_clip(p:vec3<f32>)->vec4<f32> {{return frame.view_proj*vec4<f32>(p,1.0);}}
 struct WaterOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32>}};
 @vertex fn vertex(@builtin(vertex_index) v:u32,@builtin(instance_index) layer:u32)->WaterOut {{
     let corners=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
     let w=1.0+f32(layer);
     let world=vec3<f32>(corners[v]*w,w);
-    return WaterOut(vec4<f32>(corners[v],0.5,1.0),world);
+    // The clip position the frame's matrix gives this point: the depth
+    // reads the fragment's 1/w, like the viewer's water.
+    return WaterOut(vec4<f32>(corners[v]*w,0.5*w,w),world);
 }}
 {depth}
 "#
@@ -715,7 +975,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         );
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 8 * 256,
+            size: crate::readback::readback_size(8 * 256),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -814,7 +1074,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         let source = format!(
             r#"
 struct FogFrame {{camera_pos:vec4<f32>,params:vec4<f32>,water_params:vec4<f32>,water_fog:vec4<f32>,
-    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>}};
+    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>}};
 var<private> enhanced:bool;
 var<private> fine_wake:f32;
 var<private> reflection:bool;
@@ -824,6 +1084,7 @@ fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
+{}
 {}
 {}
 @compute @workgroup_size(1)
@@ -846,6 +1107,18 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     if(id.x==15u) {{frame.camera_pos.z=0.1;}}
     if(id.x==18u) {{frame.camera_pos.z=0.001;}}
     if(id.x==19u) {{frame.camera_pos.z=2.0;}}
+    if(id.x >= 20u) {{
+        // Check both sides of the surface, with and without enhanced water.
+        enhanced = (id.x & 1u) == 0u;
+        frame.camera_pos.z = select(-2.0, 2.0, id.x >= 22u);
+        let bed = vec3<f32>(0.0, 0.0, -4.0);
+        frame.water_air.y = 0.0;
+        let visible = water_fogs_source(bed);
+        frame.water_air.y = 1.0;
+        result[id.x * 2u] = vec4<f32>(select(0.0, 1.0, visible),
+            select(0.0, 1.0, water_fogs_source(bed)), select(0.0, 1.0, camera_underwater()), 0.0);
+        return;
+    }}
     let targets=array<vec3<f32>,20>(vec3<f32>(0.0,0.0,2.0),vec3<f32>(0.0,0.0,200.0),
         vec3<f32>(2.0,0.0,2.0),vec3<f32>(200.0,0.0,200.0),
         vec3<f32>(0.0,0.0,-2.0),vec3<f32>(0.0,0.0,-20.0),vec3<f32>(0.0),vec3<f32>(0.0,0.0,-2.0),
@@ -862,6 +1135,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 }}
 "#,
             &function[..end],
+            &common[common.find("fn water_fogs_source(").unwrap()..common.find("// Density of that fog").unwrap()],
             dielectric
         );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -878,13 +1152,13 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         });
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fog samples"),
-            size: 640,
+            size: 768,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let readback = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fog sample readback"),
-            size: 640,
+            size: crate::readback::readback_size(768),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -901,14 +1175,17 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(20, 1, 1);
+            pass.dispatch_workgroups(24, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 640);
+        encoder.copy_buffer_to_buffer(&output, 0, &readback, 0, 768);
         queue.submit([encoder.finish()]);
         readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("fog sample readback"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
         let mapped = readback.get_mapped_range(..).expect("mapped fog samples");
-        let samples: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
+        let samples = crate::readback::f32x4s(&mapped);
+        for index in 20..24 {
+            assert_eq!(samples[index * 2], [1.0, 0.0, 0.0, 0.0], "water visibility case {index}");
+        }
         for (a, b) in [(0, 1), (2, 3)] {
             for component in 0..2 {
                 for c in 0..3 {
@@ -1053,10 +1330,13 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let (count, hard) = crate::contact_shadows::samples(100.0);
         validate(&crate::contact_shadows::shader_source(count, hard));
         // the diagnostic variants (AURORA_CONTACT_VARIANT)
-        use crate::contact_shadows::{Variant, variant_source};
+        use crate::contact_shadows::{Variant, photo_source, variant_source};
         for v in [Variant::NoEarlyOut, Variant::NoShared, Variant::Short] {
             validate(&variant_source(v));
         }
+        // a photo's on the RX 9000 cards, up to the most samples
+        validate(&photo_source(Variant::NoShared, 192, 13));
+        validate(&photo_source(Variant::NoShared, count, hard));
     }
 
     #[test]
@@ -1067,6 +1347,20 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn ssr_shader_is_valid() {
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
+    }
+
+    /// The variants compiled while the soft shadows are off (`SOFT_PATH`
+    /// false in common.wgsl) are valid too.
+    #[test]
+    fn scene_and_ssr_shaders_without_the_soft_path_are_valid() {
+        let common = crate::renderer::common_shader_for(false);
+        validate(&format!(
+            "{}\n{}\n{}",
+            common,
+            include_str!("shaders/object.wgsl"),
+            include_str!("shaders/env.wgsl")
+        ));
+        validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
     }
 
     #[test]
@@ -1082,6 +1376,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn exposure_shader_is_valid() {
         validate(include_str!("shaders/exposure.wgsl"));
+    }
+
+    #[test]
+    fn fit_clip_shader_is_valid() {
+        validate(include_str!("shaders/fit_clip.wgsl"));
     }
 
     #[test]

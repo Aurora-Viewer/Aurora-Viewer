@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterperms.cpp, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_perms_default.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Creation defaults follow LLFloaterPermsDefault and create_new_item
 //! (indra/newview/llfloaterperms.cpp, llviewerinventory.cpp).
 use aurora_net::{NetCommand, build::perm, inventory::operations::NewItem, inventory::upload::Permissions};
@@ -129,6 +144,14 @@ impl Defaults {
                 item.group_mask = rights.group;
                 item.everyone_mask = rights.everyone;
             }
+            // LLPanelContents::createTaskInventoryItemHelper: the Scripts or
+            // the Notecards defaults, by the item's asset type
+            NetCommand::Build(aurora_net::build::BuildCmd::CreateTaskItem { item, .. }) => {
+                let rights = if item.asset_type == 10 { self.scripts } else { self.notecards }.permissions();
+                item.next_owner_mask = rights.next_owner;
+                item.group_mask = rights.group;
+                item.everyone_mask = rights.everyone;
+            }
             _ => {}
         }
     }
@@ -248,5 +271,26 @@ mod tests {
         assert!(
             matches!(script, NetCommand::Build(aurora_net::build::BuildCmd::RezScript { item, .. }) if item.next_owner_mask == perm::COPY)
         );
+        // a new item made through CreateTaskInventoryItem takes its category's defaults
+        defaults.notecards.everyone_copy = true;
+        for (asset_type, rights) in [(10, defaults.scripts), (7, defaults.notecards)] {
+            let mut created = NetCommand::Build(aurora_net::build::BuildCmd::CreateTaskItem {
+                handle: 0,
+                item: Box::new(aurora_net::build::TaskItem {
+                    asset_type,
+                    ..Default::default()
+                }),
+                tag: 1,
+            });
+            defaults.prepare(&mut created);
+            let NetCommand::Build(aurora_net::build::BuildCmd::CreateTaskItem { item, .. }) = created else {
+                panic!("created")
+            };
+            let rights = rights.permissions();
+            assert_eq!(
+                (item.next_owner_mask, item.group_mask, item.everyone_mask),
+                (rights.next_owner, rights.group, rights.everyone)
+            );
+        }
     }
 }

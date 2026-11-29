@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspose.cpp, newview/fspose.h
+//     by Cinder Roxley
+//     Beer-Ware Licence (Revision 42)
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, llcharacter/llanimationstates.cpp,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Me › Avatar health and the customise animation.
 //!
 //! - "Undeform avatar" (FSToolsUndeform in indra/newview/llviewermenu.cpp,
@@ -14,8 +39,8 @@
 //! - The customise animation (LLAgentCamera::changeCameraToCustomizeAvatar
 //!   in indra/newview/llagentcamera.cpp, LLAgent::endAnimationUpdateUI in
 //!   indra/newview/llagent.cpp): when the camera frames our avatar for
-//!   editing its appearance (AppearanceCameraMovement, on by default; the
-//!   shape editor always does), our avatar stands up and
+//!   editing its appearance (AppearanceCameraMovement, on by default),
+//!   our avatar stands up and
 //!   ANIM_AGENT_CUSTOMIZE plays; leaving stops it and plays
 //!   ANIM_AGENT_CUSTOMIZE_DONE.
 //!
@@ -69,7 +94,12 @@ impl App {
     /// Viewer never enters customise mode for it. With the customise
     /// animation turned off (an Aurora choice), our avatar keeps its pose.
     pub(super) fn update_avatar_health(&mut self) {
-        let editing = (self.shape_ui.open || self.wearable_ui.open) && !self.world.agent_id.is_nil() && self.settings.customize_animation;
+        // LLAgentCamera::changeCameraToCustomizeAvatar (llagentcamera.cpp)
+        // returns before anything when RLVa keeps the avatar seated
+        // (RlvActions::canStand): no forced stand, no customise mode.
+        let held = self.world.agent.is_sitting() && self.world.rlva.has("unsit");
+        let editing =
+            (self.shape_ui.open || self.wearable_ui.open) && !self.world.agent_id.is_nil() && self.settings.customize_animation && !held;
         if editing && !self.avatar_health.customizing {
             // changeCameraToCustomizeAvatar: "force stand up" first
             // (LLAgent::standUp, AGENT_CONTROL_STAND_UP)
@@ -94,6 +124,7 @@ impl App {
             self.shape_ui.camera_pending |= self.shape_ui.open;
             self.wearable_ui.camera_pending |= self.wearable_ui.open;
         }
+        self.sync_appearance_camera();
         if self.demo && self.frame_count == 600 {
             match std::env::var("AURORA_DEMO_AVATAR_HEALTH").as_deref() {
                 Ok("undeform") => self.undeform_avatar(),

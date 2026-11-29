@@ -1,12 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared hierarchy for floaters: navigation, inset surfaces and summaries.
 
 use super::*;
 use egui::AtomExt;
 
+/// The padding around a row's label in the user tree and object contents.
+pub(crate) const INVENTORY_LABEL_PADDING: egui::Vec2 = egui::vec2(2.0, 1.0);
+
 /// The user tree and object contents share row density and interaction styling.
 pub(crate) fn inventory_spacing(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.y = 1.0;
-    ui.spacing_mut().button_padding = egui::vec2(2.0, 1.0);
+    ui.spacing_mut().button_padding = INVENTORY_LABEL_PADDING;
     ui.spacing_mut().interact_size.y = 20.0;
 }
 
@@ -218,6 +232,42 @@ pub fn surface<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::U
         .inner
 }
 
+/// What a notice says: a warning (a refusal, an error), or a question the
+/// user answers with the buttons of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Warning,
+    Question,
+}
+
+/// A notice inside a page or a panel: a surface tinted by its kind, with
+/// the theme's radius and its icon at the left of `body` (the text, then
+/// any buttons below it).
+pub fn notice<R>(ui: &mut egui::Ui, p: &Palette, kind: NoticeKind, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (tint, icon) = match kind {
+        NoticeKind::Warning => (p.warn, "alert-triangle-filled"),
+        NoticeKind::Question => (p.violet, "info-circle-filled"),
+    };
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.75)))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                glyph(ui, icon, tint, 16.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    body(ui)
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
 /// Shared presentation of the construction and inventory layout editors.
 pub(crate) fn organization_typography(ui: &mut egui::Ui) {
     let style = ui.style_mut();
@@ -277,6 +327,101 @@ pub(crate) fn organization_drag_preview(ctx: &egui::Context, p: &Palette, id: eg
                     ui.add(egui::Label::new(RichText::new(title).size(12.0).color(p.muted)).wrap());
                 });
             });
+    }
+}
+
+/// A drag grip and outline painted over the existing control geometry.
+pub(crate) fn organization_source(ui: &egui::Ui, p: &Palette, rect: egui::Rect, leading: bool, hot: bool) {
+    let color = if hot { p.violet_light } else { p.muted_dim };
+    ui.painter().rect_stroke(
+        rect.shrink(0.5),
+        ui.visuals().widgets.inactive.corner_radius,
+        Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    let center = egui::pos2(if leading { rect.left() + 8.0 } else { rect.right() - 8.0 }, rect.center().y);
+    let grip = egui::Rect::from_center_size(center, egui::vec2(15.0, 16.0));
+    ui.painter()
+        .rect_filled(grip, ui.visuals().widgets.inactive.corner_radius, p.raised);
+    super::paint_glyph(
+        ui.painter(),
+        "grip-vertical",
+        center,
+        12.0,
+        if hot { p.violet_light } else { p.muted },
+    );
+}
+
+/// Every compatible destination stays visible throughout a layout drag.
+pub(crate) fn organization_drop_target(ui: &egui::Ui, p: &Palette, rect: egui::Rect, label: Option<&str>, insertion: Option<bool>) {
+    let color = p.violet_light;
+    if insertion.is_some() {
+        ui.painter()
+            .rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, p.violet.gamma_multiply(0.25));
+    }
+    ui.painter().rect_stroke(
+        rect,
+        ui.visuals().widgets.inactive.corner_radius,
+        Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+    if let Some(label) = label {
+        ui.painter().text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(11.0),
+            color,
+        );
+    }
+    if let Some(after) = insertion {
+        ui.painter().hline(
+            rect.x_range(),
+            if after { rect.bottom() } else { rect.top() },
+            Stroke::new(2.0, color),
+        );
+    }
+}
+
+/// The width of a form row's label column ([`form_row`]).
+pub const FORM_LABEL_W: f32 = 112.0;
+/// The width of a form row's slider, before its value box.
+pub const FORM_SLIDER_W: f32 = 120.0;
+
+/// A label and its controls on one row, the label column [`FORM_LABEL_W`]
+/// wide (wider for a long label). When the row is too narrow for a slider
+/// and its value box at the active text size, the controls go under the
+/// label: the Director's form, shared by the tool windows built like it.
+pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let font = super::control_font(ui, 12.5);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), p.ink)
+        .size()
+        .x
+        .max(FORM_LABEL_W);
+    // Leave a slider and its editable value room at the active text size.
+    // Shorter fields use the same breakpoint, keeping the form consistent.
+    let value_width = ui
+        .painter()
+        .layout_no_wrap("000.0".to_owned(), egui::TextStyle::Button.resolve(ui.style()), p.ink)
+        .size()
+        .x
+        + ui.spacing().button_padding.x * 2.0;
+    let field_width = FORM_SLIDER_W + ui.spacing().item_spacing.x + value_width;
+    let label = egui::Label::new(RichText::new(label).font(font).color(p.ink)).wrap();
+    if label_width + ui.spacing().item_spacing.x + field_width > ui.available_width() {
+        ui.vertical(|ui| {
+            ui.add(label);
+            ui.horizontal_wrapped(add).inner
+        })
+        .inner
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.add_sized(Vec2::new(label_width, 0.0), label);
+            add(ui)
+        })
+        .inner
     }
 }
 
@@ -363,6 +508,9 @@ fn section<R>(
             state.toggle(ui);
             header.mark_changed();
         }
+        if super::search_cleared(ui) {
+            ui.ctx().animate_bool_with_time(id, open, 0.0);
+        }
     } else if header.clicked() {
         state.toggle(ui);
         header.mark_changed();
@@ -405,7 +553,8 @@ pub fn stat(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
 /// toolbar and the menus. A window opened by another one (a picker, a tool of
 /// the script editor) is named after its owner: its own function comes first.
 pub(super) fn window_icon(id: &str) -> &'static str {
-    if id == "poser" {
+    // both poser windows, the compact one included
+    if id == "poser" || id == "poser-compact" {
         return "wand";
     }
     if id.starts_with("poser-") {
@@ -436,6 +585,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         return "photo-filled";
     }
     // the tools of a script editor carry its egui id and their own suffix
+    if id == super::super::area_search::WINDOW {
+        return "radar-2";
+    }
     if id.ends_with("_search") {
         return "search-filled";
     }
@@ -470,6 +622,17 @@ pub(super) fn window_icon(id: &str) -> &'static str {
     if id.starts_with("build_tools") {
         return "box";
     }
+    // One window per contents item: task_item_props_<object>_<item>.
+    if id.starts_with("task_item_props") {
+        return "file-info-filled";
+    }
+    // One window per group: group_profile-<group>, group_invite-<group>.
+    if id.starts_with("group_profile-") {
+        return "users-group";
+    }
+    if id.starts_with("group_invite-") {
+        return "user-plus";
+    }
     if id == super::super::animation_explorer::WINDOW {
         return "run";
     }
@@ -477,18 +640,26 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "appearance" | "appearance_item_profile" => "shirt-filled",
         "conversations" | "contacts" => "messages-filled",
         "chat_history" => "history",
+        // the toolbar's conversation_log command
+        "conversation_log" => "file-text-filled",
         "people" | "group_picker" | "group_profile" | "contact_set_config" => "users-group",
-        "group_invite" | "group_invite_choice" => "user-plus",
+        "group_invite_choice" => "user-plus",
         "group_titles" => "tags-filled",
+        "region_tracker" => "location-filled",
+        "wearable_favorites" => "hanger-2-filled",
         "search" => "search-filled",
         "options" => "settings-filled",
         "worldmap" | "minimap" => "map",
         "beacons" => "radar-filled",
+        "inspect" => "scan-eye",
         "environment_selector" | "personal_lighting" => "sun-filled",
         "perf" | "performance" => "gauge-filled",
         "photo" | "photo_classic" => "camera-filled",
-        "controls" | "camera_controls" => "video-filled",
+        "controls" | "camera_controls" | "camera_controls_small" => "video-filled",
+        "director" => "movie",
+        "second_camera" => "device-cctv-filled",
         "movement_controls" => "walk",
+        "camera_position" => "adjustments-horizontal-filled",
         "display_name" => "id-filled",
         "object_purchase" => "shopping-cart-filled",
         "object_payment" | "buy_currency" | "pay" | "pay_classic" => "coin-filled",
@@ -499,7 +670,6 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "media_settings" => "device-tv-filled",
         "bulk_perms" => "lock-filled",
         "region_restarting" => "alert-triangle-filled",
-        "task_item_props" => "file-info-filled",
         "asset_imports_v3" | "asset_imports_v4" | "asset_imports_v5" | "asset_imports_v6" | "import_launcher" => "file-upload-filled",
         "import_textures" => "photo-filled",
         "import_sounds" => "file-music-filled",
@@ -517,23 +687,41 @@ pub(super) fn window_icon(id: &str) -> &'static str {
 /// Reserve a drawing slot before the content, then resolve its exact bounds
 /// after layout. The opaque skin remains available with panel_alpha = 255.
 pub(crate) fn finish_glass(painter: &egui::Painter, slot: egui::layers::ShapeIdx, rect: egui::Rect, p: &Palette, radius: f32) {
+    finish_glass_faded(painter, slot, rect, p, radius, 1.0);
+}
+
+/// `finish_glass` of a see-through window (`ui::surface_opacity`).
+pub(crate) fn finish_glass_faded(
+    painter: &egui::Painter,
+    slot: egui::layers::ShapeIdx,
+    rect: egui::Rect,
+    p: &Palette,
+    radius: f32,
+    opacity: f32,
+) {
     if p.panel_alpha < 255 {
-        painter.set(
-            slot,
-            aurora_render::glass_panel(
-                rect.shrink(1.0),
-                radius,
-                Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), p.panel_alpha),
-            ),
-        );
+        painter.set(slot, faded_glass(rect.shrink(1.0), radius, p.panel, p.panel_alpha, opacity));
+    }
+}
+
+/// The blur and the tint of `color` at `opacity` of a surface's own alpha.
+fn faded_glass(rect: egui::Rect, radius: f32, color: Color32, alpha: u8, opacity: f32) -> egui::Shape {
+    let (blur, alpha) = crate::ui::surface_opacity::glass(alpha, opacity);
+    let tint = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+    match blur {
+        Some(blur) => aurora_render::glass_panel_faded(rect, radius, tint, blur),
+        None => egui::Shape::rect_filled(rect, radius, tint),
     }
 }
 
 /// Glass of the top and bottom bars: the windows' blur under the `bar` color.
 pub(crate) fn finish_bar_glass(painter: &egui::Painter, slot: egui::layers::ShapeIdx, rect: egui::Rect, p: &Palette) {
+    let opacity = crate::ui::surface_opacity::bars();
+    crate::ui::surface_opacity::fade_after(painter.ctx(), painter.layer_id(), slot, p, opacity);
     if p.panel_alpha < 255 {
-        let tint = Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), p.panel_alpha);
-        painter.with_clip_rect(rect).set(slot, aurora_render::glass_panel(rect, 0.0, tint));
+        painter
+            .with_clip_rect(rect)
+            .set(slot, faded_glass(rect, 0.0, p.bar, p.panel_alpha, opacity));
     }
 }
 
@@ -546,14 +734,17 @@ pub(crate) fn finish_bar_glass(painter: &egui::Painter, slot: egui::layers::Shap
 pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -> egui::Shape {
     let visuals = &ctx.global_style().visuals;
     let radius = visuals.window_corner_radius;
-    let shadow = visuals.window_shadow.as_shape(rect, radius);
-    let border = super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)));
+    let opacity = crate::ui::surface_opacity::bars();
+    let shadow = egui::Shadow {
+        color: visuals.window_shadow.color.gamma_multiply(opacity),
+        ..visuals.window_shadow
+    }
+    .as_shape(rect, radius);
+    let border = island_border(p);
     let face = if p.panel_alpha < 255 {
-        let alpha = (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8;
-        let tint = Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), alpha);
-        aurora_render::glass_panel(rect.shrink(1.0), f32::from(radius.nw), tint)
+        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, island_alpha(p), opacity)
     } else {
-        egui::Shape::rect_filled(rect, radius, p.bar)
+        egui::Shape::rect_filled(rect, radius, p.bar.gamma_multiply(opacity))
     };
     egui::Shape::Vec(vec![
         shadow.into(),
@@ -564,6 +755,31 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
 
 /// The islands' tint against the bars' (0.80 / 0.90).
 const ISLAND_TINT: f32 = 0.8 / 0.9;
+
+/// The alpha of an island's tint (an opaque skin keeps its own).
+pub(crate) fn island_alpha(p: &Palette) -> u8 {
+    if p.panel_alpha < 255 {
+        (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8
+    } else {
+        p.panel_alpha
+    }
+}
+
+/// An island's hairline border.
+pub(crate) fn island_border(p: &Palette) -> Stroke {
+    super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)))
+}
+
+/// Content-sized island sharing the top bars' glass and vertical inset,
+/// with room for the first and last labels at its sides.
+pub(crate) fn island<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let response = egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(10, super::super::bars::islands::PAD as i8))
+        .show(ui, body);
+    ui.painter().set(slot, island_shape(ui.ctx(), p, response.response.rect));
+    response
+}
 
 /// Frame of a panel drawn outside a window (toasts, drop-down panels, the
 /// login cards): the windows' tint, border, corners and shadow.
@@ -618,6 +834,52 @@ pub(crate) fn overlay<R>(
     response
 }
 
+/// What a modal's glass shows under its tint, besides the world: the glass
+/// samples a blur of the world alone, taken before the interface is drawn,
+/// so a dialog over a full-window picture (the photo reel's quick view) would
+/// show the world where the picture is. The shade over the world, and the
+/// picture, in a small texture so that it reads as blurred, on its place.
+#[derive(Clone, Copy)]
+pub struct ModalGround {
+    pub shade: Color32,
+    pub picture: Option<(egui::TextureId, egui::Rect)>,
+}
+
+impl ModalGround {
+    fn id() -> egui::Id {
+        egui::Id::unique("modal_ground")
+    }
+
+    /// For the modals of this frame, drawn after this call.
+    pub fn set(self, ctx: &egui::Context) {
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ctx.data_mut(|d| d.insert_temp(Self::id(), (frame, self)));
+    }
+
+    fn current(ctx: &egui::Context) -> Option<Self> {
+        let (frame, ground) = ctx.data(|d| d.get_temp::<(u64, Self)>(Self::id()))?;
+        (frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)).then_some(ground)
+    }
+
+    /// The shapes for a modal on `rect`: the part of the picture under it.
+    fn shapes(&self, rect: egui::Rect, radius: f32) -> Vec<egui::Shape> {
+        let mut shapes = vec![egui::Shape::rect_filled(rect, radius, self.shade)];
+        if let Some((texture, picture)) = self.picture {
+            let part = rect.intersect(picture);
+            if part.is_positive() {
+                let at = |p: egui::Pos2| ((p - picture.min) / picture.size()).to_pos2();
+                let uv = egui::Rect::from_min_max(at(part.min), at(part.max));
+                shapes.push(
+                    egui::epaint::RectShape::filled(part, radius, super::PICTURE_TINT)
+                        .with_texture(texture, uv)
+                        .into(),
+                );
+            }
+        }
+        shapes
+    }
+}
+
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
@@ -650,7 +912,31 @@ impl Modal {
         self
     }
 
+    /// Asked from a window outside the viewer's (the focus there when it
+    /// opened), it is drawn over that window, in a pass of its own on
+    /// that window's events (`outside::modal_window`); otherwise where it
+    /// is asked. The prompts over the whole viewer (the login screen's,
+    /// and those over a blurred viewer: quit, update, media pack) stay in
+    /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
+        let window = if of_viewer {
+            None
+        } else {
+            crate::outside::modal_window(ctx, self.0.area.layer().id)
+        };
+        let Some(window) = window else {
+            return self.show_here(ctx, body);
+        };
+        let viewport = crate::outside::overlay(ctx, window);
+        let mut once = Some((self, body));
+        let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
+            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+        });
+        shown.expect("an immediate viewport runs its pass once")
+    }
+
+    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
         // Theme supplies skin colors and radii; per-modal frames remain local.
         let mut frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(18)
@@ -671,14 +957,14 @@ impl Modal {
         if let Some((painter, slot)) = glass_slot {
             let style = ctx.global_style();
             if self.1.is_none() && style.visuals.window_fill.a() < 255 {
-                painter.set(
-                    slot,
-                    aurora_render::glass_panel(
-                        response.response.rect.shrink(1.0),
-                        f32::from(style.visuals.window_corner_radius.nw),
-                        style.visuals.window_fill,
-                    ),
-                );
+                let rect = response.response.rect.shrink(1.0);
+                let radius = f32::from(style.visuals.window_corner_radius.nw);
+                let mut shapes = vec![aurora_render::glass_region(rect, radius, 1.0, 1.0)];
+                if let Some(ground) = ModalGround::current(ctx) {
+                    shapes.extend(ground.shapes(rect, radius));
+                }
+                shapes.push(egui::Shape::rect_filled(rect, radius, style.visuals.window_fill));
+                painter.set(slot, egui::Shape::Vec(shapes));
             }
         }
         response
@@ -688,6 +974,55 @@ impl Modal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_contents_item_properties_window_keeps_its_icon() {
+        let object = uuid::Uuid::from_u128(0xa1);
+        let item = uuid::Uuid::from_u128(0xb2);
+        assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
+        assert_eq!(window_icon("task_item_props"), "file-info-filled");
+    }
+
+    #[test]
+    fn every_group_window_keeps_the_group_icon() {
+        let group = uuid::Uuid::from_u128(0xc3);
+        assert_eq!(window_icon(&format!("group_profile-{group}")), "users-group");
+        assert_eq!(window_icon("group_profile"), "users-group");
+        assert_eq!(window_icon(&format!("group_invite-{group}")), "user-plus");
+    }
+
+    #[test]
+    fn a_modal_ground_shows_the_part_of_the_picture_under_it() {
+        let picture = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), Vec2::splat(200.0));
+        let ground = ModalGround {
+            shade: Color32::BLACK,
+            picture: Some((egui::TextureId::Managed(1), picture)),
+        };
+        // half over the picture: its left half, in the texture's coordinates
+        let rect = egui::Rect::from_min_size(egui::pos2(0.0, 150.0), Vec2::new(200.0, 100.0));
+        let shapes = ground.shapes(rect, 0.0);
+        let egui::Shape::Rect(part) = &shapes[1] else {
+            panic!("the picture's part");
+        };
+        assert_eq!(
+            part.rect,
+            egui::Rect::from_min_max(egui::pos2(100.0, 150.0), egui::pos2(200.0, 250.0))
+        );
+        let egui::epaint::Brush { uv, .. } = **part.brush.as_ref().expect("textured");
+        assert_eq!(uv, egui::Rect::from_min_max(egui::pos2(0.0, 0.25), egui::pos2(0.5, 0.75)));
+        // beside the picture: the shade alone
+        let beside = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(50.0));
+        assert_eq!(ground.shapes(beside, 0.0).len(), 1);
+        // only for the frame it was set in
+        let ctx = egui::Context::default();
+        let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            ground.set(ui.ctx());
+            assert!(ModalGround::current(ui.ctx()).is_some());
+        }));
+        let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(ModalGround::current(ui.ctx()).is_none());
+        }));
+    }
 
     #[test]
     fn organization_drag_preview_grows_after_short_labels_and_stays_on_screen() {

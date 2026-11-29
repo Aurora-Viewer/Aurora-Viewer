@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h, llui/llcombobox.cpp,
+//   llui/llcombobox.h, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, llinventory/llinventorysettings.cpp,
+//   newview/llsettingspicker.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/quickprefs.cpp
+//     Copyright (C) 2011, WoLf Loonie @ Second Life
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     Copyright (C) 2013, Ansariel Hiller @ Second Life
+//     Copyright (C) 2013, Cinder Biscuits @ Me too
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The environment selector's lists: every sky, water and day cycle
 //! settings item of the inventory and the library, and the folder fetches
 //! that load them.
@@ -122,7 +142,11 @@ impl SettingsCatalog {
     }
 
     pub fn name_of(&self, kind: SettingsKind, asset: Uuid) -> Option<&str> {
-        self.list(kind).iter().find(|c| c.asset == asset).map(|c| c.name.as_str())
+        self.choice_of(kind, asset).map(|c| c.name.as_str())
+    }
+
+    pub fn choice_of(&self, kind: SettingsKind, asset: Uuid) -> Option<&SettingsChoice> {
+        self.list(kind).iter().find(|c| c.asset == asset)
     }
 
     pub fn choices(&self, kinds: &[SettingsKind], rank: impl Fn(Uuid) -> usize) -> Vec<(SettingsKind, &SettingsChoice)> {
@@ -280,6 +304,49 @@ pub fn step(list: &[SettingsChoice], current: usize, forward: bool) -> Option<Uu
             return None;
         }
     }
+}
+
+/// The place of every settings item in the lists: the inventory selectors'
+/// order (`rank`, the user's items before the library's), or, `by_name`,
+/// A–Z within the user's items then within the library's, `rank` breaking
+/// equal names. The Legacy Viewer's lists are always by name (a
+/// `std::multimap` keyed on the name in loadPresets: case-sensitive, the
+/// library mixed in); Aurora keeps the inventory's order by default since
+/// #812 and compares names as its inventory does (any case, numbers by value).
+pub fn ranks(inv: &Inventory, by_name: bool, rank: impl Fn(Uuid) -> usize) -> HashMap<Uuid, usize> {
+    let places = places(inv);
+    let mut items: Vec<(bool, &str, usize, Uuid)> = inv
+        .items
+        .values()
+        .filter(|it| it.asset_type == AT_SETTINGS)
+        .map(|it| {
+            let library = places.get(&it.parent).is_some_and(|p| p.library);
+            (library, it.name.as_str(), rank(it.id), it.id)
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| {
+                if by_name {
+                    crate::ui::inventory::view::picker_name_cmp(a.1, b.1)
+                } else {
+                    std::cmp::Ordering::Equal
+                }
+            })
+            .then(a.2.cmp(&b.2))
+            .then(a.3.cmp(&b.3))
+    });
+    items.into_iter().enumerate().map(|(i, (.., id))| (id, i)).collect()
+}
+
+/// The entries whose name contains `query`, ignoring case and the spaces
+/// around it (the lists' search field, an Aurora addition); all of them for
+/// an empty query.
+pub fn matching<'a>(list: &'a [SettingsChoice], query: &str) -> Vec<&'a SettingsChoice> {
+    let query = query.trim().to_lowercase();
+    list.iter()
+        .filter(|c| query.is_empty() || c.name.to_lowercase().contains(&query))
+        .collect()
 }
 
 #[cfg(test)]
@@ -502,5 +569,79 @@ mod tests {
         // an empty list: nothing to select (NoValidEnvSettingFound)
         assert_eq!(step(&[], 0, true), None);
         assert_eq!(step(&[], 1, false), None);
+    }
+
+    #[test]
+    fn lists_follow_the_inventory_order_or_a_to_z_users_items_first() {
+        use crate::ui::inventory::view::picker_order;
+        let ctx = egui::Context::default();
+        let mut inv = test_inventory();
+        inv.root = Uuid::from_u128(1);
+        inv.lib_root = Uuid::from_u128(10);
+        // the inventory's default order: newest first
+        let dated = |name: &str, flags: u32, asset: u128, parent: u128, at: i64| {
+            let mut it = item(name, flags, asset, Uuid::from_u128(parent));
+            it.created_at = at;
+            it
+        };
+        inv.add_items(vec![
+            dated("Zebra sky", 0, 100, 2, 400),
+            dated("apple sky", 0, 101, 2, 300),
+            dated("Sky 10", 0, 102, 2, 200),
+            dated("Sky 2", 0, 103, 2, 100),
+            dated("Blue water", 1, 104, 2, 350),
+            dated("Midday", 0, 200, 12, 900),
+            dated("A-6PM", 0, 201, 12, 800),
+        ]);
+        let order = picker_order(&ctx, &inv);
+        for by_name in [false, true, false] {
+            let ranks = ranks(&inv, by_name, |id| order.rank(id));
+            let rank = |id| ranks.get(&id).copied().unwrap_or(usize::MAX);
+            let catalog = SettingsCatalog::build(&inv, rank);
+            let sky: Vec<_> = catalog.sky.iter().map(|c| c.name.as_str()).collect();
+            let expected = if by_name {
+                // any case, numbers by value, the library's after the user's
+                ["apple sky", "Sky 2", "Sky 10", "Zebra sky", "A-6PM", "Midday"]
+            } else {
+                ["Zebra sky", "apple sky", "Sky 10", "Sky 2", "Midday", "A-6PM"]
+            };
+            assert_eq!(sky, expected);
+            // the editors' Load menus and the < > arrows follow the same order
+            let items = SettingsCatalog::items_of(&inv, SettingsKind::Sky, rank);
+            assert_eq!(items.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), sky);
+            assert_eq!(step(&catalog.sky, 2, true), Some(catalog.sky[1].asset));
+            // the parcel and region pickers mix the kinds in that order
+            let mixed: Vec<_> = catalog
+                .choices(&[SettingsKind::Sky, SettingsKind::Water], rank)
+                .into_iter()
+                .map(|(_, c)| c.name.as_str())
+                .take(3)
+                .collect();
+            assert_eq!(
+                mixed,
+                if by_name {
+                    ["apple sky", "Blue water", "Sky 2"]
+                } else {
+                    ["Zebra sky", "Blue water", "apple sky"]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn search_matches_any_part_of_the_name_ignoring_case() {
+        let choice = |name: &str, n: u128| SettingsChoice {
+            item: Uuid::from_u128(n),
+            name: name.into(),
+            asset: Uuid::from_u128(n + 100),
+        };
+        let list = [choice("Coastal Sunset", 1), choice("A-6PM", 2), choice("Nacon's Natural Sunset", 3)];
+        let names = |q: &str| matching(&list, q).iter().map(|c| c.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names("sunset"), ["Coastal Sunset", "Nacon's Natural Sunset"]);
+        assert_eq!(names("  SUNSET "), names("sunset"));
+        assert_eq!(names("6pm"), ["A-6PM"]);
+        assert_eq!(names("").len(), 3);
+        assert_eq!(names("   ").len(), 3);
+        assert!(names("midnight").is_empty());
     }
 }

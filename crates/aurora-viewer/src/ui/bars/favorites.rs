@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfavoritesbar.cpp, newview/llfavoritesbar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_favorites.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The favourites of the islands, in the three ways the human can choose
 //! (Preferences › Interface › "Favourites access"): the place island's
 //! button and its menu (F1, the default), a row of pills under the islands
@@ -477,7 +491,7 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
         ui.horizontal(|ui| {
             ui.add_space(2.0);
             let w = ui.available_width() - 2.0;
-            crate::ui::widgets::pills::search_box(ui, p, &mut filter, aurora_i18n::tr!("favorites-filter"), w);
+            crate::ui::widgets::clearable_search_box(ui, p, &mut filter, aurora_i18n::tr!("favorites-filter"), w);
         });
         ui.add_space(6.0);
         let rows = filtered(view, &filter);
@@ -563,6 +577,16 @@ pub const ROW_HEIGHT: f32 = 34.0;
 const PILL_H: f32 = 26.0;
 const PILL_THUMB: f32 = 16.0;
 
+/// Placement shared by the glass-island and Classic top bars.
+pub fn row_bounds(under: Rect, folded: bool) -> Rect {
+    let top = under.bottom() + super::islands::MARGIN;
+    if folded {
+        Rect::from_min_size(Pos2::new(under.left(), top), Vec2::new(PAD * 2.0 + SLOT + 14.0, ROW_HEIGHT))
+    } else {
+        Rect::from_min_max(Pos2::new(under.left() - 1.0, top), Pos2::new(under.right() + 1.0, top + ROW_HEIGHT))
+    }
+}
+
 fn pill_width(ui: &egui::Ui, fav: &Favorite) -> f32 {
     let w = ui
         .painter()
@@ -578,11 +602,18 @@ fn pill_width(ui: &egui::Ui, fav: &Favorite) -> f32 {
 /// rectangle.
 pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: Rect) -> (Rect, Option<BarAction>) {
     let mut out = None;
-    let top = under.bottom() + super::islands::MARGIN;
+    let editing = crate::ui::toolbar::ToolbarUi::intercepting(ctx);
+    // A moved navigation block keeps its favourites inside the viewport.
+    let (anchor, above, _) = crate::ui::widgets::popup_vertical(ctx.content_rect(), under, ROW_HEIGHT, super::islands::MARGIN);
+    let top = if above { anchor - ROW_HEIGHT } else { anchor };
+    let bounds = row_bounds(under, view.folded);
+    let rect = bounds.translate(Vec2::new(0.0, top - bounds.top()));
     if view.folded {
         // a tab under the place island's left end
-        let rect = Rect::from_min_size(Pos2::new(under.left(), top), Vec2::new(PAD * 2.0 + SLOT + 14.0, ROW_HEIGHT));
         area(ctx, p, "favorites_tab", rect, |ui| {
+            if editing {
+                crate::ui::toolbar::edit_mode::preview(ui);
+            }
             let slot = rect.shrink2(Vec2::new(PAD, (ROW_HEIGHT - PILL_H) / 2.0));
             let resp = ui.interact(slot, Id::unique("bars_favorites_unfold"), Sense::click());
             slot_face(ui, p, slot, resp.hovered(), false);
@@ -598,8 +629,10 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
         });
         return (rect, out.map(BarAction::from));
     }
-    let rect = Rect::from_min_max(Pos2::new(under.left() - 1.0, top), Pos2::new(under.right() + 1.0, top + ROW_HEIGHT));
     area(ctx, p, "favorites_row", rect, |ui| {
+        if editing {
+            crate::ui::toolbar::edit_mode::preview(ui);
+        }
         mark_shown(ui.ctx());
         let back = ui.interact(rect, Id::unique("bars_favorites_row_back"), Sense::click());
         row_menu(&back, p, view, &mut out);
@@ -916,6 +949,18 @@ pub fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_bounds_follow_the_top_bar_and_fold_to_a_tab() {
+        let under = Rect::from_min_max(Pos2::new(10.0, 8.0), Pos2::new(990.0, 46.0));
+        let row = row_bounds(under, false);
+        assert_eq!(row.min, Pos2::new(9.0, 54.0));
+        assert_eq!(row.max, Pos2::new(991.0, 88.0));
+        let folded = row_bounds(under, true);
+        assert_eq!(folded.min, Pos2::new(10.0, 54.0));
+        assert_eq!(folded.height(), ROW_HEIGHT);
+        assert!(folded.width() < row.width());
+    }
 
     #[test]
     fn a_drop_lands_before_the_first_item_past_the_pointer() {

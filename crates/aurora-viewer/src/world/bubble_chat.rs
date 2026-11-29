@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerchat.cpp, newview/llviewerchat.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What each avatar said lately, for the chat bubbles above its head
 //! (Preferences › Chat, UseChatBubbles; #673). Port of LLVOAvatar::addChat
 //! and of the line ageing of LLVOAvatar::idleUpdateNameTagText
@@ -28,7 +40,7 @@ pub enum Voice {
 #[derive(Debug, Clone)]
 pub struct Utterance {
     /// The message as received, links and "/me" included: the bubble
-    /// shows their labels (`ui::chat::resolved_text`).
+    /// shows their labels (`ui::chat::resolved_text_in`).
     pub text: String,
     /// The speaker's name as the nearby chat has it, for an emote.
     pub from: String,

@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llimagegl.cpp, llrender/llimagegl.h, newview/llviewertexture.cpp,
+//   newview/llviewertexture.h, newview/llviewertexturelist.cpp,
+//   newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture memory budget: how much video memory the streamed textures may
 //! hold now, and how hard to press on them when they hold more.
 //!
@@ -150,7 +163,80 @@ pub fn texture_target(setting: u64, pages: u64, video: Option<VideoMemory>) -> u
     // target = max(min(budget - 512, budget * 0.8), MIN_VRAM_BUDGET)
     let process = v.budget.saturating_sub(512 * MB).min(v.budget / 5 * 4).max(768 * MB);
     let others = v.usage.max(v.allocated).saturating_sub(pages);
-    setting.min(process.saturating_sub(others)).max(MIN_TEXTURE_BYTES)
+    let target = setting.min(process.saturating_sub(others)).max(MIN_TEXTURE_BYTES);
+    if v.shared_budget > 0 && v.budget > v.shared_budget {
+        // A separate system heap was added to an integrated GPU's carve-out:
+        // keep texture pages to half of that heap's budget, after room for
+        // the rest of this process, so the system keeps its memory. A
+        // unified heap (Intel, RADV on APUs) is the one the budget always
+        // counted: its target stays as on a discrete card. Never under the
+        // minimum.
+        target.min((v.shared_budget / 2).saturating_sub(others)).max(MIN_TEXTURE_BYTES)
+    } else {
+        target
+    }
+}
+
+/// The target with the card oversubscribed by `over` bytes (gpu_load.rs):
+/// the pages hold that much less, no less than the minimum. Nothing while
+/// the programs fit.
+pub fn relieve(target: u64, cap: Option<u64>) -> u64 {
+    cap.map_or(target, |cap| target.min(cap))
+}
+
+/// The pages' limit that gives the card `over` bytes back, fixed at each
+/// reading of the card's load. The reading changes every few seconds, the
+/// budget pass runs four times a second: taking `over` off the pages of
+/// every pass would take it off again and again for as long as the reading
+/// lasts, and the pressure would climb to its last step. The pages of the
+/// reading less `over`, once, and the next reading sees what that freed.
+#[derive(Debug, Default)]
+pub struct Relief {
+    seq: u64,
+    cap: Option<u64>,
+}
+
+impl Relief {
+    /// The limit for the reading `seq` (gpu_load::Load::seq) that found
+    /// `over` bytes to give back while `pages` were held; None while the
+    /// card has room.
+    pub fn update(&mut self, seq: u64, pages: u64, over: u64) -> Option<u64> {
+        if seq != self.seq {
+            self.seq = seq;
+            self.cap = (over > 0).then(|| pages.saturating_sub(over).max(MIN_TEXTURE_BYTES));
+        }
+        self.cap
+    }
+}
+
+/// Most the texture target rises in a second, in bytes. A drop counts at
+/// once, a rise takes this long: when another program frees the card the
+/// driver's budget jumps by gigabytes, and a target that follows lets
+/// thousands of lowered textures load again together, in the second the
+/// card is shared with that program. A tester's device was lost 1 s after
+/// the target went from 1.6 to 4.4 GB (budget 3.9 -> 7.3 GB, 2.9 GB used).
+const RISE_PER_SECOND: u64 = 256 * MB;
+
+/// The target given to the pressure: down at once, up by
+/// [`RISE_PER_SECOND`] at most.
+#[derive(Debug, Default)]
+pub struct TargetRamp {
+    last: Option<(Instant, u64)>,
+}
+
+impl TargetRamp {
+    pub fn update(&mut self, target: u64, now: Instant) -> u64 {
+        let eased = match self.last {
+            Some((_, last)) if target <= last => target,
+            Some((at, last)) => {
+                let rise = (RISE_PER_SECOND as f64 * now.saturating_duration_since(at).as_secs_f64()) as u64;
+                target.min(last.saturating_add(rise))
+            }
+            None => target,
+        };
+        self.last = Some((now, eased));
+        eased
+    }
 }
 
 /// What the pressure is decided on, a few times a second.
@@ -322,6 +408,7 @@ mod tests {
             budget,
             usage: allocated,
             allocated,
+            shared_budget: 0,
         })
     }
 
@@ -331,6 +418,16 @@ mod tests {
         assert_eq!(texture_target(16 * GB, 4 * GB, video(23 * GB, 5 * GB)), 16 * GB);
         // no figures from the driver: the setting alone
         assert_eq!(texture_target(3 * GB, 9 * GB, None), 3 * GB);
+    }
+
+    #[test]
+    fn an_integrated_gpu_keeps_its_setting_until_the_shared_memory_runs_short() {
+        // a Radeon 610M under RADV: 21,982 MB of budget for 522 MB used
+        // (the system's memory) leaves the 2 GB of auto_texture_budget
+        let setting = 2 * GB;
+        assert_eq!(texture_target(setting, 4 * MB, video(21_982 * MB, 522 * MB)), setting);
+        // the other programs fill the memory: the budget says so
+        assert_eq!(texture_target(setting, GB, video(2 * GB, GB + GB / 2)), GB);
     }
 
     #[test]
@@ -347,6 +444,49 @@ mod tests {
         // under 768 MB for the process nor 256 MB for the textures
         assert_eq!(texture_target(6 * GB, 0, video(2 * GB, 0)), 2 * GB - 512 * MB);
         assert_eq!(texture_target(6 * GB, 100 * MB, video(GB, 900 * MB)), 256 * MB);
+    }
+
+    #[test]
+    fn apu_combines_distinct_heaps_and_caps_texture_pages_to_shared_ram() {
+        let apu = VideoMemory {
+            budget: 8 * GB + 300 * MB,
+            usage: 1800 * MB,
+            allocated: 1800 * MB,
+            shared_budget: 7800 * MB,
+        };
+        assert_eq!(texture_target(12 * GB, GB, Some(apu)), 3124 * MB);
+
+        let discrete = VideoMemory { shared_budget: 0, ..apu };
+        assert_eq!(
+            texture_target(12 * GB, GB, Some(discrete)),
+            (apu.budget / 5 * 4).min(apu.budget.saturating_sub(512 * MB)) - (apu.usage - GB)
+        );
+
+        let tight_shared = VideoMemory {
+            budget: 2 * GB,
+            usage: 0,
+            allocated: 0,
+            shared_budget: 100 * MB,
+        };
+        // never under the minimum, however tight the shared heap
+        assert_eq!(texture_target(2 * GB, 0, Some(tight_shared)), MIN_TEXTURE_BYTES);
+
+        // a unified heap (Intel, RADV on APUs) is all "shared": it is the heap
+        // the budget always counted, so the target stays as on main
+        let unified = VideoMemory {
+            budget: 7800 * MB,
+            usage: 1800 * MB,
+            allocated: 1800 * MB,
+            shared_budget: 7800 * MB,
+        };
+        let as_before = VideoMemory {
+            shared_budget: 0,
+            ..unified
+        };
+        assert_eq!(
+            texture_target(12 * GB, GB, Some(unified)),
+            texture_target(12 * GB, GB, Some(as_before))
+        );
     }
 
     #[test]
@@ -369,12 +509,59 @@ mod tests {
                 budget: 7 * GB + GB / 2,
                 usage,
                 allocated: 4 * GB + GB / 2,
+                shared_budget: 0,
             })
         };
         assert_eq!(texture_target(6 * GB, 3 * GB, v(5 * GB + GB / 2)), 6 * GB - GB / 2 - GB - GB);
         // the driver behind the counters (a buffer just created): the live
         // resources at least
         assert_eq!(texture_target(6 * GB, 3 * GB, v(4 * GB)), 6 * GB - GB / 2 - GB);
+    }
+
+    #[test]
+    fn an_oversubscribed_card_takes_its_excess_from_the_pages() {
+        let mut relief = Relief::default();
+        assert_eq!(relieve(4000 * MB, relief.update(1, 3000 * MB, 0)), 4000 * MB);
+        assert_eq!(relieve(4000 * MB, relief.update(2, 3000 * MB, 500 * MB)), 2500 * MB);
+        // the target when it is lower already
+        assert_eq!(relieve(2000 * MB, relief.update(3, 3000 * MB, 500 * MB)), 2000 * MB);
+        // the minimum when little is left
+        assert_eq!(relieve(4000 * MB, relief.update(4, 300 * MB, 500 * MB)), 256 * MB);
+    }
+
+    #[test]
+    fn a_reading_is_taken_off_the_pages_once() {
+        let mut relief = Relief::default();
+        // the reading 5 found 500 MB to give back with 3000 MB held
+        assert_eq!(relief.update(5, 3000 * MB, 500 * MB), Some(2500 * MB));
+        // the passes until the next reading hold 2900, 2700, 2500 MB: the
+        // limit stays where the reading put it instead of falling by 500 MB
+        // each time
+        for pages in [2900, 2700, 2500] {
+            assert_eq!(relief.update(5, pages * MB, 500 * MB), Some(2500 * MB));
+        }
+        // the next reading sees what was freed
+        assert_eq!(relief.update(6, 2500 * MB, 200 * MB), Some(2300 * MB));
+        // and the card with room again
+        assert_eq!(relief.update(7, 2300 * MB, 0), None);
+        assert_eq!(relief.update(7, 2300 * MB, 400 * MB), None);
+    }
+
+    #[test]
+    fn the_target_drops_at_once_and_rises_slowly() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = TargetRamp::default();
+        // the first figure is taken as it is
+        assert_eq!(r.update(4400 * MB, t0), 4400 * MB);
+        assert_eq!(r.update(1600 * MB, t0 + s(1)), 1600 * MB);
+        // the budget jumps: 256 MB a second
+        assert_eq!(r.update(4400 * MB, t0 + s(2)), 1600 * MB + 256 * MB);
+        assert_eq!(r.update(4400 * MB, t0 + s(4)), 1856 * MB + 512 * MB);
+        // a dip counts at once and the climb starts from it
+        assert_eq!(r.update(2000 * MB, t0 + s(5)), 2000 * MB);
+        // never past the target itself
+        assert_eq!(r.update(2100 * MB, t0 + s(60)), 2100 * MB);
     }
 
     #[test]
@@ -521,6 +708,13 @@ mod tests {
         let mut f = Background::default();
         assert!(!f.update(t0, true, true, false));
         assert!(f.update(t0 + s(2), true, true, false));
+        // gaming mode counts as minimised, in front (Textures::set_stepped_back):
+        // a second, then back once it ends
+        let mut g = Background::default();
+        assert!(!g.update(t0, true, true, false));
+        assert!(g.update(t0 + MINIMIZED_AFTER, true, true, false));
+        assert!(g.update(t0 + s(30), true, true, false), "they stay gone while it lasts");
+        assert!(!g.update(t0 + s(31), true, false, false), "it ended: textures load again");
     }
 
     #[test]

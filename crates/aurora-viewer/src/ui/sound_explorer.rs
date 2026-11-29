@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/NACLfloaterexploresounds.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! NACLFloaterExploreSounds (indra/newview/NACLfloaterexploresounds.cpp):
 //! live/paused log, selection, local preview, camera and blacklist actions.
 use super::widgets::{self, Floater};
@@ -35,6 +46,30 @@ impl Default for Filters {
 pub struct Row {
     pub entry: Entry,
     pub owner: String,
+    /// The asset id may be written (`world::inventory::asset_ids`): the
+    /// Legacy Viewer's sound column has no width
+    /// (floater_NACL_explore_sounds.xml).
+    pub asset_shown: bool,
+}
+
+impl Row {
+    /// The sound column: the asset id, or nothing.
+    fn asset_text(&self) -> String {
+        if self.asset_shown {
+            self.entry.asset.to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    /// The row's tooltip: the owner, then the asset id when it may be written.
+    fn tooltip(&self) -> String {
+        if self.asset_shown {
+            format!("{}\n{}", self.owner, self.entry.asset)
+        } else {
+            self.owner.clone()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,7 +120,7 @@ impl SoundExplorer {
                 Some((column, reverse)) => {
                     let order = match column {
                         1 => kind(&a.entry).cmp(kind(&b.entry)),
-                        2 => a.owner.to_lowercase().cmp(&b.owner.to_lowercase()),
+                        2 => crate::natural_order::cmp(&a.owner, &b.owner),
                         _ => a.entry.asset.cmp(&b.entry.asset),
                     };
                     (if reverse { order.reverse() } else { order }).then_with(newest)
@@ -215,7 +250,7 @@ impl SoundExplorer {
                                 )
                             },
                         );
-                        let texts = [status, kind(&row.entry).to_owned(), row.owner.clone(), row.entry.asset.to_string()];
+                        let texts = [status, kind(&row.entry).to_owned(), row.owner.clone(), row.asset_text()];
                         let mut x = rect.left();
                         for (column, text) in texts.iter().enumerate() {
                             let w = rect.width() * WEIGHTS[column];
@@ -234,7 +269,7 @@ impl SoundExplorer {
                             );
                             x += w;
                         }
-                        response.clone().on_hover_text(format!("{}\n{}", row.owner, row.entry.asset));
+                        response.clone().on_hover_text(row.tooltip());
                         if response.clicked() {
                             self.click(id, &order, ui.input(|i| i.modifiers));
                         }

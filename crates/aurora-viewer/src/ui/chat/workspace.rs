@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's workspace (the conversations' "Aurora" and "Compact" styles,
 //! the human's choice of 2026-10-15): the window of conversations laid
 //! out as a desktop chat. The column of conversations (`sidebar.rs`) at
@@ -20,6 +39,11 @@ use uuid::Uuid;
 
 /// Below this width the column becomes a rail of pictures.
 pub(super) const RAIL_BELOW: f32 = 600.0;
+/// From this width the button can open the column in a narrow window.
+/// Narrower, the conversation's head has no room left for a name, and a
+/// resident's name and the field's hint wrap. The column does not fit: the
+/// button is greyed out and the column opened closes.
+pub(super) const OPEN_FROM: f32 = 560.0;
 /// The members' panel shows when the messages keep at least this width.
 const MESSAGES_MIN: f32 = 360.0;
 /// How far past a threshold a window must go back before the layout
@@ -62,8 +86,46 @@ fn ease(ctx: &egui::Context, id: egui::Id, target: f32, instant: bool) -> f32 {
     value
 }
 
-/// The column is a rail at this window width, given what it was last frame.
-fn rail_now(was: Option<bool>, width: f32) -> bool {
+/// What the button in the column's head (`sidebar::column_toggle`)
+/// asked. There is no mode to choose: all false is the automatic layout,
+/// and each field departs from it for as long as it means something.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ColumnChoice {
+    /// A rail at any width, until the button expands it again. The
+    /// settings keep it (`Settings::chat_column_collapsed`).
+    pub collapsed: bool,
+    /// The whole column in a window narrow enough for the rail, from
+    /// `OPEN_FROM`. It ends with that band: a window widened past it has
+    /// the column anyway, one narrowed below it no longer has the room,
+    /// and either is automatic again.
+    pub opened: bool,
+}
+
+impl ColumnChoice {
+    /// The column is a rail, `narrow` being the automatic answer.
+    pub(super) fn rail(self, narrow: bool) -> bool {
+        self.collapsed || (narrow && !self.opened)
+    }
+
+    /// The column is what a click asked, not what the window decides.
+    pub(super) fn by_hand(self) -> bool {
+        self.collapsed || self.opened
+    }
+
+    /// The choice after a click on the button. Closing what was opened in
+    /// a narrow window goes back to automatic, without collapsing the
+    /// column for the day the window is wide again.
+    pub(super) fn toggled(self, narrow: bool) -> ColumnChoice {
+        ColumnChoice {
+            collapsed: !self.rail(narrow) && !self.opened,
+            opened: self.rail(narrow) && narrow,
+        }
+    }
+}
+
+/// The window is narrow enough for the rail at this width, given what it
+/// was last frame.
+fn narrow_now(was: Option<bool>, width: f32) -> bool {
     match was {
         Some(true) => width < RAIL_BELOW + HYSTERESIS,
         _ => width < RAIL_BELOW,
@@ -118,12 +180,13 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
     // the window's edge dragged: its width changes under a held button
     st.layout_dragged = ui.input(|i| i.pointer.primary_down()) && st.layout_width.is_some_and(|w| (w - size.x).abs() > 0.1);
     st.layout_width = Some(size.x);
-    let rail_wanted = rail_now(st.layout_rail, size.x);
-    st.layout_rail = Some(rail_wanted);
+    let narrow = narrow_now(st.layout_narrow, size.x);
+    st.layout_narrow = Some(narrow);
+    st.column.opened &= narrow && size.x >= OPEN_FROM;
     let column = ease(
         ui.ctx(),
         ui.scope_id().with("column_width"),
-        if rail_wanted { sidebar::RAIL } else { sidebar::WIDTH },
+        if st.column.rail(narrow) { sidebar::RAIL } else { sidebar::WIDTH },
         st.layout_dragged,
     );
     // the entries take the rail's look once the column is closer to it
@@ -135,16 +198,17 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
     ui.interact(all, ui.scope_id().with("workspace_still"), egui::Sense::drag());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        let contacts_sub = if friends.is_some() {
-            sidebar::ContactsSub::Friends
-        } else {
-            sidebar::ContactsSub::Lists
+        let contacts_sub = match &friends {
+            Some(f) if f.st.pane_groups => sidebar::ContactsSub::Groups,
+            Some(_) => sidebar::ContactsSub::Friends,
+            None => sidebar::ContactsSub::Lists,
         };
         let contacts_clicked = sidebar::show(
             ui,
             p,
             pics,
             images,
+            emoji,
             world,
             st,
             actions,
@@ -152,6 +216,7 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
             contacts_sub,
             docked,
             rail,
+            narrow,
             column,
             h,
         );
@@ -181,7 +246,7 @@ pub(super) fn show(ui: &mut egui::Ui, env: Env, world: &mut World, st: &mut Chat
                 });
                 return;
             }
-            pane(ui, p, icons, emoji, pics, images, gestures, world, st, actions, compact, rail, h);
+            pane(ui, p, icons, emoji, pics, images, gestures, world, st, actions, compact, narrow, h);
         });
     });
 }
@@ -225,9 +290,13 @@ pub(super) fn pane(
     st: &mut ChatUi,
     actions: &mut Vec<ConvAction>,
     compact: bool,
-    rail: bool,
+    // the window, not the column: a column collapsed in a wide window
+    // leaves the members' panel more room, not less
+    narrow: bool,
     h: f32,
 ) {
+    // the conversation may have changed since the pass began (Ctrl+W, a tab)
+    super::popout::pickers_follow_view(st);
     let pane = ui.available_rect_before_wrap();
     let pane = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), h));
     // the mockup's `.main`: the field's colour at 55 %, its bottom right
@@ -241,7 +310,7 @@ pub(super) fn pane(
     let width = pane.width();
     let kind = st.selected.map(|id| sidebar::kind(world, &id));
     drops(ui, p, pane, st, kind, actions);
-    let members_room = !rail && members_room_now(st.layout_members_room, width);
+    let members_room = !narrow && members_room_now(st.layout_members_room, width);
     st.layout_members_room = Some(members_room);
     // the panel's width eases to its new one when the room comes or goes
     // with the window's size; the head's button shows or hides it at once
@@ -262,12 +331,11 @@ pub(super) fn pane(
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            ui.add(
-                egui::TextEdit::singleline(q)
-                    .id(find::filter_id(st.selected))
+            crate::ui::widgets::search_text_edit(ui, p, q, |edit| {
+                edit.id(find::filter_id(st.selected))
                     .hint_text(aurora_i18n::tr!("ui-chat-filter"))
-                    .desired_width(width - 24.0),
-            );
+                    .desired_width(width - 24.0)
+            });
         });
     }
     let conv_input = egui::Id::unique(("conv_input", st.selected));
@@ -275,7 +343,9 @@ pub(super) fn pane(
         search.open_find();
     }
     // (the find field is in the head's row: the messages keep their height)
-    let lines_h = (pane.bottom() - ui.cursor().top() - compose::height(ui.ctx(), st.selected)).max(60.0);
+    let recent = st.recent_emojis.height();
+    let cap = compose::field_cap(pane.bottom() - ui.cursor().top(), recent);
+    let lines_h = (pane.bottom() - ui.cursor().top() - compose::height(ui.ctx(), st.selected, recent, cap)).max(60.0);
     // ---- the messages, and the members beside them
     let read = mark_read(world, st.selected);
     note_new_line(ui, world, st, read);
@@ -300,7 +370,12 @@ pub(super) fn pane(
             }
             let mut th = thread::Thread {
                 compact,
-                times: st.timestamps,
+                // FSShowTimestampsNearbyChat / FSShowTimestampsIM
+                times: if st.selected.is_none() {
+                    st.timestamps_nearby
+                } else {
+                    st.timestamps_im
+                },
                 moderators,
                 me: &me,
                 out: &mut asked,
@@ -327,7 +402,7 @@ pub(super) fn pane(
         // the hint over the faded messages; over the pane, where `drops`
         // outlines the zone, it takes the ink
         let area = egui::Rect::from_min_size(egui::pos2(pane.left(), body_top), egui::vec2(lines_w, lines_h));
-        let over = ui.rect_contains_pointer(pane) && crate::ui::inventory::drag::carried_count(ui.ctx()).is_some();
+        let over = ui.rect_contains_pointer(pane) && crate::ui::inventory::drag::give_count(ui.ctx()).is_some();
         give_drop::hint(ui.painter(), p, give_id, area, over, &world.session_title(&id), fade);
     }
     let mut quote = None;
@@ -346,7 +421,7 @@ pub(super) fn pane(
     }
     // ---- the field
     let strip_top = after_lines.max(ui.cursor().top() - 1.0);
-    compose::show(ui, p, icons, emoji, gestures, w, st, actions, quote);
+    compose::show(ui, p, icons, emoji, gestures, w, st, actions, quote, cap);
     // the strip between the messages and the box keeps the normal cursor
     // unless a drag goes through it (#422)
     if let Some(pos) = ui.input(|i| i.pointer.hover_pos())
@@ -407,14 +482,14 @@ pub(super) fn drops(
     }
 }
 
-/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give` (with `AURORA_DEMO_CONV=aurora`).
+/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give|worn|next-owner` (with `AURORA_DEMO_CONV=aurora`).
 fn give_demo() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     MODE.get_or_init(|| {
         (std::env::var("AURORA_DEMO").as_deref() == Ok("1"))
             .then(|| std::env::var("AURORA_DEMO_CONV_GIVE").ok())
             .flatten()
-            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give"))
+            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give" | "worn" | "next-owner"))
     })
     .as_deref()
 }
@@ -431,13 +506,15 @@ const GIVE_DEMO_ITEMS: [u128; 7] = [8100, 8103, 8109, 8110, 8111, 8104, 8105];
 /// (`away`), or on the conversation with one entry (`over`) or three
 /// (`many`), never released; `drop` releases seven entries of the demo
 /// inventory on it at frame 720, which opens the give confirmation, and
-/// `give` then answers it with Enter at frame 740. No button is pressed:
+/// `give` then answers it with Enter at frame 740. `worn` and `next-owner`
+/// drop the selected single item of the matching demo inventory at frame 720.
+/// No button is pressed:
 /// the payload alone lasts until a release.
 pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let Some(mode) = give_demo().filter(|_| frame >= 700) else {
         return Vec::new();
     };
-    let drop = matches!(mode, "drop" | "give");
+    let drop = matches!(mode, "drop" | "give" | "worn" | "next-owner");
     if mode == "give" && frame == 740 {
         return [true, false]
             .map(|pressed| egui::Event::Key {
@@ -451,6 +528,8 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     }
     if frame == 700 {
         let ids = match mode {
+            "worn" => vec![Uuid::from_u128(720)],
+            "next-owner" => vec![Uuid::from_u128(8100)],
             _ if drop => GIVE_DEMO_ITEMS.iter().map(|&n| Uuid::from_u128(n)).collect(),
             "many" => (1..=3)
                 .map(|k| Uuid::from_u128(0xde40_9170_0000_0000_0000_0000_0000_0000 + k))
@@ -462,6 +541,7 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     let pane = ctx.data(|d| d.get_temp::<egui::Rect>(give_demo_id()));
     let pos = match (mode, pane) {
         ("away", _) | (_, None) => egui::pos2(4.0, 4.0),
+        ("worn" | "next-owner", Some(pane)) => egui::pos2(pane.left() + pane.width() * 0.2, pane.center().y),
         (_, Some(pane)) => pane.center(),
     };
     let mut events = vec![egui::Event::PointerMoved(pos)];
@@ -490,8 +570,14 @@ fn note_new_line(ui: &egui::Ui, world: &World, st: &mut ChatUi, read: Option<(us
     };
     let unread = read.map_or(0, |(unread, _)| unread);
     let looked = ui.input(|i| i.focused) && !st.views.get(&st.selected).is_some_and(view::View::is_paused);
-    st.new_lines
-        .frame(st.selected, ui.ctx().cumulative_frame_nr(), looked, first, lines, unread);
+    st.new_lines.frame(
+        st.selected,
+        ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT),
+        looked,
+        first,
+        lines,
+        unread,
+    );
 }
 
 /// Where the "New" line of each conversation sits (the human's rule of
@@ -552,7 +638,8 @@ impl NewLines {
                 .max(first);
             // (without the focus, what is shown is not seen yet)
             self.seen.insert(conv, from);
-            let mine = |seq: u64| lines.get((seq - first) as usize).is_none_or(|l| l.kind.is_own());
+            // (a blocked resident's line, kept in the history, is no news)
+            let mine = |seq: u64| lines.get((seq - first) as usize).is_none_or(|l| l.kind.is_own() || l.blocked);
             match (from..next).find(|&seq| !mine(seq)) {
                 Some(seq) => {
                     self.at.insert(conv, seq);

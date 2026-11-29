@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplace.cpp, newview/llfloatermarketplace.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h, newview/llviewermenu.cpp,
+//   newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Marketplace window, like LLFloaterMarketplace (indra/newview/
 //! llfloatermarketplace.cpp, originally LGPL 2.1) opened by Firestorm's
 //! World › SL Marketplace (FSLoadSLMarketplace in llviewermenu.cpp): the
@@ -65,6 +78,15 @@ pub struct MarketplaceUi {
 }
 
 impl MarketplaceUi {
+    /// The clicked Marketplace page owns native keys, like LLMediaCtrl.
+    pub fn web_has_focus(&self) -> bool {
+        self.open && self.web.focused && self.web.running()
+    }
+
+    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+        self.web_has_focus().then(|| self.web.plugin_mut()).flatten()
+    }
+
     /// The system id of the marketplace page's browser process, while one
     /// runs.
     pub fn web_process_id(&self) -> Option<u32> {
@@ -104,6 +126,12 @@ impl MarketplaceUi {
         let mut open = self.open;
         floater.show(ctx, p, &mut open, |ui| self.contents(ui, p, env));
         self.open = open;
+        if (!open || widgets::floater_minimized(ctx, WINDOW)) && self.web.focused {
+            self.web.focused = false;
+            if let Some(plugin) = self.web.plugin_mut() {
+                plugin.focus(false);
+            }
+        }
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, p: &Palette, env: &MarketWeb) {
@@ -145,10 +173,8 @@ impl MarketplaceUi {
             let shown = location.to_owned();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = aurora_i18n::tr!("search-web-open-external");
-                // the page itself, in the system browser (loadURLExternal): not
-                // through the links' routing, which would bring it back here
                 if widgets::action_button(ui, p, "external-link-filled", label, ActionKind::Flat, Vec2::new(0.0, 22.0)).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(shown.clone()));
+                    super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(shown.clone()));
                 }
                 ui.add(egui::Label::new(RichText::new(shown).size(12.0).color(p.muted)).truncate());
             });

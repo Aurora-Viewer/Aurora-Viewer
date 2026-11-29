@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The cards under the links of a conversation (`link_preview.rs` decides,
 //! downloads and decodes): a picture, an animated GIF or WebP, a YouTube
 //! video or a video file of a trusted site (#983) that plays in its card or
@@ -58,6 +70,9 @@ const DEFAULT_ASPECT: f32 = 16.0 / 9.0;
 const MIN_VIDEO_CARD: f32 = 200.0;
 /// The player window's id (its place and size are remembered).
 const PLAYER_WINDOW: &str = "link_preview_player";
+/// The key of a video the viewer plays itself (`Previews::play_video`): no
+/// link of the chat has it.
+const OWN_VIDEO: u64 = u64::MAX;
 
 /// A picture made into textures.
 #[derive(Clone)]
@@ -226,6 +241,9 @@ pub struct Previews {
     revealed: HashSet<u64>,
     playing: Option<Playing>,
     lightbox: Option<Lightbox>,
+    /// Ctrl+W of Conversations' window outside, taken for the picture at
+    /// this frame of the interface ([`Self::lightbox_close_key_outside`]).
+    close_asked: Option<u64>,
     image_window: Option<Lightbox>,
     /// Offline capture: enlarge the first still/GIF, optionally zoomed/panned.
     demo_zoom: Option<String>,
@@ -254,6 +272,7 @@ impl Default for Previews {
             revealed: HashSet::new(),
             playing: None,
             lightbox: None,
+            close_asked: None,
             image_window: None,
             demo_zoom: std::env::var("AURORA_DEMO_PREVIEW_ZOOM").ok(),
         }
@@ -281,6 +300,16 @@ fn links(text: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Who wrote a line, for its previews: what an object or a script says,
+/// its IMs and the viewer's notices wait for a click (`lp::Sender`).
+fn sender(line: &ChatLine) -> lp::Sender {
+    if line.kind.is_automated() {
+        lp::Sender::Object
+    } else {
+        lp::Sender::Resident
+    }
 }
 
 /// One preview of one message.
@@ -316,6 +345,18 @@ impl Previews {
         self.lightbox.is_some()
     }
 
+    /// Escape pressed in the window `pressed_in` (`None`: the viewer's own)
+    /// is the enlarged picture's, which closes on it: the key does nothing
+    /// else. The picture is in the window Conversations is drawn in; Escape
+    /// pressed in another window keeps its own use (with Conversations
+    /// outside, it did nothing at all in the viewer's window while a
+    /// picture was enlarged).
+    pub fn takes_escape(&self, ctx: &egui::Context, pressed_in: Option<egui::ViewportId>) -> bool {
+        let owner = egui::Id::unique("conversations");
+        let shown_in = crate::ui::widgets::floater_outside(ctx, owner).then(|| crate::outside::viewport(owner));
+        self.enlarged() && pressed_in == shown_in
+    }
+
     pub fn image_window_open(&self) -> bool {
         self.image_window.is_some()
     }
@@ -323,17 +364,38 @@ impl Previews {
     /// Before the conversation's editor and shortcuts receive keys.
     pub(super) fn lightbox_keys(&mut self, ctx: &egui::Context) {
         let owner = egui::Id::unique("conversations");
+        let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        let asked = self.close_asked.take() == Some(frame);
         if self.enlarged()
-            && ctx.memory(|m| m.top_modal_layer()).is_none()
-            && (crate::ui::close_key::take(ctx, egui::Id::unique("conversations"))
-                || (ctx
-                    .top_layer_id()
-                    .is_none_or(|layer| layer.id == owner || layer.id == owner.with("image_enlargement"))
-                    && ctx.input_mut(|i| {
-                        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)
-                    })))
+            && (asked
+                || (ctx.memory(|m| m.top_modal_layer()).is_none()
+                    && (crate::ui::close_key::take(ctx, egui::Id::unique("conversations"))
+                        || (ctx
+                            .top_layer_id()
+                            .is_none_or(|layer| layer.id == owner || layer.id == owner.with("image_enlargement"))
+                            && ctx.input_mut(|i| {
+                                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)
+                            })))))
         {
             self.close_lightbox(ctx);
+        }
+    }
+
+    /// In the viewer's pass, with Conversations in its window outside,
+    /// before that window is drawn. Ctrl+W pressed there is taken by the
+    /// window before its body runs and comes back at the interface's next
+    /// frame as the window's close key (`close_key::pressed_outside`): the
+    /// picture takes it first, as it does inside, or the whole window
+    /// closed with it. The picture itself is closed in the window's own
+    /// pass ([`Self::lightbox_keys`]), where the field that gets the
+    /// keyboard back is.
+    pub(super) fn lightbox_close_key_outside(&mut self, ctx: &egui::Context) {
+        if self.enlarged()
+            && ctx.memory(|m| m.top_modal_layer()).is_none()
+            && crate::ui::close_key::take(ctx, egui::Id::unique("conversations"))
+        {
+            self.close_asked = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
         }
     }
 
@@ -550,13 +612,59 @@ impl Previews {
         let w = self.settings.size.width();
         links(text)
             .iter()
-            .filter_map(|url| lp::decide(&self.settings, self.place, url).map(|(target, _)| (url, target)))
+            .filter_map(|url| lp::decide(&self.settings, self.place, sender(line), url).map(|(target, _)| (url, target)))
             .map(|(url, target)| match target {
                 // a Gyazo page may lead to a video capture
                 Target::Picture | Target::Page(_) if !matches!(self.cache.get(url).map(|c| &c.entry), Some(Entry::Video { .. })) => w,
                 _ => w + VIDEO_EXTRA,
             })
             .fold(0.0, f32::max)
+    }
+
+    /// A video of the viewer's own choosing may play in the player window:
+    /// the resident did not hide YouTube's previews. (The media plugins
+    /// are the app's to check.)
+    pub fn can_play_video(&self) -> bool {
+        !self.settings.hidden_sites.iter().any(|site| site.contains("youtube"))
+    }
+
+    /// Plays a video of YouTube in the player window from `start` seconds
+    /// in, its page telling where the video is (`lp::video_time`): the
+    /// music of the viewer's own show (`crate::oiia`), not a link of the
+    /// chat. False when it may not (`can_play_video`).
+    pub fn play_video(&mut self, id: &str, start: u32, title: &str) -> bool {
+        if !self.can_play_video() {
+            return false;
+        }
+        let mut options = self.settings.player_options(aurora_i18n::language());
+        options.clock = true;
+        lp::forget_video_time();
+        let mut web = WebView::default();
+        web.navigate(&lp::Video { id: id.to_owned(), start }.player_page(&options));
+        self.playing = Some(Playing {
+            key: OWN_VIDEO,
+            link: format!("https://www.youtube.com/watch?v={id}&t={start}"),
+            title: title.to_owned(),
+            web,
+            window: true,
+            drawn: 0,
+            aspect: DEFAULT_ASPECT,
+            fitted: false,
+            chrome: Vec2::new(0.0, TITLE_BAR),
+        });
+        true
+    }
+
+    /// The video `play_video` started is still in its window.
+    pub fn own_video_playing(&self) -> bool {
+        self.playing.as_ref().is_some_and(|v| v.key == OWN_VIDEO)
+    }
+
+    /// Closes the video `play_video` started.
+    pub fn stop_own_video(&mut self) {
+        if self.own_video_playing() {
+            self.playing = None;
+        }
     }
 
     /// The video playing in a window: its window; the one of a card no
@@ -566,7 +674,7 @@ impl Previews {
         if self.image_window.as_mut().is_some_and(|view| view.window(ctx, p)) {
             self.image_window = None;
         }
-        let pass = ctx.cumulative_pass_nr();
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         if self.playing.as_ref().is_some_and(|v| !v.window && pass > v.drawn + 2) {
             self.playing = None;
         }
@@ -601,7 +709,12 @@ impl Previews {
         // every frame of a drag (#941); outside a drag its height follows
         // its width when another video starts in it, or when the title
         // bar measured differently
-        let outer = ctx.memory(|m| m.area_rect(egui::Id::unique(PLAYER_WINDOW)));
+        // (in a window outside the picture keeps its shape in whatever room
+        // the user gives the window, which takes its shape once per video:
+        // `Floater::show_outside`)
+        let outer = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(PLAYER_WINDOW)))
+            .filter(|_| !crate::outside::wanted(ctx, egui::Id::unique(PLAYER_WINDOW)));
         if let (Some(body), Some(outer)) = (body, outer)
             && !crate::ui::widgets::floater_minimized(ctx, PLAYER_WINDOW)
         {
@@ -687,7 +800,7 @@ pub(super) fn text<'a>(pv: Option<&Previews>, line: &ChatLine, text: &'a str, wi
     let ready: Vec<String> = links(text)
         .into_iter()
         .filter(|url| {
-            let Some((_, start)) = lp::decide(&pv.settings, pv.place, url) else {
+            let Some((_, start)) = lp::decide(&pv.settings, pv.place, sender(line), url) else {
                 return false;
             };
             let k = key(line, url);
@@ -711,16 +824,16 @@ pub(super) fn text<'a>(pv: Option<&Previews>, line: &ChatLine, text: &'a str, wi
     if ready.is_empty() {
         return text.into();
     }
-    let mut rest = text;
+    let mut at = 0;
     let mut out = String::with_capacity(text.len());
-    while let Some((at, len, seg)) = super::next_link(rest) {
-        out.push_str(&rest[..at]);
+    for (i, len, seg) in super::link_spans(text) {
+        out.push_str(&text[at..i]);
         if !matches!(seg, Seg::Url(url) if ready.iter().any(|u| u == web_target(url).as_ref())) {
-            out.push_str(&rest[at..at + len]);
+            out.push_str(&text[i..i + len]);
         }
-        rest = &rest[at + len..];
+        at = i + len;
     }
-    out.push_str(rest);
+    out.push_str(&text[at..]);
     out.trim().to_owned().into()
 }
 
@@ -736,7 +849,7 @@ pub(super) fn cards(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, text:
     }
     let p = env.p;
     for url in links(text) {
-        let Some((target, start)) = lp::decide(&pv.settings, pv.place, &url) else {
+        let Some((target, start)) = lp::decide(&pv.settings, pv.place, sender(line), &url) else {
             continue;
         };
         let k = key(line, &url);
@@ -746,7 +859,7 @@ pub(super) fn cards(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, text:
 }
 
 fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, target: &Target, start: Start) {
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let width = pv.settings.size.width().min(ui.available_width().max(80.0));
     if pv.hidden.contains(&k) {
         hidden_line(ui, p, pv, k);
@@ -1163,7 +1276,7 @@ fn too_large(ui: &mut egui::Ui, p: &Palette, url: &str, size: Option<u64>, width
 /// its title and channel (a clip: its site); playing, the player in place of
 /// the picture with its buttons under it.
 fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, video: Option<&lp::Video>, width: f32) {
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let Some(Cached {
         entry: Entry::Video {
             title,
@@ -1456,6 +1569,10 @@ mod tests {
             kind: crate::world::ChatKind::Im,
             source: uuid::Uuid::nil(),
             origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         let mut pv = Previews::default();
         let visible = |pv: &Previews, line: &ChatLine| text(Some(pv), line, &line.text, 320.0).into_owned();
@@ -1543,6 +1660,10 @@ mod tests {
             kind: crate::world::ChatKind::Im,
             source: uuid::Uuid::nil(),
             origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         };
         assert_eq!(text(Some(&pv), &line, &line.text, 340.0), urls[3]);
         assert_eq!(

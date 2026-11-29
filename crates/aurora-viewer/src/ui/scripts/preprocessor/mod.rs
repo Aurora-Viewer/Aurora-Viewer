@@ -1,3 +1,43 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslpreproc.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// Copyright (c) 2010
+// Modular Systems All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or
+// without modification, are permitted provided that the following
+// conditions are met:
+//
+// 1. Redistributions of source code must retain the above copyright
+//    notice, this list of conditions and the following disclaimer.
+// 2. Redistributions in binary form must reproduce the above
+//    copyright notice, this list of conditions and the following
+//    disclaimer in the documentation and/or other materials provided
+//    with the distribution.
+// 3. Neither the name Modular Systems nor the names of its contributors
+//    may be used to endorse or promote products derived from this
+//    software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY MODULAR SYSTEMS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+// THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL MODULAR SYSTEMS OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+// THE POSSIBILITY OF SUCH DAMAGE.
+
 //! FSLSLPreprocessor::start_process / encode / decode (Firestorm,
 //! indra/newview/fslslpreproc.cpp, originally BSD-3-Clause; see the bundled
 //! PREPROCESSOR-LICENSE.txt). The worker never blocks the viewer's frame.
@@ -117,7 +157,7 @@ pub(super) fn start(source: String, name: String, settings: ScriptSettings, envi
             };
             match result {
                 Ok(include) => Ok(include),
-                Err(_) if settings.disk_includes && !settings.include_directory.is_empty() => {
+                Err(reason) if settings.disk_includes && !settings.include_directory.is_empty() => {
                     let root = std::path::Path::new(&settings.include_directory);
                     let from = std::path::Path::new(from);
                     let relative = from
@@ -125,6 +165,10 @@ pub(super) fn start(source: String, name: String, settings: ScriptSettings, envi
                         .filter(|p| !p.as_os_str().is_empty())
                         .map(|p| root.join(p).join(include));
                     let path = relative.filter(|p| p.is_file()).unwrap_or_else(|| root.join(include));
+                    if !path.is_file() {
+                        // no file on disk either: why the inventory's was not used
+                        return Err(reason);
+                    }
                     super::files::read(&path, false).map(|source| Include {
                         source,
                         asset: Uuid::nil(),

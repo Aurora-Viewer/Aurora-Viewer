@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared listing commands for both inventory menus and the listings window.
 use super::*;
 
@@ -78,6 +90,13 @@ impl Command {
 }
 
 impl ListingsUi {
+    /// Open the window for a question or a window of an inventory command,
+    /// expanded when minimized (LLFloaterReg::showInstance).
+    fn bring_up(&mut self) {
+        self.open = true;
+        self.shown = true;
+    }
+
     /// LLFolderBridge::pasteFromClipboard: validate again after confirmation,
     /// since stock, permissions or the clipboard may have changed meanwhile.
     #[allow(clippy::too_many_arguments)]
@@ -109,16 +128,25 @@ impl ListingsUi {
             }
         };
         let active = in_active_folder(&self.data, inv, root, to) || (!copy && ids.iter().any(|id| self.affects_active(inv, root, *id)));
-        if !confirmed && (active || ids.iter().any(|id| mp::depth(inv, root, *id) < 0)) {
-            self.open = true;
+        let prompt = if active {
+            Some(Prompt::ActiveChange)
+        } else {
+            ids.iter().any(|id| mp::depth(inv, root, *id) < 0).then_some(Prompt::MoveInventory)
+        };
+        if let Some(prompt) = prompt.filter(|prompt| !confirmed && self.asks(*prompt)) {
+            self.bring_up();
             self.confirm = Some(Confirm::Paste {
                 to,
                 ids: ids.to_vec(),
                 copy,
-                active,
+                prompt,
             });
         } else {
-            actions.push(Action::Paste { change, cut: !copy });
+            actions.push(Action::Paste {
+                change,
+                cut: !copy,
+                editor: Uuid::nil(),
+            });
         }
     }
 
@@ -133,7 +161,31 @@ impl ListingsUi {
     /// dragItemIntoFolder and pasteFromClipboard (llinventorybridge.cpp), in
     /// their order. A listed listing and its version folder never get here:
     /// they cannot move or go to the Trash (`marketplace::Holds`).
-    pub fn guard_inventory_change(&mut self, inv: &Inventory, change: Mutation, cut: bool) -> Option<Mutation> {
+    pub fn guard_inventory_change(&mut self, inv: &Inventory, change: Mutation, cut: bool, drag: bool, editor: Uuid) -> Option<Mutation> {
+        self.guard_inventory_edit(inv, change, cut, drag, editor, None)
+    }
+
+    /// Keep a deletion's originating selection through the merchant question;
+    /// cancellation or a refused edit drops it without changing the inventory.
+    pub fn guard_inventory_delete(
+        &mut self,
+        inv: &Inventory,
+        deletion: super::super::inventory::DeleteRequest,
+    ) -> Option<super::super::inventory::DeleteRequest> {
+        let super::super::inventory::DeleteRequest { change, selection } = deletion;
+        self.guard_inventory_edit(inv, change, false, false, selection.window(), Some(&selection))
+            .map(|change| super::super::inventory::DeleteRequest { change, selection })
+    }
+
+    fn guard_inventory_edit(
+        &mut self,
+        inv: &Inventory,
+        change: Mutation,
+        cut: bool,
+        drag: bool,
+        editor: Uuid,
+        after_delete: Option<&super::super::inventory::DeleteSelection>,
+    ) -> Option<Mutation> {
         let Some(root) = mp::root(inv) else { return Some(change) };
         if change.operations.iter().any(|operation| {
             let id = match operation {
@@ -170,18 +222,28 @@ impl ListingsUi {
             || into.iter().any(|id| in_active_folder(&self.data, inv, root, *id))
         {
             Some(Prompt::ActiveChange)
-        } else if !cut && moved.iter().any(|id| self.data.is_version_folder(*id)) {
-            // a drag only: the paste of a cut version folder asks nothing
+        } else if drag && moved.iter().any(|id| self.data.is_version_folder(*id)) {
+            // a drag only: Delete and the paste of a cut version folder ask nothing
             Some(Prompt::ClearVersion)
         } else if moved.iter().chain(&removed).any(|id| self.data.is_listed(*id)) {
             Some(Prompt::ListingCutOrDelete)
+        } else if drag && moved.iter().any(|id| mp::depth(inv, root, *id) < 0) && into.iter().any(|id| mp::depth(inv, root, *id) >= 0) {
+            // a drag in from the inventory; "Move to Marketplace Listings"
+            // asks nothing
+            Some(Prompt::MoveInventory)
         } else {
             None
         };
-        match prompt {
+        match prompt.filter(|prompt| self.asks(*prompt)) {
             Some(prompt) => {
-                self.open = true;
-                self.confirm = Some(Confirm::Inventory { change, cut, prompt });
+                self.bring_up();
+                self.confirm = Some(Confirm::Inventory {
+                    change,
+                    cut,
+                    prompt,
+                    editor,
+                    after_delete: after_delete.map(|selection| std::sync::Arc::new(selection.clone())),
+                });
                 None
             }
             None => Some(change),
@@ -251,11 +313,11 @@ impl ListingsUi {
         match command {
             Command::Create => self.create_listing(inv, worn, root, id, actions),
             Command::Associate => {
-                self.open = true;
+                self.bring_up();
                 self.associate = Some((id, String::new()));
             }
             Command::Check => {
-                self.open = true;
+                self.bring_up();
                 self.run_audit(inv, worn, root, id);
             }
             Command::List => self.list(inv, worn, root, id, actions),

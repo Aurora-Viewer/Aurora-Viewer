@@ -69,6 +69,27 @@ pub enum Lap {
     Tail,
 }
 
+/// One frame of a `click frames` line: its time, the main thread steps
+/// over 1 ms, the render thread and the GPU (with its largest element).
+fn click_frame(frame: &[f32; LAPS], render: &RenderStats) -> String {
+    let mut line = format!("{:.1}", frame.iter().sum::<f32>());
+    for (lap, ms) in Lap::ALL.iter().zip(frame) {
+        if *ms >= 1.0 {
+            line += &format!(" {}={ms:.1}", lap.key());
+        }
+    }
+    line += &format!(" rt={:.1}", render.thread_ms);
+    if let Some(g) = render.gpu_elements {
+        let (top, ms) = GpuElement::ALL
+            .iter()
+            .zip(g)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(("", 0.0), |(e, ms)| (e.key(), ms));
+        line += &format!(" gpu={:.1} g_{top}={ms:.1}", g.iter().sum::<f32>());
+    }
+    line
+}
+
 impl Lap {
     const ALL: [Lap; 21] = [
         Lap::Between,
@@ -157,6 +178,9 @@ pub enum Part {
     /// `Scene::sync`: anchors of the worn objects the GPU places, palettes
     /// uploaded, centres of the anchored objects.
     SyncAnchors,
+    /// `Scene::sync`: flexible prims simulated, the meshes of those a view
+    /// shows swept again and their vertices queued; grass on new terrain.
+    SyncFlexibles,
     /// `Scene::sync`: faces classified again after a texture changed alpha
     /// class.
     SyncAlpha,
@@ -210,7 +234,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 36] = [
+    pub const ALL: [Part; 37] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -225,6 +249,7 @@ impl Part {
         Part::SyncPlan,
         Part::SyncApply,
         Part::SyncAnchors,
+        Part::SyncFlexibles,
         Part::SyncAlpha,
         Part::ParamsScreen,
         Part::ParamsEnv,
@@ -274,6 +299,7 @@ impl Part {
             Part::SyncPlan => "sync_plan",
             Part::SyncApply => "sync_apply",
             Part::SyncAnchors => "sync_anchors",
+            Part::SyncFlexibles => "sync_flexibles",
             Part::SyncAlpha => "sync_alpha",
             Part::ParamsScreen => "screen",
             Part::ParamsEnv => "env",
@@ -367,6 +393,12 @@ pub struct SceneCounts {
     pub sync_backlog: usize,
     /// Worn objects placed by the GPU: not visited by the sync.
     pub anchored: usize,
+    /// Flexible prims swept again, and simulated with their mesh held.
+    pub flexies: usize,
+    pub flexies_held: usize,
+    /// Objects that move by themselves placed by the GPU from an anchor of
+    /// their own (anchors.rs).
+    pub movers: usize,
 }
 
 /// Sums over the current period.
@@ -401,10 +433,16 @@ struct Period {
     gpu_ssao: f32,
     /// The contact shadows alone (inside g_effects).
     gpu_contact: f32,
+    /// The volumetric clouds' compute alone (inside g_terrain_sky).
+    gpu_clouds: f32,
+    gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
+    gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
+    /// g_weather in parts: shelter map, memories, wet ground, drops.
+    gpu_weather: [f32; 5],
     gpu_frames: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
@@ -440,11 +478,32 @@ struct Period {
     texture_pages: u32,
     texture_page_bytes: u64,
     geometry_bytes: u64,
-    scene: [u64; 12],
+    scene: [u64; 15],
     /// Interface: egui shapes, meshes and vertices, and the most vertices
     /// in a single frame.
     ui: [u64; 3],
     ui_vertices_max: u32,
+    /// The interface's windows outside the viewer's (aurora-render's
+    /// outside.rs): their draws, the render thread's time on them and the
+    /// longest it spent on them after one frame.
+    outside_draws: u64,
+    outside_ms: f32,
+    outside_ms_max: f32,
+}
+
+/// The windows outside in a summary, when one was drawn: draws per frame
+/// of the viewer, the render thread's time on one draw, and the longest it
+/// spent on them after one frame (ms).
+fn outside_text(draws: u64, ms: f32, ms_max: f32, frames: f32) -> String {
+    if draws == 0 {
+        return String::new();
+    }
+    format!(
+        " out_draws={:.2} out_ms={:.3} out_ms_max={:.2}",
+        draws as f32 / frames,
+        ms / draws as f32,
+        ms_max
+    )
 }
 
 pub struct FrameProfile {
@@ -469,7 +528,22 @@ pub struct FrameProfile {
     /// Added to the summary lines: the variant an A/B run was on during
     /// the line's second (`xmode=`).
     mark: &'static str,
+    /// The frames that follow a click on the world (`click frames`).
+    click: Option<ClickFrames>,
 }
+
+/// AURORA_PROFILE: the frames from a click on the world to a few frames
+/// after it is answered, one line for them all, so that a spike in the
+/// frame graph at each click names its side (main thread step, render
+/// thread, GPU element). The GPU times come back two or three frames
+/// late: the line covers them.
+struct ClickFrames {
+    frames: Vec<String>,
+}
+
+/// Frames a click trace covers: the press, the two or three frames of the
+/// pick, the click run again, and the GPU times of those frames.
+const CLICK_FRAMES: usize = 9;
 
 impl Default for FrameProfile {
     fn default() -> Self {
@@ -492,6 +566,16 @@ impl FrameProfile {
             periods: 0,
             settings: String::new(),
             mark: "",
+            click: None,
+        }
+    }
+
+    /// A click on the world asked for the depth under the cursor: the
+    /// frames from this one on are written in a `click frames` line. A
+    /// click during a trace starts it again.
+    pub fn trace_click(&mut self) {
+        if self.enabled {
+            self.click = Some(ClickFrames { frames: Vec::new() });
         }
     }
 
@@ -610,6 +694,13 @@ impl FrameProfile {
         let started = *self.started.get_or_insert(now);
         let frame = std::mem::replace(&mut self.frame, [0.0; LAPS]);
         let cycles = std::mem::replace(&mut self.frame_cycles, [0; LAPS]);
+        if let Some(c) = &mut self.click {
+            c.frames.push(click_frame(&frame, render));
+            if c.frames.len() >= CLICK_FRAMES {
+                log::info!("click frames: {}", c.frames.join(" | "));
+                self.click = None;
+            }
+        }
         let p = &mut self.period;
         p.frames += 1;
         p.frame_ms.push(frame.iter().sum());
@@ -645,9 +736,15 @@ impl FrameProfile {
         }
         p.gpu_ssao += render.gpu_ssao.unwrap_or(0.0);
         p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
+        p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
+        p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
+        p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
+        }
+        if let Some(w) = render.gpu_weather {
+            add(&mut p.gpu_weather, &w);
         }
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
@@ -698,6 +795,9 @@ impl FrameProfile {
             s.geom_pending,
             s.sync_backlog,
             s.anchored,
+            s.flexies,
+            s.flexies_held,
+            s.movers,
         ]) {
             *sum += v as u64;
         }
@@ -705,6 +805,9 @@ impl FrameProfile {
             *sum += v as u64;
         }
         p.ui_vertices_max = p.ui_vertices_max.max(render.ui_vertices);
+        p.outside_draws += u64::from(render.outside_windows);
+        p.outside_ms += render.outside_ms;
+        p.outside_ms_max = p.outside_ms_max.max(render.outside_ms);
         let elapsed = now - started;
         if elapsed < PERIOD {
             return None;
@@ -946,13 +1049,23 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(p.ui[2]),
         p.ui_vertices_max
     );
+    out.push_str(&outside_text(p.outside_draws, p.outside_ms, p.outside_ms_max, n));
     let gpu_n = p.gpu_frames.max(1) as f32;
     let _ = write!(out, " | gpu={:.2}", p.gpu.iter().sum::<f32>() / gpu_n);
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
+    // DLSS frame generation's work, after the frame's and not in gpu
+    let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
     // the rest of g_effects, beside g_ssao and g_contact
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    // g_weather in parts
+    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog"]
+        .iter()
+        .zip(p.gpu_weather)
+    {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // shadows and depth in detail: culling, cascades, prepass; then the
@@ -967,6 +1080,10 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_ssao={:.3}", p.gpu_ssao / gpu_n);
     // the contact shadows alone (inside g_effects)
     let _ = write!(out, " g_contact={:.3}", p.gpu_contact / gpu_n);
+    // the volumetric clouds' compute alone (inside g_terrain_sky; 0 while off)
+    let _ = write!(out, " g_clouds={:.3}", p.gpu_clouds / gpu_n);
+    // the soft sun shadows alone (inside g_effects)
+    let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
     let _ = write!(out, " | shadow_path={}", aurora_render::shadow_cull::path_name(p.shadow_path));
@@ -985,7 +1102,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(
         out,
         " | draws={:.0} calls={:.0} tris_k={:.0} shadow_draws={:.0} particles={:.0} occluded={:.0} cull={} \
-         blend={:.0} blend_tris_k={:.0} blend_early={:.2} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} rebuilt={:.1} posed={:.1} \
+         blend={:.0} blend_tris_k={:.0} blend_early={:.2} blend_glow={:.0} glow_alpha={:.0} lights={:.0} light_tiles={:.2} probes={:.0} | objects={:.0} visible={:.0} synced={:.0} anchored={:.0} movers={:.0} flexies={:.0} flexies_held={:.0} rebuilt={:.1} posed={:.1} \
          records_kb={:.1} palettes_kb={:.1} cull_kb={:.1} vertices_kb={:.1} journal_kb={:.1} | textures={} texture_mb={} texture_pages={} pages_mb={} geometry_mb={} \
          jobs={:.0} geom_pending={:.0} sync_backlog={:.0}",
         count(p.draws),
@@ -1007,6 +1124,9 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         count(s[1]),
         count(s[2]),
         count(s[11]),
+        count(s[14]),
+        count(s[12]),
+        count(s[13]),
         count(s[3]),
         count(s[4]),
         count(p.records_bytes) / 1024.0,
@@ -1029,6 +1149,13 @@ fn summary(p: &Period, elapsed: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_windows_outside_are_in_the_summary_only_when_one_was_drawn() {
+        assert_eq!(outside_text(0, 0.0, 0.0, 240.0), "");
+        // 120 draws in 240 frames, 0.3 ms each, 1.25 ms after the worst frame
+        assert_eq!(outside_text(120, 36.0, 1.25, 240.0), " out_draws=0.50 out_ms=0.300 out_ms_max=1.25");
+    }
 
     fn ms(m: u64) -> Duration {
         Duration::from_millis(m)
@@ -1074,6 +1201,9 @@ mod tests {
         let scene = SceneCounts {
             synced: 30,
             anchored: 7,
+            flexies: 4,
+            flexies_held: 9,
+            movers: 5,
             posed: 2,
             ..Default::default()
         };
@@ -1090,10 +1220,15 @@ mod tests {
         assert!(l.contains(" calls=40 "), "{l}");
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
-            l.contains(" g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_bloom=0.000 | shadow_path="),
+            l.contains(
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 | shadow_path="
+            ),
             "{l}"
         );
-        assert!(l.contains(" synced=30 anchored=7 "), "{l}");
+        assert!(
+            l.contains(" synced=30 anchored=7 movers=5 flexies=4 flexies_held=9 rebuilt="),
+            "{l}"
+        );
         assert!(l.contains(" posed=2.0 "), "{l}");
         assert!(l.contains(" records_kb=2.0 "), "{l}");
         assert!(
@@ -1173,7 +1308,7 @@ mod tests {
         assert!(l.contains(" s_upload=0.12 "), "{l}");
         // the parts of the scene sync are listed with the streaming ones
         assert!(
-            l.contains(" s_sync_list=0.00 s_sync_plan=0.00 s_sync_apply=0.50 s_sync_anchors=0.00 s_sync_alpha=0.00 "),
+            l.contains(" s_sync_list=0.00 s_sync_plan=0.00 s_sync_apply=0.50 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "),
             "{l}"
         );
         assert!(l.ends_with(" sync_backlog=0"), "{l}");

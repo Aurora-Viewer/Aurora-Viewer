@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimage.cpp, newview/llterrainpaintmap.cpp,
+//   newview/llterrainpaintmap.h, newview/llviewertexture.cpp,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainF.glsl
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bindless texture table, pooled into texture pages.
 //!
 //! Draw records reference textures by slot, a stable `u32`. Textures of the
@@ -28,8 +41,9 @@
 use crate::upload::{StagedTexture, TexelFormat, UploadQueue};
 use crate::writes::{GpuWrites, TexelDst};
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Reserved slots.
@@ -72,6 +86,35 @@ pub fn terrain_blend_weights(c: f32, noise: f32) -> [f32; 4] {
     w.map(|v| v / sum)
 }
 const RESERVED: u32 = 7;
+
+/// The texels of a reserved slot, level 0 first.
+fn reserved_levels(slot: u32) -> Option<Vec<(u32, u32, Vec<u8>)>> {
+    let one = |rgba: [u8; 4]| Some(vec![(1, 1, rgba.to_vec())]);
+    match slot {
+        WHITE => one([255, 255, 255, 255]),
+        FLAT_NORMAL => one([128, 128, 255, 255]),
+        BLACK => one([0, 0, 0, 255]),
+        TRANSPARENT => one([0, 0, 0, 0]),
+        PLACEHOLDER => one([148, 148, 156, 255]),
+        MISSING => one([127, 127, 127, 255]),
+        TERRAIN_RAMP => {
+            let ramp: Vec<u8> = TERRAIN_RAMP_PIXELS.iter().flat_map(|&v| [v, v, v, 255]).collect();
+            Some(build_mips(256, 256, ramp, u32::MAX))
+        }
+        _ => None,
+    }
+}
+
+fn mip_levels(levels: &[(u32, u32, Vec<u8>)]) -> Vec<MipLevel<'_>> {
+    levels
+        .iter()
+        .map(|(width, height, data)| MipLevel {
+            width: *width,
+            height: *height,
+            data,
+        })
+        .collect()
+}
 /// The white texture is the first one created: page 0, layer 0. Freed slots
 /// point there, so a stale draw record samples white, never a dropped page.
 const WHITE_LOC: u32 = 0;
@@ -95,9 +138,15 @@ const MAX_PAGES: u32 = 1 << (32 - LAYER_BITS);
 /// the two were one number, at most 16,384, and the table kept that size
 /// once textures went to pages: arriving in a busy region (9,000 textures)
 /// 45 s or less after leaving another, the last 1,500 textures found no
-/// slot and were drawn white for as long as they were used. Four times
-/// that: more than the video memory holds textures for.
-pub const SLOTS: u32 = 1 << 16;
+/// slot and were drawn white for as long as they were used. Then four
+/// times that, 65,536: but a texture holds its slot while any object of a
+/// connected region uses it, in view or not, and the camera moved through
+/// an estate of busy neighbouring regions can keep that many in use
+/// (#2822). Sixteen times: a slot without texels shows the shared
+/// placeholder and costs 4 bytes of the location buffer (1 MB in all),
+/// and the slots are handed out lowest first, so a scene of a few
+/// thousand textures uploads no more of that buffer than before.
+pub const SLOTS: u32 = 1 << 18;
 const MAX_SLOTS: u32 = 1 << 20;
 
 /// Slots of the table: [`SLOTS`], or what AURORA_TEXTURE_SLOTS asks for (to
@@ -114,8 +163,7 @@ fn page_capacity(bindable: u32, partial: bool) -> u32 {
     if partial { bindable } else { bindable.min(UNPARTIAL_PAGES) }.clamp(1, MAX_PAGES)
 }
 /// Descriptors of the "textures" layout besides its pages: the sampler and
-/// the storage buffer (`TextureTable::new`). A set of the layout holds the
-/// pages plus these.
+/// locations storage buffer. A set holds the pages plus these.
 pub(crate) const OTHER_DESCRIPTORS: u32 = 2;
 /// Without partially bound arrays every element of the page array is bound
 /// in every pass (holes repeat page 0), so the array is kept shorter.
@@ -159,8 +207,12 @@ fn pages_to_destroy(waiting: usize, since_last: Duration) -> usize {
 /// A page made for the streamed uploads and not used after this long is
 /// destroyed (the textures that asked for it were freed meanwhile).
 const SPARE_TTL: Duration = Duration::from_secs(2);
-/// A page asked from the page thread and not there after this long is
-/// created by the caller instead (one takes about a millisecond).
+/// A page asked from the page thread and not there after this long is late
+/// (one takes about a millisecond): the driver is slow to hand out video
+/// memory, usually because it is full. The uploads of that size keep
+/// waiting for it; only a page thread that is gone hands the page back to
+/// the caller (#4612, #4683: the main thread making it instead waited on
+/// the same allocation, 175 s with NVIDIA's Linux driver, the window frozen).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 type DeadPage = (wgpu::Texture, wgpu::TextureView);
@@ -178,6 +230,13 @@ struct MadePage {
 enum PageJob {
     Make { key: PageKey, layers: u32 },
     Destroy(DeadPage),
+}
+
+/// The page thread's answer to a `Make`: the page, or why video memory
+/// could not hold it (the table then waits as if it had failed itself).
+enum PageReply {
+    Made(MadePage),
+    Failed { key: PageKey, layers: u32, error: String },
 }
 
 /// Creates the pages of the streamed uploads and destroys the emptied ones
@@ -200,13 +259,20 @@ struct PageWorker {
     /// None when the thread could not start: pages are then created and
     /// dropped by the caller.
     tx: Option<std::sync::mpsc::Sender<PageJob>>,
-    made: std::sync::mpsc::Receiver<MadePage>,
+    made: std::sync::mpsc::Receiver<PageReply>,
+    /// The thread, to know whether a late page may still come.
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// What the thread answers with, for the tests to answer in its place.
+    #[cfg(test)]
+    reply_tx: std::sync::mpsc::Sender<PageReply>,
 }
 
 impl PageWorker {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, integrated: bool) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<PageJob>();
-        let (made_tx, made) = std::sync::mpsc::channel::<MadePage>();
+        let (made_tx, made) = std::sync::mpsc::channel::<PageReply>();
+        #[cfg(test)]
+        let reply_tx = made_tx.clone();
         let device = device.clone();
         let spawned = std::thread::Builder::new().name("aurora-pages".into()).spawn(move || {
             for job in rx {
@@ -215,23 +281,16 @@ impl PageWorker {
                 match job {
                     PageJob::Make { key, layers } => {
                         let t0 = Instant::now();
-                        let (texture, view) = match make_page(&device, key, layers) {
-                            Ok(page) => page,
-                            Err(e) => {
-                                // (nothing comes back: once the request times
-                                // out, the frame's thread tries again itself)
-                                log::debug!("texture page not made by the page thread: {e}");
-                                continue;
-                            }
-                        };
-                        let ms = t0.elapsed().as_secs_f32() * 1000.0;
                         // (the table is gone: the page is dropped here)
-                        let _ = made_tx.send(MadePage {
-                            key,
-                            layers,
-                            texture,
-                            view,
-                            ms,
+                        let _ = made_tx.send(match make_page(&device, key, layers, integrated) {
+                            Ok((texture, view)) => PageReply::Made(MadePage {
+                                key,
+                                layers,
+                                texture,
+                                view,
+                                ms: t0.elapsed().as_secs_f32() * 1000.0,
+                            }),
+                            Err(error) => PageReply::Failed { key, layers, error },
                         });
                     }
                     PageJob::Destroy(page) => drop(page),
@@ -239,12 +298,29 @@ impl PageWorker {
             }
         });
         match spawned {
-            Ok(_) => PageWorker { tx: Some(tx), made },
+            Ok(thread) => PageWorker {
+                tx: Some(tx),
+                made,
+                thread: Some(thread),
+                #[cfg(test)]
+                reply_tx,
+            },
             Err(e) => {
                 log::warn!("texture pages: page thread not started ({e}); pages are created and destroyed by the frame's threads");
-                PageWorker { tx: None, made }
+                PageWorker {
+                    tx: None,
+                    made,
+                    thread: None,
+                    #[cfg(test)]
+                    reply_tx,
+                }
             }
         }
+    }
+
+    /// The thread runs: a page asked from it comes back, made or failed.
+    fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
 
     /// Ask for a page; false when the thread is not there to make it.
@@ -268,34 +344,53 @@ enum Ask {
     Send,
     /// Already asked: wait.
     Wait,
-    /// Asked too long ago: the caller creates it.
-    GiveUp,
+    /// Asked more than `REQUEST_TIMEOUT` ago and not there yet; `first`
+    /// the first time it is seen late (for the log).
+    Late { first: bool },
 }
 
-/// Pages asked from the page thread and not received yet, one per size.
+/// Pages asked from the page thread and not received yet, one per size:
+/// when each was asked, and whether it was seen late already; and the
+/// sizes whose page the page thread could not make (video memory full),
+/// with when it said so.
 #[derive(Default)]
 struct PageRequests {
-    asked: HashMap<PageKey, Instant>,
+    asked: HashMap<PageKey, (Instant, bool)>,
+    failed: HashMap<PageKey, Instant>,
 }
 
 impl PageRequests {
     fn ask(&mut self, key: PageKey, now: Instant) -> Ask {
-        match self.asked.get(&key) {
+        // a page that could not be made is asked again after a while, as
+        // often as the main thread used to try it (once per
+        // `REQUEST_TIMEOUT`): the uploads of that size wait meanwhile
+        if let Some(&at) = self.failed.get(&key) {
+            if now.saturating_duration_since(at) < REQUEST_TIMEOUT {
+                return Ask::Wait;
+            }
+            self.failed.remove(&key);
+        }
+        match self.asked.get_mut(&key) {
             None => {
-                self.asked.insert(key, now);
+                self.asked.insert(key, (now, false));
                 Ask::Send
             }
-            Some(&since) if now.saturating_duration_since(since) < REQUEST_TIMEOUT => Ask::Wait,
-            Some(_) => {
-                // (if it still comes, it is a spare page like another)
-                self.asked.remove(&key);
-                Ask::GiveUp
-            }
+            Some((since, _)) if now.saturating_duration_since(*since) < REQUEST_TIMEOUT => Ask::Wait,
+            Some((_, late)) => Ask::Late {
+                first: !std::mem::replace(late, true),
+            },
         }
     }
 
     fn done(&mut self, key: PageKey) {
         self.asked.remove(&key);
+    }
+
+    /// The page thread could not make it: asked again `REQUEST_TIMEOUT`
+    /// after `now`.
+    fn failed(&mut self, key: PageKey, now: Instant) {
+        self.asked.remove(&key);
+        self.failed.insert(key, now);
     }
 }
 
@@ -315,7 +410,7 @@ fn log_slow_page(key: PageKey, layers: u32, ms: f32, by: &str) {
 }
 
 /// A page, or why video memory could not hold it.
-fn make_page(device: &wgpu::Device, key: PageKey, layers: u32) -> Result<DeadPage, String> {
+fn make_page(device: &wgpu::Device, key: PageKey, layers: u32, integrated: bool) -> Result<DeadPage, String> {
     let desc = wgpu::TextureDescriptor {
         label: Some("texture page"),
         size: wgpu::Extent3d {
@@ -336,7 +431,7 @@ fn make_page(device: &wgpu::Device, key: PageKey, layers: u32) -> Result<DeadPag
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     };
-    crate::gpu_alloc::try_texture(device, &desc, &view, layers as u64 * key.layer_bytes())
+    crate::gpu_alloc::try_texture(device, &desc, &view, layers as u64 * key.layer_bytes(), integrated)
 }
 
 const NO_SLOT: u32 = u32::MAX;
@@ -538,7 +633,41 @@ struct Slot {
     layer: u32,
     /// Shows the shared placeholder layer: the slot owns no layer yet.
     shared: bool,
+    /// Taken from the store's counter whenever the slot's texels are
+    /// written ([`PageStore::stamp`]): a reader that cached something made
+    /// from them tells a same-size reload from no change.
+    revision: AtomicU64,
+    /// Stamped when the slot's layer was last written whole by a write that
+    /// gave it the layer (`create`, `target`) or that cannot be lost (a
+    /// staged chain): a write into part of the layer, or one made in place
+    /// that may be lost too, leaves it ([`Fresh::placed`]).
+    placed: u64,
+    /// The reserved slot it shows while it has no texels of its own: the
+    /// loading placeholder, or the flat normal of a derived normal
+    /// (`create_shared`), kept through every layer it is given.
+    origin: u32,
 }
+
+/// A slot given a layer of its own by a journal write (`create`, a
+/// `replace` of another size): until the frame that carries the write is
+/// answered, the layer may still hold what an earlier texture left there,
+/// should the write not be made (write_staging.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fresh {
+    slot: u32,
+    /// The slot's [`Slot::placed`] once written: one given another layer
+    /// since, written whole by a staged chain, freed or handed out again is
+    /// left alone. Writes made into the layer since do not count: they may
+    /// be lost as well, or cover part of it (a media frame's dirty rect).
+    placed: u64,
+    /// The reserved slot it showed before (the loading placeholder, the
+    /// flat normal of a derived normal…), shown again if the write is lost.
+    back: u32,
+}
+
+/// Frames sent and not answered that keep their fresh slots: more are
+/// never in flight; one never answered does not keep its own.
+const FRESH_FRAMES: usize = 8;
 
 /// Slots, pages and the CPU copy of the location buffer (no bind group).
 struct PageStore {
@@ -559,6 +688,8 @@ struct PageStore {
     /// Location of each slot, uploaded by range in `TextureTable::maintain`.
     loc: Vec<u32>,
     loc_dirty: Option<(usize, usize)>,
+    /// Last revision handed out ([`Slot::revision`]).
+    stamps: AtomicU64,
     /// Texel bytes of the live textures (the streamer's memory budget, as
     /// before pages) and bytes of the allocated pages.
     bytes: u64,
@@ -575,6 +706,9 @@ struct PageStore {
     warned_full: bool,
     /// A page could not be made (video memory full): when to try again.
     page_backoff: crate::gpu_alloc::Backoff,
+    /// The last `replace` / `replace_staged` was refused for want of a page
+    /// video memory could not hold (not for its size or format).
+    refused_for_memory: bool,
     /// Pages created so far, by whom and in how long (AURORA_PROFILE).
     made: PagesMade,
     /// Pages the page thread made, waiting for the first texture of their
@@ -583,6 +717,12 @@ struct PageStore {
     /// Emptied pages the current bind group may still hold: taken by
     /// `TextureTable::maintain` once it is rebuilt.
     retired: Vec<DeadPage>,
+    integrated: bool,
+    /// The slots given a layer of their own by this frame's journal
+    /// ([`Fresh`]), and those of the frames sent, by frame index
+    /// (`TextureTable::writes_sent`, `TextureTable::lost_in_frame`).
+    fresh: Vec<Fresh>,
+    fresh_sent: VecDeque<(u64, Vec<Fresh>)>,
 }
 
 /// Pages created since the start: by the caller (the main thread) and by
@@ -600,9 +740,16 @@ pub struct PagesMade {
 }
 
 impl PageStore {
+    #[cfg(test)]
     fn new(capacity: u32, page_capacity: u32, max_layers: u32, max_dim: u32) -> Self {
+        Self::new_with_integrated(capacity, page_capacity, max_layers, max_dim, false)
+    }
+
+    fn new_with_integrated(capacity: u32, page_capacity: u32, max_layers: u32, max_dim: u32, integrated: bool) -> Self {
         Self {
-            slots: Vec::with_capacity(capacity as usize),
+            // (room for the slots the table held before #2822, as then:
+            // past them it grows, a few times at most)
+            slots: Vec::with_capacity(capacity.min(1 << 16) as usize),
             free_slots: BinaryHeap::new(),
             capacity,
             pages: Vec::new(),
@@ -614,6 +761,7 @@ impl PageStore {
             bc7: false,
             loc: vec![WHITE_LOC; capacity as usize],
             loc_dirty: None,
+            stamps: AtomicU64::new(0),
             bytes: 0,
             live: 0,
             page_bytes: 0,
@@ -623,9 +771,13 @@ impl PageStore {
             eager: false,
             warned_full: false,
             page_backoff: Default::default(),
+            refused_for_memory: false,
             made: PagesMade::default(),
             spares: Vec::new(),
             retired: Vec::new(),
+            integrated,
+            fresh: Vec::new(),
+            fresh_sent: VecDeque::new(),
         }
     }
 
@@ -735,9 +887,34 @@ impl PageStore {
         out
     }
 
+    /// A page video memory could not hold, made here or by the page thread.
+    /// The wait before the caller tries a page itself again (`new_page`,
+    /// `page_backoff`) lengthens only for a failure once it was due: the
+    /// page thread's own tries, one per `REQUEST_TIMEOUT` while a shortage
+    /// lasts, would otherwise push it back for good. Logged once per wait.
+    fn page_failed(&mut self, key: PageKey, layers: u32, error: &str, now: Instant) {
+        if !self.page_backoff.waiting() {
+            log::warn!(
+                "texture page {}×{} ({} MB) not made ({error}): video memory is full, the textures that need it wait",
+                key.width,
+                key.height,
+                (layers as u64 * key.layer_bytes()) >> 20
+            );
+        }
+        self.page_backoff.failed_try(now);
+    }
+
     /// A new page of that size in the table: the spare one the page thread
     /// made if there is one, else created here.
     fn new_page(&mut self, device: &wgpu::Device, key: PageKey) -> Option<u32> {
+        // (no room in the table: nothing is made, rather than a page made
+        // in video memory then dropped, at each texture that asks again)
+        if !self.has_page_room() {
+            if !std::mem::replace(&mut self.warned_full, true) {
+                log::warn!("texture pages: all {} page slots in use", self.page_capacity);
+            }
+            return None;
+        }
         let spare = self.spares.iter().position(|(p, _)| p.key == key);
         let made = match spare {
             Some(_) => None,
@@ -747,11 +924,12 @@ impl PageStore {
                 // texture waits, and the page is asked again a little later
                 let now = Instant::now();
                 if !self.page_backoff.ready(now) {
+                    self.refused_for_memory = true;
                     return None;
                 }
                 let layers = self.next_page_layers(key);
                 let t0 = Instant::now();
-                match make_page(device, key, layers) {
+                match make_page(device, key, layers, self.integrated) {
                     Ok((texture, view)) => {
                         self.page_backoff.succeeded();
                         let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -761,15 +939,8 @@ impl PageStore {
                         Some((layers, texture, view))
                     }
                     Err(e) => {
-                        if !self.page_backoff.waiting() {
-                            log::warn!(
-                                "texture page {}×{} ({} MB) not made ({e}): video memory is full, the textures that need it wait",
-                                key.width,
-                                key.height,
-                                (layers as u64 * key.layer_bytes()) >> 20
-                            );
-                        }
-                        self.page_backoff.failed(now);
+                        self.page_failed(key, layers, &e, now);
+                        self.refused_for_memory = true;
                         return None;
                     }
                 }
@@ -839,7 +1010,19 @@ impl PageStore {
         self.dropped = true;
     }
 
-    fn upload(&self, writes: &mut GpuWrites, page: u32, layer: u32, mips: &[MipLevel], count: u32) {
+    /// A new revision number (never 0).
+    fn stamp(&self) -> u64 {
+        self.stamps.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// `slot`'s texels were written: a new revision.
+    fn touch(&self, slot: u32) {
+        if let Some(Some(s)) = self.slots.get(slot as usize) {
+            s.revision.store(self.stamp(), Ordering::Relaxed);
+        }
+    }
+
+    fn upload(&self, writes: &mut GpuWrites, slot: u32, page: u32, layer: u32, mips: &[MipLevel], count: u32) {
         let Some(p) = self.page(page) else {
             return;
         };
@@ -853,7 +1036,7 @@ impl PageStore {
                 width: m.width,
                 height: m.height,
             };
-            writes.write_texture(&p.texture, dst, m.data);
+            writes.write_slot_texture(&p.texture, dst, m.data, slot);
         }
     }
 
@@ -873,12 +1056,21 @@ impl PageStore {
             self.free_slots.push(Reverse(slot));
             return None;
         };
-        self.upload(writes, page, layer, mips, key.mips);
+        self.upload(writes, slot, page, layer, mips, key.mips);
+        let revision = self.stamp();
         self.slots[slot as usize] = Some(Slot {
             key,
             page,
             layer,
             shared: false,
+            revision: AtomicU64::new(revision),
+            placed: revision,
+            origin: PLACEHOLDER,
+        });
+        self.fresh.push(Fresh {
+            slot,
+            placed: revision,
+            back: PLACEHOLDER,
         });
         self.bytes += key.layer_bytes();
         self.live += 1;
@@ -890,9 +1082,15 @@ impl PageStore {
     /// arrive (`replace` / `replace_staged`): nothing is written and no
     /// layer is taken.
     fn create_placeholder(&mut self) -> Option<u32> {
+        self.create_shared(PLACEHOLDER)
+    }
+
+    /// A derived normal loads through a stable slot, sampling the reserved
+    /// flat normal until its first upload. Shared slots allocate no layer.
+    fn create_shared(&mut self, reserved: u32) -> Option<u32> {
         let (key, page, layer) = self
             .slots
-            .get(PLACEHOLDER as usize)
+            .get(reserved as usize)
             .and_then(Option::as_ref)
             .map(|s| (s.key, s.page, s.layer))?;
         let slot = match self.free_slots.pop() {
@@ -905,11 +1103,15 @@ impl PageStore {
                 (self.slots.len() - 1) as u32
             }
         };
+        let stamp = self.stamp();
         self.slots[slot as usize] = Some(Slot {
             key,
             page,
             layer,
             shared: true,
+            revision: AtomicU64::new(stamp),
+            placed: stamp,
+            origin: reserved,
         });
         self.live += 1;
         self.set_loc(slot, pack(page, layer));
@@ -931,6 +1133,7 @@ impl PageStore {
         if slot < RESERVED {
             return false;
         }
+        let stamp = self.stamp();
         let Some(Some(s)) = self.slots.get_mut(slot as usize) else {
             return false;
         };
@@ -942,47 +1145,74 @@ impl PageStore {
             page,
             layer,
             shared: true,
+            revision: AtomicU64::new(stamp),
+            placed: stamp,
+            origin: s.origin,
         };
         self.set_loc(slot, pack(page, layer));
         true
     }
 
     fn replace(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: &[MipLevel]) -> bool {
+        self.refused_for_memory = false;
         let Some(key) = page_key(mips, self.max_dim) else {
             return false;
         };
-        let Some((page, layer)) = self.target(device, slot, key) else {
+        let Some((page, layer, back)) = self.target(device, slot, key) else {
             return false;
         };
-        self.upload(writes, page, layer, mips, key.mips);
+        self.upload(writes, slot, page, layer, mips, key.mips);
+        self.touch(slot);
+        if let Some(back) = back
+            && let Some(Some(s)) = self.slots.get(slot as usize)
+        {
+            let placed = s.placed;
+            self.fresh.push(Fresh { slot, placed, back });
+        }
         true
     }
 
     /// Like `replace`, from a mip chain staged by a background job: the
     /// copies are recorded in the frame's upload encoder.
     fn replace_staged(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, staged: &StagedTexture) -> bool {
+        self.refused_for_memory = false;
         if staged.format == TexelFormat::Bc7 && !self.bc7 {
             return false;
         }
         let Some(key) = chain_key(staged.format, staged.levels.iter().map(|l| (l.width, l.height, true)), self.max_dim) else {
             return false;
         };
-        let Some((page, layer)) = self.target(device, slot, key) else {
+        // (its copies are not the journal's: never refused, never fresh)
+        let Some((page, layer, _)) = self.target(device, slot, key) else {
             return false;
         };
         let Some(p) = self.page(page) else {
             return false;
         };
         uploads.copy_to_layer(device, staged, &p.texture, layer, key.mips);
+        self.touch(slot);
+        self.written_whole(slot);
         true
+    }
+
+    /// `slot`'s layer was written whole by copies that cannot be lost (a
+    /// staged chain): a journal write into it still waiting for its frame's
+    /// answer no longer takes it back to its reserved slot if lost.
+    fn written_whole(&mut self, slot: u32) {
+        let stamp = self.stamp();
+        if let Some(Some(s)) = self.slots.get_mut(slot as usize) {
+            s.placed = stamp;
+        }
     }
 
     /// The layer that receives `slot`'s new texels of size `key`. Same size:
     /// the slot's layer, overwritten in place (the write is replayed with
     /// this frame: the frames before it keep the old texels). Another size (higher
     /// resolution): a layer of a page of the new size, then the old layer
-    /// is freed.
-    fn target(&mut self, device: &wgpu::Device, slot: u32, key: PageKey) -> Option<(u32, u32)> {
+    /// is freed. With a new layer, the reserved slot the slot showed
+    /// before, or for a slot that had texels of its own, the one it shows
+    /// while it has none ([`Fresh::back`], [`Slot::origin`]).
+    fn target(&mut self, device: &wgpu::Device, slot: u32, key: PageKey) -> Option<(u32, u32, Option<u32>)> {
         if slot < RESERVED || slot as usize >= self.slots.len() {
             return None;
         }
@@ -990,30 +1220,130 @@ impl PageStore {
             && s.key == key
             && !s.shared
         {
-            return Some((s.page, s.layer));
+            return Some((s.page, s.layer, None));
         }
+        let origin = self.slots[slot as usize].as_ref().map_or(PLACEHOLDER, |s| s.origin);
         let (page, layer) = self.place(device, key, slot)?;
-        match self.slots[slot as usize].replace(Slot {
+        let stamp = self.stamp();
+        let back = match self.slots[slot as usize].replace(Slot {
             key,
             page,
             layer,
             shared: false,
+            revision: AtomicU64::new(stamp),
+            placed: stamp,
+            origin,
         }) {
             // (the placeholder layer stays: other slots show it)
-            Some(old) if old.shared => {}
+            Some(old) if old.shared => self.reserved_at(old.page, old.layer),
             Some(old) => {
                 self.release(old.page, old.layer);
                 self.bytes = self.bytes.saturating_sub(old.key.layer_bytes());
+                old.origin
             }
             None => {
                 // a freed slot filled again: no longer free
                 self.free_slots.retain(|r| r.0 != slot);
                 self.live += 1;
+                PLACEHOLDER
             }
-        }
+        };
         self.bytes += key.layer_bytes();
         self.set_loc(slot, pack(page, layer));
-        Some((page, layer))
+        Some((page, layer, Some(back)))
+    }
+
+    /// The reserved slot whose layer this is (the loading placeholder if
+    /// none is).
+    fn reserved_at(&self, page: u32, layer: u32) -> u32 {
+        self.page(page)
+            .and_then(|p| p.owners.get(layer as usize).copied())
+            .filter(|&s| s < RESERVED)
+            .unwrap_or(PLACEHOLDER)
+    }
+
+    /// This frame's journal leaves for the render thread as frame `index`:
+    /// its fresh slots wait for the frame's answer.
+    fn writes_sent(&mut self, index: u64) {
+        if self.fresh.is_empty() {
+            return;
+        }
+        while self.fresh_sent.len() >= FRESH_FRAMES {
+            self.fresh_sent.pop_front();
+        }
+        self.fresh_sent.push_back((index, std::mem::take(&mut self.fresh)));
+    }
+
+    /// The answer of frame `index`, with the slots whose texels it could
+    /// not write (`lost`): each of them given a layer of its own by that
+    /// frame shows what it showed before again ([`Fresh::back`]), not what
+    /// an earlier texture left in the layer, and the layer is freed. The
+    /// frames up to it are answered. Returns how many went back.
+    fn lost_in_frame(&mut self, index: u64, lost: &[u32]) -> usize {
+        let mut back = 0;
+        while self.fresh_sent.front().is_some_and(|(i, _)| *i <= index) {
+            let Some((i, fresh)) = self.fresh_sent.pop_front() else {
+                break;
+            };
+            if i != index || lost.is_empty() {
+                continue;
+            }
+            let lost: HashSet<u32> = lost.iter().copied().collect();
+            for f in fresh {
+                if lost.contains(&f.slot) && self.show_back(f) {
+                    back += 1;
+                }
+            }
+        }
+        back
+    }
+
+    /// `f.slot` shows its reserved slot again (`lost_in_frame`), the layer
+    /// of its own freed, as `target` frees one; its owner sends its texels
+    /// again into a new one. False when the slot moved on since (another
+    /// layer, written whole by a staged chain, freed, handed out again) or
+    /// is reserved. Writes made into the layer since do not keep it: in a
+    /// frame after this one (the render thread answers a frame late) they
+    /// may be lost as well, or cover part of it, and those still waiting
+    /// land in the freed layer before any write of its next owner, which
+    /// writes it whole; a texture whose later write did land shows the
+    /// reserved slot until its owner sends it again.
+    fn show_back(&mut self, f: Fresh) -> bool {
+        if f.slot < RESERVED || f.back >= RESERVED {
+            return false;
+        }
+        let Some((key, page, layer)) = self
+            .slots
+            .get(f.back as usize)
+            .and_then(Option::as_ref)
+            .map(|s| (s.key, s.page, s.layer))
+        else {
+            return false;
+        };
+        let stamp = self.stamp();
+        let Some(Some(s)) = self.slots.get_mut(f.slot as usize) else {
+            return false;
+        };
+        if s.shared || s.placed != f.placed {
+            return false;
+        }
+        let origin = s.origin;
+        let old = std::mem::replace(
+            s,
+            Slot {
+                key,
+                page,
+                layer,
+                shared: true,
+                revision: AtomicU64::new(stamp),
+                placed: stamp,
+                origin,
+            },
+        );
+        self.release(old.page, old.layer);
+        self.bytes = self.bytes.saturating_sub(old.key.layer_bytes());
+        self.set_loc(f.slot, pack(page, layer));
+        true
     }
 
     /// Whether new texels of this size for `slot` would need a new page
@@ -1052,12 +1382,12 @@ impl PageStore {
         if slot < RESERVED {
             return false;
         }
-        let Some((key, page, layer)) = self
+        let Some((key, page, layer, placed, origin)) = self
             .slots
             .get(slot as usize)
             .and_then(Option::as_ref)
             .filter(|s| !s.shared)
-            .map(|s| (s.key, s.page, s.layer))
+            .map(|s| (s.key, s.page, s.layer, s.placed, s.origin))
         else {
             return false;
         };
@@ -1094,11 +1424,16 @@ impl PageStore {
                 );
             }
         }
+        // (copied from the old layer: a lost write into it is lost in this
+        // one too, so the slot keeps its `placed`)
         self.slots[slot as usize] = Some(Slot {
             key: small,
             page: dst,
             layer: dst_layer,
             shared: false,
+            revision: AtomicU64::new(self.stamp()),
+            placed,
+            origin,
         });
         self.bytes = self.bytes.saturating_sub(key.layer_bytes()) + small.layer_bytes();
         self.set_loc(slot, pack(dst, dst_layer));
@@ -1182,6 +1517,9 @@ impl PageStore {
 
 pub struct TextureTable {
     pub layout: wgpu::BindGroupLayout,
+    /// its entries (the stochastic transparency's sample mask shader is
+    /// written against them, oit_stochastic.rs)
+    pub(crate) layout_entries: Vec<wgpu::BindGroupLayoutEntry>,
     pub bind_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     /// Packed location of every slot (`tex_loc` in common.wgsl).
@@ -1216,94 +1554,93 @@ impl TextureTable {
     /// `capacity`: slots (textures) of the table; `bindable`: elements the
     /// device lets a shader bind in one array, which bounds the pages.
     pub fn new(device: &wgpu::Device, writes: &mut GpuWrites, capacity: u32, bindable: u32, anisotropy: u16) -> Self {
+        Self::new_with_integrated(device, writes, capacity, bindable, anisotropy, false)
+    }
+
+    /// As [`Self::new`], with the selected adapter class for page allocation.
+    pub fn new_with_integrated(
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        capacity: u32,
+        bindable: u32,
+        anisotropy: u16,
+        integrated: bool,
+    ) -> Self {
         let partial = device.features().contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
         let limits = device.limits();
         let capacity = capacity.max(RESERVED + 1);
         let page_capacity = page_capacity(bindable, partial);
         let max_layers = limits.max_texture_array_layers.clamp(1, MAX_LAYERS);
+        // the ray-traced passes read the textures under their hits
+        // (rt_shadows.rs)
+        let stages = if device.features().contains(crate::rt_shadows::FEATURES) {
+            wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE
+        } else {
+            wgpu::ShaderStages::FRAGMENT
+        };
+        let layout_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: stages,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: NonZeroU32::new(page_capacity),
+            },
+            // the entries after the pages: `OTHER_DESCRIPTORS`
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: stages,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: stages,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(8),
+                },
+                count: None,
+            },
+        ];
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("textures"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: NonZeroU32::new(page_capacity),
-                },
-                // the entries after the pages: `OTHER_DESCRIPTORS`
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(4),
-                    },
-                    count: None,
-                },
-            ],
+            entries: &layout_entries,
         });
         let loc_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("texture locations"),
-            size: capacity as u64 * 4,
+            size: (u64::from(capacity) + 1) * 4,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut store = PageStore::new(capacity, page_capacity, max_layers, limits.max_texture_dimension_2d);
+        let mut store = PageStore::new_with_integrated(capacity, page_capacity, max_layers, limits.max_texture_dimension_2d, integrated);
         store.bc7 = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        for (slot, rgba) in [
-            (WHITE, [255u8, 255, 255, 255]),
-            (FLAT_NORMAL, [128, 128, 255, 255]),
-            (BLACK, [0, 0, 0, 255]),
-            (TRANSPARENT, [0, 0, 0, 0]),
-            (PLACEHOLDER, [148, 148, 156, 255]),
-            (MISSING, [127, 127, 127, 255]),
-        ] {
-            let created = store.create(
-                device,
-                writes,
-                &[MipLevel {
-                    width: 1,
-                    height: 1,
-                    data: &rgba,
-                }],
-            );
+        for slot in 0..RESERVED {
+            let Some(levels) = reserved_levels(slot) else {
+                continue;
+            };
+            let created = store.create(device, writes, &mip_levels(&levels));
             debug_assert_eq!(created, Some(slot));
         }
-        let ramp: Vec<u8> = TERRAIN_RAMP_PIXELS.iter().flat_map(|&v| [v, v, v, 255]).collect();
-        let ramp_mips = build_mips(256, 256, ramp, u32::MAX);
-        let levels: Vec<_> = ramp_mips
-            .iter()
-            .map(|(w, h, data)| MipLevel {
-                width: *w,
-                height: *h,
-                data,
-            })
-            .collect();
-        let created = store.create(device, writes, &levels);
-        debug_assert_eq!(created, Some(TERRAIN_RAMP));
         debug_assert_eq!(store.loc[WHITE as usize], WHITE_LOC);
         // the reserved slots are not counted in the statistics
         store.live = 0;
         store.bytes = 0;
         store.loc_dirty = None;
         store.created = false;
-        writes.write_buffer(&loc_buffer, 0, bytemuck::cast_slice(&store.loc));
         let sampler = Self::make_sampler(device, anisotropy);
         let bound = bound_len(&store, partial);
+        debug_assert!(page_locations_fit(&store.loc, bound));
+        writes.write_buffer(&loc_buffer, 0, bytemuck::bytes_of(&bound));
+        writes.write_buffer(&loc_buffer, 4, bytemuck::cast_slice(&store.loc));
         let bind_group = Self::build(device, &layout, &sampler, &loc_buffer, &store, bound);
         Self {
             layout,
+            layout_entries,
             bind_group,
             sampler,
             loc_buffer,
@@ -1315,7 +1652,7 @@ impl TextureTable {
             last_rebuild: Instant::now(),
             last_compact: Instant::now(),
             doomed: Default::default(),
-            worker: PageWorker::new(device),
+            worker: PageWorker::new(device, integrated),
             requests: PageRequests::default(),
             last_destroy: Instant::now(),
             shrinks: Vec::new(),
@@ -1433,9 +1770,13 @@ impl TextureTable {
     /// page would slow the uploads of the large sizes down at 60 frames a
     /// second (a 2048² texture fills a page).
     ///
-    /// True as well when the page thread cannot make the page (not started,
-    /// no answer in `REQUEST_TIMEOUT`, table full): the upload then creates
-    /// it or is refused, as before.
+    /// True as well when the page thread cannot make the page (not started
+    /// or gone, table full): the upload then creates it or is refused, as
+    /// before. A page that is late is waited for: the driver is slow to
+    /// allocate it, and the main thread would wait on the same allocation
+    /// (#4612). One the page thread could not make (video memory full) is
+    /// asked from it again a little later (`PageRequests::failed`); the
+    /// uploads wait meanwhile, with their texels.
     pub fn prepare_page(&mut self, slot: u32, (format, width, height, levels): (TexelFormat, u32, u32, u32), queued: u32) -> bool {
         self.receive_pages();
         let key = PageKey::of_chain(format, width, height, levels);
@@ -1455,7 +1796,8 @@ impl TextureTable {
     }
 
     /// Have the page thread make the next page of a size, unless it is at
-    /// it already. False when it cannot: the caller creates the page.
+    /// it already. False when it cannot (not started, or gone): the caller
+    /// creates the page.
     fn ask_for_page(&mut self, key: PageKey) -> bool {
         match self.requests.ask(key, Instant::now()) {
             Ask::Send => {
@@ -1466,19 +1808,53 @@ impl TextureTable {
                     false
                 }
             }
+            // a size the page thread could not make, asked again a little
+            // later; with the thread gone meanwhile, the caller makes it now
+            Ask::Wait if !self.worker.alive() && self.requests.failed.contains_key(&key) => {
+                self.requests.failed.remove(&key);
+                false
+            }
             Ask::Wait => true,
-            Ask::GiveUp => {
-                log::warn!("texture pages: no page from the page thread in {REQUEST_TIMEOUT:?}; created by the main thread");
+            // the driver is slow to allocate it (video memory full): the
+            // page thread is still at it, and the main thread would only
+            // freeze the window on the same allocation
+            Ask::Late { first } if self.worker.alive() => {
+                if first {
+                    log::warn!(
+                        "texture pages: a {}×{} page takes the driver over {REQUEST_TIMEOUT:?} (video memory full?); its textures wait for it",
+                        key.width,
+                        key.height
+                    );
+                }
+                true
+            }
+            Ask::Late { .. } => {
+                self.requests.done(key);
+                log::warn!("texture pages: the page thread is gone; pages are created by the main thread");
                 false
             }
         }
     }
 
-    /// Take the pages the page thread finished.
+    /// Take the pages the page thread finished, and its failures (video
+    /// memory full): the uploads of that size wait, and the page is asked
+    /// again a little later.
     fn receive_pages(&mut self) {
-        while let Ok(page) = self.worker.made.try_recv() {
-            self.requests.done(page.key);
-            self.store.add_spare(page);
+        while let Ok(reply) = self.worker.made.try_recv() {
+            match reply {
+                // (`page_backoff` is left as it is: a page carved out of a
+                // block the device already holds says nothing of whether a
+                // new one fits; only the caller's own success ends the wait)
+                PageReply::Made(page) => {
+                    self.requests.done(page.key);
+                    self.store.add_spare(page);
+                }
+                PageReply::Failed { key, layers, error } => {
+                    let now = Instant::now();
+                    self.requests.failed(key, now);
+                    self.store.page_failed(key, layers, &error, now);
+                }
+            }
         }
     }
 
@@ -1498,11 +1874,32 @@ impl TextureTable {
         self.store.create_placeholder()
     }
 
+    /// A streamed derived normal, flat until ready, without allocating texels.
+    pub fn create_normal_placeholder(&mut self) -> Option<u32> {
+        self.store.create_shared(FLAT_NORMAL)
+    }
+
     /// A texture that will not come: its slot, while it still shows the
     /// loading placeholder, shows the missing grey ([`MISSING`]). Costs no
     /// GPU work. False for a slot with texels of its own.
     pub fn show_missing(&mut self, slot: u32) -> bool {
         self.store.show_missing(slot)
+    }
+
+    /// A reserved slot's texels (white, the flat normal, the terrain ramp…)
+    /// written again where they are, after their staging buffer was refused
+    /// at start-up (`Renderer::take_lost_textures`). False for any other slot.
+    pub fn send_reserved_again(&mut self, writes: &mut GpuWrites, slot: u32) -> bool {
+        let Some(levels) = reserved_levels(slot) else {
+            return false;
+        };
+        let Some(Some(s)) = self.store.slots.get(slot as usize) else {
+            return false;
+        };
+        let (page, layer, count) = (s.page, s.layer, s.key.mips);
+        self.store.upload(writes, slot, page, layer, &mip_levels(&levels), count);
+        self.store.touch(slot);
+        true
     }
 
     /// Replace the contents of an existing slot (e.g. higher resolution).
@@ -1516,10 +1913,25 @@ impl TextureTable {
         self.store.replace_staged(device, uploads, slot, staged)
     }
 
+    /// After a refused `replace` / `replace_staged`: when to upload it
+    /// again if video memory was full (its page could not be made), `None`
+    /// if it was refused for good (size, format, table full).
+    pub fn retry_after_refusal(&self) -> Option<Instant> {
+        retry_after(self.store.refused_for_memory, self.store.page_backoff.next_try(), Instant::now())
+    }
+
     /// Size of the texture in a slot (level 0).
     pub fn size_of(&self, slot: u32) -> Option<(u32, u32)> {
         let s = self.store.slots.get(slot as usize)?.as_ref()?;
         Some((s.key.width, s.key.height))
+    }
+
+    /// How many times the texels of a slot were written (a number that
+    /// changes with every `create`, `replace`, `replace_staged` and
+    /// `write_region`), for a cache made from them. `None` for a free slot.
+    pub fn revision_of(&self, slot: u32) -> Option<u64> {
+        let s = self.store.slots.get(slot as usize)?.as_ref()?;
+        Some(s.revision.load(Ordering::Relaxed))
     }
 
     /// Diagnostic: where a slot lives (page, layer, size and levels).
@@ -1574,12 +1986,33 @@ impl TextureTable {
             width: w,
             height: h,
         };
-        writes.write_texture(&page.texture, dst, &data[..need]);
+        writes.write_slot_texture(&page.texture, dst, &data[..need], slot);
+        self.store.touch(slot);
         true
     }
 
     pub fn free(&mut self, slot: u32) {
         self.store.free(slot);
+    }
+
+    /// The journal of the frame leaves as frame `index` (`writes_sent`):
+    /// the slots it gave a layer of their own wait for that frame's answer.
+    pub fn writes_sent(&mut self, index: u64) {
+        self.store.writes_sent(index);
+    }
+
+    /// The journal of the frame was dropped, not sent (the renderer failed).
+    pub fn writes_dropped(&mut self) {
+        self.store.fresh.clear();
+    }
+
+    /// Frame `index` answered, with the slots whose texels it could not
+    /// write (`Renderer::take_lost_textures`): those it gave a layer of
+    /// their own show the loading placeholder again (or the reserved
+    /// texture they showed before) until sent again, not what an earlier
+    /// texture left in the layer. Returns how many.
+    pub fn lost_in_frame(&mut self, index: u64, lost: &[u32]) -> usize {
+        self.store.lost_in_frame(index, lost)
     }
 
     /// Ask for the `levels` finest levels of a slot to be dropped (memory
@@ -1660,7 +2093,11 @@ impl TextureTable {
             self.compacting = self.store.compact(device, uploads) && eager;
         }
         if let Some((lo, hi)) = self.store.loc_dirty.take() {
-            writes.write_buffer(&self.loc_buffer, lo as u64 * 4, bytemuck::cast_slice(&self.store.loc[lo..hi]));
+            writes.write_buffer(
+                &self.loc_buffer,
+                loc_buffer_offset(lo),
+                bytemuck::cast_slice(&self.store.loc[lo..hi]),
+            );
         }
         if std::mem::take(&mut self.store.created) {
             self.dirty = true;
@@ -1671,6 +2108,8 @@ impl TextureTable {
         }
         if self.dirty && (force || self.rebuild_now || self.last_rebuild.elapsed() >= REBUILD_THROTTLE) {
             self.bound = bound_len(&self.store, self.partial);
+            debug_assert!(page_locations_fit(&self.store.loc, self.bound));
+            writes.write_buffer(&self.loc_buffer, 0, bytemuck::bytes_of(&self.bound));
             self.bind_group = Self::build(device, &self.layout, &self.sampler, &self.loc_buffer, &self.store, self.bound);
             self.dirty = false;
             self.rebuild_now = false;
@@ -1699,6 +2138,21 @@ fn bound_for(last_live: Option<usize>, page_capacity: u32, partial: bool) -> u32
         return page_capacity;
     }
     last_live.map_or(1, |i| i as u32 + 1)
+}
+
+fn page_locations_fit(locations: &[u32], bound: u32) -> bool {
+    bound > 0 && locations.iter().all(|loc| (loc >> 16) < bound)
+}
+
+fn loc_buffer_offset(slot: usize) -> u64 {
+    (slot as u64 + 1) * std::mem::size_of::<u32>() as u64
+}
+
+#[cfg(test)]
+fn safe_texture_page_index(loc: u32, page_count: u32) -> u32 {
+    let page = loc >> 16;
+    let last_bound_page = page_count.saturating_sub(1);
+    if page > last_bound_page { 0 } else { page }
 }
 
 /// Generate a box-filtered mip chain from RGBA8 data (level 0 included).
@@ -1790,11 +2244,13 @@ pub fn alpha_coverage(data: &[u8], cutoff: u8) -> f32 {
 /// averages thin opaque texels with the empty ones around them, so a leaf,
 /// a blade of grass, a hair strand or a fence wire falls under the cutoff a
 /// few levels down and the foliage thins out with the distance. Each level
-/// from 1 on gets its alpha scaled so that the share of texels at or above
-/// the cutoff matches level 0's: the threshold of the level that keeps that
-/// share is found on its alpha histogram, and the level is scaled by
-/// cutoff / threshold. Level 0 and the colour are left as they are; a
-/// level that level 0 leaves fully drawn or fully hidden is not touched.
+/// from 1 on can have its alpha raised to restore level 0's share: find the
+/// threshold on its histogram and scale by cutoff / threshold. A fuller
+/// level stays at the plain average (LLImageBase::generateMip,
+/// indra/llimage/llimage.cpp). Never lower alpha: the same texture may be
+/// used with a higher material cutoff, and dimming even its opaque texels
+/// erased HUD panels (#2163, #2452). Level 0 and colour stay unchanged;
+/// fully drawn or fully hidden textures are not touched.
 pub fn preserve_alpha_coverage(mips: &mut [(u32, u32, Vec<u8>)], cutoff: u8) {
     let cutoff = cutoff.max(1);
     let Some(target) = mips.first().map(|(_, _, d)| alpha_coverage(d, cutoff)) else {
@@ -1818,7 +2274,10 @@ pub fn preserve_alpha_coverage(mips: &mut [(u32, u32, Vec<u8>)], cutoff: u8) {
             kept[t] = kept[t + 1] + hist[t];
         }
         let want = target * n as f32;
-        let threshold = (1..256usize)
+        if kept[usize::from(cutoff)] as f32 >= want {
+            continue;
+        }
+        let threshold = (1..=usize::from(cutoff))
             .min_by(|&a, &b| {
                 let da = (kept[a] as f32 - want).abs();
                 let db = (kept[b] as f32 - want).abs();
@@ -1837,6 +2296,13 @@ pub fn preserve_alpha_coverage(mips: &mut [(u32, u32, Vec<u8>)], cutoff: u8) {
             p[3] = (p[3] as u32 * cut / threshold).min(255) as u8;
         }
     }
+}
+
+/// When a texture refused by `replace` is uploaded again: at the pages'
+/// next try if video memory refused its page, `now` when no try is waiting
+/// any more; `None` when it was refused for good (size, format, table).
+fn retry_after(refused_for_memory: bool, next_try: Option<Instant>, now: Instant) -> Option<Instant> {
+    refused_for_memory.then(|| next_try.unwrap_or(now))
 }
 
 #[cfg(test)]
@@ -1863,6 +2329,18 @@ mod tests {
     /// average takes both, as the Legacy Viewer's mips; the weighted one
     /// keeps the blade's.
     #[test]
+    fn only_a_texture_refused_for_memory_is_uploaded_again() {
+        let now = Instant::now();
+        let later = now + std::time::Duration::from_secs(4);
+        // refused for its size or format, or the table full: for good
+        assert_eq!(retry_after(false, Some(later), now), None);
+        assert_eq!(retry_after(false, None, now), None);
+        // its page refused: at the pages' next try, or now if none waits
+        assert_eq!(retry_after(true, Some(later), now), Some(later));
+        assert_eq!(retry_after(true, None, now), Some(now));
+    }
+
+    #[test]
     fn empty_texels_colour_blends_into_the_mips() {
         let mut px = vec![0u8; 2 * 2 * 4];
         for (i, p) in px.chunks_mut(4).enumerate() {
@@ -1880,6 +2358,39 @@ mod tests {
         assert!((alpha_coverage(&mips[0].2, MASK_CUTOFF) - 0.25).abs() < 1e-3);
         // two levels down a line is a quarter of a texel: nothing draws
         assert_eq!(alpha_coverage(&mips[2].2, MASK_CUTOFF), 0.0);
+    }
+
+    #[test]
+    fn alpha_coverage_keeps_masked_hud_panels_at_the_creators_cutoff() {
+        // An opaque panel with a one-texel transparent border. Its 8 x 8
+        // mip already covers more than level 0 at the automatic cutoff.
+        // Scaling that coverage down made even its opaque centre 165/255:
+        // a HUD material cut at 200/255 disappeared altogether (#2163).
+        let mut pixels = [20, 40, 80, 255].repeat(64 * 64);
+        for y in 0..64 {
+            for x in 0..64 {
+                if x == 0 || y == 0 || x == 63 || y == 63 {
+                    pixels[(y * 64 + x) * 4 + 3] = 0;
+                }
+            }
+        }
+        let plain = build_mips(64, 64, pixels, 16);
+        assert!(alpha_coverage(&plain[3].2, 200) > 0.5);
+        let mut kept = plain.clone();
+        preserve_alpha_coverage(&mut kept, MASK_CUTOFF);
+        assert!(alpha_coverage(&kept[3].2, 200) > 0.5, "a 200/255 HUD panel must remain visible");
+        for (level, ((_, _, before), (_, _, after))) in plain.iter().zip(&kept).enumerate() {
+            for cutoff in [1, 128, 200, 255] {
+                assert!(
+                    alpha_coverage(after, cutoff) >= alpha_coverage(before, cutoff),
+                    "level {level}, cutoff {cutoff}: coverage preservation must not hide a panel the plain mip draws"
+                );
+            }
+            for (before, after) in before.as_chunks::<4>().0.iter().zip(after.as_chunks::<4>().0) {
+                assert_eq!(after[..3], before[..3]);
+                assert!(after[3] >= before[3], "level {level}: alpha must never decrease");
+            }
+        }
     }
 
     /// 128 × 128 texels, a quarter of them opaque, scattered (splitmix64).
@@ -2084,6 +2595,9 @@ mod tests {
                 page: 0,
                 layer: 0,
                 shared: false,
+                revision: AtomicU64::new(0),
+                placed: 0,
+                origin: PLACEHOLDER,
             }));
         }
         store
@@ -2106,6 +2620,29 @@ mod tests {
         // the reserved slots are never handed out nor freed
         store.free(WHITE);
         assert_eq!(store.create_placeholder(), None);
+    }
+
+    #[test]
+    fn every_write_to_a_slot_gives_it_a_new_revision() {
+        let mut store = bare_store(64, 64);
+        let (a, b) = (store.create_placeholder().unwrap(), store.create_placeholder().unwrap());
+        let rev = |s: &PageStore, slot: u32| s.slots[slot as usize].as_ref().unwrap().revision.load(Ordering::Relaxed);
+        let (ra, rb) = (rev(&store, a), rev(&store, b));
+        assert_ne!(ra, rb, "two slots never share one");
+        store.touch(a);
+        assert!(rev(&store, a) > ra, "a same-size reload changes it");
+        assert_eq!(rev(&store, b), rb, "another slot's does not");
+    }
+
+    #[test]
+    fn bump_normal_placeholder_shares_the_flat_normal_without_allocating_texels() {
+        let mut store = bare_store(64, 64);
+        store.slots[FLAT_NORMAL as usize].as_mut().unwrap().layer = 1;
+        let slot = store.create_shared(FLAT_NORMAL).unwrap();
+        assert_eq!(store.loc[slot as usize], pack(0, 1));
+        assert_eq!((store.bytes, store.pages.len(), store.live), (0, 0, 1));
+        store.free(slot);
+        assert_eq!((store.bytes, store.live), (0, 0));
     }
 
     #[test]
@@ -2142,6 +2679,99 @@ mod tests {
         assert_eq!(store.loc[waiting as usize], WHITE_LOC);
         assert_eq!(store.create_placeholder(), Some(waiting));
         assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
+    }
+
+    #[test]
+    fn a_lost_write_into_a_new_layer_shows_what_the_slot_showed_before() {
+        let mut store = bare_store(64, page_capacity(64, true));
+        for (slot, layer) in [(PLACEHOLDER, 4), (FLAT_NORMAL, 1)] {
+            if let Some(Some(s)) = store.slots.get_mut(slot as usize) {
+                s.layer = layer;
+            }
+            store.set_loc(slot, pack(0, layer));
+        }
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        // a slot given a layer of its own by a journal write, as `create`
+        // and `target` give one (no page behind it here)
+        let written = |store: &mut PageStore, back: u32| {
+            let slot = store.create_placeholder().expect("slot");
+            let revision = store.stamp();
+            store.slots[slot as usize] = Some(Slot {
+                key,
+                page: 0,
+                layer: 20 + slot,
+                shared: false,
+                revision: AtomicU64::new(revision),
+                placed: revision,
+                origin: back,
+            });
+            store.set_loc(slot, pack(0, 20 + slot));
+            store.bytes += key.layer_bytes();
+            store.fresh.push(Fresh {
+                slot,
+                placed: revision,
+                back,
+            });
+            slot
+        };
+        let [lost, again, whole, kept, freed, normal] =
+            [PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, PLACEHOLDER, FLAT_NORMAL].map(|back| written(&mut store, back));
+        store.writes_sent(5);
+        assert!(store.fresh.is_empty());
+        // since then: one written into in place (a media frame's dirty
+        // rect, the same frame or the next), one written whole by a staged
+        // chain, one freed and handed out again
+        store.touch(again);
+        store.written_whole(whole);
+        store.free(freed);
+        assert_eq!(store.create_placeholder(), Some(freed));
+        let bytes = store.bytes;
+        let back = store.lost_in_frame(5, &[lost, again, whole, freed, normal, WHITE]);
+        assert_eq!(back, 3);
+        assert_eq!(store.loc[lost as usize], store.loc[PLACEHOLDER as usize]);
+        assert!(store.slots[lost as usize].as_ref().is_some_and(|s| s.shared));
+        assert_eq!(
+            store.loc[normal as usize], store.loc[FLAT_NORMAL as usize],
+            "a derived normal shows the flat normal again"
+        );
+        assert_eq!(store.slots[normal as usize].as_ref().map(|s| s.origin), Some(FLAT_NORMAL));
+        assert_eq!(store.bytes, bytes - 3 * key.layer_bytes(), "their layers are freed");
+        assert_eq!(
+            store.loc[again as usize], store.loc[PLACEHOLDER as usize],
+            "written into since: that write may be lost too, or cover part of the layer"
+        );
+        assert_eq!(
+            store.loc[whole as usize],
+            pack(0, 20 + whole),
+            "written whole since: its texels stand"
+        );
+        assert_eq!(store.loc[kept as usize], pack(0, 20 + kept), "not lost");
+        assert_eq!(store.loc[freed as usize], store.loc[PLACEHOLDER as usize]);
+        assert!(store.fresh_sent.is_empty(), "the frame is answered");
+        // a frame answered without its slots in the list: written, kept
+        let earlier = written(&mut store, PLACEHOLDER);
+        store.writes_sent(6);
+        written(&mut store, PLACEHOLDER);
+        store.writes_sent(7);
+        assert_eq!(store.lost_in_frame(7, &[earlier]), 0);
+        assert_eq!(store.loc[earlier as usize], pack(0, 20 + earlier));
+        assert!(store.fresh_sent.is_empty());
+        // a journal dropped unsent keeps nothing; never more frames than in flight
+        written(&mut store, PLACEHOLDER);
+        store.fresh.clear();
+        for frame in 10..30 {
+            written(&mut store, PLACEHOLDER);
+            store.writes_sent(frame);
+        }
+        assert_eq!(store.fresh_sent.len(), FRESH_FRAMES);
+        assert_eq!(store.fresh_sent.front().map(|f| f.0), Some(30 - FRESH_FRAMES as u64));
+        // never a reserved slot
+        let placed = store.slots[WHITE as usize].as_ref().map(|s| s.placed).unwrap_or(0);
+        assert!(!store.show_back(Fresh {
+            slot: WHITE,
+            placed,
+            back: PLACEHOLDER
+        }));
     }
 
     /// Layers of successive pages of one size, each sized from the
@@ -2208,10 +2838,13 @@ mod tests {
         // received: the next page of that size is a new request
         requests.done(key(64));
         assert_eq!(requests.ask(key(64), t0 + ms(20)), Ask::Send);
-        // no answer: the caller creates the page, and may ask again later
+        // no answer yet: late, once for the log, then late still (never
+        // asked again while it is out), until it comes
         assert_eq!(requests.ask(key(64), t0 + ms(19) + REQUEST_TIMEOUT), Ask::Wait);
-        assert_eq!(requests.ask(key(64), t0 + ms(20) + REQUEST_TIMEOUT), Ask::GiveUp);
-        assert_eq!(requests.ask(key(64), t0 + ms(21) + REQUEST_TIMEOUT), Ask::Send);
+        assert_eq!(requests.ask(key(64), t0 + ms(20) + REQUEST_TIMEOUT), Ask::Late { first: true });
+        assert_eq!(requests.ask(key(64), t0 + ms(500) + REQUEST_TIMEOUT), Ask::Late { first: false });
+        requests.done(key(64));
+        assert_eq!(requests.ask(key(64), t0 + ms(600) + REQUEST_TIMEOUT), Ask::Send);
         assert_eq!(requests.ask(key(128), t0 + ms(30)), Ask::Wait);
     }
 
@@ -2329,6 +2962,79 @@ mod tests {
         assert_eq!(bound_for(Some(299), 16384, true), 300);
         // without partially bound arrays every element is bound
         assert_eq!(bound_for(Some(3), 2048, false), 2048);
+        assert!(page_locations_fit(&[0, 1, (299 << 16) | 7], bound_for(Some(299), 16384, true)));
+        assert!(!page_locations_fit(&[0, 1, (300 << 16) | 7], bound_for(Some(299), 16384, true)));
+        assert!(!page_locations_fit(&[0], 0));
+    }
+
+    #[test]
+    fn out_of_range_texture_locations_fall_back_to_a_bound_page() {
+        assert_eq!(safe_texture_page_index(7, 1), 0);
+        assert_eq!(safe_texture_page_index((2 << 16) | 9, 3), 2);
+        assert_eq!(safe_texture_page_index((3 << 16) | 9, 3), 0);
+        assert_eq!(safe_texture_page_index(u32::MAX, 0), 0);
+    }
+
+    #[test]
+    fn texture_location_buffer_reserves_word_zero_for_page_count() {
+        assert_eq!(loc_buffer_offset(0), 4);
+        assert_eq!(loc_buffer_offset(7), 32);
+    }
+
+    /// `texture_page_index` as common.wgsl defines it, with LF line endings
+    /// (a Windows checkout has CRLF).
+    fn page_helper() -> String {
+        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let start = common.find("fn texture_page_index(").expect("page helper in common.wgsl");
+        let end = start + common[start..].find("\n}\n").expect("end of the page helper") + 2;
+        common[start..end].to_owned()
+    }
+
+    #[test]
+    fn the_overlay_page_lookup_is_the_scene_helper() {
+        // rlva_overlay.wgsl has its own bindings: the same body, on its buffer
+        let overlay = include_str!("shaders/rlva_overlay.wgsl").replace("\r\n", "\n");
+        let expected = page_helper()
+            .replace("fn texture_page_index(", "fn page_of(")
+            .replace("tex_loc.", "locations.");
+        assert!(
+            overlay.contains(&expected),
+            "rlva_overlay.wgsl's page_of differs from common.wgsl's texture_page_index"
+        );
+    }
+
+    #[test]
+    fn every_scene_page_lookup_uses_the_bound_page_helper() {
+        let common = include_str!("shaders/common.wgsl");
+        assert_eq!(common.matches("fn texture_page_index(").count(), 1);
+        assert!(common.contains("let last_bound_page = max(tex_loc.page_count, 1u) - 1u;"));
+        assert!(common.contains("return select(page, 0u, page > last_bound_page);"));
+        let shader_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        for entry in std::fs::read_dir(shader_dir).expect("shader source directory") {
+            let path = entry.expect("shader directory entry").path();
+            if path.extension() != Some(std::ffi::OsStr::new("wgsl")) {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("WGSL shader source");
+            for (at, _) in source.match_indices("tex_pages[") {
+                assert!(
+                    source[at..].starts_with("tex_pages[texture_page_index("),
+                    "unbounded texture page lookup at {}:{at}",
+                    path.display()
+                );
+            }
+            // any other shader binding the page array (the RLVa overlay):
+            // the table with its page-count header, never a raw page index
+            if source.contains("binding_array<texture_2d_array<f32>>") {
+                assert!(
+                    !source.contains("@binding(2) var<storage, read> locations: array<u32>")
+                        && !source.contains("@binding(2) var<storage, read> tex_loc: array<u32>"),
+                    "flat texture location table in {}: the first word is the page count",
+                    path.display()
+                );
+                assert!(!source.contains("[loc >> 16u]"), "unbounded page index in {}", path.display());
+            }
+        }
     }
 
     #[test]
@@ -2418,7 +3124,7 @@ mod tests {
         let rows: u32 = (0..k.mips).map(|l| k.format.rows(level_dim(k.height, l))).sum();
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: rows as u64 * 256,
+            size: crate::readback::readback_size(rows as u64 * 256),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -2896,6 +3602,194 @@ mod tests {
         assert_eq!(store.loc[again as usize], grey_loc);
     }
 
+    /// A journal write lost (its staging refused, write_staging.rs) into a
+    /// layer it had just given its slot: once the frame is answered, the
+    /// slot shows what it showed before, not the layer's leftovers; the
+    /// texture sent again lands; a write over the slot's own layer leaves
+    /// its older texels; one written into since, in its frame or the next,
+    /// shows the placeholder too; a derived normal's lost upgrade shows the
+    /// flat normal. `cargo test --workspace lost_write -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_lost_write_into_a_new_layer_shows_the_placeholder_on_the_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let max_layers = device.limits().max_texture_array_layers.min(MAX_LAYERS);
+        let mut store = PageStore::new(4096, 64, max_layers, 4096);
+        let mut writes = GpuWrites::default();
+        const GREY: [u8; 4] = [148, 148, 156, 255];
+        for slot in 0..RESERVED {
+            let texel = if slot == PLACEHOLDER { GREY } else { [slot as u8; 4] };
+            let one = [MipLevel {
+                width: 1,
+                height: 1,
+                data: &texel,
+            }];
+            assert_eq!(store.create(&device, &mut writes, &one), Some(slot));
+        }
+        writes.replay(&mut QueueSink(&queue));
+        store.writes_sent(0);
+        assert_eq!(store.lost_in_frame(0, &[]), 0);
+        let chain = |seed: u32| -> Vec<Vec<u8>> { (0..5).map(|l| texels(seed, 16, 16, l)).collect() };
+        let as_mips = |levels: &[Vec<u8>]| -> Vec<(u32, Vec<u8>)> {
+            levels
+                .iter()
+                .enumerate()
+                .map(|(l, d)| (level_dim(16, l as u32), d.clone()))
+                .collect()
+        };
+        let replace = |store: &mut PageStore, writes: &mut GpuWrites, slot: u32, levels: &[Vec<u8>]| {
+            let owned = as_mips(levels);
+            let m: Vec<MipLevel> = owned
+                .iter()
+                .map(|(d, data)| MipLevel {
+                    width: *d,
+                    height: *d,
+                    data,
+                })
+                .collect();
+            store.replace(&device, writes, slot, &m)
+        };
+        let (bytes, used) = (store.bytes, store.page(0).map(|p| p.layers.used()));
+        // first texels of a loading texture, lost: the grey again, its layer freed
+        let waiting = store.create_placeholder().expect("slot");
+        let first = chain(1);
+        assert!(replace(&mut store, &mut writes, waiting, &first));
+        assert_ne!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
+        writes.clear();
+        store.writes_sent(1);
+        assert_eq!(store.lost_in_frame(1, &[waiting]), 1);
+        assert_eq!(store.loc[waiting as usize], store.loc[PLACEHOLDER as usize]);
+        assert_eq!((store.bytes, store.page(0).map(|p| p.layers.used())), (bytes, used));
+        assert_eq!(read_back(&device, &queue, &store, waiting), vec![GREY.to_vec()]);
+        // sent again, it lands
+        assert!(replace(&mut store, &mut writes, waiting, &first));
+        writes.replay(&mut QueueSink(&queue));
+        store.writes_sent(2);
+        assert_eq!(store.lost_in_frame(2, &[]), 0);
+        assert_eq!(read_back(&device, &queue, &store, waiting), first);
+        // a same-size reload lost: written over in place, its texels stand
+        let loc = store.loc[waiting as usize];
+        assert!(replace(&mut store, &mut writes, waiting, &chain(2)));
+        writes.clear();
+        store.writes_sent(3);
+        assert_eq!(store.lost_in_frame(3, &[waiting]), 0);
+        assert_eq!(store.loc[waiting as usize], loc);
+        assert_eq!(read_back(&device, &queue, &store, waiting), first);
+        // a derived normal lost: the flat normal again
+        let normal = store.create_shared(FLAT_NORMAL).expect("slot");
+        assert!(replace(&mut store, &mut writes, normal, &chain(3)));
+        writes.clear();
+        store.writes_sent(4);
+        assert_eq!(store.lost_in_frame(4, &[normal]), 1);
+        assert_eq!(store.loc[normal as usize], store.loc[FLAT_NORMAL as usize]);
+        // a texture made at once, lost: the loading grey
+        let made = {
+            let owned = as_mips(&chain(4));
+            let m: Vec<MipLevel> = owned
+                .iter()
+                .map(|(d, data)| MipLevel {
+                    width: *d,
+                    height: *d,
+                    data,
+                })
+                .collect();
+            store.create(&device, &mut writes, &m).expect("slot")
+        };
+        writes.clear();
+        store.writes_sent(5);
+        assert_eq!(store.lost_in_frame(5, &[made]), 1);
+        assert_eq!(read_back(&device, &queue, &store, made), vec![GREY.to_vec()]);
+        // made, then written into in the same frame (a media texture: its
+        // black, then its frame's rect), both lost: the loading grey
+        let made_into = |store: &mut PageStore, writes: &mut GpuWrites, seed: u32| {
+            let owned = as_mips(&chain(seed));
+            let m: Vec<MipLevel> = owned
+                .iter()
+                .map(|(d, data)| MipLevel {
+                    width: *d,
+                    height: *d,
+                    data,
+                })
+                .collect();
+            let slot = store.create(&device, writes, &m).expect("slot");
+            store.touch(slot);
+            slot
+        };
+        let media = made_into(&mut store, &mut writes, 5);
+        writes.clear();
+        store.writes_sent(6);
+        assert_eq!(store.lost_in_frame(6, &[media]), 1);
+        assert_eq!(read_back(&device, &queue, &store, media), vec![GREY.to_vec()]);
+        // made in one frame, written into in the next before the first is
+        // answered (the render thread answers a frame late), both lost
+        let late = made_into(&mut store, &mut writes, 6);
+        writes.clear();
+        store.writes_sent(7);
+        store.touch(late);
+        store.writes_sent(8);
+        assert_eq!(store.lost_in_frame(7, &[late]), 1);
+        assert_eq!(store.lost_in_frame(8, &[late]), 0);
+        assert_eq!(read_back(&device, &queue, &store, late), vec![GREY.to_vec()]);
+        // a derived normal whose texels landed, then a lost upgrade to
+        // another size: the flat normal again, not the loading grey
+        assert!(replace(&mut store, &mut writes, normal, &chain(3)));
+        writes.replay(&mut QueueSink(&queue));
+        store.writes_sent(9);
+        assert_eq!(store.lost_in_frame(9, &[]), 0);
+        assert_eq!(read_back(&device, &queue, &store, normal), chain(3));
+        let bigger: Vec<Vec<u8>> = (0..6).map(|l| texels(7, 32, 32, l)).collect();
+        let m: Vec<MipLevel> = bigger
+            .iter()
+            .enumerate()
+            .map(|(l, data)| MipLevel {
+                width: level_dim(32, l as u32),
+                height: level_dim(32, l as u32),
+                data,
+            })
+            .collect();
+        assert!(store.replace(&device, &mut writes, normal, &m));
+        writes.clear();
+        store.writes_sent(10);
+        assert_eq!(store.lost_in_frame(10, &[normal]), 1);
+        assert_eq!(store.loc[normal as usize], store.loc[FLAT_NORMAL as usize]);
+        assert_eq!(read_back(&device, &queue, &store, normal), vec![vec![FLAT_NORMAL as u8; 4]]);
+        // the media texture's owner fills it again whole
+        // (`MediaManager::texture_lost`: its next frame is fresh, a
+        // `replace_texture` of the full size): a layer of its own again, so
+        // `TextureTable::write_region` draws its rects into it
+        assert!(replace(&mut store, &mut writes, media, &chain(5)));
+        writes.replay(&mut QueueSink(&queue));
+        store.writes_sent(11);
+        assert_eq!(store.lost_in_frame(11, &[]), 0);
+        assert!(!store.slots[media as usize].as_ref().expect("slot").shared);
+        assert_eq!(read_back(&device, &queue, &store, media), chain(5));
+        // a page table with no room left: no page is made for a new size
+        // (made then dropped, at each texture that asks again)
+        let mut full = PageStore::new(64, 1, max_layers, 4096);
+        let one = [MipLevel {
+            width: 1,
+            height: 1,
+            data: &GREY,
+        }];
+        assert!(full.create(&device, &mut writes, &one).is_some());
+        let big = vec![7u8; 32 * 32 * 4];
+        let other = [MipLevel {
+            width: 32,
+            height: 32,
+            data: &big,
+        }];
+        let made = full.made.inline;
+        assert!(full.create(&device, &mut writes, &other).is_none());
+        assert_eq!(full.made.inline, made, "no page made");
+        writes.clear();
+    }
+
     /// Randomized GPU check of the page store: creations, upgrades to the
     /// same or another size, frees, slot reuse and compaction interleaved
     /// (as streaming and eviction do), with every live slot read back from
@@ -3109,6 +4003,155 @@ mod tests {
         assert!(!table.prepare_page(extra, (TexelFormat::Rgba8, 32, 32, 6), 0));
     }
 
+    /// #4612, #4683: a page the page thread is late with (the driver slow
+    /// to allocate it, video memory full) is waited for, never made by the
+    /// main thread, which froze the window on the same allocation; after a
+    /// failure the page thread reports, the upload waits with its texels
+    /// (not refused: nothing to decode again) and the page is asked from the
+    /// page thread again, again without a page made here. A second failure
+    /// within the caller's wait does not push that wait back.
+    #[test]
+    fn a_late_or_failed_page_is_never_made_by_the_main_thread() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let mut writes = GpuWrites::default();
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
+        let (inline, pages) = (table.pages_made().inline, table.pages());
+        let chain = (TexelFormat::Rgba8, 64, 64, 7);
+        let key = PageKey::of_chain(chain.0, chain.1, chain.2, chain.3);
+        let slot = table.create_placeholder().expect("slot");
+        // asked from the page thread long ago, no answer yet
+        let long_ago = Instant::now() - REQUEST_TIMEOUT - Duration::from_millis(1);
+        table.requests.asked.insert(key, (long_ago, false));
+        for _ in 0..3 {
+            assert!(!table.prepare_page(slot, chain, 0), "a late page is waited for");
+        }
+        assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
+        // the page thread answers that video memory could not hold it
+        table
+            .worker
+            .reply_tx
+            .send(PageReply::Failed {
+                key,
+                layers: 96,
+                error: "out of device memory".into(),
+            })
+            .expect("reply");
+        // the upload waits with its texels, with no page tried here, and
+        // the page thread is not asked again at once
+        for _ in 0..3 {
+            assert!(!table.prepare_page(slot, chain, 0), "the upload waits after a failure");
+        }
+        assert!(table.requests.failed.contains_key(&key));
+        assert!(!table.requests.asked.contains_key(&key));
+        assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
+        // the caller's own tries wait (`page_backoff`), but the upload is
+        // only waiting, not refused: nothing to decode again
+        assert!(table.store.page_backoff.waiting());
+        assert_eq!(table.retry_after_refusal(), None);
+        // another failure while that wait runs: its deadline stays put
+        let deadline = table.store.page_backoff.next_try();
+        table
+            .worker
+            .reply_tx
+            .send(PageReply::Failed {
+                key,
+                layers: 96,
+                error: "out of device memory".into(),
+            })
+            .expect("reply");
+        assert!(!table.prepare_page(slot, chain, 0));
+        assert_eq!(table.store.page_backoff.next_try(), deadline);
+        // a little later (video memory free again): the page thread is asked
+        // again, makes the page, and the upload goes
+        table.requests.failed.insert(key, long_ago);
+        let t0 = Instant::now();
+        while !table.prepare_page(slot, chain, 0) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "no page from the page thread");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let levels: Vec<Vec<u8>> = (0..7).map(|l| texels(0, 64, 64, l)).collect();
+        let mips: Vec<MipLevel> = levels
+            .iter()
+            .enumerate()
+            .map(|(l, d)| MipLevel {
+                width: level_dim(64, l as u32),
+                height: level_dim(64, l as u32),
+                data: d,
+            })
+            .collect();
+        assert!(table.replace(&device, &mut writes, slot, &mips));
+        let made = table.pages_made();
+        assert_eq!((made.inline, made.threaded, table.pages()), (inline, 1, pages + 1));
+        // a page the page thread made says nothing of whether the caller's
+        // own new page fits: its wait goes on
+        assert!(table.store.page_backoff.waiting());
+    }
+
+    /// A page thread that is gone makes no page: a late one is then made by
+    /// the caller, as before the page thread existed.
+    #[test]
+    fn a_late_page_is_made_by_the_caller_once_the_page_thread_is_gone() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        }))
+        .expect("GPU device");
+        let mut writes = GpuWrites::default();
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
+        let (inline, pages) = (table.pages_made().inline, table.pages());
+        let chain = (TexelFormat::Rgba8, 64, 64, 7);
+        let key = PageKey::of_chain(chain.0, chain.1, chain.2, chain.3);
+        let slot = table.create_placeholder().expect("slot");
+        // the page thread ends once nothing can send it work
+        table.worker.tx = None;
+        let t0 = Instant::now();
+        while table.worker.alive() {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the page thread did not end");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // a page asked from it long ago: the caller makes it now
+        let long_ago = Instant::now() - REQUEST_TIMEOUT - Duration::from_millis(1);
+        table.requests.asked.insert(key, (long_ago, false));
+        assert!(table.prepare_page(slot, chain, 0), "with no page thread the upload goes");
+        assert!(!table.requests.asked.contains_key(&key));
+        let levels: Vec<Vec<u8>> = (0..7).map(|l| texels(0, 64, 64, l)).collect();
+        let mips: Vec<MipLevel> = levels
+            .iter()
+            .enumerate()
+            .map(|(l, d)| MipLevel {
+                width: level_dim(64, l as u32),
+                height: level_dim(64, l as u32),
+                data: d,
+            })
+            .collect();
+        assert!(table.replace(&device, &mut writes, slot, &mips));
+        assert_eq!((table.pages_made().inline, table.pages()), (inline + 1, pages + 1));
+    }
+
     /// The whole table on the GPU as the renderer uses it: random creations,
     /// upgrades, frees and compactions between "frames" (`maintain`), then
     /// every live slot is sampled through the bind group and the location
@@ -3138,24 +4181,33 @@ mod tests {
         let mut uploads = UploadQueue::new(&device, true);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
+            // common.wgsl's own page helper, not a copy of it
             source: wgpu::ShaderSource::Wgsl(
-                "enable wgpu_binding_array;
+                format!(
+                    "enable wgpu_binding_array;
                 @group(0) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
                 @group(0) @binding(1) var tex_sampler: sampler;
-                @group(0) @binding(2) var<storage, read> tex_loc: array<u32>;
-                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+                struct TextureLocations {{
+                    page_count: u32,
+                    values: array<u32>,
+                }}
+                @group(0) @binding(2) var<storage, read> tex_loc: TextureLocations;
+                {helper}
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
                     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
                     return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
-                }
-                @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+                }}
+                @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
                     // row 0: level 0, row 1: the last level (first texel of each)
-                    let loc = tex_loc[u32(p.x)];
-                    let levels = textureNumLevels(tex_pages[loc >> 16u]);
+                    let loc = tex_loc.values[u32(p.x)];
+                    let levels = textureNumLevels(tex_pages[texture_page_index(loc)]);
                     let level = select(0u, levels - 1u, p.y > 1.0);
-                    let dims = textureDimensions(tex_pages[loc >> 16u], level);
+                    let dims = textureDimensions(tex_pages[texture_page_index(loc)], level);
                     let uv = vec2<f32>(0.5) / vec2<f32>(dims);
-                    return textureSampleLevel(tex_pages[loc >> 16u], tex_sampler, uv, loc & 0xffffu, f32(level));
-                }"
+                    return textureSampleLevel(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, f32(level));
+                }}",
+                    helper = page_helper()
+                )
                 .into(),
             ),
         });
@@ -3203,7 +4255,7 @@ mod tests {
         let sample_all = |table: &TextureTable| -> Vec<u8> {
             let buf = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: SLOTS as u64 * 8,
+                size: crate::readback::readback_size(SLOTS as u64 * 8),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
@@ -3326,6 +4378,23 @@ mod tests {
             table.maintain(&device, &mut writes.borrow_mut(), &mut uploads, false);
             run_frame(&queue, &writes, &mut uploads);
             let px = sample_all(&table);
+            if frame == 0 {
+                let slot = *live.keys().next().expect("a live texture");
+                let saved_loc = table.store.loc[slot as usize];
+                let invalid_page = table.bound << 16;
+                queue.write_buffer(
+                    &table.loc_buffer,
+                    loc_buffer_offset(slot as usize),
+                    bytemuck::bytes_of(&invalid_page),
+                );
+                let fallback = sample_all(&table);
+                assert_eq!(
+                    &fallback[slot as usize * 4..][..4],
+                    &[255, 255, 255, 255],
+                    "an out-of-range page must fall back to reserved page 0"
+                );
+                queue.write_buffer(&table.loc_buffer, loc_buffer_offset(slot as usize), bytemuck::bytes_of(&saved_loc));
+            }
             for (&slot, &(id, (w, h))) in &live {
                 let at = |row: u32| &px[(row * SLOTS + slot) as usize * 4..][..4];
                 let last = 31 - w.max(h).leading_zeros();

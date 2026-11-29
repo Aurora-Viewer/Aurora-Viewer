@@ -23,6 +23,7 @@ query($o: String!, $r: String!) {
             ... on StatusContext { context state }
           } }
         } } } }
+        authored: commits(last: 20) { nodes { commit { committedDate parents { totalCount } } } }
         comments(last: 10) { nodes { body createdAt } }
       }
     }
@@ -34,9 +35,12 @@ query($o: String!, $r: String!) {
 }
 '@
 
-# A PR a human put on hold carries this label (AGENTS.md section 9): the
-# tools hide it until the label is removed, unless it is in the merge queue.
+# A PR a human put on hold carries this label (AGENTS.md section 9), and an
+# outside contributor's PR waiting for a review slot the other (Review slots
+# workflow): the tools hide both until the label is removed, unless the PR
+# is in the merge queue.
 $OnHoldLabel = 'on-hold'
+$HiddenLabels = @($OnHoldLabel, 'waiting-for-slot')
 
 # Shared with the background runspace: the last answer, its time, an error.
 $GitHub = [hashtable]::Synchronized(@{ Data = $null; Error = $null; Updated = $null; Version = 0; Force = $false; Stop = $false })
@@ -44,11 +48,14 @@ $GitHubWatch = $null
 $PrSeen = $null       # last snapshot, to notice what changed (notifications)
 $PrSeenVersion = 0
 
-# owner/name of the repository, from its origin remote
+# owner/name of the main repository (Get-MainRepo, scripts/common.ps1:
+# origin, or upstream in a clone of a personal fork)
 function Get-RepoSlug {
-    $origin = (git -C $Paths.Repo remote get-url origin 2>$null)
-    if ($origin -match 'github\.com[:/](?<owner>[^/]+)/(?<name>[^/]+?)(\.git)?$') {
-        [pscustomobject]@{ Owner = $Matches.owner; Name = $Matches.name; Slug = "$($Matches.owner)/$($Matches.name)" }
+    . (Join-Path (Split-Path $PSScriptRoot -Parent) 'common.ps1')
+    $slug = Get-MainRepo $Paths.Repo
+    if ($slug) {
+        $owner, $name = $slug -split '/', 2
+        [pscustomobject]@{ Owner = $owner; Name = $name; Slug = $slug }
     }
 }
 
@@ -125,6 +132,16 @@ function Format-Ago([datetime]$When) {
     else { "$([int]$t.TotalDays) d ago" }
 }
 
+# Date of a PR's last commit of its own: merges of main into the branch (two
+# parents) bring nothing the reviewer asked for, so a PR waiting on its author
+# stays waiting through them. Falls back to the last commit when the 20 read
+# are all merges.
+function Get-LastAuthoredCommit($Pr) {
+    $own = @($Pr.authored.nodes | Where-Object { $_.commit.parents.totalCount -lt 2 })
+    if ($own.Count) { return $own[-1].commit.committedDate }
+    $Pr.commits.nodes[0].commit.committedDate
+}
+
 # What a pull request looks like on screen.
 function Get-PrRows {
     $repo = if ($GitHub.Data) { $GitHub.Data.data.repository }
@@ -184,9 +201,10 @@ function Get-PrRows {
         # waiting on its author: a draft, a red CI, or changes asked for since
         # its last commit (a GitHub review requesting changes, or a comment
         # opening with "## Maintainer review" or "## Changes requested" that
-        # the agent's later "## Review" ✅ has not answered). A new commit
-        # brings it back among the PRs to review.
-        $lastCommit = $p.commits.nodes[0].commit.committedDate
+        # the agent's later "## Review" ✅ has not answered). A new commit of
+        # its own brings it back among the PRs to review; a merge of main
+        # does not (Get-LastAuthoredCommit).
+        $lastCommit = Get-LastAuthoredCommit $p
         $lastWord = $p.comments.nodes | Where-Object { $_.body -match '^\s*## (Review|Relecture|Maintainer review|Changes requested)' } | Select-Object -Last 1
         $asked = $lastWord -and $lastWord.body -match '^\s*## (Maintainer review|Changes requested)' -and $lastWord.body -notmatch 'Verdict ?: ✅' -and
             (-not $lastCommit -or [datetime]$lastWord.createdAt -gt [datetime]$lastCommit)
@@ -210,7 +228,7 @@ function Get-PrRows {
             QueueState = $queueState; Queue = $queue; QueueColor = $queueColor; QueueSince = $queueSince; QueuePosition = $position
             ReviewState = $reviewState; Verdict = $verdict; VerdictColor = $verdictColor; Status = $status
             Waiting = $waiting
-            OnHold = -not $queueState -and [bool]@($p.labels.nodes | Where-Object { $_.name -eq $OnHoldLabel }).Count
+            OnHold = -not $queueState -and [bool]@($p.labels.nodes | Where-Object { $HiddenLabels -contains $_.name }).Count
         }
     }
 }
@@ -262,8 +280,17 @@ function Get-PrSummary {
     $segments
 }
 
-# A Windows notification (toast); a beep when they are not available.
+# A desktop notification (a toast on Windows); a beep when they are not available.
 function Send-Toast([string]$Title, [string]$Text) {
+    if ($IsLinux) {
+        $sent = $false
+        if (Get-Command notify-send -CommandType Application -ErrorAction SilentlyContinue) {
+            notify-send --app-name='Aurora Tools' -- $Title $Text 2>$null
+            $sent = $LASTEXITCODE -eq 0
+        }
+        if (-not $sent) { [Console]::Beep() }
+        return
+    }
     try {
         [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
         [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
@@ -394,7 +421,7 @@ function Show-PrPanel {
                     'UpArrow' { if ($rows) { $sel = ($sel - 1 + $rows.Count) % $rows.Count } }
                     'DownArrow' { if ($rows) { $sel = ($sel + 1) % $rows.Count } }
                     { $_ -in 'Escape', 'Backspace' } { return }
-                    { $_ -in 'Enter', 'O' } { if ($rows) { Start-Process $rows[[Math]::Min($sel, $rows.Count - 1)].Url } }
+                    { $_ -in 'Enter', 'O' } { if ($rows) { Open-External $rows[[Math]::Min($sel, $rows.Count - 1)].Url } }
                     'R' { $GitHub.Force = $true }
                 }
                 $lastDraw = [DateTime]::MinValue

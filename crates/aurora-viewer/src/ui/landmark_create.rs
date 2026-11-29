@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloatercreatelandmark.cpp,
+//   newview/llfloatercreatelandmark.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/lllandmarkactions.cpp,
+//   newview/lllandmarkactions.h, newview/lllocationinputctrl.cpp,
+//   newview/lllocationinputctrl.h, newview/llpanellandmarkinfo.cpp,
+//   newview/llpanellandmarkinfo.h
+//     Copyright (C) 2010-2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Create Landmark", port of LLFloaterCreateLandmark
 //! (indra/newview/llfloatercreatelandmark.cpp) with
 //! LLLandmarkActions::createLandmarkHere and landmarkAlreadyExists
@@ -145,7 +161,7 @@ pub fn folders(inv: &Inventory) -> Vec<(Uuid, String)> {
             below.push((id, full_name(inv, id)));
         }
     }
-    below.sort_by(|a, b| a.1.cmp(&b.1));
+    below.sort_by(|a, b| crate::natural_order::cmp(&a.1, &b.1));
     out.extend(below);
     out
 }
@@ -154,9 +170,20 @@ pub fn folders(inv: &Inventory) -> Vec<(Uuid, String)> {
 /// empty and something changed, and move it to `folder` when it is another.
 pub fn save_change(inv: &Inventory, item: Uuid, title: &str, notes: &str, folder: Uuid) -> Option<Mutation> {
     let it = inv.items.get(&item)?;
-    let (title, notes) = (title.trim(), notes.trim());
+    let title = if title == it.name { title } else { title.trim() };
+    let notes = if notes == it.desc { notes } else { notes.trim() };
+    if crate::text_validation::require_edit(widgets::TextPolicy::Ascii, &it.name, title).is_err()
+        || crate::text_validation::require_edit(widgets::TextPolicy::MultilineNoPipe, &it.desc, notes).is_err()
+    {
+        return None;
+    }
     let mut body = Llsd::new_map();
-    if let Ok(name) = crate::world::inventory::actions::clean_name(title)
+    let name = if title == it.name {
+        Ok(it.name.clone())
+    } else {
+        crate::world::inventory::actions::clean_name(title)
+    };
+    if let Ok(name) = name
         && (it.name != name || it.desc != notes)
     {
         body.insert("name", name);
@@ -256,9 +283,9 @@ impl CreateLandmarkUi {
 
     /// The lit star: the landmark of this parcel in the window's edit form
     /// (LLPanelLandmarkInfo: title, folder, notes), with Delete.
-    pub fn open_edit(&mut self, inv: &Inventory, item: Uuid) {
+    pub fn open_edit(&mut self, ctx: &egui::Context, inv: &Inventory, item: Uuid) {
         let Some(it) = inv.items.get(&item) else { return };
-        self.open = true;
+        widgets::open_floater(ctx, WINDOW, &mut self.open);
         self.editing = true;
         self.waiting = false;
         self.new_folder = None;
@@ -270,16 +297,19 @@ impl CreateLandmarkUi {
 
     /// LLFloaterReg::showInstance("add_landmark", dest_folder): open the
     /// window and create the landmark (onOpen, setLandmarkInfo). Already open:
-    /// it is only brought back, without a second landmark.
-    pub fn open(&mut self, world: &World, dest: Option<Uuid>) -> Option<NetCommand> {
+    /// it is only brought back, expanded when minimized, without a second
+    /// landmark.
+    pub fn open(&mut self, ctx: &egui::Context, world: &World, dest: Option<Uuid>) -> Option<NetCommand> {
         if world.rlva.has("showloc") {
             return None;
         }
         if self.open {
+            widgets::open_floater(ctx, WINDOW, &mut self.open);
             return None;
         }
         let inv = &world.inventory;
-        self.open = true;
+        // closed while minimized by @showloc, it opens expanded
+        widgets::open_floater(ctx, WINDOW, &mut self.open);
         self.editing = false;
         self.item = None;
         self.waiting = false;
@@ -393,11 +423,9 @@ impl CreateLandmarkUi {
             );
             ui.add_space(8.0);
             label(ui, aurora_i18n::tr!("landmark-create-name"));
-            ui.add(
-                egui::TextEdit::singleline(&mut self.title)
-                    .char_limit(63)
-                    .desired_width(f32::INFINITY),
-            );
+            widgets::restricted_text_field(ui, true, &mut self.title, widgets::TextPolicy::Ascii, |b, _| {
+                egui::TextEdit::singleline(b).char_limit(63).desired_width(f32::INFINITY)
+            });
             ui.add_space(6.0);
             label(ui, aurora_i18n::tr!("landmark-create-folder"));
             let selected = list.iter().find(|(id, _)| *id == self.folder).map_or("", |(_, n)| n.as_str());
@@ -425,10 +453,9 @@ impl CreateLandmarkUi {
             }
             ui.add_space(6.0);
             label(ui, aurora_i18n::tr!("landmark-create-notes"));
-            let mut notes = egui::TextEdit::multiline(&mut self.notes)
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .show(ui);
+            let mut notes = widgets::restricted_text_edit(ui, true, &mut self.notes, widgets::TextPolicy::MultilineNoPipe, |b, _| {
+                egui::TextEdit::multiline(b).desired_rows(4).desired_width(f32::INFINITY)
+            });
             // spell checked, as floater_create_landmark.xml
             crate::ui::spelling::field(ui, p, &mut notes, &mut self.notes, false);
             ui.add_space(10.0);
@@ -460,7 +487,9 @@ impl CreateLandmarkUi {
                         .color(p.ink),
                 );
                 ui.add_space(6.0);
-                let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                let r = widgets::restricted_text_field(ui, true, name, widgets::TextPolicy::Ascii, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(f32::INFINITY)
+                });
                 r.request_focus();
                 if r.lost_focus() && widgets::enter_pressed(ui) {
                     done = Some(true);
@@ -540,6 +569,7 @@ mod tests {
             favorite: false,
             favorite_known: false,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
         }
     }
 
@@ -625,6 +655,21 @@ mod tests {
     }
 
     #[test]
+    fn restricted_text_landmark_keeps_received_unicode_when_notes_or_folder_change() {
+        let mut inv = inventory();
+        let id = Uuid::from_u128(100);
+        inv.items.get_mut(&id).expect("landmark").name = "桜の場所".into();
+        inv.items.get_mut(&id).expect("landmark").desc = "説明".into();
+        for (notes, folder) in [("ASCII notes", Uuid::from_u128(30)), ("説明", Uuid::from_u128(13))] {
+            let change = save_change(&inv, id, "桜の場所", notes, folder).expect("unrelated edit");
+            assert!(
+                matches!(&change.operations[..], [Operation::Patch { body, .. }] if !body.has("name") || body["name"].as_str() == "桜の場所")
+            );
+        }
+        assert!(save_change(&inv, id, "New 龙", "ASCII", Uuid::from_u128(30)).is_none());
+    }
+
+    #[test]
     fn the_star_finds_a_landmark_on_the_agent_parcel_and_follows_the_parcel() {
         let inv = inventory();
         let region = Uuid::from_u128(0x5E61);
@@ -666,6 +711,23 @@ mod tests {
         );
         assert_eq!(ui.parcel_landmark(&inv, &mut landmarks, None, Some(origin)), None, "no parcel yet");
         assert!(ui.parcel_landmark(&inv, &mut landmarks, Some(&here), Some(origin)).is_some());
+    }
+
+    /// Closed while minimized by @showloc, the window opens again expanded
+    /// (LLFloater::openFloater, setMinimized(false)), not as a title bar.
+    #[test]
+    fn closed_minimized_by_showloc_it_opens_expanded() {
+        let ctx = egui::Context::default();
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut ui = CreateLandmarkUi::default();
+        ui.open(&ctx, &world, None);
+        assert!(ui.open);
+        widgets::minimize_floater(&ctx, WINDOW);
+        ui.apply_rlva_privacy(true);
+        assert!(!ui.open);
+        ui.open(&ctx, &world, None);
+        assert!(ui.open);
+        assert!(!widgets::floater_minimized(&ctx, WINDOW));
     }
 
     #[test]

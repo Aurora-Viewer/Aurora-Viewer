@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterregioninfo.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "People" of the Region / Estate window: the estate's managers, allowed
 //! residents, allowed groups and banned residents of the Access tab
 //! (LLPanelEstateAccess in newview/llfloaterregioninfo.cpp, originally
@@ -220,6 +231,16 @@ fn listed(names: &[String]) -> String {
         aurora_i18n::tr!("region-people-and-more", names = shown, count = (names.len() - LISTED) as i64)
     } else {
         shown
+    }
+}
+
+/// Whether a list change can send someone home: a ban always, the removal
+/// of an allowed resident or group while the estate is limited to its lists.
+pub(crate) fn shuts_out(list: List, add: bool, lists_only: bool) -> bool {
+    match (list, add) {
+        (List::Banned, true) => true,
+        (List::Allowed | List::Groups, false) => lists_only,
+        _ => false,
     }
 }
 
@@ -481,7 +502,7 @@ fn rows(world: &mut World, list: List, access: &EstateAccess) -> Vec<Row> {
             .collect(),
     };
     // sortByName
-    out.sort_by_key(|r| r.name.to_lowercase());
+    out.sort_by_key(|r| crate::natural_order::key(&r.name));
     out
 }
 
@@ -524,7 +545,7 @@ fn list_card(
         ui.spacing_mut().item_spacing.x = 6.0;
         let buttons = if copy { 3.0 } else { 2.0 };
         let width = ui.available_width() - buttons * 32.0;
-        widgets::search_box(ui, p, &mut s.people.filter[i], aurora_i18n::tr!("common-search"), width);
+        widgets::clearable_search_box(ui, p, &mut s.people.filter[i], aurora_i18n::tr!("common-search"), width);
         if copy && widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("region-people-copy"), can && !all.is_empty()) {
             // copyListToClipboard: the names, one a line
             let text = all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join("\n");
@@ -950,7 +971,18 @@ fn ask(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, world: &mut
                 ),
             };
             let icon = if *list == List::Banned && *add { "ban" } else { list.icon() };
-            (icon, *list == List::Banned && *add, title.to_owned(), text, Some((ok, kind)))
+            // a change that can send them home says so, on a red button
+            let lists_only = world
+                .estate
+                .estate
+                .as_ref()
+                .is_some_and(|e| e.flags & aurora_net::estate::estate_flags::EXTERNALLY_VISIBLE == 0);
+            if shuts_out(*list, *add, lists_only) {
+                let text = format!("{text}\n\n{}", aurora_i18n::tr!("region-people-ask-sent-home"));
+                (icon, true, title.to_owned(), text, Some((ok, ActionKind::Danger)))
+            } else {
+                (icon, false, title.to_owned(), text, Some((ok, kind)))
+            }
         }
     };
     // the scope's choices (all_estates_text)
@@ -1052,6 +1084,22 @@ mod tests {
         assert!(can_change(List::Banned, Role::Manager, false));
         assert!(!can_change(List::Banned, Role::Owner, true));
         assert!(can_change(List::Allowed, Role::Owner, true));
+    }
+
+    #[test]
+    fn bans_and_removals_from_a_closed_estate_warn_of_sent_home() {
+        for lists_only in [false, true] {
+            assert!(shuts_out(List::Banned, true, lists_only));
+            assert!(!shuts_out(List::Banned, false, lists_only), "lifting a ban lets in");
+            assert!(!shuts_out(List::Managers, false, lists_only));
+            for list in [List::Allowed, List::Groups, List::Managers] {
+                assert!(!shuts_out(list, true, lists_only), "adding lets in");
+            }
+        }
+        assert!(shuts_out(List::Allowed, false, true));
+        assert!(shuts_out(List::Groups, false, true));
+        assert!(!shuts_out(List::Allowed, false, false), "an open estate keeps them in");
+        assert!(!shuts_out(List::Groups, false, false));
     }
 
     #[test]

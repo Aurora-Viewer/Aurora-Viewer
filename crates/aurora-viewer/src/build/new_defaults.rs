@@ -1,0 +1,185 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/lltextureentry.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! The look and flags a prim made with the Create tool takes when it first
+//! arrives: colour, transparency, glow, full bright, shininess, physical,
+//! temporary and phantom (Preferences › Build › New objects).
+//!
+//! Port of FSCommon::applyDefaultBuildPreferences (indra/newview/fscommon.cpp)
+//! and its call in LLViewerObjectList::processObjectUpdate
+//! (llviewerobjectlist.cpp), with the count kept by LLToolPlacer::addObject
+//! and cleared by LLToolDragAndDrop::dropObject, originally LGPL 2.1: one
+//! ObjectImage with every face set, then one ObjectFlagUpdate, for each
+//! object the Create tool asked for and that arrives created selected, ours
+//! with full permissions.
+//!
+//! Deliberate difference: the Legacy Viewer writes a fresh texture entry on
+//! every face, with its default object texture (FSDefaultObjectTexture);
+//! Aurora keeps each face's texture and mapping as the region made them and
+//! sets only the values above. A new prim's faces are the defaults already,
+//! and no asset id is taken from a setting. The default texture, the item
+//! put inside new objects (FSBuildPrefs_EmbedItem) and the next owner
+//! permissions sent there are not ported yet.
+
+use super::{BuildSettings, BuildTool, FLAGS_CREATE_SELECTED};
+use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+use crate::world::World;
+use aurora_net::RegionHandle;
+use aurora_net::build::BuildCmd;
+use aurora_net::build::TransformUpdate;
+use aurora_prim::te::TextureFace;
+use glam::{Quat, Vec3};
+use std::sync::Arc;
+
+/// TEM_FULLBRIGHT_MASK and the shininess bits of a face's bump / shiny /
+/// fullbright byte (lltextureentry.h).
+const TEM_FULLBRIGHT: u8 = 0x20;
+const TEM_SHINY_SHIFT: u8 = 6;
+const TEM_SHINY_MASK: u8 = 0xc0;
+
+/// The rights applyDefaultBuildPreferences asks of the object
+/// (own_full_perm: permYouOwner, permModify, permTransfer, permCopy).
+const FULL_RIGHTS: u32 = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+
+/// A face with the new objects' look.
+pub fn styled_face(face: &TextureFace, s: &BuildSettings) -> TextureFace {
+    let [r, g, b, _] = s.new_prim_color;
+    let channel = |v: u8| v as f32 / 255.0;
+    let mut out = *face;
+    // (the colour's own alpha is not used: setAlpha follows setColor)
+    out.color = [channel(r), channel(g), channel(b), (100.0 - s.new_prim_transparency) / 100.0];
+    out.glow = s.new_prim_glow;
+    let shiny = s.new_prim_shiny.min(3) << TEM_SHINY_SHIFT;
+    let fullbright = if s.new_prim_fullbright { TEM_FULLBRIGHT } else { 0 };
+    out.bump_shiny_fullbright = (face.bump_shiny_fullbright & !(TEM_SHINY_MASK | TEM_FULLBRIGHT)) | shiny | fullbright;
+    out
+}
+
+impl BuildTool {
+    /// The Create tool asked the region for one more prim
+    /// (LLToolPlacer::addObject, `sObjectAddMsg++`), with the place and
+    /// rotation it is put at once it arrives (`exact`: the Aurora window's
+    /// Center and Rotate).
+    pub(super) fn expect_new_defaults(&mut self, exact: Option<(RegionHandle, Vec3, Quat)>) {
+        self.new_defaults_pending = self.new_defaults_pending.saturating_add(1);
+        self.new_poses.push_back(exact);
+    }
+
+    /// An object rezzed from inventory: nothing the Create tool asked for is
+    /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
+    /// parms from being applied due to lost packet").
+    pub fn forget_new_defaults(&mut self) {
+        self.new_defaults_pending = 0;
+        self.new_poses.clear();
+    }
+
+    /// Gives a newly arrived object `idx` the new objects' look and flags,
+    /// when the Create tool asked for one and the object is ours with full
+    /// permissions.
+    pub(super) fn apply_new_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings) {
+        if self.new_defaults_pending == 0 {
+            return;
+        }
+        let Some(o) = world.objects.get_mut(idx) else { return };
+        if o.update_flags & FLAGS_CREATE_SELECTED == 0 || o.update_flags & FULL_RIGHTS != FULL_RIGHTS {
+            return;
+        }
+        self.new_defaults_pending -= 1;
+        let (handle, local_id) = (o.key.region, o.key.local_id);
+        // the place Center or Rotate chose, in the region it was asked of
+        if let Some(Some((region, position, rotation))) = self.new_poses.pop_front()
+            && region == handle
+            && position.is_finite()
+            && rotation.is_finite()
+        {
+            o.position = position;
+            o.rotation = rotation;
+            self.send(BuildCmd::Transform {
+                handle,
+                updates: vec![TransformUpdate {
+                    local_id,
+                    position: Some(position),
+                    rotation: Some(rotation),
+                    scale: None,
+                    linked: true,
+                    uniform: false,
+                }],
+            });
+        }
+        let Some(o) = world.objects.get_mut(idx) else { return };
+        if let Some(te) = o.te.as_deref() {
+            let mut styled = te.clone();
+            for face in styled.faces.iter_mut() {
+                *face = styled_face(face, s);
+            }
+            o.te = Some(Arc::new(styled));
+            o.material_dirty = true;
+            o.render.needs_records = true;
+            self.send_te(world, idx);
+        }
+        self.send(BuildCmd::SetFlags {
+            handle,
+            local_id,
+            physics: s.new_prim_physical,
+            temporary: s.new_prim_temporary,
+            phantom: s.new_prim_phantom,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_face_takes_the_look_and_keeps_the_rest() {
+        let s = BuildSettings {
+            new_prim_color: [255, 0, 51, 7],
+            new_prim_transparency: 25.0,
+            new_prim_glow: 0.4,
+            new_prim_fullbright: true,
+            new_prim_shiny: 2,
+            ..BuildSettings::default()
+        };
+        let face = TextureFace {
+            scale_s: 2.0,
+            // a bump of 5, no shine, no full bright
+            bump_shiny_fullbright: 5,
+            ..TextureFace::default()
+        };
+        let out = styled_face(&face, &s);
+        assert_eq!(out.color, [1.0, 0.0, 0.2, 0.75]);
+        assert_eq!(out.glow, 0.4);
+        assert_eq!(out.bump_shiny_fullbright, 5 | TEM_FULLBRIGHT | (2 << TEM_SHINY_SHIFT));
+        assert_eq!(out.scale_s, 2.0);
+        assert_eq!(out.texture, face.texture);
+    }
+
+    #[test]
+    fn the_defaults_leave_a_new_prim_as_the_region_made_it() {
+        let s = BuildSettings::default();
+        let face = TextureFace {
+            bump_shiny_fullbright: TEM_FULLBRIGHT | (3 << TEM_SHINY_SHIFT),
+            ..TextureFace::default()
+        };
+        let out = styled_face(&face, &s);
+        assert_eq!(out.color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(out.glow, 0.0);
+        assert_eq!(out.bump_shiny_fullbright, 0);
+    }
+}

@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   llmessage/llxorcipher.cpp, llmessage/llxorcipher.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
+//   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Derender and the asset blacklist of objects, residents, sounds and
 //! animations. Port of FSAssetBlacklist (indra/newview/fsassetblacklist.cpp)
 //! for its object, resident, sound and animation entries, and of the derender list of LLViewerObjectList
@@ -17,12 +37,19 @@
 //! an object again once it leaves the list (a removed object may stay away
 //! until the next teleport). Aurora puts it back at once from the last
 //! update it kept, then asks the simulator for it (RequestMultipleObjects).
+//!
+//! "Show Friends Only" (FSRenderFriendsOnly, `friends_only.rs`) hides the
+//! avatars that are not friends through the same machinery. Port of
+//! LLViewerObjectList::isNonFriendDerendered (indra/newview/llviewerobjectlist.cpp,
+//! originally LGPL 2.1). Same deliberate difference: switched off, they come
+//! back at once instead of at the next teleport, unless a real derender
+//! entry also hides them.
 
 use super::objects::ObjKey;
 use aurora_llsd::Llsd;
 use aurora_net::RegionHandle;
 use aurora_net::objects::ObjectUpdate;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -111,6 +138,57 @@ pub struct Restore {
     pub requests: HashMap<RegionHandle, Vec<u32>>,
 }
 
+/// The entries of an `asset_blacklist.xml`.
+#[derive(Debug, Default)]
+pub struct FileEntries {
+    entries: Vec<(Uuid, Entry)>,
+    /// Asset types Aurora does not act on, kept as they came.
+    other: Vec<(String, Llsd)>,
+}
+
+impl FileEntries {
+    pub fn len(&self) -> usize {
+        self.entries.len() + self.other.len()
+    }
+
+    pub fn from_xml(bytes: &[u8]) -> Result<Self, String> {
+        let data = aurora_llsd::from_xml(bytes).map_err(|e| format!("{e:?}"))?;
+        let mut file = FileEntries::default();
+        for (key, value) in data.as_map().into_iter().flatten() {
+            let Ok(masked) = Uuid::parse_str(key) else {
+                continue;
+            };
+            let id = mask(masked);
+            if id.is_nil() {
+                continue;
+            }
+            // Derender entries, sound asset/owner categories and animations
+            // share the legacy file; preserve unsupported asset types below.
+            let kind = match value.get("asset_type").as_i32() {
+                AT_OBJECT => Kind::Object,
+                AT_PERSON => Kind::Resident,
+                AT_SOUND => Kind::Sound(value.get("asset_blacklist_flag").as_i32() as u8),
+                AT_ANIMATION => Kind::Animation,
+                _ => {
+                    file.other.push((key.clone(), value.clone()));
+                    continue;
+                }
+            };
+            file.entries.push((
+                id,
+                Entry {
+                    name: value.get("asset_name").as_str().to_owned(),
+                    region: value.get("asset_region").as_str().to_owned(),
+                    kind,
+                    date: parse_date(value.get("asset_date").as_str()),
+                    permanent: true,
+                },
+            ));
+        }
+        Ok(file)
+    }
+}
+
 #[derive(Default)]
 pub struct Derender {
     entries: HashMap<Uuid, Entry>,
@@ -119,6 +197,15 @@ pub struct Derender {
     other: Vec<(String, Llsd)>,
     hidden: HashMap<ObjKey, Hidden>,
     path: Option<PathBuf>,
+    /// "Show Friends Only" is on: avatars that are not friends are hidden.
+    friends_only: bool,
+    /// The avatars it hid (their attachments hang from them in `hidden`).
+    friends_only_hid: HashSet<Uuid>,
+    /// The avatars kept out of the world whose own snapshot is held in
+    /// `hidden` (by either policy): the scene keeps their loading and rez
+    /// history while they are away. A kill or a region leaving ends it, so
+    /// an avatar sent again is a first arrival.
+    kept: HashSet<Uuid>,
     /// RequestMultipleObjects waiting for the app.
     requests: Vec<(RegionHandle, Vec<u32>)>,
     /// Bumped on every change of the list (the window's rows).
@@ -155,13 +242,31 @@ fn parse_date(s: &str) -> i64 {
     };
     let mut t = time.split(':');
     let (h, mi, sec) = (num(t.next()).unwrap_or(0), num(t.next()).unwrap_or(0), num(t.next()).unwrap_or(0));
-    aurora_net::profile::days_from_civil(y, m.clamp(1, 12) as u32, dd.clamp(1, 31) as u32) * 86_400 + h * 3600 + mi * 60 + sec
+    // a year or a time that overflows (a file of another viewer) is unreadable
+    if !(-1_000_000..=1_000_000).contains(&y) {
+        return 0;
+    }
+    let day = aurora_net::profile::days_from_civil(y, m.clamp(1, 12) as u32, dd.clamp(1, 31) as u32) * 86_400;
+    [h.checked_mul(3600), mi.checked_mul(60), Some(sec)]
+        .into_iter()
+        .try_fold(day, |total, part| total.checked_add(part?))
+        .unwrap_or(0)
 }
 
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The lists whose write was refused: tried again (`save_retry`), once more
+/// at exit, and read from here by a login meanwhile.
+/// FSAssetBlacklist::saveBlacklist writes once and warns.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-asset-blacklist", "asset blacklist");
+
+/// The viewer closing: a list still owed is tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
 }
 
 impl Derender {
@@ -171,7 +276,9 @@ impl Derender {
             path: Some(path.clone()),
             ..Derender::default()
         };
-        let bytes = match std::fs::read(&path) {
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+        // a list whose last write was refused is read from memory
+        let bytes = match OWED.owed(&path).map_or_else(|| std::fs::read(&path), Ok) {
             Ok(bytes) => bytes,
             Err(e) => {
                 if e.kind() != std::io::ErrorKind::NotFound {
@@ -180,53 +287,97 @@ impl Derender {
                 return list;
             }
         };
-        let data = match aurora_llsd::from_xml(&bytes) {
-            Ok(data) => data,
+        match FileEntries::from_xml(&bytes) {
+            Ok(file) => {
+                list.entries = file.entries.into_iter().collect();
+                list.other = file.other;
+            }
             Err(e) => {
-                log::warn!("asset blacklist unreadable: {e:?}");
+                log::warn!("asset blacklist unreadable: {e}");
                 return list;
             }
-        };
-        for (key, value) in data.as_map().into_iter().flatten() {
-            let Ok(masked) = Uuid::parse_str(key) else {
-                continue;
-            };
-            let id = mask(masked);
-            if id.is_nil() {
-                continue;
-            }
-            // Derender entries, sound asset/owner categories and animations
-            // share the legacy file; preserve unsupported asset types below.
-            let kind = match value.get("asset_type").as_i32() {
-                AT_OBJECT => Kind::Object,
-                AT_PERSON => Kind::Resident,
-                AT_SOUND => Kind::Sound(value.get("asset_blacklist_flag").as_i32() as u8),
-                AT_ANIMATION => Kind::Animation,
-                _ => {
-                    list.other.push((key.clone(), value.clone()));
-                    continue;
-                }
-            };
-            list.entries.insert(
-                id,
-                Entry {
-                    name: value.get("asset_name").as_str().to_owned(),
-                    region: value.get("asset_region").as_str().to_owned(),
-                    kind,
-                    date: parse_date(value.get("asset_date").as_str()),
-                    permanent: true,
-                },
-            );
         }
         log::info!("asset blacklist: {} entries", list.entries.len());
         list
     }
 
-    /// FSAssetBlacklist::saveBlacklist: the permanent entries only.
+    /// A Legacy Viewer's entries added to the list, adding only: an entry
+    /// the list has keeps its name and date, and takes the file's sound
+    /// categories and permanence. Saved once. The number of entries added
+    /// or updated, and the new objects and residents, to take out of the
+    /// world; on a failed save the list stays as it was, in the file too.
+    fn merge(&mut self, file: FileEntries) -> std::io::Result<(usize, Vec<Uuid>)> {
+        let (entries, other) = (self.entries.clone(), self.other.len());
+        let mut changed = 0;
+        let mut hide = Vec::new();
+        for (id, entry) in file.entries {
+            let Some(old) = self.entries.get_mut(&id) else {
+                if matches!(entry.kind, Kind::Object | Kind::Resident) {
+                    hide.push(id);
+                }
+                self.entries.insert(id, entry);
+                changed += 1;
+                continue;
+            };
+            let kind = match (old.kind, entry.kind) {
+                (Kind::Sound(a), Kind::Sound(b)) if a != 0 && b != 0 => Kind::Sound(a | b),
+                (kind, _) => kind,
+            };
+            if kind != old.kind || !old.permanent {
+                old.kind = kind;
+                old.permanent = true;
+                changed += 1;
+            }
+        }
+        for (key, value) in file.other {
+            if !self.other.iter().any(|(k, _)| *k == key) {
+                self.other.push((key, value));
+                changed += 1;
+            }
+        }
+        if changed > 0 {
+            if let Err(e) = self.write_now() {
+                self.entries = entries;
+                self.other.truncate(other);
+                return Err(e);
+            }
+            // again by the save thread, flushed to the disk, after any save
+            // it still holds
+            self.save();
+            self.generation = self.generation.wrapping_add(1);
+        }
+        Ok((changed, hide))
+    }
+
+    /// FSAssetBlacklist::saveBlacklist, written by a save thread (saves.rs):
+    /// an edit no longer waits for the disk on the frame.
     fn save(&self) {
-        let Some(path) = &self.path else {
+        let Some((path, xml)) = self.file() else {
             return;
         };
+        crate::saves::replace(path.clone(), move || {
+            if let Err(e) = OWED.write(&path, xml) {
+                log::warn!("asset blacklist not saved ({e}); kept, tried again later");
+            }
+        });
+    }
+
+    /// In one step, for a caller that has to know it worked: a full disk
+    /// leaves the old file. No disk flush: on the frame thread; the save
+    /// that follows flushes it.
+    fn write_now(&self) -> std::io::Result<()> {
+        let Some((path, xml)) = self.file() else {
+            return Ok(());
+        };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        crate::atomic_file::publish(&path, &xml)
+    }
+
+    /// The file's path and contents: the permanent entries only.
+    fn file(&self) -> Option<(std::path::PathBuf, Vec<u8>)> {
+        let path = self.path.as_ref()?;
         let mut map = aurora_llsd::Map::new();
         for (key, value) in &self.other {
             map.insert(key.clone(), value.clone());
@@ -245,12 +396,7 @@ impl Derender {
             data.insert("asset_permanent".into(), Llsd::from(true));
             map.insert(mask(*id).to_string(), Llsd::Map(data));
         }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = crate::atomic_file::write(path, &aurora_llsd::to_xml(&Llsd::Map(map))) {
-            log::warn!("asset blacklist not saved: {e}");
-        }
+        Some((path.clone(), aurora_llsd::to_xml(&Llsd::Map(map))))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -362,18 +508,30 @@ impl Derender {
     /// LLViewerObjectList::processObjectUpdate / createObject: the update
     /// of a derendered object, or of what hangs from one, is dropped (and
     /// kept, to put the object back without waiting for the simulator).
+    #[cfg(test)]
     pub fn filter(&mut self, region: RegionHandle, u: &ObjectUpdate) -> Option<Dropped> {
-        if self.is_empty() {
+        self.filter_avatar(region, u, false)
+    }
+
+    /// `filter`, and `hide_avatar` when "Show Friends Only" hides this
+    /// update's avatar (isNonFriendDerendered): the caller knows the
+    /// friends.
+    pub fn filter_avatar(&mut self, region: RegionHandle, u: &ObjectUpdate, hide_avatar: bool) -> Option<Dropped> {
+        if self.is_empty() && !hide_avatar {
             return None;
+        }
+        if hide_avatar {
+            self.friends_only_hid.insert(u.full_id);
         }
         let key = ObjKey {
             region,
             local_id: u.local_id,
         };
-        let by = if self
-            .entries
-            .get(&u.full_id)
-            .is_some_and(|e| matches!(e.kind, Kind::Object | Kind::Resident))
+        let by = if hide_avatar
+            || self
+                .entries
+                .get(&u.full_id)
+                .is_some_and(|e| matches!(e.kind, Kind::Object | Kind::Resident))
         {
             Some(u.full_id)
         } else if u.parent_id != 0 && !u.is_avatar() {
@@ -389,9 +547,14 @@ impl Derender {
         };
         let Some(by) = by else {
             // it was hidden with a parent it has left (unlinked, detached)
-            self.hidden.remove(&key);
+            if let Some(h) = self.hidden.remove(&key) {
+                self.unkeep(&h);
+            }
             return None;
         };
+        if u.is_avatar() && by == u.full_id {
+            self.kept.insert(by);
+        }
         let update = Some(u.clone());
         let newly = self.hidden.insert(key, Hidden { by, update }).is_none();
         Some(Dropped { key, by, newly })
@@ -400,7 +563,66 @@ impl Derender {
     /// Objects taken out of the world by `by`, with what they looked like.
     pub fn hide(&mut self, by: Uuid, objects: Vec<(ObjKey, ObjectUpdate)>) {
         for (key, update) in objects {
+            if update.is_avatar() && update.full_id == by {
+                self.kept.insert(by);
+            }
             self.hidden.insert(key, Hidden { by, update: Some(update) });
+        }
+    }
+
+    /// Another key of `hidden` still holds this avatar's own snapshot. During
+    /// a region crossing the new region's update can come before the old
+    /// region's kill: the avatar is then held under both keys for a moment.
+    fn still_holds_avatar(&self, id: &Uuid) -> bool {
+        self.hidden
+            .values()
+            .any(|h| h.update.as_ref().is_some_and(|u| u.is_avatar() && u.full_id == *id))
+    }
+
+    /// An avatar's own snapshot leaves `hidden`: its history goes with it,
+    /// unless it is still held under another key.
+    fn unkeep(&mut self, h: &Hidden) {
+        if let Some(u) = &h.update
+            && u.is_avatar()
+            && u.full_id == h.by
+            && !self.still_holds_avatar(&u.full_id)
+        {
+            self.kept.remove(&u.full_id);
+        }
+    }
+
+    /// An avatar the simulator killed or whose region left is gone for
+    /// good: "Show Friends Only" has nothing of it to bring back either.
+    /// Killed in the region it left while the next one already sent it, it
+    /// is still there: its marks stay, so switching off brings it back.
+    fn forget_departed(&mut self, h: &Hidden) {
+        let Some(u) = &h.update else {
+            return;
+        };
+        if !u.is_avatar() || self.still_holds_avatar(&u.full_id) {
+            return;
+        }
+        self.unkeep(h);
+        self.friends_only_hid.remove(&u.full_id);
+    }
+
+    /// A terse update of an object kept out of the world: its snapshot
+    /// follows, so it comes back where it is now.
+    pub fn apply_terse(&mut self, key: &ObjKey, t: &aurora_net::objects::TerseUpdate) {
+        let Some(Hidden { update: Some(u), .. }) = self.hidden.get_mut(key) else {
+            return;
+        };
+        u.state = t.state;
+        u.position = t.position;
+        u.rotation = t.rotation;
+        u.velocity = t.velocity;
+        u.acceleration = t.acceleration;
+        u.angular_velocity = t.angular_velocity;
+        if t.foot_plane.is_some() {
+            u.foot_plane = t.foot_plane;
+        }
+        if t.texture_entry.is_some() {
+            u.texture_entry = t.texture_entry.clone();
         }
     }
 
@@ -428,15 +650,18 @@ impl Derender {
 
     /// The simulator killed it: its local id may be given to another object.
     pub fn forget_key(&mut self, key: &ObjKey) {
-        if !self.hidden.is_empty() {
-            self.hidden.remove(key);
+        if let Some(h) = self.hidden.remove(key) {
+            self.forget_departed(&h);
         }
     }
 
     /// The region left the world.
     pub fn forget_region(&mut self, region: RegionHandle) {
-        if !self.hidden.is_empty() {
-            self.hidden.retain(|k, _| k.region != region);
+        let gone: Vec<ObjKey> = self.hidden.keys().filter(|k| k.region == region).copied().collect();
+        for key in gone {
+            if let Some(h) = self.hidden.remove(&key) {
+                self.forget_departed(&h);
+            }
         }
     }
 
@@ -499,13 +724,67 @@ impl Derender {
         self.remove(&temporary)
     }
 
+    /// The avatar is kept out of the world on purpose (a derender entry or
+    /// "Show Friends Only") and its snapshot is held, so it is not a new
+    /// arrival when it comes back.
+    pub fn hides_resident(&self, id: &Uuid) -> bool {
+        self.kept.contains(id)
+    }
+
+    /// "Show Friends Only" is on (FSRenderFriendsOnly).
+    pub fn friends_only(&self) -> bool {
+        self.friends_only
+    }
+
+    /// Start hiding the avatars that are not friends; the caller takes out
+    /// those already in the world (`World::set_friends_only`).
+    pub(super) fn begin_friends_only(&mut self) {
+        self.friends_only = true;
+    }
+
+    /// An avatar taken out by "Show Friends Only".
+    pub(super) fn friends_only_hides(&mut self, id: Uuid) {
+        self.friends_only_hid.insert(id);
+    }
+
+    /// The avatars "Show Friends Only" hides.
+    pub(super) fn friends_only_hidden(&self) -> Vec<Uuid> {
+        self.friends_only_hid.iter().copied().collect()
+    }
+
+    /// Switched off: every avatar it hid comes back at once, except those a
+    /// derender entry also hides.
+    pub(super) fn end_friends_only(&mut self) -> Restore {
+        self.friends_only = false;
+        let ids: Vec<Uuid> = std::mem::take(&mut self.friends_only_hid).into_iter().collect();
+        self.release(&ids)
+    }
+
+    /// An avatar is a friend now: it (and what it wears) comes back at once
+    /// unless a derender entry hides it too.
+    pub(super) fn friends_only_spares(&mut self, id: Uuid) -> Restore {
+        if self.friends_only_hid.remove(&id) {
+            self.release(&[id])
+        } else {
+            Restore::default()
+        }
+    }
+
     fn release(&mut self, ids: &[Uuid]) -> Restore {
         let mut restore = Restore::default();
+        // an entry removed from the list does not bring back an avatar
+        // "Show Friends Only" still hides; one that has an entry stays
+        let ids: Vec<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.friends_only_hid.contains(id) && !self.contains(id))
+            .collect();
         let keys: Vec<ObjKey> = self.hidden.iter().filter(|(_, h)| ids.contains(&h.by)).map(|(k, _)| *k).collect();
         for key in keys {
             let Some(h) = self.hidden.remove(&key) else {
                 continue;
             };
+            self.unkeep(&h);
             if let Some(u) = h.update {
                 restore.updates.push((key.region, u));
             }
@@ -521,6 +800,11 @@ impl Derender {
     /// RequestMultipleObjects for what came back, taken by the app.
     pub fn take_requests(&mut self) -> Vec<(RegionHandle, Vec<u32>)> {
         std::mem::take(&mut self.requests)
+    }
+
+    #[cfg(test)]
+    pub fn hidden_updates(&self) -> Vec<ObjectUpdate> {
+        self.hidden.values().filter_map(|h| h.update.clone()).collect()
     }
 
     #[cfg(test)]
@@ -543,6 +827,24 @@ impl super::World {
             Some(idx) => self.take_out(idx, id),
             None => false,
         }
+    }
+
+    /// A Legacy Viewer's list added to ours (`Derender::merge`): what it
+    /// names leaves the world as with `derender`, our own avatar excepted,
+    /// though its sounds can be blocked like anyone's (`sound_blacklisted`).
+    /// The number of entries added or updated, and whether our avatar sat
+    /// on one of them and was taken off (the app stands it up).
+    pub fn merge_derender(&mut self, mut file: FileEntries) -> std::io::Result<(usize, bool)> {
+        let me = self.agent_id;
+        file.entries.retain(|(id, entry)| *id != me || matches!(entry.kind, Kind::Sound(_)));
+        let (changed, hide) = self.derender.merge(file)?;
+        let mut unseated = false;
+        for id in hide {
+            if let Some(idx) = self.objects.index_of_uuid(&id) {
+                unseated |= self.take_out(idx, id);
+            }
+        }
+        Ok((changed, unseated))
     }
 
     /// Entries removed from the list (the Asset blacklist window).
@@ -582,7 +884,7 @@ impl super::World {
     /// Take object `idx` and what hangs from it out of the world, keeping
     /// how they looked to put them back. Avatars sitting on it stay, where
     /// they are drawn (LLViewerObject::markDead: getOffObject).
-    fn take_out(&mut self, idx: usize, by: Uuid) -> bool {
+    pub(super) fn take_out(&mut self, idx: usize, by: Uuid) -> bool {
         let unseated = self.get_off_linkset(idx);
         let tree = self.objects.subtree(idx);
         let mut kept = Vec::with_capacity(tree.len());
@@ -601,7 +903,7 @@ impl super::World {
 
     /// Objects back from the list: their last look at once, then what the
     /// simulator sends for them (the requests the app takes).
-    fn put_back(&mut self, restore: Restore) {
+    pub(super) fn put_back(&mut self, restore: Restore) {
         let mut by_region: HashMap<RegionHandle, Vec<ObjectUpdate>> = HashMap::new();
         for (region, u) in restore.updates {
             by_region.entry(region).or_default().push(u);
@@ -614,9 +916,98 @@ impl super::World {
     }
 }
 
+/// What the tests of `friends_only.rs` share with these.
+#[cfg(test)]
+pub(super) mod tests_support {
+    pub(in crate::world) use super::tests::{demo_world, entry as entry_for_tests};
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn file_entry(id: Uuid, asset_type: i32, flags: i32, name: &str) -> (String, Llsd) {
+        let mut data = aurora_llsd::Map::new();
+        data.insert("asset_name".into(), Llsd::from(name));
+        data.insert("asset_type".into(), Llsd::from(asset_type));
+        data.insert("asset_blacklist_flag".into(), Llsd::from(flags));
+        data.insert("asset_date".into(), Llsd::from("2024-01-02 03:04:05"));
+        (mask(id).to_string(), Llsd::Map(data))
+    }
+
+    fn legacy_file(entries: Vec<(String, Llsd)>) -> FileEntries {
+        let bytes = aurora_llsd::to_xml(&Llsd::Map(entries.into_iter().collect()));
+        FileEntries::from_xml(&bytes).expect("a list")
+    }
+
+    #[test]
+    fn merge_adds_only_and_a_second_merge_changes_nothing() {
+        let (kept, sounds, new, texture, temporary) = (
+            Uuid::from_u128(1),
+            Uuid::from_u128(2),
+            Uuid::from_u128(3),
+            Uuid::from_u128(4),
+            Uuid::from_u128(5),
+        );
+        let file = || {
+            legacy_file(vec![
+                file_entry(kept, AT_OBJECT, 0, "theirs"),
+                file_entry(sounds, AT_SOUND, 2, "owner"),
+                file_entry(new, AT_PERSON, 0, "new"),
+                file_entry(texture, 0, 0, "a texture"),
+                file_entry(temporary, AT_OBJECT, 0, "for good"),
+            ])
+        };
+        let mut list = Derender::default();
+        list.add(
+            kept,
+            Entry {
+                name: "ours".into(),
+                ..entry(Kind::Object, true)
+            },
+        );
+        list.add(sounds, entry(Kind::Sound(1), true));
+        list.add(temporary, entry(Kind::Object, false));
+
+        let (changed, hide) = list.merge(file()).expect("no file to save");
+        assert_eq!(changed, 4, "new, its texture, the sound category, the permanence");
+        assert_eq!(hide, [new]);
+        assert_eq!(list.entries[&kept].name, "ours");
+        assert_eq!(list.entries[&sounds].kind, Kind::Sound(3));
+        assert_eq!(list.entries[&new].date, parse_date("2024-01-02 03:04:05"));
+        assert!(list.entries[&temporary].permanent);
+
+        let generation = list.generation;
+        assert_eq!(list.merge(file()).expect("no file to save"), (0, Vec::new()));
+        assert_eq!(list.generation, generation);
+    }
+
+    #[test]
+    fn merge_derender_takes_new_objects_out_of_the_world_but_never_ourselves() {
+        let (mut world, _) = demo_world();
+        let me = world.agent_id;
+        let object = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == 101)
+            .expect("a demo object")
+            .1
+            .full_id;
+        let file = vec![file_entry(me, AT_PERSON, 0, "me"), file_entry(object, AT_OBJECT, 0, "an object")];
+        let (changed, unseated) = world.merge_derender(legacy_file(file)).expect("no file to save");
+        assert_eq!((changed, unseated), (1, false));
+        assert!(!world.derender.contains(&me));
+        assert!(world.objects.index_of_uuid(&object).is_none());
+    }
+
+    #[test]
+    fn merge_derender_keeps_a_sound_rule_on_ourselves() {
+        let (mut world, _) = demo_world();
+        let me = world.agent_id;
+        let file = vec![file_entry(me, AT_SOUND, 4, "my gestures")];
+        assert_eq!(world.merge_derender(legacy_file(file)).expect("no file to save"), (1, false));
+        assert!(world.derender.sound_blocked(Uuid::nil(), me, 4));
+    }
 
     fn update(local_id: u32, full_id: u128, parent_id: u32) -> ObjectUpdate {
         use glam::{Quat, Vec3};
@@ -652,7 +1043,7 @@ mod tests {
         }
     }
 
-    fn entry(kind: Kind, permanent: bool) -> Entry {
+    pub(in crate::world) fn entry(kind: Kind, permanent: bool) -> Entry {
         Entry {
             name: "Lantern".into(),
             region: "Plaza".into(),
@@ -676,12 +1067,21 @@ mod tests {
     }
 
     #[test]
+    fn a_date_too_large_to_count_is_unreadable() {
+        assert_eq!(parse_date("9223372036854775807-01-01 00:00:00"), 0);
+        assert_eq!(parse_date("2023-11-14 9223372036854775807:00:00"), 0);
+        assert_eq!(parse_date("2023-11-14 00:00:9223372036854775807"), 0);
+    }
+
+    #[test]
     fn animation_entries_persist_as_the_legacy_asset_type_and_never_derender() {
         let dir = std::env::temp_dir().join(format!("aurora-animation-blacklist-{}", Uuid::new_v4()));
         let path = dir.join(FILE);
         let anim = Uuid::from_u128(404);
         let mut list = Derender::load(path.clone());
         list.add(anim, entry(Kind::Animation, true));
+        // written by a save thread (saves.rs)
+        assert!(crate::saves::wait_for(&path, std::time::Duration::from_secs(10)));
         let saved = aurora_llsd::from_xml(&std::fs::read(&path).expect("saved")).expect("llsd");
         assert_eq!(saved.get(&mask(anim).to_string()).get("asset_type").as_i32(), AT_ANIMATION);
         let mut list = Derender::load(path.clone());
@@ -868,7 +1268,7 @@ mod tests {
 
     /// The demo's plaza in a world: Violet Wolf (9001) wears a hat (9100)
     /// and an orb (9101).
-    fn demo_world() -> (super::super::World, RegionHandle) {
+    pub(in crate::world) fn demo_world() -> (super::super::World, RegionHandle) {
         use aurora_net::NetEvent;
         let mut world = super::super::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = crate::demo::DEMO_AGENT;
@@ -951,6 +1351,38 @@ mod tests {
         assert!(world.objects.index_of_uuid(&hat).is_none());
         world.underender(&[hat]);
         assert!(world.objects.index_of_uuid(&hat).is_some());
+    }
+
+    /// "Edit linked parts" then Derender (#3384): one child prim of our worn
+    /// linkset goes, its root and the rest of the linkset stay.
+    #[test]
+    fn a_linked_part_alone_can_be_derendered_and_comes_back_linked() {
+        use aurora_net::NetEvent;
+        let (mut world, handle) = demo_world();
+        for ev in crate::demo::worn::events() {
+            let _ = world.apply(ev);
+        }
+        let key = |local_id| ObjKey { region: handle, local_id };
+        let (root, child) = (key(crate::demo::worn::ROOT), key(crate::demo::worn::CHILD));
+        let id_of = |w: &super::super::World, k: &ObjKey| w.objects.get(w.objects.index_of(k).expect("prim")).expect("prim").full_id;
+        let child_id = id_of(&world, &child);
+        let children = |w: &super::super::World| {
+            w.objects
+                .index_of(&root)
+                .map(|i| w.objects.get(i).map_or(0, |o| w.objects.children_of(&o.key).len()))
+        };
+        assert_eq!(children(&world), Some(1));
+        assert!(!world.derender(child_id, entry(Kind::Object, false)));
+        assert!(world.objects.index_of(&child).is_none());
+        assert_eq!(children(&world), Some(0), "the root stays, without the part");
+        // the simulator sends the whole linkset again: the part stays out
+        let resent = world.derender.hidden.values().filter_map(|h| h.update.clone()).collect::<Vec<_>>();
+        assert_eq!(resent.len(), 1);
+        let _ = world.apply(NetEvent::ObjectUpdates { handle, objects: resent });
+        assert!(world.objects.index_of(&child).is_none());
+        assert_eq!(children(&world), Some(0));
+        world.underender(&[child_id]);
+        assert_eq!(children(&world), Some(1), "back in its linkset");
     }
 
     #[test]

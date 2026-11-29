@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   llinventory/llpermissionsflags.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, llmath/llquaternion.cpp, llmath/llquaternion.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/lltoolbrush.cpp,
+//   newview/lltoolbrush.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Building and land editing: the commands of the build tools (selection,
 //! moves, new prims, links, terraforming) and the object properties the
 //! simulator sends back for selected objects.
@@ -185,12 +203,12 @@ pub enum BuildCmd {
     },
     SetName {
         handle: RegionHandle,
-        local_id: u32,
+        local_ids: Vec<u32>,
         name: String,
     },
     SetDescription {
         handle: RegionHandle,
-        local_id: u32,
+        local_ids: Vec<u32>,
         description: String,
     },
     /// ObjectFlagUpdate (physical, temporary, phantom).
@@ -406,6 +424,14 @@ pub enum BuildCmd {
         group_id: Uuid,
         item: Box<TaskItem>,
     },
+    /// CreateTaskInventoryItem: the region makes a new script or notecard in
+    /// the object `item.parent_id` (LLViewerObject::createInventoryItem);
+    /// the answer comes back as NetEvent::CapReply with the same `tag`.
+    CreateTaskItem {
+        handle: RegionHandle,
+        item: Box<TaskItem>,
+        tag: u64,
+    },
     ScriptReset {
         handle: RegionHandle,
         object_id: Uuid,
@@ -559,9 +585,14 @@ pub struct ObjectProps {
     pub sale_price: i32,
     pub category: u32,
     pub inventory_serial: i16,
+    pub item_id: Uuid,
     /// Inventory folder the object was rezzed from (full properties only;
     /// nil when unknown). Take sends it back there (handle_take).
     pub folder_id: Uuid,
+    /// The object whose contents the object was rezzed from (full
+    /// properties only; nil otherwise): where "Save back to object
+    /// contents" sends it (LLSelectNode::mFromTaskID).
+    pub from_task_id: Uuid,
     pub name: String,
     pub description: String,
     pub touch_name: String,
@@ -574,6 +605,11 @@ pub mod perm {
     pub const MODIFY: u32 = 1 << 14;
     pub const COPY: u32 = 1 << 15;
     pub const MOVE: u32 = 1 << 19;
+    /// OpenSim's export permission (PERM_EXPORT, FS:CR): Everyone's bit lets
+    /// a viewer export the object, on regions that support it.
+    pub const EXPORT: u32 = 1 << 16;
+    /// PERM_ITEM_UNRESTRICTED.
+    pub const UNRESTRICTED: u32 = MODIFY | COPY | TRANSFER;
 }
 
 /// Legacy brush size index (LLToolBrushLand::getBrushIndex, deprecated:
@@ -616,5 +652,56 @@ mod tests {
         assert_eq!(brush_index(2.0), 0);
         assert_eq!(brush_index(3.0), 1);
         assert_eq!(brush_index(8.0), 2);
+    }
+}
+
+/// LLSelectMgr::sendListToRegions: at most 254 roots in each reliable
+/// ObjectLink, with the same first root repeated in subsequent messages.
+pub fn link_batches<T: Copy>(roots: &[T]) -> Vec<Vec<T>> {
+    let Some(&root) = roots.first() else { return Vec::new() };
+    if roots.len() <= 254 {
+        return vec![roots.to_vec()];
+    }
+    roots[1..]
+        .chunks(253)
+        .map(|children| std::iter::once(root).chain(children.iter().copied()).collect())
+        .collect()
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::link_batches;
+    use aurora_msg::msgs::{ObjectLink, object_link};
+
+    #[test]
+    fn link_packets_round_trip_every_root_at_protocol_boundaries() {
+        for count in [0, 1, 2, 253, 254, 255, 256, 507, 508, 10001] {
+            let ids: Vec<u32> = (1..=count).collect();
+            let mut received = Vec::new();
+            for (index, batch) in link_batches(&ids).into_iter().enumerate() {
+                assert!(batch.len() <= 254);
+                assert_eq!(batch[0], 1);
+                let message = ObjectLink {
+                    object_data: batch
+                        .into_iter()
+                        .map(|object_local_id| object_link::ObjectData { object_local_id })
+                        .collect(),
+                    ..Default::default()
+                };
+                let mut bytes = Vec::new();
+                aurora_msg::build_packet(&message, index as u32, true, false, &[], &mut bytes);
+                let packet = aurora_msg::parse_packet(&bytes).unwrap();
+                assert!(packet.reliable());
+                let decoded: ObjectLink = packet.decode().unwrap();
+                received.extend(
+                    decoded
+                        .object_data
+                        .into_iter()
+                        .skip(usize::from(index > 0))
+                        .map(|o| o.object_local_id),
+                );
+            }
+            assert_eq!(received, ids, "no dropped or duplicated children for {count} roots");
+        }
     }
 }

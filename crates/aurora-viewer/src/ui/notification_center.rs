@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llscreenchannel.cpp, newview/llscreenchannel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's notification center (Preferences › Aurora › Notifications,
 //! "Animated bell"): a new notification unrolls from the bell at the right
 //! end of the navigation bar, stays a few seconds (a fine bar shows the time
@@ -15,8 +26,9 @@ use crate::theme::Palette;
 use crate::world::World;
 use crate::world::chat_log::format::Slt;
 use crate::world::notification_history::{self as history, Entry, Follow, History, Outcome};
-use crate::world::notifications::{Data, Notification, Notifications, Response};
-use egui::{Rect, RichText, Vec2};
+use crate::world::notifications::{Data, Kind, Notification, Notifications, Response};
+use aurora_i18n::UiUpper;
+use egui::{Rangef, Rect, RichText, Vec2};
 
 /// Width of the panel under the bell (the mockup's 360 px), with
 /// Firestorm's bars; the islands give it theirs (`NotifUi::column`).
@@ -24,6 +36,11 @@ pub const WIDTH: f32 = 360.0;
 /// What the panel's overlay adds around its content: 6 px of margin and the
 /// 1 px border on each side.
 const PANEL_FRAME: f32 = 14.0;
+/// The room the panel keeps from the screen's sides, widened or not.
+const SCREEN_INSET: f32 = 6.0;
+/// The width of the grip along the panel's left edge (inside it: a press
+/// just outside would close the list).
+const GRIP: f32 = 5.0;
 /// Seconds a card stays rolled out: information / waiting for an answer.
 pub const SHOW_INFO: f64 = 6.0;
 pub const SHOW_ANSWER: f64 = 12.0;
@@ -110,6 +127,8 @@ pub fn show_seconds(n: &Notification, message_seconds: f64) -> f64 {
     match n.data {
         // a message is information; a shorter IM toast setting shortens it
         Data::Message { .. } => message_seconds.clamp(1.0, SHOW_INFO),
+        // ShowMyComplexityChanges (the notice's expiry)
+        Data::Complexity { seconds } => f64::from(seconds),
         _ if n.interactive() => SHOW_ANSWER,
         _ => SHOW_INFO,
     }
@@ -130,9 +149,10 @@ fn may_show(n: &Notification, m: &Moment) -> bool {
 }
 
 /// Rolls out as a card: what is listed, and a message kept out of the bell
-/// (`ToastPrefs::im_in_bell` off), whose card leaves with its time.
+/// (`ToastPrefs::im_in_bell` off) or the complexity notice, whose card
+/// leaves with its time.
 fn card(n: &Notification) -> bool {
-    !n.transient || matches!(n.data, Data::Message { .. })
+    !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. })
 }
 
 /// The count on the bell: what waits in "To do", without the cards still
@@ -383,23 +403,34 @@ pub fn show(
     let (presence, peek) = (&nui.center.presence, &nui.center.peek);
     list.list
         .retain(|n| !n.transient || presence.iter().any(|t| t.id == n.id) || peek.iter().any(|p| p.id == n.id));
+    let listed_now = list.listed().next().is_some();
+    if nui.open && super::notifications::list_emptied(nui.was_listed, listed_now, nui.center.tab) {
+        nui.open = false;
+    }
+    nui.was_listed = listed_now;
     let Some(bell) = nui.bell else {
         return (answers, asks);
     };
-    presence_toasts(ctx, p, list, nui, env, column, now, &mut answers);
     let screen = ctx.content_rect();
     // with the islands, exactly under the system and bell islands, the
     // overlay's margins and border within that width; with Firestorm's bars
-    // its own width, ending under the bell
-    let (x, inner) = match column {
-        Some(c) => (c.left(), c.width() - PANEL_FRAME),
-        None => (
-            ((bell.right() + 4.0).min(screen.right() - 6.0) - WIDTH).max(screen.left() + 6.0),
-            WIDTH - 12.0,
-        ),
+    // its own width, ending under the bell. Either widens to the left to the
+    // width the user dragged it to (`NotifUi::width`), the friends' toasts
+    // under the bell with it.
+    let (base, frame) = match column {
+        Some(c) => (c.x_range(), PANEL_FRAME),
+        None => {
+            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
+            (Rangef::new(left, left + WIDTH), 12.0)
+        }
     };
+    let span = widened(base, nui.width, screen.x_range(), SCREEN_INSET);
+    let column = column.map(|c| Rect::from_x_y_ranges(span, c.y_range()));
+    presence_toasts(ctx, p, list, nui, env, column, now, &mut answers);
+    let (x, inner) = (span.min, span.span() - frame);
     nui.center.inner_width = inner;
-    let pos = egui::pos2(x, bell.bottom() + 6.0);
+    let (anchor_y, above, available) = super::widgets::popup_vertical(screen, bell, screen.height() * 0.65 + 80.0, 6.0);
+    let pos = egui::pos2(x, anchor_y);
     let unroll = ctx.animate_bool_with_time_and_easing(
         egui::Id::unique("notification_center_unroll"),
         nui.open || !nui.center.peek.is_empty(),
@@ -421,23 +452,32 @@ pub fn show(
     let area = egui::Area::new(egui::Id::unique("notification_center"))
         .fade_in(false)
         .order(egui::Order::Foreground)
+        .pivot(if above { egui::Align2::LEFT_BOTTOM } else { egui::Align2::LEFT_TOP })
         .fixed_pos(pos)
         .constrain(false)
         .show(ctx, |ui| {
             // unroll from the bell: the panel is revealed from its top
             if unroll < 1.0 {
-                let clip = Rect::from_min_size(pos, Vec2::new(inner + PANEL_FRAME, (height * unroll).max(1.0)));
+                let shown = (height * unroll).max(1.0);
+                let top = if above { pos - Vec2::new(0.0, shown) } else { pos };
+                let clip = Rect::from_min_size(top, Vec2::new(inner + PANEL_FRAME, shown));
                 ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                 ui.multiply_opacity(unroll);
             }
-            super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
+            let panel = super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
                 ui.set_width(inner);
+                ui.set_max_height((available - PANEL_FRAME).max(1.0));
                 if nui.open {
                     full_list(ui, p, icons, world, list, hist, nui, env, dnd, &mut answers, &mut asks);
                 } else {
                     rolled_out(ui, p, icons, world, list, nui, env, now, &mut answers);
                 }
-            });
+            })
+            .response
+            .rect;
+            if unroll >= 1.0 {
+                width_grip(ui, panel, base.span(), nui);
+            }
         });
     nui.center.panel = Some(area.response.rect);
     if unroll >= 1.0 {
@@ -449,7 +489,11 @@ pub fn show(
             .fade_in(false)
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(pos + Vec2::new(-6.0, 4.0))
+            .fixed_pos(if above {
+                pos + Vec2::new(-6.0, 4.0 - height)
+            } else {
+                pos + Vec2::new(-6.0, 4.0)
+            })
             .interactable(false)
             .show(ctx, |ui| {
                 super::widgets::overlay(ui, p, egui::Margin::symmetric(7, 3), |ui| {
@@ -477,6 +521,56 @@ pub fn show(
     (answers, asks)
 }
 
+/// The panel's span across the screen: `base` (the islands' column, or the
+/// default width under the bell) widened to the left to the user's `wanted`
+/// width, never narrower than `base` (0 or less: `base` itself), and kept
+/// `inset` from the screen's sides; out of room on the left, it grows to the
+/// right.
+fn widened(base: Rangef, wanted: f32, screen: Rangef, inset: f32) -> Rangef {
+    if !wanted.is_finite() || wanted <= base.span() {
+        return base;
+    }
+    let room = (screen.span() - inset * 2.0).max(base.span());
+    let width = wanted.min(room);
+    let left = (base.max - width).max(screen.min + inset).min(base.min);
+    let right = (left + width).min(screen.max - inset).max(base.max);
+    Rangef::new(left, right)
+}
+
+/// The width a drag of the grip asks for: the panel's width this frame less
+/// the pointer's move (to the left widens), 0 (the default) when it comes
+/// back to `base` or below; the screen bounds it on the next frame
+/// (`widened`), so a drag past the edge leaves no dead stretch on return.
+fn dragged_width(panel: f32, delta: f32, base: f32) -> f32 {
+    let width = panel - delta;
+    if !width.is_finite() || width <= base + 0.5 { 0.0 } else { width }
+}
+
+/// The grip along the panel's left edge: dragged, the panel widens or
+/// narrows back (saved when released, `NotifUi::width_committed`);
+/// double-clicked, it takes its default width again. An Aurora addition:
+/// the Legacy Viewer's notification well has a fixed width.
+fn width_grip(ui: &mut egui::Ui, panel: Rect, base: f32, nui: &mut NotifUi) {
+    let grip = Rect::from_min_max(
+        egui::pos2(panel.left(), panel.top() + 6.0),
+        egui::pos2(panel.left() + GRIP, panel.bottom() - 6.0),
+    );
+    let h = ui.interact(grip, egui::Id::unique("notification_center_width"), egui::Sense::click_and_drag());
+    if h.hovered() || h.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if h.dragged() {
+        nui.width = dragged_width(panel.width(), h.drag_delta().x, base);
+    }
+    if h.drag_stopped() {
+        nui.width_committed = true;
+    }
+    if h.double_clicked() {
+        nui.width = 0.0;
+        nui.width_committed = true;
+    }
+}
+
 /// The new cards under the bell, each with its time left, folding away.
 #[allow(clippy::too_many_arguments)]
 fn rolled_out(
@@ -490,7 +584,8 @@ fn rolled_out(
     now: f64,
     answers: &mut Vec<(u64, Response)>,
 ) {
-    ui.spacing_mut().item_spacing.y = 6.0;
+    // ToastGap, as between the Legacy toasts
+    ui.spacing_mut().item_spacing.y = env.toast_gap;
     let (shown, behind) = visible(&nui.center);
     // newest on top
     for peek in shown.iter().rev() {
@@ -503,11 +598,23 @@ fn rolled_out(
         let top = ui.cursor().min;
         let width = nui.center.inner_width;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(top, Vec2::new(width, 4000.0))));
+        // the card keeps its own row spacing; ToastGap stands between cards
+        child.spacing_mut().item_spacing.y = super::notifications::CARD_ROW_SPACING;
         if fold > 0.0 {
             child.set_clip_rect(Rect::from_min_size(top, Vec2::new(width + 12.0, full_h * keep)).intersect(ui.clip_rect()));
             child.multiply_opacity(keep);
         }
-        let r = center_card(&mut child, p, icons, world, env, &mut nui.wanted_pics, &mut nui.wanted_images, n);
+        let r = center_card(
+            &mut child,
+            p,
+            icons,
+            world,
+            env,
+            &mut nui.wanted_pics,
+            &mut nui.wanted_images,
+            n,
+            true,
+        );
         let card = child.min_rect();
         nui.center.heights.insert(peek.id, card.height());
         // the time left, a fine violet bar along the card's bottom
@@ -593,32 +700,35 @@ fn full_list(
             .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                const MOON: f32 = 12.0;
+                // the text wraps before "Turn off"
+                let off_w = ui
+                    .painter()
+                    .layout_no_wrap(
+                        aurora_i18n::tr!("ui-notifications-dnd-off").to_owned(),
+                        egui::FontId::proportional(11.5),
+                        p.ink,
+                    )
+                    .size()
+                    .x;
+                let text_w = (ui.available_width() - MOON - ui.spacing().item_spacing.x - off_w - 12.0).max(40.0);
+                let text = egui::WidgetText::from(
+                    RichText::new(aurora_i18n::tr!("ui-notifications-dnd-banner"))
+                        .size(11.5)
+                        .strong()
+                        .color(p.danger),
+                )
+                .into_galley(ui, Some(egui::TextWrapMode::Wrap), text_w, egui::TextStyle::Body);
+                // one row as tall as the text, the moon, the text and "Turn off"
+                // centred on it: in a zero-height `allocate_ui` egui started the
+                // text on the row's middle line, half a row below the others
+                let row_h = text.size().y.max(ui.spacing().interact_size.y);
+                let row = Vec2::new(ui.available_width(), row_h);
+                ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     if let Some(t) = icons.get("moon-filled") {
-                        ui.add(egui::Image::new(t).tint(p.danger).fit_to_exact_size(Vec2::splat(12.0)));
+                        ui.add(egui::Image::new(t).tint(p.danger).fit_to_exact_size(Vec2::splat(MOON)));
                     }
-                    // the text wraps before "Turn off"
-                    let off_w = ui
-                        .painter()
-                        .layout_no_wrap(
-                            aurora_i18n::tr!("ui-notifications-dnd-off").to_owned(),
-                            egui::FontId::proportional(11.5),
-                            p.ink,
-                        )
-                        .size()
-                        .x;
-                    let text_w = (ui.available_width() - off_w - 12.0).max(40.0);
-                    ui.allocate_ui(Vec2::new(text_w, 0.0), |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(aurora_i18n::tr!("ui-notifications-dnd-banner"))
-                                    .size(11.5)
-                                    .strong()
-                                    .color(p.danger),
-                            )
-                            .wrap(),
-                        );
-                    });
+                    ui.add(egui::Label::new(text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let off = ui
                             .add(
@@ -641,7 +751,7 @@ fn full_list(
     ui.add_space(4.0);
     tabs(ui, p, &mut nui.center.tab);
     ui.add_space(4.0);
-    let max_h = ui.ctx().content_rect().height() * 0.65;
+    let max_h = (ui.ctx().content_rect().height() * 0.65).min(ui.available_height().max(0.0));
     match nui.center.tab {
         Tab::ToDo => {
             if list.listed().next().is_none() {
@@ -657,7 +767,7 @@ fn full_list(
                     let pinned = |n: &Notification| matches!(n.data, Data::RegionRestart);
                     for first in [true, false] {
                         for n in list.list.iter_mut().rev().filter(|n| !n.transient && pinned(n) == first) {
-                            if let Some(r) = center_card(ui, p, icons, world, env, &mut nui.wanted_pics, &mut nui.wanted_images, n) {
+                            if let Some(r) = center_card(ui, p, icons, world, env, &mut nui.wanted_pics, &mut nui.wanted_images, n, false) {
                                 answers.push((n.id, r));
                             }
                         }
@@ -715,11 +825,13 @@ pub(super) fn history_list(
         {
             hist.clear();
         }
-        ui.add(
-            egui::TextEdit::singleline(query)
-                .hint_text(aurora_i18n::tr!("ui-notifications-search-history"))
-                .desired_width(ui.available_width()),
-        );
+        {
+            let width = ui.available_width();
+            crate::ui::widgets::search_text_edit(ui, p, query, |edit| {
+                edit.hint_text(aurora_i18n::tr!("ui-notifications-search-history"))
+                    .desired_width(width)
+            })
+        };
     });
     ui.add_space(4.0);
     let query = query.trim().to_lowercase();
@@ -727,7 +839,26 @@ pub(super) fn history_list(
         .into_iter()
         .filter_map(|(i, e)| {
             let mut e = e.clone();
-            privacy.redact_notice(&mut e.title, &mut e.body, &mut e.name_links);
+            hide_teleport_history_location(&mut e, world.rlva.has("showloc"));
+            // the kinds that name their resident keep its name under
+            // `@shownames` (`Kind::names`), and the bodies shown as written
+            // stay as written (`Kind::text`); a script's prompt stays as
+            // received, its owner's name included (`Kind::as_received`)
+            let kind = Kind::of_look(e.look);
+            let text = entry_text(&e);
+            let privacy = if world.rlva.enabled() {
+                world.rlva_filter_in(text.names)
+            } else {
+                privacy
+            };
+            if !kind.as_received() {
+                privacy.redact_notice(
+                    &world.social.avatar_names,
+                    &mut e.title,
+                    text.rewritten.then_some(&mut e.body),
+                    &mut e.name_links,
+                );
+            }
             (query.is_empty() || e.title.to_lowercase().contains(&query) || e.body.to_lowercase().contains(&query)).then_some((i, e))
         })
         .collect();
@@ -746,7 +877,7 @@ pub(super) fn history_list(
             for (index, e) in found {
                 let day = day_label(e.time, today);
                 if last_day.as_ref() != Some(&day) {
-                    ui.label(RichText::new(day.to_uppercase()).size(10.5).strong().color(p.muted_dim));
+                    ui.label(RichText::new(day.ui_upper()).size(10.5).strong().color(p.muted_dim));
                     last_day = Some(day);
                 }
                 if let Some(follow) = history_card(ui, p, icons, world, &e) {
@@ -772,7 +903,11 @@ fn center_card(
     wanted: &mut std::collections::HashSet<uuid::Uuid>,
     wanted_images: &mut std::collections::HashSet<uuid::Uuid>,
     n: &mut Notification,
+    window: bool,
 ) -> Option<Response> {
+    if super::notifications::close_script_prompt(ui.ctx(), n, window) {
+        return Some(Response::Dismiss);
+    }
     if matches!(n.data, Data::RegionRestart)
         && let Some(info) = &env.restart
     {
@@ -786,7 +921,10 @@ fn center_card(
             cards::card(ui, p, icons, world, env.images, wanted_images, n, false, true)
         }
     });
-    if !read {
+    // a new version of Aurora: the aurora's edge, read or not
+    if matches!(n.data, Data::Update { .. }) {
+        aurora::paint_edge(ui, p, inner.response.rect);
+    } else if !read {
         let r = inner.response.rect;
         ui.painter().rect_filled(
             Rect::from_min_max(r.left_top(), egui::pos2(r.left() + 2.0, r.bottom())),
@@ -837,7 +975,7 @@ fn presence_toasts(
         .collect();
     let avoid: Vec<Rect> = chat_lines(ctx).into_iter().collect();
     let only: Vec<Vec2> = sizes.iter().map(|(s, _)| *s).collect();
-    let rects = presence::stack(room, env.presence_at, &only, &avoid);
+    let rects = presence::stack(room, env.presence_at, &only, &avoid, env.toast_gap);
     let Some(min) = rects.iter().flatten().map(|r| r.min).reduce(|a, b| a.min(b)) else {
         return;
     };
@@ -880,7 +1018,7 @@ fn presence_toasts(
                                     super::presence::Status::Offline
                                 };
                                 super::presence::paint_dot(ui.painter(), p, pic, status, p.panel);
-                                name_hover = cards::text::show(ui, p, &n.title, &n.name_links, 12.5, p.ink, true, false);
+                                name_hover = cards::text::show(ui, p, &n.title, &n.name_links, 12.5, p.ink, true, false, n.kind.names());
                             });
                         })
                         .response
@@ -899,7 +1037,7 @@ fn presence_toasts(
                     if click.clicked()
                         && let Some(target) = name_hover
                     {
-                        cards::text::open(ctx, target);
+                        cards::text::open(ctx, n.kind.names(), target);
                     }
                     continue;
                 }
@@ -971,6 +1109,28 @@ fn follow_label(f: &Follow) -> Option<&'static str> {
     })
 }
 
+/// How an entry of the history shows its text under `@shownames` and
+/// `@showloc`: as the kind of its notice did (`Kind::text`), or naming
+/// everyone when the notice named its resident (`Entry::named`).
+fn entry_text(e: &Entry) -> crate::world::names::TextScope {
+    if e.named {
+        crate::world::names::NameScope::Roster.into()
+    } else {
+        Kind::of_look(e.look).text()
+    }
+}
+
+/// History can predate the current restriction or come from an earlier
+/// session. Filter the displayed copy before search, including its action.
+fn hide_teleport_history_location(entry: &mut Entry, showloc: bool) {
+    if showloc && entry.look == crate::world::notification_history::Look::Teleport {
+        entry.body = aurora_i18n::tr!("rlva-hidden-generic").into();
+        if !matches!(entry.follow, Follow::Conversation(_)) {
+            entry.follow = Follow::None;
+        }
+    }
+}
+
 /// A greyed card of the history: its state, and the useful action left.
 fn history_card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, world: &World, e: &Entry) -> Option<Follow> {
     let mut out = None;
@@ -989,14 +1149,15 @@ fn history_card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, world: &World, e:
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         // keep room for the time
-                        let w = (ui.available_width() - 40.0).max(40.0);
+                        let time = hhmm(e.time);
+                        let w = (ui.available_width() - 12.0 - cards::time_width(ui, &time)).max(40.0);
                         ui.allocate_ui(Vec2::new(w, 18.0), |ui| {
-                            cards::text::show(ui, p, &e.title, &e.name_links, 12.5, p.ink, true, true);
+                            cards::text::show(ui, p, &e.title, &e.name_links, 12.5, p.ink, true, true, entry_text(e).names);
                         });
-                        ui.label(RichText::new(hhmm(e.time)).size(10.5).color(p.muted_dim));
+                        ui.label(RichText::new(time).size(10.5).color(p.muted_dim));
                     });
                     if !e.body.is_empty() {
-                        super::chat::text_with_links(ui, p, world, &e.body, &e.name_links, 12.0, p.muted);
+                        super::chat::text_with_links(ui, p, world, entry_text(e), &e.body, &e.name_links, 12.0, p.muted);
                     }
                     ui.horizontal(|ui| {
                         egui::Frame::new()
@@ -1028,6 +1189,7 @@ fn hhmm(secs: u64) -> String {
     super::chat::hhmm(at(secs))
 }
 
+pub mod aurora;
 pub mod presence;
 
 #[cfg(test)]

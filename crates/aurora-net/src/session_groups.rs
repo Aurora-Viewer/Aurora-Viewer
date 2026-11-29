@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h,
+//   newview/llpanelgroupnotices.cpp, newview/llpanelgroupnotices.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of a group's data (groups.rs): the requests of LLGroupMgr
 //! (sendCapGroupMembersRequest and its GroupMembersRequest fallback,
 //! sendGroupRoleDataRequest, sendGroupRoleMembersRequest,
@@ -73,6 +89,7 @@ impl Session<'_> {
                 ids,
                 refresh,
             } => self.group_bans(*group, *action, ids.clone(), *refresh),
+            NetCommand::BanInGroups { agent, groups, ban } => self.ban_in_groups(*agent, groups.clone(), *ban),
             NetCommand::GroupRoleUpdate { group, updates } => {
                 for m in groups::role_update_messages(self.agent_id(), self.session_id(), *group, updates) {
                     self.send_main(&m, true);
@@ -128,8 +145,8 @@ impl Session<'_> {
     /// LLGroupMgr::sendCapGroupMembersRequest: the whole list from the
     /// GroupMemberData capability, or GroupMembersRequest when the region
     /// has none ("Falling back to UDP fetch"). A failed request answers
-    /// nothing, as in groupMembersRequestCoro: the window asks again when
-    /// it is opened again.
+    /// no list, as in groupMembersRequestCoro: the window asks again when
+    /// it is opened again, and the event frees the viewer's request queue.
     fn group_members_request(&mut self, group: uuid::Uuid, request: uuid::Uuid) {
         let Some(url) = self.main_cap("GroupMemberData") else {
             log::info!("group members: no GroupMemberData capability, by UDP");
@@ -150,9 +167,15 @@ impl Session<'_> {
                         log::info!("group members: {} from GroupMemberData", page.members.len());
                         let _ = events.send(NetEvent::GroupMembers(Box::new(page)));
                     }
-                    None => log::warn!("group members: no member data received"),
+                    None => {
+                        log::warn!("group members: no member data received");
+                        let _ = events.send(NetEvent::GroupMembersFailed { request });
+                    }
                 },
-                Err(e) => log::warn!("group members: error receiving member data ({e})"),
+                Err(e) => {
+                    log::warn!("group members: error receiving member data ({e})");
+                    let _ = events.send(NetEvent::GroupMembersFailed { request });
+                }
             }
         });
     }
@@ -184,6 +207,46 @@ impl Session<'_> {
                     }
                 }
                 Err(e) => log::warn!("group bans: {e}"),
+            }
+        });
+    }
+
+    /// LLGroupActions::banFromAllGroupsCoro: one ban action per group, half a
+    /// second apart so that it never looks like a request flood, each answer
+    /// an event. Without the capability every group fails at once, so the
+    /// report still comes (the Legacy Viewer only logs it).
+    fn ban_in_groups(&mut self, agent: uuid::Uuid, groups: Vec<uuid::Uuid>, ban: bool) {
+        let events = self.sh.events.clone();
+        let Some(cap) = self.main_cap("GroupAPIv1") else {
+            log::warn!("group bans: no GroupAPIv1 capability, cannot change group bans");
+            for group in groups {
+                let _ = events.send(NetEvent::GroupBanInGroup {
+                    group,
+                    agent,
+                    ban,
+                    ok: false,
+                });
+            }
+            return;
+        };
+        let http = self.sh.caps_http.clone();
+        let action = if ban { groups::ban::CREATE } else { groups::ban::DELETE };
+        let body = groups::ban_body(action, &[agent]);
+        tokio::spawn(async move {
+            for (i, group) in groups.into_iter().enumerate() {
+                if i > 0 {
+                    tokio::time::sleep(groups::BAN_IN_GROUPS_PAUSE).await;
+                }
+                let url = format!("{cap}?group_id={group}");
+                let ok = match crate::caps::post_llsd(&http, &url, &body).await {
+                    Ok(_) => true,
+                    Err(e) => {
+                        let what = if ban { "banning" } else { "unbanning" };
+                        log::warn!("group {group}: {what} {agent} failed ({e})");
+                        false
+                    }
+                };
+                let _ = events.send(NetEvent::GroupBanInGroup { group, agent, ban, ok });
             }
         });
     }
@@ -310,13 +373,13 @@ impl Session<'_> {
         true
     }
 
-    /// process_places_reply: a nil query id is the land holdings' (not
-    /// ported), any other the group panel's of that group.
+    /// process_places_reply: a nil query id is the land holdings'
+    /// (LLFloaterLandHoldings::processPlacesReply: My land and the Linden
+    /// Home check), any other the group panel's of that group; the viewer
+    /// sorts them.
     fn on_group_land(&mut self, to: uuid::Uuid, reply: group_money::GroupLandReply) {
         if to != self.agent_id() {
             log::warn!("PlacesReply for another agent");
-        } else if reply.group.is_nil() {
-            log::debug!("PlacesReply for the land holdings: not shown");
         } else {
             emit(self.sh, NetEvent::GroupLand(Box::new(reply)));
         }

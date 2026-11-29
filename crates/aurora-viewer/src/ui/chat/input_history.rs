@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llchatentry.cpp, llui/llchatentry.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Sent-message recall, following LLChatEntry::updateHistory and
 //! handleSpecialKey (indra/llui/llchatentry.cpp, originally LGPL 2.1):
 //! Ctrl+Up/Down, no count limit, consecutive duplicates skipped, draft
@@ -59,29 +74,22 @@ impl History {
         true
     }
 
-    /// Before TextEdit and emoji navigation: take only Ctrl+Up/Down from
-    /// the focused field, including repeats, so egui does not move its
-    /// cursor first. Plain arrows and the other modifiers keep their uses.
+    /// Before TextEdit and emoji navigation: take only the Previous / Next
+    /// sent message keys (Ctrl+Up/Down by default, rebindable:
+    /// `shortcuts.rs`) from the focused field, including repeats, so egui
+    /// does not move its cursor first. Plain arrows and the other
+    /// modifiers keep their uses.
     pub(super) fn recall(&mut self, ui: &egui::Ui, field: egui::Id, text: &mut String) -> bool {
         if !ui.memory(|m| m.has_focus(field)) {
             return false;
         }
         let mut changed = false;
+        let keys = super::shortcuts::get(ui.ctx());
         ui.input_mut(|i| {
             i.events.retain(|event| {
-                if let egui::Event::Key {
-                    key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } = event
-                    && modifiers.ctrl
-                    && !modifiers.shift
-                    && !modifiers.alt
-                    && !modifiers.mac_cmd
-                    && matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown)
-                {
-                    changed |= self.step(field, text, *key == egui::Key::ArrowUp);
+                let back = keys.pressed(crate::keybinds::Action::ChatHistoryPrevious, event);
+                if back || keys.pressed(crate::keybinds::Action::ChatHistoryNext, event) {
+                    changed |= self.step(field, text, back);
                     false
                 } else {
                     true

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llviewermessage.cpp, newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Demo group server: what the dataserver answers about the demo groups
 //! (GroupMembersRequest, GroupRoleDataRequest, GroupRoleMembersRequest,
 //! GroupTitlesRequest, GroupNoticesListRequest, JoinGroupRequest), so that
@@ -17,7 +31,9 @@
 //! `:land-sales` on those pages): two parcels, our 512 m² given out of the
 //! 1 024 we may give, and eight weeks of accounts; `:experiences` the
 //! Experiences tab: the group owns the sandbox's doors, whose profile reads
-//! and changes our permission.
+//! and changes our permission. `:classic` anywhere after the scenario shows
+//! the classic window (Preferences › Aurora › Profiles), the section of the
+//! chosen tab open.
 //!
 //! The other demo groups get generated members and the three roles every
 //! group has.
@@ -58,6 +74,16 @@ pub fn admin_tab() -> bool {
     std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| matches!(v.split(':').nth(1), Some("admin" | "identity")))
 }
 
+/// `<scenario>[:…]:classic`: the classic look of the group profile.
+pub fn profile_classic() -> bool {
+    std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| v.split(':').skip(1).any(|p| p == "classic"))
+}
+
+/// A wide profile for comparing the notice's two-column layout.
+pub fn profile_wide() -> bool {
+    std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| v.split(':').skip(1).any(|p| p == "wide"))
+}
+
 pub fn identity_section() -> bool {
     std::env::var("AURORA_DEMO_GROUP_PROFILE").is_ok_and(|v| v.split(':').nth(1) == Some("identity"))
 }
@@ -95,6 +121,7 @@ fn group_experience() -> ExperienceDetails {
         owner: DEMO_LOUP,
         group: DEMO_GROUP1,
         slurl: "secondlife://Aurora%20D%C3%A9mo/64/200/24".into(),
+        ..Default::default()
     }
 }
 
@@ -110,6 +137,31 @@ pub fn members_tab() -> Option<Uuid> {
 pub fn invitees() -> Option<Vec<Uuid>> {
     let v = std::env::var("AURORA_DEMO_GROUP_PROFILE").ok()?;
     (v.split(':').nth(1) == Some("invite")).then(|| vec![super::DEMO_FRIEND, Uuid::from_u128(MEMBER | 5000), DEMO_NOVA])
+}
+
+/// `:second`: another group's window opens beside the first one
+/// (FSFloaterGroup, one window per group), which keeps its tab and draft:
+/// Northern Wolves, where we have the same abilities as in the first group
+/// (a notice can be written in both), or Aurora Builders for a guest.
+pub fn second_group() -> Option<Uuid> {
+    let v = std::env::var("AURORA_DEMO_GROUP_PROFILE").ok()?;
+    v.split(':').skip(1).any(|p| p == "second").then(|| match shown_group() {
+        DEMO_GROUP1 => super::DEMO_GROUP2,
+        _ => DEMO_GROUP1,
+    })
+}
+
+/// The first id of the extra groups of `AURORA_DEMO_GROUPS=many|150`.
+pub const MANY_GROUPS: u128 = 0x6E00_0000_0000_0000_0000_0000_0000_1000;
+
+/// The groups a resident may belong to at most (the grid's 150).
+pub const MAX_GROUPS: usize = 150;
+
+/// `AURORA_DEMO_GROUPS=150`: an extra group where we have the first
+/// group's abilities (two in three), so a notice is written and sent there.
+pub fn many_group_sends(id: Uuid) -> bool {
+    let n = id.as_u128().wrapping_sub(MANY_GROUPS);
+    std::env::var("AURORA_DEMO_GROUPS").is_ok_and(|m| m == "150") && n < MAX_GROUPS as u128 && n % 3 != 2
 }
 
 /// The group the profile opens on in this scenario.
@@ -141,15 +193,48 @@ const DEFAULT_OFFICER: u64 = DEFAULT_MEMBER
     | powers::MEMBER_OPTIONS
     | powers::ROLE_ASSIGN_MEMBER_LIMITED
     | powers::NOTICES_SEND
-    | powers::MEMBER_VISIBLE_IN_DIR;
+    | powers::MEMBER_VISIBLE_IN_DIR
+    | powers::SESSION_POST_LINKS;
+
+/// With AURORA_DEMO_GROUP_PROFILE, the region applies the ability to post
+/// links in group chat, like the grid's (GroupChatPostLinksEnabled), so the
+/// role editor lists it; `<scenario>:no-links` leaves it off, as on a
+/// region that does not apply it yet.
+pub fn simulator_features() -> Option<NetEvent> {
+    let v = std::env::var("AURORA_DEMO_GROUP_PROFILE").ok()?;
+    Some(NetEvent::SimulatorFeatures {
+        handle: super::HANDLE,
+        animated_object_max_tris: 0,
+        voice_server_type: String::new(),
+        avatar_hover_height: false,
+        materials_rate: None,
+        materials_max: None,
+        lsl_syntax_id: Uuid::nil(),
+        lua_scripts: false,
+        grid_status_feed: String::new(),
+        grid_status_page: String::new(),
+        currency_base_uri: String::new(),
+        opensim: Default::default(),
+        currency_symbol: String::new(),
+        export_supported: false,
+        group_chat_post_links: !v.split(':').any(|part| part == "no-links"),
+        game_control: false,
+    })
+}
 
 /// Our powers in "Aurora Builders" (AgentGroupDataUpdate).
 pub fn my_powers() -> u64 {
     match scenario() {
         Scenario::Owner => u64::MAX,
         Scenario::Officer => DEFAULT_OFFICER,
-        // AURORA_DEMO_SOCIAL_MENU: someone to invite into it
-        _ if super::social_menu::step().is_some() => DEFAULT_OFFICER,
+        // AURORA_DEMO_CONV_MODERATE: every ability, to moderate its chat
+        _ if crate::ui::chat::moderation::demo_mode().is_some() => u64::MAX,
+        // AURORA_DEMO_SOCIAL_MENU / AURORA_DEMO_PROFILE: someone to invite into it
+        _ if super::social_menu::step().is_some()
+            || (std::env::var_os("AURORA_DEMO_GROUP_PROFILE").is_none() && std::env::var_os("AURORA_DEMO_PROFILE").is_some()) =>
+        {
+            DEFAULT_OFFICER
+        }
         _ => DEFAULT_MEMBER,
     }
 }
@@ -903,6 +988,21 @@ pub fn reply(cmd: &NetCommand) -> Option<Vec<NetEvent>> {
             }
             vec![NetEvent::GroupBanList { group: *group, bans: list }]
         }
+        // a ban in all our groups: each group answers; the Northern Wolves
+        // refuse, so that the report has both lists
+        // (AURORA_DEMO_CONV_MODERATE=ban-all-run)
+        NetCommand::BanInGroups { agent, groups, ban } => {
+            log::info!("demo group: ban {ban} of {agent} in {} group(s)", groups.len());
+            groups
+                .iter()
+                .map(|g| NetEvent::GroupBanInGroup {
+                    group: *g,
+                    agent: *agent,
+                    ban: *ban,
+                    ok: *g != crate::demo::DEMO_GROUP2,
+                })
+                .collect()
+        }
         NetCommand::GroupRoleUpdate { updates, .. } => {
             log::info!("demo group: {} role update(s)", updates.len());
             Vec::new()
@@ -932,10 +1032,14 @@ pub fn reply(cmd: &NetCommand) -> Option<Vec<NetEvent>> {
             message,
             bucket,
             ..
-        } if *to == DEMO_GROUP1 => {
-            log::info!("demo group: notice sent ({} bytes attached)", bucket.len().saturating_sub(1));
+        } if *to == DEMO_GROUP1 || second_group() == Some(*to) || many_group_sends(*to) => {
+            // the group named: `:second` checks a draft went to its own
+            log::info!(
+                "demo group: notice sent to {to} ({} bytes attached)",
+                bucket.len().saturating_sub(1)
+            );
             vec![NetEvent::InstantMessage(aurora_net::InstantMessage {
-                from_agent_id: DEMO_GROUP1,
+                from_agent_id: *to,
                 from_name: "Aurora Demo".into(),
                 to_agent_id: DEMO_AGENT,
                 dialog: 32,

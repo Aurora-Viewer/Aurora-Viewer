@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The cache folder chosen in the preferences (Legacy Viewer: CacheLocation
 //! / NewCacheLocation, LLAppViewer::initCache in llappviewer.cpp, originally
 //! LGPL 2.1). Like there, a new folder applies at the next start, and the
@@ -37,12 +48,7 @@ pub fn chosen() -> Option<&'static Path> {
 /// written (else the default folder is used, like initCache's fallback),
 /// and removes the cache the previous run used when it was elsewhere.
 pub fn init() {
-    let path = crate::settings::Settings::path();
-    let wanted = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
-        .and_then(|v| v.get("cache_location").and_then(|c| c.as_str()).map(str::to_owned))
-        .unwrap_or_default();
+    let wanted = crate::settings::Settings::saved_text("cache_location");
     let chosen = root_for(&wanted).filter(|root| match std::fs::create_dir_all(root) {
         Ok(()) => true,
         Err(e) => {

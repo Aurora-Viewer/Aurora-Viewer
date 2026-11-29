@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory dragged towards a resident: what a surface that gives it says
 //! before the drop. The content fades behind "Drop here to give to <name>"
 //! from the start of the drag, wherever the pointer is (#627, #991); the
@@ -18,7 +29,7 @@ const ICON: f32 = 28.0;
 /// while inventory is dragged and the surface gives (`gives`), back to 0
 /// once the drag is over.
 pub(crate) fn fade(ctx: &egui::Context, id: egui::Id, gives: bool) -> f32 {
-    let carried = super::inventory::drag::carried_count(ctx).filter(|_| gives);
+    let carried = super::inventory::drag::give_count(ctx).filter(|_| gives);
     if let Some(n) = carried {
         // kept for the fade back, once the drag is over
         ctx.data_mut(|d| d.insert_temp(id.with("count"), n));

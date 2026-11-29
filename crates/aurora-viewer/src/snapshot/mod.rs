@@ -1,22 +1,43 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/lldate.cpp, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llsnapshotlivepreview.cpp,
+//   newview/llsnapshotlivepreview.h, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010-2016, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos of the world (Firestorm's snapshot floater and "Take Snapshot to
 //! Disk", LLFloaterSnapshot / LLSnapshotLivePreview / LLViewerWindow::
 //! rawSnapshot and saveImageLocal, indra/newview, originally LGPL 2.1): the
 //! sizes and proportions a photo can have, how it is split when the card
 //! cannot draw it in one pass, its file name, and the settings kept between
 //! sessions. Saving runs on a worker (`save`), the recent photos are listed
-//! by `gallery`, a photo for the inventory is prepared by `inventory`, one
-//! for the profile feed posted by `profile`; what the photo shows is chosen
-//! by `isolate`; the window is `ui::snapshot`, the frames `app::snapshot`.
+//! by `gallery` and the session's kept by `reel`, a photo for the inventory
+//! is prepared by `inventory`, one for the profile feed posted by
+//! `profile`; what the photo shows is chosen by `isolate`; the window is
+//! `ui::snapshot`, the frames `app::snapshot`.
 
+pub mod capture_360;
 pub mod gallery;
 pub mod inventory;
 pub mod isolate;
 pub mod knobs;
 pub mod light;
+pub mod look_thumbs;
 pub mod looks;
+pub mod lut_packs;
 pub mod luts;
+pub mod portrait;
 pub mod profile;
 pub mod quality;
+pub mod reel;
 pub mod save;
 pub mod viewfinder;
 
@@ -219,6 +240,17 @@ pub struct Settings {
     /// The interface drawn on the photo (only with the window's proportions).
     pub interface: bool,
     pub huds: bool,
+    /// "Look at camera": while the photo window is open, our avatar's head
+    /// and eyes follow the camera (`app::photo_gaze`). Aurora's own, off.
+    pub look_at_camera: bool,
+    /// "Look intensity" (%): how far the head turns to the camera under
+    /// "Look at camera"; the eyes do the rest. 100 faces it, about 50 a
+    /// three-quarter turn, 0 a side glance of the eyes alone.
+    pub look_intensity: u8,
+    /// "Others look at camera": while the photo window is open, the nearby
+    /// avatars whose owners accepted our posing request look at the
+    /// camera too, on our viewer only (`app::photo_gaze`). Off.
+    pub look_at_camera_others: bool,
     /// The preview follows the camera.
     pub auto_refresh: bool,
     /// Date and time in the file name.
@@ -248,6 +280,12 @@ pub struct Settings {
     /// "Photo quality": the graphics raised while the window is open
     /// (`quality`), the user's settings back once it closes.
     pub quality: bool,
+    /// The warning before the first "Photo quality" was accepted: a modest
+    /// PC may freeze or crash with every graphics setting at its maximum.
+    pub quality_warned: bool,
+    /// "Photo quality" turned off at the next start when the viewer crashed
+    /// or was stopped while it was on (`crash::take_photo_quality_crash`).
+    pub quality_off_after_crash: bool,
     /// The viewfinder's display, AF area, peaking and beep.
     pub viewfinder: viewfinder::Prefs,
     /// The photo's looks, the first one drawn first (`looks`); none: the
@@ -256,6 +294,25 @@ pub struct Settings {
     /// The settings of Aurora's looks by id (`knobs`), kept when a look is
     /// taken out.
     pub look_settings: std::collections::BTreeMap<String, Vec<f32>>,
+    /// The looks starred in the filters catalogue, by id, in the order they
+    /// were starred (`looks::favorites_first`, the ★ list).
+    pub look_favorites: Vec<String>,
+    /// The 360° snapshot window's (`capture_360`).
+    pub capture_360: capture_360::Settings,
+}
+
+/// The "Look intensity" steps of the viewfinder's quick menu, from full to
+/// a glance (%); a click takes the next one.
+pub const LOOK_INTENSITY_STEPS: [u8; 5] = [100, 75, 50, 25, 0];
+
+/// The step after `percent`: a value between steps goes to the next lower
+/// one, and after 0 back to 100.
+pub fn next_look_intensity(percent: u8) -> u8 {
+    LOOK_INTENSITY_STEPS
+        .iter()
+        .copied()
+        .find(|&s| s < percent)
+        .unwrap_or(LOOK_INTENSITY_STEPS[0])
 }
 
 impl Default for Settings {
@@ -270,6 +327,9 @@ impl Default for Settings {
             jpeg_quality: 75,
             interface: false,
             huds: false,
+            look_at_camera: false,
+            look_intensity: 100,
+            look_at_camera_others: false,
             auto_refresh: false,
             timestamp_names: true,
             folder: None,
@@ -283,9 +343,13 @@ impl Default for Settings {
             postcard_size: profile::ProfileSize::S800,
             dof: Default::default(),
             quality: false,
+            quality_warned: false,
+            quality_off_after_crash: true,
             viewfinder: Default::default(),
             looks: Vec::new(),
             look_settings: Default::default(),
+            look_favorites: Vec::new(),
+            capture_360: Default::default(),
         }
     }
 }
@@ -295,6 +359,9 @@ impl Settings {
     pub fn sanitize(&mut self) {
         self.custom = [clamp_side(self.custom[0]), clamp_side(self.custom[1])];
         self.jpeg_quality = self.jpeg_quality.min(100);
+        self.look_intensity = self.look_intensity.min(100);
+        // a file from another build, or edited by hand: the stack's rules
+        looks::sanitize(&mut self.looks);
         if self.base_name.trim().is_empty() {
             self.base_name = "Snapshot".into();
         }
@@ -747,6 +814,66 @@ impl Hold {
     }
 }
 
+/// A photo while the window's 3D drawing is paused behind (the viewer past
+/// the driver's video memory budget, texture_budget::Background::paused):
+/// nothing of the scene would be drawn, at a sixteenth of the photo's size,
+/// with every texture at its last level. No part is asked while it lasts;
+/// once the window is in front, the photo is drawn again from its first
+/// part when the textures in view have loaded again (or after
+/// `quality::DETAIL_WAIT`, as the photo quality waits). From the first part,
+/// not where it stopped: its parts show the instant of the first
+/// (`Hold`), which would hold the world and the network's events for as
+/// long as the window stays behind.
+#[derive(Debug, Default)]
+pub struct PausedWait {
+    /// The photo waits for the drawing.
+    waiting: bool,
+    /// The drawing came back then, and the textures' wants had been
+    /// computed this many times (their count in view before is stale).
+    resumed: Option<(std::time::Instant, u64)>,
+}
+
+/// What a photo's next part does this frame (`PausedWait::next`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PausedPart {
+    /// Asked, as usual.
+    Draw,
+    /// Not asked.
+    Wait,
+    /// Not asked, and the photo starts over from its first part.
+    StartOver,
+}
+
+impl PausedWait {
+    /// The photo waits for the drawing (or, once back, for the textures).
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// A frame where the photo would ask its next part: `paused`, the 3D
+    /// drawing now; `pending`, the textures in view still loading, from
+    /// the `passes`-th computation of their wants.
+    pub fn next(&mut self, now: std::time::Instant, paused: bool, pending: usize, passes: u64) -> PausedPart {
+        if paused {
+            self.resumed = None;
+            return if std::mem::replace(&mut self.waiting, true) {
+                PausedPart::Wait
+            } else {
+                PausedPart::StartOver
+            };
+        }
+        if !self.waiting {
+            return PausedPart::Draw;
+        }
+        let (since, before) = *self.resumed.get_or_insert((now, passes));
+        if (passes > before && pending == 0) || now.duration_since(since) >= quality::DETAIL_WAIT {
+            *self = Self::default();
+            return PausedPart::Draw;
+        }
+        PausedPart::Wait
+    }
+}
+
 /// A tiled photo's frame of the whole photo at a fraction of its size,
 /// drawn before its tiles: GTAO keeps its depth, which the tiles' samples
 /// past their border read (`aurora_render::PhotoContext`).
@@ -838,8 +965,9 @@ pub fn local_stamp() -> String {
     format!("{y:04}-{mo:02}-{d:02}_{h:02}{mi:02}{s:02}")
 }
 
+/// The local date and time: year, month, day, hour, minute, second.
 #[cfg(windows)]
-fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+pub(crate) fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     use windows_sys::Win32::System::SystemInformation::GetLocalTime;
     // SAFETY: GetLocalTime only fills the structure it is given.
     let t = unsafe {
@@ -850,8 +978,9 @@ fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     (t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
+/// The local date and time: year, month, day, hour, minute, second.
 #[cfg(not(windows))]
-fn local_time() -> (u16, u16, u16, u16, u16, u16) {
+pub(crate) fn local_time() -> (u16, u16, u16, u16, u16, u16) {
     // the TZ variable, else the system zone (/etc/localtime)
     civil(&chrono::Local::now())
 }

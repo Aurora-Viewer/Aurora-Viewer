@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llconfirmationmanager.cpp, newview/llconfirmationmanager.h,
+//   newview/llcurrencyuimanager.cpp, newview/llcurrencyuimanager.h,
+//   newview/llviewernetwork.cpp, newview/llxmlrpctransaction.cpp,
+//   newview/llxmlrpctransaction.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Buying L$ through the grid's currency helper: the XML-RPC calls
 //! `getCurrencyQuote` and `buyCurrency` on `<helper>currency.php`. Port of
 //! LLCurrencyUIManager::Impl (indra/newview/llcurrencyuimanager.cpp,
@@ -62,6 +76,22 @@ impl std::fmt::Debug for Password {
     }
 }
 
+/// The refusal to send a typed password to a helper that is not https.
+/// Aurora addition: the Legacy Viewer posts it whatever the scheme
+/// (LLCurrencyUIManager::Impl::startCurrencyBuy, LLFloaterBuyLandUI::
+/// runWebSitePrep), so anyone on the way reads it over http, and an OpenSim
+/// region may name its own helper (currency-base-uri).
+pub fn password_refused(helper: &str, password: &Password) -> Option<CurrencyError> {
+    let https = helper
+        .trim_start()
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    (!password.0.is_empty() && !https).then(|| CurrencyError {
+        message: aurora_i18n::tr!("currency-password-needs-https").into(),
+        uri: String::new(),
+    })
+}
+
 /// Parameters shared by both calls (updateCurrencyInfo / startCurrencyBuy).
 fn base_params(agent_id: Uuid, secure_session_id: Uuid, amount: i32) -> Map {
     let mut version = aurora_version::login_version().split('.');
@@ -69,7 +99,7 @@ fn base_params(agent_id: Uuid, secure_session_id: Uuid, amount: i32) -> Map {
     let mut p = Map::new();
     p.insert("agentId".into(), agent_id.to_string().into());
     p.insert("secureSessionId".into(), secure_session_id.to_string().into());
-    p.insert("language".into(), aurora_i18n::language().into());
+    p.insert("language".into(), aurora_i18n::grid_language().into());
     p.insert("currencyBuy".into(), amount.into());
     p.insert("viewerChannel".into(), crate::login::CHANNEL.into());
     p.insert("viewerMajorVersion".into(), number().into());
@@ -270,6 +300,20 @@ mod tests {
         assert_eq!(p["password"].as_str(), "typed");
         let click = buy_params(AGENT, SESSION, &CurrencyQuote { usd_cents: None, ..quote }, &Password::default());
         assert!(!click.has("password") && !click.has("estimatedCost"));
+    }
+
+    #[test]
+    fn a_password_only_goes_to_an_https_helper() {
+        let typed = Password("typed".into());
+        assert!(password_refused("https://money.example/", &typed).is_none());
+        assert!(password_refused("HTTPS://money.example/", &typed).is_none());
+        for helper in ["http://money.example:8008/", "  http://money.example/", "ftp://x/", ""] {
+            assert!(password_refused(helper, &typed).is_some(), "{helper:?}");
+        }
+        assert!(
+            password_refused("http://money.example/", &Password::default()).is_none(),
+            "no password, nothing to refuse"
+        );
     }
 
     #[test]

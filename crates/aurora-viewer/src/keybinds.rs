@@ -1,3 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   llui/llchatentry.cpp, llui/llchatentry.h, llui/llmenugl.cpp,
+//   llwindow/llkeyboard.cpp, llwindow/llkeyboard.h,
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llfloaterimcontainer.cpp, newview/llfloaterimcontainer.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermenu.cpp, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/key_bindings.xml,
+//   newview/skins/default/xui/en/menu_edit.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rebindable controls (Firestorm "Controls > Shortcuts"): each action
 //! has up to two bindings, a keyboard key or a mouse button (middle, back,
 //! forward, others) with optional modifiers. Keys are stored by their winit
@@ -12,11 +45,39 @@ use std::collections::HashSet;
 use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
-/// A physical input: `Key("KeyW")`, `Mouse("Middle")`.
+/// A physical input: `Key("KeyW")`, `Mouse("Middle")`. The names are fixed
+/// identifiers, never translated: the label is `Input::label`'s.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "SavedInput")]
 pub enum Input {
     Key(String),
     Mouse(String),
+}
+
+/// An [`Input`] as the settings file holds it. The mouse buttons used to be
+/// saved under their translated names, which Japanese wrote 中央, 戻る and
+/// 前進: those read back as the fixed names, whatever the language now.
+#[derive(Deserialize)]
+enum SavedInput {
+    Key(String),
+    Mouse(String),
+}
+
+impl From<SavedInput> for Input {
+    fn from(saved: SavedInput) -> Input {
+        match saved {
+            SavedInput::Key(key) => Input::Key(key),
+            SavedInput::Mouse(button) => Input::Mouse(
+                match button.as_str() {
+                    "中央" => "Middle",
+                    "戻る" => "Back",
+                    "前進" => "Forward",
+                    _ => return Input::Mouse(button),
+                }
+                .to_owned(),
+            ),
+        }
+    }
 }
 
 impl Input {
@@ -29,9 +90,9 @@ impl Input {
     pub fn mouse(b: MouseButton) -> Option<Input> {
         match b {
             MouseButton::Left | MouseButton::Right => None,
-            MouseButton::Middle => Some(Input::Mouse(aurora_i18n::tr!("keybinds-middle").into())),
-            MouseButton::Back => Some(Input::Mouse(aurora_i18n::tr!("keybinds-back").into())),
-            MouseButton::Forward => Some(Input::Mouse(aurora_i18n::tr!("keybinds-forward").into())),
+            MouseButton::Middle => Some(Input::Mouse("Middle".into())),
+            MouseButton::Back => Some(Input::Mouse("Back".into())),
+            MouseButton::Forward => Some(Input::Mouse("Forward".into())),
             MouseButton::Other(n) => Some(Input::Mouse(format!("Other{n}"))),
         }
     }
@@ -91,8 +152,12 @@ fn learned(k: &str) -> Option<String> {
 }
 
 fn key_label(k: &str) -> String {
+    key_label_on(k, cfg!(target_os = "macos"))
+}
+
+fn key_label_on(k: &str, mac: bool) -> String {
     match k {
-        "AltLeft" | "AltRight" => return "ALT".into(),
+        "AltLeft" | "AltRight" => return (if mac { "⌥ Option" } else { "ALT" }).into(),
         "ControlLeft" | "ControlRight" => return "Ctrl".into(),
         "ShiftLeft" | "ShiftRight" => return aurora_i18n::tr!("keybinds-shift").into(),
         _ => {}
@@ -112,6 +177,7 @@ fn key_label(k: &str) -> String {
         "ArrowRight" => aurora_i18n::tr!("keybinds-right-arrow"),
         "PageUp" => aurora_i18n::tr!("keybinds-previous-page"),
         "PageDown" => aurora_i18n::tr!("keybinds-next-page"),
+        // LLKeyboard names KEY_HOME "Home" (indra/llwindow/llkeyboard.cpp).
         "Home" => aurora_i18n::tr!("keybinds-origin"),
         "End" => aurora_i18n::tr!("keybinds-end-2"),
         "Insert" => aurora_i18n::tr!("keybinds-insert"),
@@ -203,6 +269,27 @@ impl Binding {
             shift: false,
             alt: false,
         }
+    }
+
+    /// Whether an egui key press is this binding: the chat fields'
+    /// shortcuts (`is_chat`), read from the field's own events. The key
+    /// is compared by its physical place, as the world's bindings are
+    /// (egui names keys as winit's codes: `KeyA`, `Enter`, `ArrowUp`;
+    /// Numpad Enter arrives as Enter). The modifiers must match exactly.
+    /// Command counts as Control on macOS, as `control_down` does for a key
+    /// and as the shortcut table labels it: the Legacy Viewer's MASK_CONTROL
+    /// is Command there (LLKeyboardMacOSX::currentMask), Command+Up included
+    /// (LLChatEntry's history). A navigation key also matches by what it
+    /// does: the keypad's 8 with Num Lock off is an Up arrow. A mouse
+    /// binding never matches a key.
+    pub fn matches_egui(&self, key: egui::Key, physical: Option<egui::Key>, m: egui::Modifiers) -> bool {
+        let Input::Key(code) = &self.input else {
+            return false;
+        };
+        egui::Key::from_name(code).is_some_and(|bound| bound == physical.unwrap_or(key) || (navigation(bound) && bound == key))
+            && self.ctrl == control_down(m.ctrl, m.mac_cmd, false)
+            && self.shift == m.shift
+            && self.alt == m.alt
     }
 
     pub fn label(&self) -> String {
@@ -326,7 +413,13 @@ pub enum Action {
     StrafeRight,
     Up,
     Down,
+    /// Stop moving (Legacy Viewer key_bindings.xml: SPACE -> stop_moving):
+    /// held, the simulator brakes the avatar, on the ground and in flight.
+    StopMoving,
     Fly,
+    /// Fly override (Legacy Viewer menu_viewer.xml "Fly Override",
+    /// FSAlwaysFly, shortcut="control|alt|V").
+    FlyOverride,
     AlwaysRun,
     /// Physical Movelock (Firestorm Ctrl+Alt+P).
     MoveLock,
@@ -337,6 +430,18 @@ pub enum Action {
     SitGround,
     Mouselook,
     ResetCamera,
+    /// View › Reset Camera Angles (handle_reset_camera_angles, Shift+Esc):
+    /// the view reset, and the offsets the Ctrl / Shift wheel moves back to
+    /// the rear view's.
+    ResetCameraAngles,
+    /// Build › Focus on Selection / Zoom to Selection
+    /// (handle_look_at_selection, H and Shift+H).
+    FocusSelection,
+    ZoomSelection,
+    /// Advanced › Shortcuts › Look at Last Chatter (View.LookAtLastChatter,
+    /// menu_viewer.xml, `shortcut="control|\"`): the camera over our
+    /// shoulder, on the last resident or object heard.
+    LookAtLastChatter,
     /// LLViewerJoystick::toggleFlycam (menu_viewer.xml, Alt+Shift+F).
     Flycam,
     /// The Controls window, on its Camera tab (Firestorm's View › Camera
@@ -358,20 +463,42 @@ pub enum Action {
     CamPanRight,
     CamPanUp,
     CamPanDown,
+    CamRollLeft,
+    CamRollRight,
     Chat,
     PushToTalk,
     ToggleMic,
     Conversations,
+    /// Communicate › Contacts (menu_viewer.xml, "Contacts",
+    /// shortcut="control|alt|shift|F", Floater.Toggle imcontacts): the
+    /// Contacts tab of Conversations, or its torn-off window
+    /// (FSFloaterContacts::onOpen).
+    Contacts,
     /// Communicate › Nearby Chat (menu_viewer.xml, `shortcut="control|H"`,
     /// `use_mac_ctrl="true"`, Floater.ToggleOrBringToFront `fs_nearby_chat`).
     NearbyChat,
     People,
+    /// Communicate › Friends, Groups and Contact Sets
+    /// (SideTray.PanelPeopleTab: Ctrl+Shift+F, Ctrl+Shift+G,
+    /// Ctrl+Alt+Shift+C): People on that tab, closed when it shows.
+    Friends,
+    Groups,
+    ContactSets,
     Inventory,
+    /// Me › New Inventory Window (Inventory.NewWindow, Ctrl+Shift+I): the
+    /// additional inventory window.
+    NewInventoryWindow,
+    /// Me › Outfits (CustomizeAvatar, Ctrl+O): the Appearance window.
+    Appearance,
+    /// Me › Exit (File.Quit, Ctrl+Q).
+    Quit,
     Gestures,
     Minimap,
     WorldMap,
     /// World › Teleport history (Firestorm Alt+H).
     TeleportHistory,
+    /// Show the current SLURL, including when its address bar is hidden.
+    AddressBar,
     /// World › Teleport Home (the Legacy Viewer's Ctrl+Shift+H).
     TeleportHome,
     /// World › Region / Estate (Firestorm's "Region Details", Alt+R).
@@ -387,6 +514,10 @@ pub enum Action {
     /// Hide or show the interface (Firestorm's View › Show User Interface,
     /// Alt+Shift+U, `View.ToggleUI`).
     ToggleInterface,
+    /// The whole interface drawn or not (#4092): the Legacy Viewer's
+    /// Advanced › Rendering Features › UI, Ctrl+Alt+F1 (Ctrl+Shift+F1 on
+    /// Linux), `Advanced.ToggleFeature` "ui" (menu_viewer.xml, ToggleUI).
+    ToggleUiFeature,
     /// The world's hover tips on or off (the Legacy Viewer's Show Tips,
     /// Ctrl+Shift+T, `View.ShowHoverTips`).
     HoverTips,
@@ -399,12 +530,37 @@ pub enum Action {
     ShowHuds,
     /// "Show transparency" (Firestorm Ctrl+Alt+T).
     ShowTransparency,
+    /// Build › Options › Show Selection Outlines (RenderHighlightSelections,
+    /// Ctrl+Alt+H).
+    SelectionOutlines,
+    /// World › Sound › Mute / unmute sound (World.ToggleMasterAudio,
+    /// Ctrl+Alt+Shift+M).
+    MuteAll,
+    /// Advanced › Shortcuts › DoubleClick Teleport
+    /// (Advanced.SetDoubleClickAction, Ctrl+Shift+D).
+    DoubleClickTeleport,
     Beacons,
+    /// The contact sets' markers in the world (`Settings::contact_markers`).
+    ContactMarkers,
     PropertyLines,
     LandOwners,
     HideParticles,
+    /// Advanced › Rendering types, one kind each (menu_viewer.xml: Develop ›
+    /// Rendering Types, Ctrl+Alt+Shift+3 Tree … - Clouds).
+    RenderTrees,
+    RenderAvatars,
+    RenderTerrain,
+    RenderSky,
+    RenderWater,
+    RenderObjects,
+    RenderGrass,
+    RenderClouds,
     /// Aurora's Dev Toolbox window (Ctrl+Alt+D).
     DevToolbox,
+    /// Advanced › Request Admin Status (menu_viewer.xml, control|alt|G).
+    RequestAdminStatus,
+    /// Advanced.ShowDebugSettings.
+    DebugSettings,
     /// "Force appearance update (rebake)" (Firestorm Ctrl+Alt+R).
     Rebake,
     /// Avatar health's "Stop avatar animations", the scripts keeping their
@@ -420,6 +576,9 @@ pub enum Action {
     /// "Snapshot to Disk" (Firestorm Ctrl+`): a photo with the settings of
     /// the photo window, without it.
     PhotoToDisk,
+    /// The Phototools window (menu_viewer.xml `phototools_item_call`,
+    /// shortcut="alt|P").
+    Phototools,
     /// World › Environment's fixed times of day and Use Shared Environment
     /// (menu_viewer.xml: `World.EnvSettings` sunrise / noon / sunset /
     /// midnight / region, Ctrl+Shift+U / Y / N / X / J).
@@ -428,6 +587,203 @@ pub enum Action {
     EnvSunset,
     EnvMidnight,
     EnvShared,
+    /// The chat fields' own shortcuts (`ui/chat/shortcuts.rs`), read there
+    /// from the field's key events and never by the world (`is_chat`). The
+    /// Legacy Viewer hard-codes them (FSFloaterIM::handleKeyHere,
+    /// FSNearbyChatControl::handleKeyHere, LLChatEntry and
+    /// LLFloaterIMContainer::handleKeyHere, indra/newview); Aurora lets
+    /// them be rebound (human request of 2026-11-15). A line break: the
+    /// Legacy Ctrl+Shift+Enter second, Shift+Enter first.
+    ChatNewLine,
+    /// Shout in nearby chat. The Legacy Viewer's Ctrl+Enter
+    /// (FSUseCtrlShout) is not bound by default (human request of
+    /// 2026-11-15): the volume menu shouts, or a key the user sets.
+    ChatShout,
+    /// Whisper in nearby chat. The Legacy Viewer's Shift+Enter
+    /// (FSUseShiftWhisper) is the line break here: unbound by default.
+    ChatWhisper,
+    /// Send as ((OOC)) (FSUseAltOOC: Alt+Enter).
+    ChatOoc,
+    /// The sent message before / after the one shown (LLChatEntry's
+    /// Ctrl+Up / Ctrl+Down history).
+    ChatHistoryPrevious,
+    ChatHistoryNext,
+    /// The conversation below / above in the list, round it
+    /// (LLFloaterIMContainer::handleKeyHere's Alt+Down / Alt+Up, and
+    /// Ctrl+Tab / Ctrl+Shift+Tab).
+    ChatNextConversation,
+    ChatPreviousConversation,
+    /// The inventory lists' own shortcuts (`ui/inventory/shortcuts.rs`),
+    /// read there from the list's key events while it has the keyboard and
+    /// never by the world (`is_inventory`); the focused list keeps them
+    /// over the viewer's shortcuts. Aurora's: the keys of Windows Explorer
+    /// and Dolphin (#2520; rebindable by human request of 2026-11-18).
+    InvBack,
+    InvForward,
+    InvUp,
+    InvRoot,
+    InvRefresh,
+    InvEditPath,
+    InvSearch,
+    InvFilter,
+    InvPreview,
+    InvViewLarge,
+    InvViewMedium,
+    InvViewSmall,
+    InvViewCompact,
+    InvViewDetails,
+    InvViewTiles,
+    InvSelectAll,
+    InvInvertSelection,
+    InvToggleSelection,
+    InvNewFolder,
+    InvProperties,
+    InvContextMenu,
+    InvPurge,
+    /// Explorer's Ctrl+Z / Ctrl+Y on the inventory's own changes
+    /// (`world::inventory::undo`); Ctrl+Shift+Z redoes too, as Dolphin's.
+    InvUndo,
+    InvRedo,
+    /// The explorer's tabs (`ui::inventory::aurora::tabs`), as Explorer's
+    /// and Dolphin's: Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab.
+    InvNewTab,
+    InvCloseTab,
+    InvNextTab,
+    InvPreviousTab,
+}
+
+/// The inventory lists' shortcuts: matched on the list's key events and
+/// its mouse buttons (`ui::inventory::shortcuts`), never by the world's
+/// dispatch; they only conflict with each other, as the focused list keeps
+/// its chords over the world's (`app::shortcut_claims_focus`).
+pub fn is_inventory(a: Action) -> bool {
+    matches!(
+        a,
+        Action::InvBack
+            | Action::InvForward
+            | Action::InvUp
+            | Action::InvRoot
+            | Action::InvRefresh
+            | Action::InvEditPath
+            | Action::InvSearch
+            | Action::InvFilter
+            | Action::InvPreview
+            | Action::InvViewLarge
+            | Action::InvViewMedium
+            | Action::InvViewSmall
+            | Action::InvViewCompact
+            | Action::InvViewDetails
+            | Action::InvViewTiles
+            | Action::InvSelectAll
+            | Action::InvInvertSelection
+            | Action::InvToggleSelection
+            | Action::InvNewFolder
+            | Action::InvProperties
+            | Action::InvContextMenu
+            | Action::InvPurge
+            | Action::InvUndo
+            | Action::InvRedo
+            | Action::InvNewTab
+            | Action::InvCloseTab
+            | Action::InvNextTab
+            | Action::InvPreviousTab
+    )
+}
+
+/// Whether an inventory list's shortcut (`is_inventory`) may take this
+/// binding. The list reads its own key events and mouse buttons: refused
+/// are what it could never see or would see twice:
+/// - a key egui has no name for;
+/// - a mouse button, but the middle, back and forward ones for the
+///   explorer's moves (Back, Forward, Up, the top), the only ones read on
+///   the mouse (`shortcuts::mouse`);
+/// - a printable key without Ctrl or Alt: the list types it to find a
+///   name (type-ahead, `select_keys`);
+/// - the keys the list keeps fixed: the arrows, Home, End and the page keys
+///   alone (with Shift too), Ctrl+↑ / ↓ (the keyboard's place), Enter,
+///   Delete, F2, Esc and Tab alone (Shift+Tab goes back through the
+///   fields), Ctrl+C / X / V, and Backspace alone on a Mac (it deletes
+///   there);
+/// - on Windows, what egui reads as a clipboard command instead of a key
+///   (Shift+Delete, Shift+Insert, Ctrl+Insert), but Shift+Delete for Purge,
+///   which the list reads back from it (`clipboard::shortcuts`).
+pub fn inventory_accepts(action: Action, b: &Binding) -> bool {
+    inventory_accepts_on(action, b, cfg!(target_os = "macos"), cfg!(target_os = "windows"))
+}
+
+fn inventory_accepts_on(action: Action, b: &Binding, mac: bool, windows: bool) -> bool {
+    match &b.input {
+        Input::Mouse(button) => {
+            matches!(button.as_str(), "Middle" | "Back" | "Forward")
+                && matches!(action, Action::InvBack | Action::InvForward | Action::InvUp | Action::InvRoot)
+        }
+        Input::Key(name) => {
+            let Some(key) = egui::Key::from_name(name) else {
+                return false;
+            };
+            use egui::Key as E;
+            let bare = !b.ctrl && !b.alt;
+            let typed = {
+                let n = key.name();
+                n.chars().count() == 1
+                    || matches!(
+                        key,
+                        E::Space
+                            | E::Minus
+                            | E::Equals
+                            | E::OpenBracket
+                            | E::CloseBracket
+                            | E::Backslash
+                            | E::Semicolon
+                            | E::Quote
+                            | E::Comma
+                            | E::Period
+                            | E::Slash
+                            | E::Backtick
+                            | E::Plus
+                            | E::Colon
+                            | E::Pipe
+                            | E::Questionmark
+                            | E::Exclamationmark
+                    )
+            };
+            let fixed = match key {
+                // Ctrl+↑ / ↓ move the keyboard's place; on a Mac that is the
+                // Control key, and Cmd+↑ (stored as Ctrl) stays Finder's Up
+                E::ArrowUp | E::ArrowDown => bare || (!mac && b.ctrl && !b.alt && !b.shift),
+                E::ArrowLeft | E::ArrowRight | E::Home | E::End | E::PageUp | E::PageDown => bare,
+                E::Enter | E::Delete | E::F2 | E::Escape => bare && !b.shift,
+                E::Tab => bare,
+                E::C | E::X | E::V => b.ctrl && !b.alt && !b.shift,
+                E::Backspace => mac && bare && !b.shift,
+                _ => false,
+            };
+            let clipboard = windows
+                && match key {
+                    E::Delete => b.shift && !b.ctrl && !b.alt && action != Action::InvPurge,
+                    E::Insert => (b.shift || b.ctrl) && !b.alt,
+                    _ => false,
+                };
+            !fixed && !clipboard && !(bare && typed)
+        }
+    }
+}
+
+/// The chat fields' shortcuts: matched on the fields' key events
+/// (`Binding::matches_egui`), never by the world's dispatch, and they only
+/// conflict with each other.
+pub fn is_chat(a: Action) -> bool {
+    matches!(
+        a,
+        Action::ChatNewLine
+            | Action::ChatShout
+            | Action::ChatWhisper
+            | Action::ChatOoc
+            | Action::ChatHistoryPrevious
+            | Action::ChatHistoryNext
+            | Action::ChatNextConversation
+            | Action::ChatPreviousConversation
+    )
 }
 
 impl Action {
@@ -458,6 +814,7 @@ pub fn is_held(a: Action) -> bool {
             | Action::StrafeRight
             | Action::Up
             | Action::Down
+            | Action::StopMoving
             | Action::PushToTalk
             | Action::CamOrbitCw
             | Action::CamOrbitCcw
@@ -469,11 +826,14 @@ pub fn is_held(a: Action) -> bool {
             | Action::CamPanRight
             | Action::CamPanUp
             | Action::CamPanDown
+            | Action::CamRollLeft
+            | Action::CamRollRight
             | Action::HudDrag
     )
 }
 
-/// Actions by section, with their French labels (preferences table order).
+/// Actions by section, with their French labels (preferences table order;
+/// `ui/options/pages/shortcuts.rs` groups them in tabs by this order).
 pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
     static TABLE: aurora_i18n::Localized<Vec<(&'static str, Vec<(Action, &'static str)>)>> = aurora_i18n::Localized::new();
     TABLE.get(|| {
@@ -489,7 +849,9 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::StrafeRight, aurora_i18n::tr!("keybinds-strafe-right")),
                     (Action::Up, aurora_i18n::tr!("extra-jump-ascend")),
                     (Action::Down, aurora_i18n::tr!("status-crouch-descend")),
+                    (Action::StopMoving, aurora_i18n::tr!("keybinds-stop-moving")),
                     (Action::Fly, aurora_i18n::tr!("extra-fly-land")),
+                    (Action::FlyOverride, aurora_i18n::tr!("ui-bars-fly-override")),
                     (Action::AlwaysRun, aurora_i18n::tr!("keybinds-always-run")),
                     (Action::MoveLock, aurora_i18n::tr!("movelock-title")),
                     (Action::MovementEnhancer, aurora_i18n::tr!("movement-title")),
@@ -502,6 +864,10 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                 vec![
                     (Action::Mouselook, aurora_i18n::tr!("common-mouselook")),
                     (Action::ResetCamera, aurora_i18n::tr!("keybinds-return-to-avatar")),
+                    (Action::ResetCameraAngles, aurora_i18n::tr!("keybinds-reset-camera-angles")),
+                    (Action::FocusSelection, aurora_i18n::tr!("keybinds-focus-selection")),
+                    (Action::ZoomSelection, aurora_i18n::tr!("keybinds-zoom-selection")),
+                    (Action::LookAtLastChatter, aurora_i18n::tr!("keybinds-look-at-last-chatter")),
                     (Action::Flycam, aurora_i18n::tr!("joystick-flycam")),
                     (Action::CameraControls, aurora_i18n::tr!("controls-camera-title")),
                     (Action::LensZoomIn, aurora_i18n::tr!("keybinds-lens-zoom-in")),
@@ -517,6 +883,8 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::CamPanRight, aurora_i18n::tr!("keybinds-pan-view-right")),
                     (Action::CamPanUp, aurora_i18n::tr!("keybinds-pan-view-up")),
                     (Action::CamPanDown, aurora_i18n::tr!("keybinds-pan-view-down")),
+                    (Action::CamRollLeft, aurora_i18n::tr!("controls-roll-left")),
+                    (Action::CamRollRight, aurora_i18n::tr!("controls-roll-right")),
                 ],
             ),
             (
@@ -528,26 +896,89 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                 ],
             ),
             (
+                aurora_i18n::tr!("keybinds-chat-typing"),
+                vec![
+                    (Action::ChatNewLine, aurora_i18n::tr!("keybinds-chat-new-line")),
+                    (Action::ChatShout, aurora_i18n::tr!("keybinds-chat-shout")),
+                    (Action::ChatWhisper, aurora_i18n::tr!("keybinds-chat-whisper")),
+                    (Action::ChatOoc, aurora_i18n::tr!("keybinds-chat-ooc")),
+                    (Action::ChatHistoryPrevious, aurora_i18n::tr!("keybinds-chat-history-previous")),
+                    (Action::ChatHistoryNext, aurora_i18n::tr!("keybinds-chat-history-next")),
+                    (Action::ChatNextConversation, aurora_i18n::tr!("keybinds-chat-next-conversation")),
+                    (
+                        Action::ChatPreviousConversation,
+                        aurora_i18n::tr!("keybinds-chat-previous-conversation"),
+                    ),
+                ],
+            ),
+            (
                 aurora_i18n::tr!("common-windows"),
                 vec![
                     (Action::NearbyChat, aurora_i18n::tr!("common-nearby-chat")),
                     (Action::Conversations, aurora_i18n::tr!("common-conversations")),
+                    (Action::Contacts, aurora_i18n::tr!("common-contacts")),
                     (Action::People, aurora_i18n::tr!("common-people")),
+                    (Action::Friends, aurora_i18n::tr!("common-friends")),
+                    (Action::Groups, aurora_i18n::tr!("common-groups")),
+                    (Action::ContactSets, aurora_i18n::tr!("ui-contacts-contact-sets")),
                     (Action::Inventory, aurora_i18n::tr!("common-inventory")),
+                    (Action::NewInventoryWindow, aurora_i18n::tr!("inventory-additional-window")),
+                    (Action::Appearance, aurora_i18n::tr!("common-appearance")),
                     (Action::TextureLibrary, aurora_i18n::tr!("texture-library-title")),
                     (Action::IkEdit, aurora_i18n::tr!("ik-edit-title")),
                     (Action::Gestures, aurora_i18n::tr!("gesture-title")),
                     (Action::Minimap, aurora_i18n::tr!("common-mini-map")),
                     (Action::WorldMap, aurora_i18n::tr!("common-world-map")),
                     (Action::TeleportHistory, aurora_i18n::tr!("common-teleport-history")),
+                    (Action::AddressBar, aurora_i18n::tr!("toolbar-location-bar")),
                     (Action::TeleportHome, aurora_i18n::tr!("keybinds-teleport-home")),
                     (Action::RegionEstate, aurora_i18n::tr!("region-title")),
                     (Action::Search, aurora_i18n::tr!("search-title")),
                     (Action::Performance, aurora_i18n::tr!("common-performance")),
                     (Action::Preferences, aurora_i18n::tr!("common-preferences")),
                     (Action::ToggleInterface, aurora_i18n::tr!("keybinds-hide-interface")),
+                    (Action::ToggleUiFeature, aurora_i18n::tr!("keybinds-ui-feature")),
                     (Action::HoverTips, aurora_i18n::tr!("ui-options-hover-tips")),
                     (Action::Import, aurora_i18n::tr!("keybinds-import-files")),
+                    (Action::MuteAll, aurora_i18n::tr!("keybinds-mute-all-sound")),
+                    (Action::ContactMarkers, aurora_i18n::tr!("ui-options-contact-markers")),
+                    (Action::DoubleClickTeleport, aurora_i18n::tr!("keybinds-double-click-teleport")),
+                    (Action::Quit, aurora_i18n::tr!("ui-bars-quit-aurora-viewer")),
+                ],
+            ),
+            (
+                // the inventory lists' own keys (`is_inventory`), a tab of
+                // their own on the Shortcuts page
+                aurora_i18n::tr!("common-inventory"),
+                vec![
+                    (Action::InvBack, aurora_i18n::tr!("inventory-back")),
+                    (Action::InvForward, aurora_i18n::tr!("inventory-forward")),
+                    (Action::InvUp, aurora_i18n::tr!("inventory-up")),
+                    (Action::InvRoot, aurora_i18n::tr!("keybinds-inventory-root")),
+                    (Action::InvRefresh, aurora_i18n::tr!("ui-inventory-context-reload-folder")),
+                    (Action::InvEditPath, aurora_i18n::tr!("inventory-path-edit")),
+                    (Action::InvSearch, aurora_i18n::tr!("keybinds-inventory-search")),
+                    (Action::InvFilter, aurora_i18n::tr!("keybinds-inventory-filter")),
+                    (Action::InvPreview, aurora_i18n::tr!("keybinds-inventory-preview")),
+                    (Action::InvViewLarge, aurora_i18n::tr!("keybinds-inventory-view-large")),
+                    (Action::InvViewMedium, aurora_i18n::tr!("keybinds-inventory-view-medium")),
+                    (Action::InvViewSmall, aurora_i18n::tr!("keybinds-inventory-view-small")),
+                    (Action::InvViewCompact, aurora_i18n::tr!("keybinds-inventory-view-compact")),
+                    (Action::InvViewDetails, aurora_i18n::tr!("keybinds-inventory-view-details")),
+                    (Action::InvViewTiles, aurora_i18n::tr!("keybinds-inventory-view-tiles")),
+                    (Action::InvSelectAll, aurora_i18n::tr!("common-select-all")),
+                    (Action::InvInvertSelection, aurora_i18n::tr!("inventory-invert-selection")),
+                    (Action::InvToggleSelection, aurora_i18n::tr!("keybinds-inventory-toggle")),
+                    (Action::InvNewFolder, aurora_i18n::tr!("common-new-folder")),
+                    (Action::InvProperties, aurora_i18n::tr!("common-properties")),
+                    (Action::InvContextMenu, aurora_i18n::tr!("keybinds-inventory-menu")),
+                    (Action::InvPurge, aurora_i18n::tr!("keybinds-inventory-purge")),
+                    (Action::InvUndo, aurora_i18n::tr!("inventory-undo")),
+                    (Action::InvRedo, aurora_i18n::tr!("inventory-redo")),
+                    (Action::InvNewTab, aurora_i18n::tr!("inventory-new-tab")),
+                    (Action::InvCloseTab, aurora_i18n::tr!("inventory-close-tab")),
+                    (Action::InvNextTab, aurora_i18n::tr!("inventory-next-tab")),
+                    (Action::InvPreviousTab, aurora_i18n::tr!("inventory-previous-tab")),
                 ],
             ),
             (
@@ -581,17 +1012,29 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                 vec![
                     (Action::PhotoWindow, aurora_i18n::tr!("keybinds-photo-window")),
                     (Action::PhotoToDisk, aurora_i18n::tr!("keybinds-photo-to-disk")),
+                    (Action::Phototools, aurora_i18n::tr!("toolbar-command-phototools")),
                 ],
             ),
             (
                 aurora_i18n::tr!("keybinds-debug"),
                 vec![
                     (Action::DevToolbox, aurora_i18n::tr!("dev-toolbox-title")),
+                    (Action::RequestAdminStatus, aurora_i18n::tr!("god-mode-request")),
+                    (Action::DebugSettings, aurora_i18n::tr!("toolbar-command-debug-settings")),
                     (Action::ShowTransparency, aurora_i18n::tr!("common-show-transparency")),
+                    (Action::SelectionOutlines, aurora_i18n::tr!("keybinds-selection-outlines")),
                     (Action::Beacons, aurora_i18n::tr!("beacons-title")),
                     (Action::PropertyLines, aurora_i18n::tr!("world-property-lines")),
                     (Action::LandOwners, aurora_i18n::tr!("world-land-owners")),
                     (Action::HideParticles, aurora_i18n::tr!("world-hide-particles")),
+                    (Action::RenderTrees, aurora_i18n::tr!("keybinds-render-trees")),
+                    (Action::RenderAvatars, aurora_i18n::tr!("keybinds-render-avatars")),
+                    (Action::RenderTerrain, aurora_i18n::tr!("keybinds-render-terrain")),
+                    (Action::RenderSky, aurora_i18n::tr!("keybinds-render-sky")),
+                    (Action::RenderWater, aurora_i18n::tr!("keybinds-render-water")),
+                    (Action::RenderObjects, aurora_i18n::tr!("keybinds-render-objects")),
+                    (Action::RenderGrass, aurora_i18n::tr!("keybinds-render-grass")),
+                    (Action::RenderClouds, aurora_i18n::tr!("keybinds-render-clouds")),
                 ],
             ),
         ]
@@ -611,6 +1054,15 @@ pub fn label(a: Action) -> &'static str {
 #[cfg(test)]
 pub fn all_actions() -> impl Iterator<Item = Action> {
     sections().iter().flat_map(|(_, list)| list.iter().map(|(a, _)| *a))
+}
+
+/// The key that carries, on this PC's layout, the letter `us_key` has on
+/// US QWERTY. `KeyBindings::default` and `sanitized` follow the PC's
+/// layout: a test that reads their letter shortcuts names the keys
+/// through here (Ctrl+Q is KeyA on AZERTY, Ctrl+H is KeyJ on Dvorak).
+#[cfg(test)]
+pub(crate) fn letter(us_key: KeyCode) -> KeyCode {
+    layout::current().named_key(us_key)
 }
 
 /// Up to two bindings per action (primary, secondary), as in Firestorm.
@@ -641,6 +1093,219 @@ fn kalt(code: KeyCode, ctrl: bool, shift: bool) -> Option<Binding> {
         shift,
         alt: true,
     })
+}
+
+/// The inventory lists' default keys (`is_inventory`): Windows Explorer's
+/// and Dolphin's, Finder's on a Mac (Cmd counts as Ctrl there,
+/// `control_down`; Backspace deletes there as in the Legacy Viewer, so it
+/// does not go up). The mouse's back and forward buttons go back and
+/// forward everywhere.
+fn inventory_defaults(mac: bool) -> Vec<(Action, [Option<Binding>; 2])> {
+    use KeyCode as K;
+    let mouse = |name: &str| Some(Binding::plain(Input::Mouse(name.into())));
+    vec![
+        (
+            Action::InvBack,
+            [
+                if mac {
+                    kmod(K::BracketLeft, true, false)
+                } else {
+                    kalt(K::ArrowLeft, false, false)
+                },
+                mouse("Back"),
+            ],
+        ),
+        (
+            Action::InvForward,
+            [
+                if mac {
+                    kmod(K::BracketRight, true, false)
+                } else {
+                    kalt(K::ArrowRight, false, false)
+                },
+                mouse("Forward"),
+            ],
+        ),
+        (
+            Action::InvUp,
+            if mac {
+                [kmod(K::ArrowUp, true, false), None]
+            } else {
+                [kalt(K::ArrowUp, false, false), k(K::Backspace)]
+            },
+        ),
+        // Finder: Cmd+Shift+H for the home folder (Macs mostly lack Home)
+        (
+            Action::InvRoot,
+            [
+                if mac {
+                    kmod(K::KeyH, true, true)
+                } else {
+                    kalt(K::Home, false, false)
+                },
+                None,
+            ],
+        ),
+        (Action::InvRefresh, [k(K::F5), None]),
+        (
+            Action::InvEditPath,
+            [kmod(K::KeyL, true, false), if mac { None } else { kalt(K::KeyD, false, false) }],
+        ),
+        // F3 is Mission Control on most Macs
+        (Action::InvSearch, [if mac { None } else { k(K::F3) }, None]),
+        // Windows Explorer's view keys, in its order; a Mac's Cmd+Shift+3 / 4
+        // are its screenshots: Cmd+Option there
+        (
+            Action::InvViewLarge,
+            [
+                if mac {
+                    kalt(K::Digit1, true, false)
+                } else {
+                    kmod(K::Digit1, true, true)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvViewMedium,
+            [
+                if mac {
+                    kalt(K::Digit2, true, false)
+                } else {
+                    kmod(K::Digit2, true, true)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvViewSmall,
+            [
+                if mac {
+                    kalt(K::Digit3, true, false)
+                } else {
+                    kmod(K::Digit3, true, true)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvViewCompact,
+            [
+                if mac {
+                    kalt(K::Digit4, true, false)
+                } else {
+                    kmod(K::Digit4, true, true)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvViewDetails,
+            [
+                if mac {
+                    kalt(K::Digit5, true, false)
+                } else {
+                    kmod(K::Digit5, true, true)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvViewTiles,
+            [
+                if mac {
+                    kalt(K::Digit6, true, false)
+                } else {
+                    kmod(K::Digit6, true, true)
+                },
+                None,
+            ],
+        ),
+        // Explorer's preview pane; Finder's Show Preview on a Mac
+        (
+            Action::InvPreview,
+            [
+                if mac {
+                    kmod(K::KeyP, true, true)
+                } else {
+                    kalt(K::KeyP, false, false)
+                },
+                None,
+            ],
+        ),
+        // Dolphin's filter bar. Not Dolphin's Ctrl+I, the viewer's Inventory
+        // window (nor Ctrl+Shift+F, Friends): Ctrl+Alt+F, Cmd+Option+F on a
+        // Mac, which no viewer shortcut uses
+        (Action::InvFilter, [kalt(K::KeyF, true, false), None]),
+        (Action::InvSelectAll, [kmod(K::KeyA, true, false), None]),
+        (Action::InvInvertSelection, [kmod(K::KeyA, true, true), None]),
+        // Cmd+Space is Spotlight: no default there
+        (
+            Action::InvToggleSelection,
+            [if mac { None } else { kmod(K::Space, true, false) }, None],
+        ),
+        (Action::InvNewFolder, [kmod(K::KeyN, true, true), None]),
+        // Alt+Enter (Option+Enter on a Mac), not Finder's Get Info: Cmd+I
+        // is the Legacy Viewer's toggle of the Inventory window there, which
+        // a focused list would take
+        (Action::InvProperties, [kalt(K::Enter, false, false), None]),
+        (Action::InvContextMenu, [kmod(K::F10, false, true), None]),
+        // Finder's Delete Immediately (Cmd+Option+Backspace)
+        (
+            Action::InvPurge,
+            [
+                if mac {
+                    Some(Binding {
+                        input: Input::key(K::Backspace),
+                        ctrl: true,
+                        shift: false,
+                        alt: true,
+                    })
+                } else {
+                    kmod(K::Delete, false, true)
+                },
+                None,
+            ],
+        ),
+        // Explorer's and Finder's (Cmd+Z, Cmd+Shift+Z): Ctrl+Y, and
+        // Ctrl+Shift+Z as Dolphin and most editors
+        (Action::InvUndo, [kmod(K::KeyZ, true, false), None]),
+        (
+            Action::InvRedo,
+            if mac {
+                [kmod(K::KeyZ, true, true), None]
+            } else {
+                [kmod(K::KeyY, true, false), kmod(K::KeyZ, true, true)]
+            },
+        ),
+        // Explorer's, Dolphin's and Finder's (Cmd+T, Cmd+W; Finder and
+        // Safari go from tab to tab with Cmd+Shift+] / [, as Ctrl+Tab
+        // elsewhere)
+        (Action::InvNewTab, [kmod(K::KeyT, true, false), None]),
+        (Action::InvCloseTab, [kmod(K::KeyW, true, false), None]),
+        (
+            Action::InvNextTab,
+            [
+                if mac {
+                    kmod(K::BracketRight, true, true)
+                } else {
+                    kmod(K::Tab, true, false)
+                },
+                None,
+            ],
+        ),
+        (
+            Action::InvPreviousTab,
+            [
+                if mac {
+                    kmod(K::BracketLeft, true, true)
+                } else {
+                    kmod(K::Tab, true, true)
+                },
+                None,
+            ],
+        ),
+    ]
 }
 
 impl Default for KeyBindings {
@@ -700,7 +1365,9 @@ impl KeyBindings {
             (Action::StrafeRight, [None, None]),
             (Action::Up, [k(K::PageUp), k(K::KeyE)]),
             (Action::Down, [k(K::PageDown), k(K::KeyC)]),
+            (Action::StopMoving, [k(K::Space), None]),
             (Action::Fly, [k(K::Home), k(K::KeyF)]),
+            (Action::FlyOverride, [kalt(K::KeyV, true, false), None]),
             (Action::AlwaysRun, [kmod(K::KeyR, true, false), None]),
             (Action::MoveLock, [kalt(K::KeyP, true, false), None]),
             (Action::MovementEnhancer, [kalt(K::KeyM, true, false), None]),
@@ -710,6 +1377,13 @@ impl KeyBindings {
             (Action::SitGround, [kalt(K::KeyS, false, true), None]),
             (Action::Mouselook, [k(K::KeyM), None]),
             (Action::ResetCamera, [k(K::Escape), None]),
+            // menu_viewer.xml: Reset Camera Angles, shortcut="shift|Esc"
+            (Action::ResetCameraAngles, [kmod(K::Escape, false, true), None]),
+            // menu_viewer.xml: Focus on / Zoom to Selection, H and shift|H
+            (Action::FocusSelection, [k(K::KeyH), None]),
+            (Action::ZoomSelection, [kmod(K::KeyH, false, true), None]),
+            // menu_viewer.xml: Look at Last Chatter, shortcut="control|\"
+            (Action::LookAtLastChatter, [kmod(K::Backslash, true, false), None]),
             (Action::Flycam, [kalt(K::KeyF, false, true), None]),
             (Action::CameraControls, [kmod(K::KeyC, true, true), None]),
             (Action::LensZoomIn, [kmod(K::Digit0, true, false), kmod(K::Numpad0, true, false)]),
@@ -731,23 +1405,33 @@ impl KeyBindings {
             (Action::CamPanRight, [kalt(K::ArrowRight, true, true), None]),
             (Action::CamPanUp, [kalt(K::ArrowUp, true, true), None]),
             (Action::CamPanDown, [kalt(K::ArrowDown, true, true), None]),
+            (Action::CamRollLeft, [k(K::KeyR), None]),
+            (Action::CamRollRight, [k(K::KeyT), None]),
             (Action::Chat, [k(K::Enter), k(K::NumpadEnter)]),
             // menu_viewer.xml: Nearby Chat, shortcut="control|H" use_mac_ctrl="true"
             (Action::NearbyChat, [kmod(K::KeyH, true, false), None]),
             // SL default push-to-talk: middle mouse button
-            (
-                Action::PushToTalk,
-                [Some(Binding::plain(Input::Mouse(aurora_i18n::tr!("keybinds-middle").into()))), None],
-            ),
+            (Action::PushToTalk, [Some(Binding::plain(Input::Mouse("Middle".into()))), None]),
             (Action::ToggleMic, [None, None]),
             (Action::Conversations, [kmod(K::KeyT, true, false), None]),
+            // menu_viewer.xml: Contacts, shortcut="control|alt|shift|F"
+            (Action::Contacts, [kalt(K::KeyF, true, true), None]),
             (Action::People, [kmod(K::KeyA, true, true), None]),
+            // menu_viewer.xml: Friends, Groups, Contact Sets
+            (Action::Friends, [kmod(K::KeyF, true, true), None]),
+            (Action::Groups, [kmod(K::KeyG, true, true), None]),
+            (Action::ContactSets, [kalt(K::KeyC, true, true), None]),
             (Action::Inventory, [kmod(K::KeyI, true, false), None]),
+            // menu_viewer.xml: New Inventory Window, Outfits, Exit
+            (Action::NewInventoryWindow, [kmod(K::KeyI, true, true), None]),
+            (Action::Appearance, [kmod(K::KeyO, true, false), None]),
+            (Action::Quit, [kmod(K::KeyQ, true, false), None]),
             (Action::TextureLibrary, [kmod(K::Space, true, false), None]),
             (Action::IkEdit, [kmod(K::KeyK, true, false), None]),
             (Action::Gestures, [kmod(K::KeyG, true, false), None]),
             (Action::Minimap, [kmod(K::KeyM, true, true), None]),
             (Action::WorldMap, [kmod(K::KeyM, true, false), None]),
+            (Action::AddressBar, [kmod(K::KeyL, true, false), None]),
             // World.TeleportHome, shortcut="control|shift|H" (menu_viewer.xml)
             (Action::TeleportHome, [kmod(K::KeyH, true, true), None]),
             (
@@ -780,9 +1464,29 @@ impl KeyBindings {
             (Action::Preferences, [kmod(K::KeyP, true, false), None]),
             // menu_viewer.xml: Show User Interface, shortcut="alt|shift|U"
             (Action::ToggleInterface, [kalt(K::KeyU, false, true), None]),
+            // menu_viewer.xml: Rendering Features › UI, shortcut="control|alt|F1",
+            // shortcut_linux="control|shift|F1" (the desktops of Linux take
+            // Ctrl+Alt+F1 to switch consoles)
+            (
+                Action::ToggleUiFeature,
+                [
+                    if cfg!(target_os = "linux") {
+                        kmod(K::F1, true, true)
+                    } else {
+                        kalt(K::F1, true, false)
+                    },
+                    None,
+                ],
+            ),
             // menu_viewer.xml: Show Tips, shortcut="control|shift|T"
             (Action::HoverTips, [kmod(K::KeyT, true, true), None]),
             (Action::Import, [kmod(K::KeyU, true, false), None]),
+            // menu_viewer.xml: Mute/unmute sound, DoubleClick Teleport, Show
+            // Selection Outlines
+            (Action::MuteAll, [kalt(K::KeyM, true, true), None]),
+            (Action::ContactMarkers, [None, None]),
+            (Action::DoubleClickTeleport, [kmod(K::KeyD, true, true), None]),
+            (Action::SelectionOutlines, [kalt(K::KeyH, true, false), None]),
             (
                 Action::Beacons,
                 [
@@ -831,6 +1535,18 @@ impl KeyBindings {
                     None,
                 ],
             ),
+            // menu_viewer.xml: Develop › Rendering Types, control|alt|shift
+            // and 3 Tree, 4 Avatars, 5 Surface Patch, 6 Sky, 7 Water, 9
+            // Volume, 0 Grass, - Clouds (the digits keep their place, the
+            // minus follows the layout)
+            (Action::RenderTrees, [kalt(K::Digit3, true, true), None]),
+            (Action::RenderAvatars, [kalt(K::Digit4, true, true), None]),
+            (Action::RenderTerrain, [kalt(K::Digit5, true, true), None]),
+            (Action::RenderSky, [kalt(K::Digit6, true, true), None]),
+            (Action::RenderWater, [kalt(K::Digit7, true, true), None]),
+            (Action::RenderObjects, [kalt(K::Digit9, true, true), None]),
+            (Action::RenderGrass, [kalt(K::Digit0, true, true), None]),
+            (Action::RenderClouds, [kalt(K::Minus, true, true), None]),
             // menu_viewer.xml: Show HUD Attachments, shortcut="alt|shift|H"
             (Action::ShowHuds, [kalt(K::KeyH, false, true), None]),
             // Aurora's direct HUD gesture must leave Alt to Firestorm's camera (#266).
@@ -861,20 +1577,43 @@ impl KeyBindings {
             ),
             // Aurora's Dev Toolbox (Advanced › Dev Toolbox)
             (Action::DevToolbox, [kalt(K::KeyD, true, false), None]),
+            // menu_viewer.xml: Request Admin Status
+            (Action::RequestAdminStatus, [kalt(K::KeyG, true, false), None]),
+            (Action::DebugSettings, [kalt(K::KeyS, true, true), None]),
             // menu_viewer.xml: Avatar Health
             (Action::StopAnimations, [kalt(K::KeyA, false, true), None]),
             (Action::ResyncAnimations, [kmod(K::KeyS, true, false), None]),
             (Action::RefreshAttachments, [kalt(K::KeyR, false, true), None]),
             (Action::PhotoWindow, [kmod(K::KeyS, true, true), None]),
             (Action::PhotoToDisk, [kmod(K::Backquote, true, false), None]),
+            (Action::Phototools, [kalt(K::KeyP, false, false), None]),
             // menu_viewer.xml: World › Environment
             (Action::EnvSunrise, [kmod(K::KeyU, true, true), None]),
             (Action::EnvMidday, [kmod(K::KeyY, true, true), None]),
             (Action::EnvSunset, [kmod(K::KeyN, true, true), None]),
             (Action::EnvMidnight, [kmod(K::KeyX, true, true), None]),
             (Action::EnvShared, [kmod(K::KeyJ, true, true), None]),
+            // the chat fields' (`is_chat`): the defaults the human chose on
+            // 2026-11-15. Send (Enter), Close (Ctrl+W) and Find (Ctrl+F)
+            // stay fixed.
+            (Action::ChatNewLine, [kmod(K::Enter, false, true), kmod(K::Enter, true, true)]),
+            (Action::ChatShout, [None, None]),
+            (Action::ChatWhisper, [None, None]),
+            (Action::ChatOoc, [kalt(K::Enter, false, false), None]),
+            (Action::ChatHistoryPrevious, [kmod(K::ArrowUp, true, false), None]),
+            (Action::ChatHistoryNext, [kmod(K::ArrowDown, true, false), None]),
+            (
+                Action::ChatNextConversation,
+                [kmod(K::Tab, true, false), kalt(K::ArrowDown, false, false)],
+            ),
+            (
+                Action::ChatPreviousConversation,
+                [kmod(K::Tab, true, true), kalt(K::ArrowUp, false, false)],
+            ),
         ];
-        KeyBindings { map: defaults }
+        let mut map = defaults;
+        map.extend(inventory_defaults(cfg!(target_os = "macos")));
+        KeyBindings { map }
     }
 }
 
@@ -889,6 +1628,78 @@ pub fn is_text_edit_key(code: KeyCode) -> bool {
     };
     let shifted = Mods { shift: true, ..ctrl };
     text_field_keeps(code, ctrl) || text_field_keeps(code, shifted)
+}
+
+/// Whether a chat field's shortcut (`is_chat`) may take this binding. The
+/// field reads its own key events, so refused are only what it could never
+/// see: a mouse button, a key egui has no name for (it never arrives as
+/// one), and the fixed Send (Enter), Close (Ctrl+W) and Find (Ctrl+F),
+/// taken before the field. Any other key is the user's choice, a plain
+/// letter included.
+pub fn chat_accepts(b: &Binding) -> bool {
+    let Input::Key(name) = &b.input else {
+        return false;
+    };
+    let Some(key) = egui::Key::from_name(name) else {
+        return false;
+    };
+    let fixed = match key {
+        egui::Key::Enter => !b.ctrl && !b.alt && !b.shift,
+        egui::Key::W | egui::Key::F => b.ctrl && !b.alt && !b.shift,
+        _ => false,
+    };
+    !fixed
+}
+
+/// Keys that move or edit rather than type: the keypad sends them with
+/// Num Lock off, from another physical place.
+fn navigation(key: egui::Key) -> bool {
+    use egui::Key as E;
+    matches!(
+        key,
+        E::ArrowUp
+            | E::ArrowDown
+            | E::ArrowLeft
+            | E::ArrowRight
+            | E::Home
+            | E::End
+            | E::PageUp
+            | E::PageDown
+            | E::Insert
+            | E::Delete
+            | E::Enter
+    )
+}
+
+/// Whether a focused text field keeps this binding's chord on every
+/// keyboard layout (`text_field_keeps`), so that a world shortcut on it
+/// never runs while typing. A letter is judged by the character it types
+/// at that moment (`text_field_keeps_key`): Ctrl + the Q place selects all
+/// on AZERTY but quits on QWERTY, so a letter is never counted as kept.
+fn kept_on_every_layout(b: &Binding) -> bool {
+    use KeyCode as K;
+    let Input::Key(name) = &b.input else {
+        return false;
+    };
+    let code = match name.as_str() {
+        "ArrowLeft" => K::ArrowLeft,
+        "ArrowRight" => K::ArrowRight,
+        "ArrowUp" => K::ArrowUp,
+        "ArrowDown" => K::ArrowDown,
+        "Home" => K::Home,
+        "End" => K::End,
+        "Backspace" => K::Backspace,
+        "Delete" => K::Delete,
+        _ => return false,
+    };
+    text_field_keeps(
+        code,
+        Mods {
+            ctrl: b.ctrl,
+            shift: b.shift,
+            alt: b.alt,
+        },
+    )
 }
 
 /// Chords a focused text field keeps. Menu accelerators match the mask
@@ -912,6 +1723,28 @@ pub fn text_field_keeps(code: KeyCode, mods: Mods) -> bool {
         K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown | K::Home | K::End | K::Backspace | K::Delete => true,
         _ => false,
     }
+}
+
+/// [`text_field_keeps`] for a real key press: a Latin letter is judged by
+/// the character it types, so Ctrl+Q on a QWERTY keyboard reaches Exit while
+/// the physical Q of an AZERTY keyboard (its A) still selects all. Other
+/// keys, and layouts without Latin letters, keep the physical rule.
+pub fn text_field_keeps_key(code: KeyCode, logical: Option<&winit::keyboard::Key>, mods: Mods) -> bool {
+    if let Some(winit::keyboard::Key::Character(text)) = logical
+        && let mut chars = text.chars()
+        && let (Some(letter), None) = (chars.next(), chars.next())
+        && letter.is_ascii_alphabetic()
+    {
+        if !mods.ctrl && !mods.alt {
+            return false;
+        }
+        return match letter.to_ascii_lowercase() {
+            'a' | 'c' | 'x' | 'v' | 'y' => mods.ctrl && !mods.alt && !mods.shift,
+            'z' => mods.ctrl && !mods.alt,
+            _ => false,
+        };
+    }
+    text_field_keeps(code, mods)
 }
 
 /// Keys the chat bar hands to the avatar instead of its text: the arrows,
@@ -1106,11 +1939,24 @@ impl EditHistory {
     }
 }
 
-/// The same logical letters/punctuation and non-Latin physical fallback as
-/// egui-winit, restricted to keys used by the fixed editing accelerators.
+/// Logical letters and punctuation used by the fixed editing accelerators,
+/// with the same non-Latin physical fallback as egui-winit. The number row
+/// and numpad 1–5 follow the key position instead. The Legacy Viewer's
+/// LLKeyboardWin32 constructor (indra/llwindow/llkeyboardwin32.cpp) maps
+/// `'0'..'9'` and numpad `0x60..0x69` by virtual key, and menu_viewer.xml
+/// binds the build tools to `control|1` through `control|5`. A French
+/// AZERTY layout types `'` on the 4 key; that character must not hide Create.
 pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<egui::Key> {
     use egui::Key as E;
     use winit::keyboard::{Key, KeyCode as K, NamedKey};
+    match code {
+        K::Digit1 | K::Numpad1 => return Some(E::Num1),
+        K::Digit2 | K::Numpad2 => return Some(E::Num2),
+        K::Digit3 | K::Numpad3 => return Some(E::Num3),
+        K::Digit4 | K::Numpad4 => return Some(E::Num4),
+        K::Digit5 | K::Numpad5 => return Some(E::Num5),
+        _ => {}
+    }
     let logical = match key {
         Key::Character(letter) => E::from_name(letter),
         Key::Named(NamedKey::Escape) => Some(E::Escape),
@@ -1128,11 +1974,6 @@ pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<
         K::KeyX => Some(E::X),
         K::KeyZ => Some(E::Z),
         K::KeyY => Some(E::Y),
-        K::Digit1 | K::Numpad1 => Some(E::Num1),
-        K::Digit2 | K::Numpad2 => Some(E::Num2),
-        K::Digit3 | K::Numpad3 => Some(E::Num3),
-        K::Digit4 | K::Numpad4 => Some(E::Num4),
-        K::Digit5 | K::Numpad5 => Some(E::Num5),
         K::Period | K::NumpadDecimal => Some(E::Period),
         K::Comma => Some(E::Comma),
         K::Escape => Some(E::Escape),
@@ -1172,8 +2013,15 @@ impl KeyBindings {
         let defaults = KeyBindings::default();
         let mut seen = HashSet::new();
         self.map.retain(|(a, _)| seen.insert(*a));
-        for (a, b) in defaults.map {
+        for (a, mut b) in defaults.map {
             if !self.map.iter().any(|(x, _)| *x == a) {
+                // a new action's default key may already be the user's own
+                // choice for another action (Space for jumping): theirs stays
+                for slot in &mut b {
+                    if slot.as_ref().is_some_and(|d| !self.rivals(a, d).is_empty()) {
+                        *slot = None;
+                    }
+                }
                 self.map.push((a, b));
             }
         }
@@ -1215,15 +2063,47 @@ impl KeyBindings {
     fn follow_letters_of(&mut self, layout: &layout::KeyboardLayout) {
         let before = Self::us_places(layout.movement_keys());
         let after = Self::for_layout(layout);
+        // the defaults still in place that move: (action, slot, old, new)
+        let mut moves: Vec<(Action, usize, Binding, Binding)> = Vec::new();
         for ((action, old), (_, new)) in before.map.iter().zip(&after.map) {
             for slot in 0..2 {
-                let (Some(old), Some(new)) = (&old[slot], &new[slot]) else {
-                    continue;
-                };
-                if old == new || self.get(*action)[slot].as_ref() != Some(old) || self.users(new).iter().any(|a| a != action) {
-                    continue;
+                if let (Some(old), Some(new)) = (&old[slot], &new[slot])
+                    && old != new
+                    && self.get(*action)[slot].as_ref() == Some(old)
+                {
+                    moves.push((*action, slot, old.clone(), new.clone()));
                 }
-                self.set(*action, slot, Some(new.clone()));
+            }
+        }
+        // A move is refused while its new key is someone else's, unless that
+        // someone moves away from it too: two defaults that swap letters
+        // (AZERTY's Z and W: the inventory's Undo and Close tab) move
+        // together. Refused moves keep their key, which may refuse others.
+        let rivals: Vec<Vec<Action>> = moves.iter().map(|(action, _, _, new)| self.rivals(*action, new)).collect();
+        let mut allowed = vec![true; moves.len()];
+        loop {
+            let next: Vec<bool> = rivals
+                .iter()
+                .zip(&moves)
+                .enumerate()
+                .map(|(n, (rivals, (_, _, _, new)))| {
+                    allowed[n]
+                        && rivals.iter().all(|rival| {
+                            moves
+                                .iter()
+                                .zip(&allowed)
+                                .any(|((action, _, old, _), ok)| *ok && action == rival && old == new)
+                        })
+                })
+                .collect();
+            if next == allowed {
+                break;
+            }
+            allowed = next;
+        }
+        for ((action, slot, _, new), ok) in moves.into_iter().zip(allowed) {
+            if ok {
+                self.set(action, slot, Some(new));
             }
         }
     }
@@ -1263,6 +2143,29 @@ impl KeyBindings {
             .collect()
     }
 
+    /// The other actions using this binding that it conflicts with. A chat
+    /// field's shortcut (`is_chat`) and a world's meet only on a Ctrl / Alt
+    /// chord the field does not keep on every layout
+    /// (`kept_on_every_layout`): the world's runs first while typing
+    /// (`shortcut_while_typing` in app.rs, as the Legacy Viewer's menu
+    /// accelerators go before the focused field), so the chat's would
+    /// never be seen.
+    pub fn rivals(&self, a: Action, b: &Binding) -> Vec<Action> {
+        let meet_while_typing = (b.ctrl || b.alt) && !kept_on_every_layout(b);
+        self.users(b)
+            .into_iter()
+            .filter(|x| {
+                *x != a
+                    && match (is_inventory(*x), is_inventory(a)) {
+                        (true, true) => true,
+                        (false, false) => is_chat(*x) == is_chat(a) || meet_while_typing,
+                        // the focused list keeps its keys: no meeting
+                        _ => false,
+                    }
+            })
+            .collect()
+    }
+
     /// Is a held action active? A binding needs its modifiers and accepts
     /// more (Shift makes arrows strafe in SL), but the held binding of the
     /// same key with the most matching modifiers wins (LLViewerInput::scanKey:
@@ -1297,6 +2200,8 @@ impl KeyBindings {
     pub fn triggered(&self, input: &Input, m: Mods) -> Option<Action> {
         let exact = self.map.iter().find(|(a, bs)| {
             !is_held(*a)
+                && !is_chat(*a)
+                && !is_inventory(*a)
                 && bs
                     .iter()
                     .flatten()
@@ -1310,7 +2215,12 @@ impl KeyBindings {
         }
         self.map
             .iter()
-            .find(|(a, bs)| !is_held(*a) && bs.iter().flatten().any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift))
+            .find(|(a, bs)| {
+                !is_held(*a)
+                    && !is_chat(*a)
+                    && !is_inventory(*a)
+                    && bs.iter().flatten().any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift)
+            })
             .map(|(a, _)| *a)
     }
 
@@ -1342,22 +2252,12 @@ impl KeyBindings {
                 .flatten()
                 .any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift)
             && !self.map.iter().any(|(a, bs)| {
-                *a != Action::Up && *a != Action::HudDrag && bs.iter().flatten().any(|b| &b.input == input && b.ctrl && !b.alt && !b.shift)
+                *a != Action::Up
+                    && *a != Action::HudDrag
+                    && !is_chat(*a)
+                    && !is_inventory(*a)
+                    && bs.iter().flatten().any(|b| &b.input == input && b.ctrl && !b.alt && !b.shift)
             })
-    }
-
-    /// Explicit passage bindings, or Ctrl plus unmodified jump bindings.
-    pub fn pass_wall_bindings(&self) -> [Option<Binding>; 2] {
-        let explicit = self.get(Action::PassWall);
-        if explicit.iter().any(Option::is_some) {
-            return explicit;
-        }
-        self.get(Action::Up).map(|binding| {
-            binding.filter(|b| !b.ctrl && !b.alt && !b.shift).map(|mut b| {
-                b.ctrl = true;
-                b
-            })
-        })
     }
 
     /// The held actions an input belongs to (double-tap running).
@@ -1374,6 +2274,55 @@ impl KeyBindings {
 mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
+
+    #[test]
+    fn standalone_alt_keys_use_platform_labels() {
+        for key in ["AltLeft", "AltRight"] {
+            assert_eq!(key_label_on(key, true), "⌥ Option");
+            assert_eq!(key_label_on(key, false), "ALT");
+        }
+    }
+
+    /// LLKeyboard names KEY_HOME "Home" (indra/llwindow/llkeyboard.cpp).
+    /// French keyboards print Début. Japanese keyboards print Home.
+    #[test]
+    fn the_home_key_is_labelled_home() {
+        assert_eq!(aurora_i18n::text_in("en", "keybinds-origin"), "Home");
+        assert_eq!(aurora_i18n::text_in("ja", "keybinds-origin"), "Home");
+        assert_eq!(aurora_i18n::text_in("fr", "keybinds-origin"), "Début");
+        assert_eq!(key_label("Home"), aurora_i18n::text_in(aurora_i18n::language(), "keybinds-origin"));
+    }
+
+    /// LLKeyboard names KEY_END "End" (indra/llwindow/llkeyboard.cpp). Japanese
+    /// keyboards print End, as they print Home: 終了 read as "Quit".
+    #[test]
+    fn the_end_key_keeps_its_keyboard_name() {
+        assert_eq!(aurora_i18n::text_in("en", "keybinds-end-2"), "End");
+        assert_eq!(aurora_i18n::text_in("ja", "keybinds-end-2"), "End");
+        assert_eq!(aurora_i18n::text_in("fr", "keybinds-end-2"), "Fin");
+        assert_eq!(key_label("End"), aurora_i18n::text_in(aurora_i18n::language(), "keybinds-end-2"));
+    }
+
+    /// Space stops moving while held, as the Legacy Viewer's stop_moving;
+    /// a settings file from before it keeps a Space the user gave to
+    /// another action.
+    #[test]
+    fn space_stops_moving_unless_the_user_already_uses_it() {
+        let kb = KeyBindings::default();
+        assert_eq!(kb.get(Action::StopMoving), [k(KeyCode::Space), None]);
+        assert!(is_held(Action::StopMoving));
+        let space: HashSet<Input> = [Input::key(KeyCode::Space)].into();
+        assert!(kb.held(Action::StopMoving, &space, Mods::default()));
+
+        let mut old = KeyBindings::default();
+        old.map.retain(|(a, _)| *a != Action::StopMoving);
+        let fresh = old.clone().sanitized();
+        assert_eq!(fresh.get(Action::StopMoving), [k(KeyCode::Space), None]);
+        old.set(Action::Up, 1, k(KeyCode::Space));
+        let kept = old.sanitized();
+        assert_eq!(kept.get(Action::StopMoving), [None, None]);
+        assert_eq!(kept.get(Action::Up)[1], k(KeyCode::Space));
+    }
 
     #[test]
     fn gesture_chat_uses_the_typed_slash_without_ctrl_or_alt() {
@@ -1560,23 +2509,80 @@ mod tests {
     }
 
     #[test]
+    fn camera_roll_defaults_hold_release_and_yield_to_modified_commands() {
+        let kb = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        for (action, code, command) in [
+            (Action::CamRollLeft, KeyCode::KeyR, Action::Rebake),
+            (Action::CamRollRight, KeyCode::KeyT, Action::ShowTransparency),
+        ] {
+            let input = Input::key(code);
+            assert_eq!(kb.get(action), [Some(Binding::plain(input.clone())), None]);
+            assert_eq!(kb.users(&Binding::plain(input.clone())), vec![action], "no other plain-key default");
+            let mut down = HashSet::new();
+            assert_eq!(kb.update_held_input(&mut down, &input, true, Mods::default()), None);
+            assert!(kb.held(action, &down, Mods::default()));
+            kb.update_held_input(&mut down, &input, false, Mods::default());
+            assert!(!kb.held(action, &down, Mods::default()));
+            let modified = Mods {
+                ctrl: true,
+                alt: true,
+                ..Default::default()
+            };
+            assert_eq!(kb.update_held_input(&mut down, &input, true, modified), Some(command));
+            assert!(!kb.held(action, &down, modified));
+            assert!(!kb.held(action, &down, Mods::default()));
+        }
+    }
+
+    #[test]
+    fn camera_roll_bindings_upgrade_without_replacing_custom_or_cleared_keys() {
+        for action in [Action::CamRollLeft, Action::CamRollRight] {
+            let mut kb = KeyBindings::default();
+            let defaults = kb.get(action);
+            kb.map.retain(|(a, _)| *a != action);
+            assert_eq!(kb.clone().sanitized().get(action), defaults);
+            kb.set(Action::CamPanUp, 0, defaults[0].clone());
+            let mut kb = kb.sanitized();
+            assert_eq!(kb.get(action), [None, None]);
+            assert_eq!(kb.get(Action::CamPanUp)[0], defaults[0]);
+            let b = letter(KeyCode::KeyB);
+            let binding = kalt(b, false, false);
+            kb.set(action, 1, binding.clone());
+            let saved = serde_json::to_string(&kb).expect("save bindings");
+            let mut kb = serde_json::from_str::<KeyBindings>(&saved).expect("restore bindings").sanitized();
+            assert_eq!(kb.get(action), [None, binding]);
+            assert!(kb.held(
+                action,
+                &HashSet::from([Input::key(b)]),
+                Mods {
+                    alt: true,
+                    ..Default::default()
+                }
+            ));
+            kb.set(action, 1, None);
+            assert_eq!(kb.sanitized().get(action), [None, None]);
+        }
+    }
+
+    #[test]
     fn import_shortcut_migrates_rebinds_and_keeps_explicitly_cleared_slots() {
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
         };
-        let input = Input::key(KeyCode::KeyU);
+        let input = Input::key(letter(KeyCode::KeyU));
+        let j = letter(KeyCode::KeyJ);
         let mut bindings = KeyBindings::default();
         assert_eq!(bindings.triggered(&input, ctrl), Some(Action::Import));
         assert_eq!(bindings.triggered(&input, Mods::default()), None);
         bindings.map.retain(|(action, _)| *action != Action::Import);
         let mut bindings = bindings.sanitized();
         assert_eq!(bindings.triggered(&input, ctrl), Some(Action::Import));
-        bindings.set(Action::Import, 0, kmod(KeyCode::KeyJ, true, false));
+        bindings.set(Action::Import, 0, kmod(j, true, false));
         let saved = serde_json::to_string(&bindings).expect("save bindings");
         let mut restored = serde_json::from_str::<KeyBindings>(&saved).expect("restore bindings").sanitized();
         assert_eq!(restored.triggered(&input, ctrl), None);
-        assert_eq!(restored.triggered(&Input::key(KeyCode::KeyJ), ctrl), Some(Action::Import));
+        assert_eq!(restored.triggered(&Input::key(j), ctrl), Some(Action::Import));
         restored.set(Action::Import, 0, None);
         assert_eq!(restored.sanitized().get(Action::Import), [None, None]);
     }
@@ -1608,9 +2614,73 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_menu_chords_aurora_lacked_run_their_actions() {
+        // menu_viewer.xml accelerators (US QWERTY places)
+        let kb = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+        for (code, mods, action) in [
+            (KeyCode::KeyQ, m(true, false, false), Action::Quit),
+            (KeyCode::KeyO, m(true, false, false), Action::Appearance),
+            (KeyCode::KeyF, m(true, true, false), Action::Friends),
+            (KeyCode::KeyF, m(true, true, true), Action::Contacts),
+            (KeyCode::KeyG, m(true, true, false), Action::Groups),
+            (KeyCode::KeyC, m(true, true, true), Action::ContactSets),
+            (KeyCode::KeyI, m(true, true, false), Action::NewInventoryWindow),
+            (KeyCode::KeyM, m(true, true, true), Action::MuteAll),
+            (KeyCode::KeyD, m(true, true, false), Action::DoubleClickTeleport),
+            (KeyCode::KeyH, m(true, false, true), Action::SelectionOutlines),
+            (KeyCode::Escape, m(false, true, false), Action::ResetCameraAngles),
+            (KeyCode::KeyH, m(false, false, false), Action::FocusSelection),
+            (KeyCode::KeyH, m(false, true, false), Action::ZoomSelection),
+            (KeyCode::Backslash, m(true, false, false), Action::LookAtLastChatter),
+        ] {
+            assert_eq!(kb.triggered(&Input::key(code), mods), Some(action), "{code:?} {mods:?}");
+            assert_eq!(
+                kb.users(&kb.get(action)[0].clone().expect("bound")),
+                vec![action],
+                "{action:?} alone on its keys"
+            );
+        }
+        // plain Esc still resets the view
+        assert_eq!(
+            kb.triggered(&Input::key(KeyCode::Escape), Mods::default()),
+            Some(Action::ResetCamera)
+        );
+        // a settings file from before them gets them, on the keys of the
+        // active layout (`KeyBindings::default`: Ctrl+Q is KeyA on AZERTY).
+        // The file is one of that layout too: in a file of US places, a
+        // letter landing on a key the file already uses would be dropped
+        // (`sanitized`)
+        let defaults = KeyBindings::default();
+        let mut old = defaults.clone();
+        old.map
+            .retain(|(a, _)| !matches!(a, Action::Quit | Action::Friends | Action::ResetCameraAngles));
+        let old = old.sanitized();
+        for action in [Action::Quit, Action::Friends, Action::ResetCameraAngles] {
+            assert!(old.get(action)[0].is_some(), "{action:?} bound");
+            assert_eq!(old.get(action), defaults.get(action), "{action:?}");
+        }
+        assert_eq!(
+            old.triggered(&Input::key(KeyCode::Escape), m(false, true, false)),
+            Some(Action::ResetCameraAngles)
+        );
+    }
+
+    #[test]
+    fn address_bar_is_ctrl_l_and_available_while_editing_text() {
+        let kb = KeyBindings::default();
+        let control = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        assert_eq!(kb.triggered(&Input::key(KeyCode::KeyL), control), Some(Action::AddressBar));
+        assert!(!text_field_keeps(KeyCode::KeyL, control));
+    }
+
+    #[test]
     fn nearby_chat_is_ctrl_h_and_keeps_the_other_h_chords() {
         let kb = KeyBindings::default();
-        let h = Input::key(KeyCode::KeyH);
+        let h = Input::key(letter(KeyCode::KeyH));
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
@@ -1627,11 +2697,22 @@ mod tests {
         assert_eq!(kb.triggered(&h, ctrl), Some(Action::NearbyChat));
         assert_eq!(kb.triggered(&h, alt), Some(Action::TeleportHistory));
         assert_eq!(kb.triggered(&h, alt_shift), Some(Action::ShowHuds));
-        assert_eq!(kb.triggered(&h, Mods::default()), None);
+        // H and Shift+H are Build › Focus on / Zoom to Selection, not a
+        // Nearby Chat without its Ctrl
+        assert_eq!(kb.triggered(&h, Mods::default()), Some(Action::FocusSelection));
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert_eq!(kb.triggered(&h, shift), Some(Action::ZoomSelection));
         assert!(!text_field_keeps(KeyCode::KeyH, ctrl), "Nearby Chat runs while a field is focused");
         let binding = kb.get(Action::NearbyChat)[0].clone().expect("default binding");
-        assert_eq!(binding.label_on(true), "⌃H");
         assert_eq!(binding.label_on(false), "Ctrl+H");
+        // the Mac's Control label goes by the key's place (`uses_mac_control`),
+        // on the US places macOS keeps; the key reads as on this PC's layout
+        let mac = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        let mac = mac.get(Action::NearbyChat)[0].clone().expect("default binding");
+        assert_eq!(mac.label_on(true), format!("⌃{}", Input::key(KeyCode::KeyH).label()));
         let mut old = kb;
         old.map.retain(|(action, _)| *action != Action::NearbyChat);
         assert_eq!(old.sanitized().triggered(&h, ctrl), Some(Action::NearbyChat));
@@ -1784,8 +2865,9 @@ mod tests {
             ctrl: true,
             ..Default::default()
         };
-        kb.set(Action::HudDrag, 1, Some(Binding::captured(Input::key(KeyCode::KeyB), ctrl)));
-        let down = [Input::key(KeyCode::KeyB)].into_iter().collect();
+        let b = Input::key(letter(KeyCode::KeyB));
+        kb.set(Action::HudDrag, 1, Some(Binding::captured(b.clone(), ctrl)));
+        let down = [b.clone()].into_iter().collect();
         assert!(kb.held(
             Action::HudDrag,
             &HashSet::new(),
@@ -1794,18 +2876,46 @@ mod tests {
                 ..Default::default()
             }
         ));
-        assert!(kb.uses_input(Action::HudDrag, &Input::key(KeyCode::KeyB)));
+        assert!(kb.uses_input(Action::HudDrag, &b));
         assert!(kb.held(Action::HudDrag, &down, ctrl));
         assert!(!kb.held(Action::HudDrag, &down, Mods::default()));
-        assert_eq!(kb.triggered(&Input::key(KeyCode::KeyB), ctrl), None);
+        assert_eq!(kb.triggered(&b, ctrl), None);
         kb.set(Action::HudDrag, 0, None);
         kb.set(Action::HudDrag, 1, None);
         assert!(!kb.sanitized().held(Action::HudDrag, &down, Mods { alt: true, ..ctrl }));
     }
 
     #[test]
+    fn a_chat_shortcut_takes_only_keys_its_field_can_see() {
+        let key = |code: KeyCode, ctrl: bool, shift: bool, alt: bool| Binding::captured(Input::key(code), Mods { ctrl, shift, alt });
+        let accepts = |b: Binding| chat_accepts(&b);
+        // the chosen defaults, a function key, Ctrl / Alt chords
+        assert!(accepts(key(KeyCode::Enter, false, true, false)));
+        assert!(accepts(key(KeyCode::Enter, true, true, false)));
+        assert!(accepts(key(KeyCode::Enter, false, false, true)));
+        assert!(accepts(key(KeyCode::ArrowUp, true, false, false)));
+        assert!(accepts(key(KeyCode::Tab, true, false, false)));
+        assert!(accepts(key(KeyCode::F5, false, false, false)));
+        assert!(accepts(key(KeyCode::KeyP, true, false, false)));
+        // a mouse button, a key egui does not name
+        assert!(!chat_accepts(&Binding::captured(Input::Mouse("Middle".into()), Mods::default())));
+        assert!(!accepts(key(KeyCode::NumpadMultiply, true, false, false)));
+        // the fixed Send, Close and Find
+        assert!(!accepts(key(KeyCode::Enter, false, false, false)));
+        assert!(!accepts(key(KeyCode::KeyW, true, false, false)));
+        assert!(!accepts(key(KeyCode::KeyF, true, false, false)));
+        // any other key is the user's choice, a plain letter included
+        for code in [KeyCode::KeyW, KeyCode::Digit1, KeyCode::Space, KeyCode::ArrowUp] {
+            assert!(accepts(key(code, false, false, false)), "{code:?}");
+        }
+    }
+
+    #[test]
     fn hud_shortcuts_warn_of_conflicts_without_suppressing_other_held_actions() {
-        let mut kb = KeyBindings::default();
+        // A fixed layout, not the PC's: the letter shortcuts follow the
+        // active layout (Quit is Ctrl + the Q letter, the physical A on
+        // AZERTY), so `default()` would give another map on every keyboard.
+        let mut kb = KeyBindings::for_layout(&layout::KeyboardLayout::wasd());
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
@@ -1814,12 +2924,62 @@ mod tests {
         let b = Binding::captured(input.clone(), ctrl);
         kb.set(Action::HudDrag, 0, Some(b.clone()));
         kb.set(Action::PushToTalk, 1, Some(b.clone()));
-        assert_eq!(kb.users(&b), vec![Action::PushToTalk, Action::HudDrag]);
+        assert_eq!(kb.rivals(Action::HudDrag, &b), vec![Action::PushToTalk]);
+        // the chat's Ctrl+Up (sent messages) is no conflict: it is the chat
+        // field's alone (`is_chat`)
+        assert!(kb.users(&b).contains(&Action::ChatHistoryPrevious));
+        assert!(kb.rivals(Action::ChatHistoryPrevious, &b).is_empty());
+        // but a chat key on a world chord that runs while typing is one: the
+        // world's would take the key first (Ctrl+P, Preferences)
+        let ctrl_p = Binding::captured(Input::key(KeyCode::KeyP), ctrl);
+        kb.set(Action::ChatWhisper, 0, Some(ctrl_p.clone()));
+        assert_eq!(kb.rivals(Action::ChatWhisper, &ctrl_p), vec![Action::Preferences]);
+        assert!(kb.rivals(Action::Preferences, &ctrl_p).contains(&Action::ChatWhisper));
+        // a letter too, even one a field keeps on some layout: Ctrl + the Q
+        // place selects all on AZERTY but quits on QWERTY
+        // (`text_field_keeps_key` judges the letter typed); Quit sits on the
+        // Q letter's place of each layout
+        for layout in [layout::KeyboardLayout::wasd(), layout::KeyboardLayout::zqsd()] {
+            let mut kb = KeyBindings::for_layout(&layout);
+            let ctrl_q = Binding::captured(Input::key(layout.named_key(KeyCode::KeyQ)), ctrl);
+            kb.set(Action::ChatWhisper, 0, Some(ctrl_q.clone()));
+            assert_eq!(kb.rivals(Action::ChatWhisper, &ctrl_q), vec![Action::Quit], "{ctrl_q:?}");
+        }
+        // a plain key never meets: the world's do not run while typing
+        let f5 = Binding::captured(Input::key(KeyCode::F5), Mods::default());
+        kb.set(Action::ChatWhisper, 0, Some(f5.clone()));
+        kb.set(Action::Fly, 1, Some(f5.clone()));
+        assert!(kb.rivals(Action::ChatWhisper, &f5).is_empty());
         let down = [input].into_iter().collect();
         assert!(kb.held(Action::HudDrag, &down, ctrl));
         assert!(kb.held(Action::PushToTalk, &down, ctrl));
         kb.set(Action::PushToTalk, 1, None);
         assert!(kb.held(Action::Forward, &down, ctrl));
+    }
+
+    #[test]
+    fn text_field_editing_chords_follow_the_typed_letter() {
+        use winit::keyboard::Key;
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        let letter = |c: &str| Key::Character(c.into());
+        // QWERTY: Ctrl+Q is Exit, not an editing chord
+        assert!(!text_field_keeps_key(KeyCode::KeyQ, Some(&letter("q")), ctrl));
+        // AZERTY: its A key (physical Q) is Select All, its Q key (physical A) is Exit
+        assert!(text_field_keeps_key(KeyCode::KeyQ, Some(&letter("a")), ctrl));
+        assert!(!text_field_keeps_key(KeyCode::KeyA, Some(&letter("q")), ctrl));
+        // Shift reads the same through the capital letter
+        assert!(text_field_keeps_key(KeyCode::KeyV, Some(&letter("V")), ctrl));
+        // no Latin letter: the physical rule stays
+        assert!(text_field_keeps_key(KeyCode::KeyQ, Some(&letter("й")), ctrl));
+        assert!(text_field_keeps_key(KeyCode::KeyQ, None, ctrl));
+        assert!(text_field_keeps_key(
+            KeyCode::ArrowLeft,
+            Some(&Key::Named(winit::keyboard::NamedKey::ArrowLeft)),
+            ctrl
+        ));
     }
 
     #[test]
@@ -1960,11 +3120,94 @@ mod tests {
         assert_eq!(kb.sanitized().get(Action::LensZoomIn)[0], None);
     }
 
+    /// The inventory's commands share chords with the world's shortcuts
+    /// without conflicting with them, and the keys the list keeps are
+    /// refused.
+    #[test]
+    fn inventory_keys_only_meet_each_other() {
+        let kb = KeyBindings::default();
+        // People and Invert selection, the sunset and New folder
+        for (world, list) in [
+            (Action::People, Action::InvInvertSelection),
+            (Action::EnvSunset, Action::InvNewFolder),
+        ] {
+            let b = kb.get(list)[0].clone().expect("default binding");
+            assert!(kb.users(&b).contains(&world));
+            assert!(!kb.rivals(list, &b).contains(&world));
+            assert!(!kb.rivals(world, &b).contains(&list));
+        }
+        // never dispatched by the world
+        let ctrl_shift = Mods {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let a = kb.get(Action::InvInvertSelection)[0].clone().expect("default binding");
+        assert_ne!(kb.triggered(&a.input, ctrl_shift), Some(Action::InvInvertSelection));
+        // two inventory commands on one key do conflict
+        let mut kb = kb;
+        kb.set(Action::InvRefresh, 0, Some(a.clone()));
+        assert!(kb.rivals(Action::InvRefresh, &a).contains(&Action::InvInvertSelection));
+        // keys the list keeps fixed, or types, are refused, its others accepted
+        let with = |code, ctrl: bool, shift: bool, alt: bool| Binding::captured(Input::key(code), Mods { ctrl, shift, alt });
+        let plain = |code| with(code, false, false, false);
+        let ok = |a: Action, b: &Binding| inventory_accepts_on(a, b, false, false);
+        let refresh = Action::InvRefresh;
+        assert!(!ok(refresh, &plain(KeyCode::Enter)));
+        assert!(!ok(refresh, &plain(KeyCode::ArrowDown)));
+        assert!(
+            !ok(refresh, &with(KeyCode::ArrowDown, true, false, false)),
+            "Ctrl+Down moves the keyboard's place"
+        );
+        assert!(
+            !ok(refresh, &with(KeyCode::Tab, false, true, false)),
+            "Shift+Tab goes back through the fields"
+        );
+        assert!(!ok(refresh, &plain(KeyCode::KeyR)), "a letter alone is type-ahead");
+        assert!(!ok(refresh, &with(KeyCode::KeyR, false, true, false)));
+        assert!(!ok(refresh, &plain(KeyCode::Space)));
+        assert!(ok(refresh, &with(KeyCode::KeyR, true, false, false)));
+        assert!(ok(refresh, &plain(KeyCode::F6)));
+        // Backspace deletes on a Mac
+        assert!(ok(Action::InvUp, &plain(KeyCode::Backspace)));
+        assert!(!inventory_accepts_on(Action::InvUp, &plain(KeyCode::Backspace), true, false));
+        // egui's clipboard chords on Windows, Shift+Delete for Purge only
+        let shift_delete = with(KeyCode::Delete, false, true, false);
+        assert!(inventory_accepts_on(Action::InvPurge, &shift_delete, false, true));
+        assert!(!inventory_accepts_on(refresh, &shift_delete, false, true));
+        assert!(!inventory_accepts_on(
+            refresh,
+            &with(KeyCode::Insert, true, false, false),
+            false,
+            true
+        ));
+        // mouse buttons for the explorer's moves only
+        let back = Binding::captured(Input::Mouse("Back".into()), Mods::default());
+        assert!(ok(Action::InvBack, &back));
+        assert!(!ok(Action::InvSelectAll, &back));
+        assert!(!ok(
+            Action::InvBack,
+            &Binding::captured(Input::Mouse("Other8".into()), Mods::default())
+        ));
+        // every default is one the list takes, and none is the Inventory
+        // window's toggle (Ctrl+I, Cmd+I on a Mac): a focused list would
+        // keep it from closing the window
+        let toggle = kmod(KeyCode::KeyI, true, false).expect("binding");
+        for mac in [false, true] {
+            for (a, bindings) in inventory_defaults(mac) {
+                for b in bindings.iter().flatten() {
+                    assert!(inventory_accepts_on(a, b, mac, !mac), "{a:?} {b:?} mac={mac}");
+                    assert_ne!(*b, toggle, "{a:?} mac={mac}");
+                }
+            }
+        }
+    }
+
     /// World › Environment's shortcuts (menu_viewer.xml): Ctrl+Shift+U / Y /
     /// N / X / J, added to older settings files and rebindable.
     #[test]
     fn environment_shortcuts_pick_the_legacy_times_of_day() {
-        let mut kb = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        let mut kb = KeyBindings::default();
         kb.map.retain(|(a, _)| a.time_of_day().is_none());
         let mut kb = kb.sanitized();
         let ctrl_shift = Mods {
@@ -1972,15 +3215,21 @@ mod tests {
             shift: true,
             ..Default::default()
         };
-        for (code, action, time) in [
+        for (us_code, action, time) in [
             (KeyCode::KeyU, Action::EnvSunrise, 1),
             (KeyCode::KeyY, Action::EnvMidday, 2),
             (KeyCode::KeyN, Action::EnvSunset, 3),
             (KeyCode::KeyX, Action::EnvMidnight, 4),
             (KeyCode::KeyJ, Action::EnvShared, 0),
         ] {
+            let code = letter(us_code);
             assert_eq!(kb.triggered(&Input::key(code), ctrl_shift), Some(action), "{code:?}");
-            assert_eq!(kb.users(&kb.get(action)[0].clone().expect("default binding")), [action]);
+            let binding = kb.get(action)[0].clone().expect("default binding");
+            // the inventory list's own Ctrl+Shift+N (New folder) shares the
+            // chord without a conflict: the focused list keeps it
+            let world: Vec<Action> = kb.users(&binding).into_iter().filter(|a| !is_inventory(*a)).collect();
+            assert_eq!(world, [action]);
+            assert!(kb.rivals(action, &binding).is_empty());
             assert_eq!(action.time_of_day(), Some(time));
         }
         assert_eq!(Action::Fly.time_of_day(), None);
@@ -2005,14 +3254,15 @@ mod tests {
             ctrl: true,
             ..Default::default()
         };
-        assert_eq!(keys.triggered(&Input::key(KeyCode::KeyK), ctrl), Some(Action::IkEdit));
-        assert_eq!(keys.triggered(&Input::key(KeyCode::KeyK), Mods::default()), None);
-        keys.set(Action::IkEdit, 0, kmod(KeyCode::KeyJ, true, false));
+        let (ik, j) = (Input::key(letter(KeyCode::KeyK)), letter(KeyCode::KeyJ));
+        assert_eq!(keys.triggered(&ik, ctrl), Some(Action::IkEdit));
+        assert_eq!(keys.triggered(&ik, Mods::default()), None);
+        keys.set(Action::IkEdit, 0, kmod(j, true, false));
         let mut keys = keys.sanitized();
-        assert_eq!(keys.triggered(&Input::key(KeyCode::KeyK), ctrl), None);
-        assert_eq!(keys.triggered(&Input::key(KeyCode::KeyJ), ctrl), Some(Action::IkEdit));
+        assert_eq!(keys.triggered(&ik, ctrl), None);
+        assert_eq!(keys.triggered(&Input::key(j), ctrl), Some(Action::IkEdit));
         keys.set(Action::IkEdit, 0, None);
-        assert_eq!(keys.sanitized().triggered(&Input::key(KeyCode::KeyJ), ctrl), None);
+        assert_eq!(keys.sanitized().triggered(&Input::key(j), ctrl), None);
     }
 
     #[test]
@@ -2077,6 +3327,7 @@ mod tests {
                 [K::Backquote, K::Quote, K::Quote, K::Semicolon],
             ),
             (Action::Fly, (false, false, false), [K::KeyF; 4]),
+            (Action::FlyOverride, (true, false, true), [K::KeyV; 4]),
             (Action::CameraControls, (true, true, false), [K::KeyC; 4]),
             (Action::AlwaysRun, (true, false, false), [K::KeyR; 4]),
             (Action::NearbyChat, (true, false, false), [K::KeyH; 4]),
@@ -2099,13 +3350,24 @@ mod tests {
                 (true, true, true),
                 [K::Equal, K::Equal, K::Slash, K::BracketRight],
             ),
+            (Action::RenderTrees, (true, true, true), [K::Digit3; 4]),
+            (Action::RenderObjects, (true, true, true), [K::Digit9; 4]),
+            (Action::RenderGrass, (true, true, true), [K::Digit0; 4]),
             (Action::DevToolbox, (true, false, true), [K::KeyD; 4]),
+            (Action::RequestAdminStatus, (true, false, true), [K::KeyG; 4]),
+            (Action::DebugSettings, (true, true, true), [K::KeyS; 4]),
             (Action::Rebake, (true, false, true), [K::KeyR; 4]),
             (Action::StopAnimations, (false, true, true), [K::KeyA, K::KeyQ, K::KeyQ, K::KeyA]),
             (Action::ResyncAnimations, (true, false, false), [K::KeyS; 4]),
             (Action::RefreshAttachments, (false, true, true), [K::KeyR; 4]),
             (Action::PhotoWindow, (true, true, false), [K::KeyS; 4]),
+            (Action::Phototools, (false, false, true), [K::KeyP; 4]),
             (Action::SitGround, (false, true, true), [K::KeyS; 4]),
+            (Action::EnvSunrise, (true, true, false), [K::KeyU; 4]),
+            (Action::EnvMidday, (true, true, false), [K::KeyY, K::KeyY, K::KeyY, K::KeyZ]),
+            (Action::EnvSunset, (true, true, false), [K::KeyN; 4]),
+            (Action::EnvMidnight, (true, true, false), [K::KeyX; 4]),
+            (Action::EnvShared, (true, true, false), [K::KeyJ; 4]),
         ];
         for (i, layout) in [&us, &fr, &be, &de].into_iter().enumerate() {
             let kb = KeyBindings::for_layout(layout);
@@ -2129,10 +3391,11 @@ mod tests {
             ] {
                 assert_eq!(kb.get(action)[1], k(key), "{action:?} on layout {i}");
             }
-            // and no default steals another's key
+            // and no default steals another's key (the chat fields' keys
+            // only meet each other: `is_chat`)
             for (action, binds) in &kb.map {
                 for b in binds.iter().flatten() {
-                    assert_eq!(kb.users(b), vec![*action], "{b:?} on layout {i}");
+                    assert_eq!(kb.rivals(*action, b), Vec::<Action>::new(), "{b:?} on layout {i}");
                 }
             }
         }
@@ -2185,6 +3448,24 @@ mod tests {
     }
 
     #[test]
+    fn mouse_buttons_keep_fixed_names_and_old_japanese_ones_read_back() {
+        for (button, name) in [
+            (MouseButton::Middle, "Middle"),
+            (MouseButton::Back, "Back"),
+            (MouseButton::Forward, "Forward"),
+        ] {
+            assert_eq!(Input::mouse(button), Some(Input::Mouse(name.into())));
+        }
+        for (saved, name) in [("中央", "Middle"), ("戻る", "Back"), ("前進", "Forward"), ("Other9", "Other9")] {
+            let json = serde_json::to_string(&Input::Mouse(saved.into())).expect("save input");
+            let input: Input = serde_json::from_str(&json).expect("read input");
+            assert_eq!(input, Input::Mouse(name.into()));
+        }
+        let key: Input = serde_json::from_str(r#"{"Key":"KeyW"}"#).expect("read key");
+        assert_eq!(key, Input::Key("KeyW".into()));
+    }
+
+    #[test]
     fn letter_walk_removed_arrows_kept() {
         let mut kb = KeyBindings::default();
         kb.set(Action::Forward, 0, Some(Binding::plain(Input::key(KeyCode::KeyW))));
@@ -2210,9 +3491,31 @@ mod tests {
     }
 
     #[test]
+    fn alt_p_opens_phototools_and_leaves_move_lock_and_preferences_alone() {
+        let kb = KeyBindings::default();
+        let p = Input::key(letter(KeyCode::KeyP));
+        let alt = Mods {
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(kb.triggered(&p, alt), Some(Action::Phototools));
+        assert_eq!(kb.triggered(&p, Mods { ctrl: true, ..alt }), Some(Action::MoveLock));
+        assert_eq!(
+            kb.triggered(
+                &p,
+                Mods {
+                    ctrl: true,
+                    ..Default::default()
+                }
+            ),
+            Some(Action::Preferences)
+        );
+    }
+
+    #[test]
     fn resync_shortcut_does_not_walk_back_or_take_snapshot_and_sit_keys() {
         let kb = KeyBindings::default();
-        let input = Input::key(KeyCode::KeyS);
+        let input = Input::key(letter(KeyCode::KeyS));
         let mods = Mods {
             ctrl: true,
             ..Default::default()
@@ -2272,27 +3575,6 @@ mod tests {
 #[cfg(test)]
 mod passage_tests {
     use super::*;
-    #[test]
-    fn passage_keycaps_keep_custom_secondary_mouse_and_unassigned_bindings() {
-        let mut keys = KeyBindings::default();
-        keys.set(Action::Up, 0, k(KeyCode::F10));
-        keys.set(Action::Up, 1, kalt(KeyCode::F11, false, false));
-        assert_eq!(keys.pass_wall_bindings(), [kmod(KeyCode::F10, true, false), None]);
-        let mouse = Binding::captured(
-            Input::Mouse("Other9".into()),
-            Mods {
-                shift: true,
-                ..Default::default()
-            },
-        );
-        keys.set(Action::PassWall, 0, None);
-        keys.set(Action::PassWall, 1, Some(mouse.clone()));
-        assert_eq!(keys.pass_wall_bindings(), [None, Some(mouse)]);
-        keys.set(Action::PassWall, 1, None);
-        keys.set(Action::Up, 0, None);
-        assert_eq!(keys.pass_wall_bindings(), [None, None]);
-    }
-
     #[test]
     fn passage_follows_jump_rebindings_without_overriding_another_shortcut() {
         let mut keys = KeyBindings::default();

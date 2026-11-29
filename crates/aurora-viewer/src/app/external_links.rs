@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook
+//     originally LGPL 2.1 only
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llloginhandler.cpp, newview/llloginhandler.h, newview/llslurl.cpp,
+//   newview/llslurl.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewernetwork.cpp, newview/llviewernetwork.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Links from outside the viewer (`external_url.rs`): the startup SLURL,
 //! the ones later launches hand over (`slurl_handoff.rs`), and the
 //! `--login` / `--grid` of the command line (LLAppViewer::initConfiguration,
@@ -215,13 +241,21 @@ impl App {
             self.external.grid_ask = None;
             return;
         }
-        let Some(yes) = ui::context::grid_link_confirm(ctx, p, &ask.login, ask.name.as_deref()) else {
+        let Some(answer) = ui::context::grid_link_confirm(ctx, p, &ask.login, ask.name.as_deref()) else {
             return;
         };
         let Some(ask) = self.external.grid_ask.take() else {
             return;
         };
-        if yes {
+        if answer == ui::context::GridLinkAnswer::Add {
+            // the grid manager, its address typed: Retrieve reads its
+            // get_grid_info, over plain http when no scheme is given
+            log::info!("startup links: unknown grid opened in the grid manager");
+            let address = crate::grids::authority(&ask.login).unwrap_or_default();
+            self.grids_ui.open_new(&address);
+            return;
+        }
+        if answer == ui::context::GridLinkAnswer::Switch {
             log::info!("startup links: grid switched at the resident's request");
             self.settings.custom_login_uri = ask.login;
             self.settings.grid = crate::settings::GridChoice::Custom;

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llviewerwearable.cpp, newview/llviewerwearable.h,
+//   llappearance/llwearable.cpp, llappearance/llwearable.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLWearable::exportStream, LLViewerWearable::{setParamsToDefaults,
 //! setTexturesToDefaults} (Firestorm indra/llappearance and newview, LGPL 2.1).
 
@@ -23,6 +39,16 @@ const TYPES: [&str; 17] = [
     "physics",
     "universal",
 ];
+
+/// The wearable type named `name` in avatar_lad.xml (LLWearableType).
+pub fn kind_of(name: &str) -> Option<u8> {
+    TYPES.iter().position(|kind| *kind == name).and_then(|i| u8::try_from(i).ok())
+}
+
+/// The avatar_lad.xml name of wearable type `kind` (LLWearableType::getTypeName).
+pub fn type_name(kind: u8) -> Option<&'static str> {
+    TYPES.get(usize::from(kind)).copied()
+}
 
 pub fn default_texture(kind: u8) -> Uuid {
     match kind {

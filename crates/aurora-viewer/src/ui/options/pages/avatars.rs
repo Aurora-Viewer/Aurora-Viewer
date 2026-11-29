@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_chat.xml,
+//   newview/skins/default/xui/en/panel_preferences_colors.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml,
+//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Avatars: everything about the avatars around in one
 //! place, where the Legacy Viewer spreads it over several panels: their
 //! name tags (panel_preferences_UI.xml) and Aurora's plates, the colours of
@@ -38,7 +53,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => {
             cx.group(tr!("ui-options-name-tags"), |cx| {
-                cx.toggle(tr!("ui-options-show-own-tag"), "", &field!(show_own_name_tag));
+                cx.toggle(
+                    tr!("ui-options-show-own-tag"),
+                    tr!("ui-options-show-own-tag-help"),
+                    &field!(show_own_name_tag),
+                );
                 cx.toggle(tr!("ui-options-show-friend-tags"), "", &field!(show_friend_name_tags));
                 cx.toggle(tr!("ui-options-show-other-tags"), "", &field!(show_other_name_tags));
                 cx.toggle(
@@ -64,6 +83,24 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     " m",
                 );
                 cx.toggle(
+                    tr!("ui-options-contact-markers"),
+                    tr!("ui-options-contact-markers-help"),
+                    &field!(contact_markers),
+                );
+                let off = !cx.s.contact_markers;
+                cx.subs(off, |cx| {
+                    use crate::settings::MarkerAnchor;
+                    cx.combo(
+                        tr!("ui-options-contact-marker-anchor"),
+                        tr!("ui-options-contact-marker-anchor-help"),
+                        &field!(contact_marker_anchor),
+                        &[
+                            (MarkerAnchor::AboveName, tr!("ui-options-contact-marker-anchor-above")),
+                            (MarkerAnchor::Body, tr!("ui-options-contact-marker-anchor-body")),
+                        ],
+                    );
+                });
+                cx.toggle(
                     tr!("ui-options-complexity-in-name-tags"),
                     tr!("ui-options-below-the-name-from-green-to-red-based-on"),
                     &field!(tag_complexity),
@@ -81,6 +118,17 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(tag_complexity_own),
                     );
                 });
+                // FSTagShowDistance, FSTagShowDistanceColors (panel_preferences_colors.xml)
+                cx.toggle(
+                    tr!("ui-options-distance-in-name-tags"),
+                    tr!("ui-options-distance-in-name-tags-help"),
+                    &field!(tag_distance),
+                );
+                cx.toggle(
+                    tr!("ui-options-names-by-distance"),
+                    tr!("ui-options-names-by-distance-help"),
+                    &field!(tag_distance_colors),
+                );
             });
             // the plates' settings mean nothing to the classic name tags
             cx.group(tr!("ui-options-aurora-avatar-plates"), |cx| {
@@ -104,7 +152,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 let choices: Vec<(PlateClick, &str)> = PlateClick::ALL.iter().map(|a| (*a, plate_click_label(*a))).collect();
                 cx.combo(
                     tr!("ui-options-plate-click"),
-                    tr!("ui-options-plate-click-help"),
+                    tr!("ui-options-plate-click-own-help"),
                     &field!(plate_click),
                     &choices,
                 );
@@ -295,7 +343,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     );
                 });
             });
-            // PlayTypingAnim and FSTypeDuringEmote (panel_preferences_chat.xml)
+            // PlayTypingAnim, FSTypeDuringEmote and PlayChatAnim
+            // (panel_preferences_chat.xml)
             cx.group(tr!("ui-options-typing-and-voice"), |cx| {
                 cx.toggle(
                     tr!("ui-options-play-typing-anim"),
@@ -310,14 +359,30 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(type_during_emote),
                     );
                 });
+                cx.toggle(
+                    tr!("ui-options-play-chat-anim"),
+                    tr!("ui-options-play-chat-anim-hint"),
+                    &field!(play_chat_anim),
+                );
                 cx.toggle(tr!("voice-lip-sync"), "", &field!(audio.lip_sync));
             });
             // ANIM_AGENT_CUSTOMIZE, always played by the Legacy Viewer
             cx.group(tr!("ui-options-appearance-editing"), |cx| {
                 cx.toggle(
+                    tr!("appearance-editor-camera"),
+                    tr!("ui-options-appearance-camera-hint"),
+                    &field!(appearance_camera_movement),
+                );
+                cx.toggle(
                     tr!("ui-options-customize-animation"),
                     tr!("ui-options-customize-animation-hint"),
                     &field!(customize_animation),
+                );
+                // FSPlayDefaultBentoAnimation (panel_preferences_firestorm.xml, Extras)
+                cx.keywords("FSPlayDefaultBentoAnimation").toggle(
+                    tr!("ui-options-bento-idle"),
+                    tr!("ui-options-bento-idle-hint"),
+                    &field!(bento_idle),
                 );
             });
         }

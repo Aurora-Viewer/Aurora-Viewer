@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappcorehttp.cpp, newview/llappcorehttp.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rank of every asset request in the fetcher's queue (`aurora_net::Lane`).
 //!
 //! Two lanes. The urgent one holds what is small and that something waits
@@ -12,6 +25,10 @@
 
 /// Ranks within the urgent lane.
 pub mod urgent {
+    /// LLGestureMgr::playGesture requests assets with is_priority=true.
+    /// A gesture the user just played must not wait behind a crowd's motions
+    /// or bakes. It still shares the existing connection and retry limits.
+    pub const GESTURE: f32 = 6.0;
     /// The sky and water settings, and a landmark a window waits on.
     pub const SKY: f32 = 5.0;
     pub const WINDOW: f32 = 5.0;

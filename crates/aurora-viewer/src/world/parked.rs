@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Regions out of reach.
 //!
 //! After a teleport, the simulator of the region left only closes its
@@ -29,9 +41,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// Farther than this from the agent's region, nothing of a region can be
-/// drawn: the draw distance stops at 512 m, and what a region holds stays
-/// within a few tens of metres of its borders.
-pub const OUT_OF_REACH: f64 = 1024.0;
+/// drawn: the camera may stand as far from the avatar as the draw distance
+/// (`Camera::calc_camera_target`), and it draws that far again,
+/// so the reach is twice the largest draw distance.
+pub const OUT_OF_REACH: f64 = 2.0 * crate::settings::DRAW_DISTANCE_MAX as f64;
 
 /// Metres between two regions, from their handles and sizes (0 when they
 /// touch or overlap).
@@ -187,6 +200,9 @@ impl World {
                 self.gltf_overrides.entry(key).or_insert(sides);
             }
         }
+        // what came back while "Show Friends Only" is on goes out again,
+        // before the scene sees it (the restore bypasses the update filter)
+        self.friends_only_filter_present();
         let restored = started.elapsed();
         let events = p.events.len();
         for ev in p.events {
@@ -209,7 +225,53 @@ impl World {
 mod tests {
     use super::*;
 
+    /// At exit the objects of the live store and of a parked region are let
+    /// go, not freed on the main thread: what they hold stays referenced
+    /// (freed, the counts would fall back to the test's own copies).
+    #[test]
+    fn the_live_and_the_parked_objects_are_let_go_at_exit() {
+        // the live store
+        let (mut world, _) = crate::world::derender::tests_support::demo_world();
+        let live = world
+            .objects
+            .iter()
+            .find_map(|(_, o)| o.te.clone())
+            .expect("a live object with faces");
+        let held = Arc::strong_count(&live);
+        world.leak_at_exit();
+        drop(world);
+        assert_eq!(Arc::strong_count(&live), held, "the live store's objects");
+        // a region parked after a far teleport
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        world.park_region(handle, 1e6);
+        let parked = world.parked[&handle]
+            .objects
+            .iter()
+            .find_map(|o| o.te.clone())
+            .expect("a parked object with faces");
+        let held = Arc::strong_count(&parked);
+        world.leak_at_exit();
+        drop(world);
+        assert_eq!(Arc::strong_count(&parked), held, "the parked region's objects");
+    }
+
     const SIZE: (u32, u32) = (256, 256);
+
+    #[test]
+    fn a_region_back_from_parking_is_filtered_by_show_friends_only() {
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        let wolf = crate::demo::DEMO_LOUP;
+        world.park_region(handle, 1e6);
+        assert!(world.objects.index_of_uuid(&wolf).is_none(), "parked");
+        // switched on elsewhere (nothing present to take out), then the
+        // region comes back: its non-friends must not be revealed
+        world.set_friends_only(true);
+        world.unpark_region(handle);
+        assert!(world.objects.index_of_uuid(&wolf).is_none(), "hidden on return");
+        assert!(world.objects.index_of_uuid(&world.agent_id).is_some(), "we stay");
+        world.set_friends_only(false);
+        assert!(world.objects.index_of_uuid(&wolf).is_some(), "back when it is off");
+    }
 
     #[test]
     fn regions_out_of_reach_are_those_far_from_the_agent_region() {
@@ -223,10 +285,14 @@ mod tests {
         assert_eq!(region_gap(main, at(1002, 1000)), 256.0);
         assert_eq!(region_gap(at(1002, 1000), main), 256.0);
         assert_eq!(region_gap(main, at(997, 996)), 512.0f64.hypot(768.0));
-        // what a draw distance of 512 m can show is in reach, a teleport
-        // across the map is not
+        // what a camera 1024 m from the avatar can show at a draw distance
+        // of 1024 m is in reach (four regions away diagonally, about
+        // 1086 m), a teleport across the map is not
+        assert_eq!(OUT_OF_REACH, 2048.0);
         assert!(region_gap(main, at(1003, 1003)) < OUT_OF_REACH);
-        assert!(region_gap(main, at(1006, 1000)) > OUT_OF_REACH);
+        assert!(region_gap(main, at(1005, 1004)) > 1024.0);
+        assert!(region_gap(main, at(1005, 1004)) < OUT_OF_REACH);
+        assert!(region_gap(main, at(1010, 1000)) > OUT_OF_REACH);
         assert!(region_gap(main, at(677, 1082)) > OUT_OF_REACH);
         // a large region reaches its far neighbours
         let wide = (aurora_net::origin_to_handle(1000 * 256, 1000 * 256), (1024, 1024));

@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbanduration.cpp, newview/llfloaterbanduration.h,
+//   newview/llfloaterexperiencepicker.cpp,
+//   newview/llfloaterexperiencepicker.h, newview/llfloaterland.cpp,
+//   newview/llfloaterland.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloatersellland.cpp,
+//   newview/llfloatersellland.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
+//   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "About Land", laid out like Firestorm's LLFloaterLand
 //! (newview/llfloaterland.cpp, llpanellandaudio.cpp, llpanellandmedia.cpp,
 //! llpanelenvironment.cpp, floater_about_land.xml, originally LGPL 2.1):
@@ -21,6 +44,8 @@ pub(crate) use access::import_csv;
 mod general;
 mod manage;
 mod media;
+#[cfg(test)]
+mod name_tests;
 mod objects;
 mod options;
 mod overview;
@@ -126,26 +151,56 @@ const KEY_W: f32 = 140.0;
 struct Draft {
     text: String,
     base: String,
-    editing: bool,
+    editing: Option<egui::Id>,
 }
 
 impl Draft {
     fn sync(&mut self, server: &str) {
-        if !self.editing && self.base != server {
+        if self.editing.is_none() && self.base != server {
             self.base = server.to_owned();
             self.text = server.to_owned();
         }
     }
 
+    fn reset(&mut self, server: &str) {
+        self.text = server.to_owned();
+        self.base = server.to_owned();
+        self.editing = None;
+    }
+
     /// Track the widget's focus; Some(text) when a change is committed.
     fn after(&mut self, r: &egui::Response) -> Option<String> {
-        self.editing = r.has_focus();
-        if r.lost_focus() && self.text != self.base {
-            self.base = self.text.clone();
-            return Some(self.text.clone());
+        // The name appears in both the header and Manage. An unfocused copy
+        // must not end the other editor's draft or let a refresh erase it.
+        if r.has_focus() {
+            self.editing = Some(r.id);
+        } else if self.editing.is_some_and(|id| !r.ctx.memory(|m| m.has_focus(id))) {
+            self.editing = None;
+        }
+        if r.lost_focus() {
+            return self.take_pending();
         }
         None
     }
+
+    /// Commits an edit when its widget is about to disappear, even if egui
+    /// cannot report lost focus from a widget that is no longer rendered.
+    fn take_pending(&mut self) -> Option<String> {
+        self.editing = None;
+        if self.text == self.base {
+            return None;
+        }
+        self.base.clone_from(&self.text);
+        Some(self.text.clone())
+    }
+}
+
+/// Legacy Viewer LLPanelLandGeneral: printable ASCII without pipes, at most
+/// 63 bytes (floater_about_land.xml). ASCII makes the character limit a byte limit.
+fn parcel_name_field(ui: &mut egui::Ui, editable: bool, draft: &mut Draft, width: f32) -> egui::Response {
+    widgets::restricted_text_field(ui, editable, &mut draft.text, widgets::TextPolicy::PrintableNoPipe, |b, _| {
+        egui::TextEdit::singleline(b).desired_width(width).char_limit(63)
+    })
 }
 
 /// What the tabs read about the selection, its region and the agent.
@@ -155,6 +210,8 @@ struct View {
     handle: RegionHandle,
     region: Option<RegionView>,
     agent: Uuid,
+    /// We hold a god level: every parcel is ours to edit.
+    god: bool,
     groups: Vec<GroupMembership>,
     /// The selection is in the agent's region.
     same_region: bool,
@@ -179,6 +236,7 @@ impl View {
         AgentRights {
             id: self.agent,
             groups: &self.groups,
+            god: self.god,
         }
     }
 
@@ -233,6 +291,12 @@ enum PickFor {
     SellTo,
 }
 
+/// The About Land window's floater id: each layout keeps its own place and
+/// size.
+pub fn window_id(classic: bool) -> &'static str {
+    if classic { "about_land" } else { "about_land_aurora" }
+}
+
 #[derive(Default)]
 pub struct LandUi {
     /// The classic window's tab.
@@ -260,6 +324,7 @@ pub struct LandUi {
     covenant_open: bool,
     was_open: bool,
     name: Draft,
+    name_target: Option<(RegionHandle, i32)>,
     desc: Draft,
     clean_time: Draft,
     media_desc: Draft,
@@ -294,6 +359,11 @@ pub struct LandUi {
     /// "Buy access" of the ground menu: when it was asked, while the
     /// properties of the parcel it selected are awaited.
     pass_wanted: Option<std::time::Instant>,
+    /// The Buy Land window follows the selection (set by the app each
+    /// frame): closing the floater leaves it the parcel, as
+    /// LLViewerParcelMgr::deselectUnused keeps a selection another holder
+    /// (LLFloaterBuyLandUI's handle) uses.
+    pub buy_land_holds: bool,
     /// Export / import file dialog running.
     file_job: Option<files::Job>,
     /// Offline demo: the region answers LandResources.
@@ -307,6 +377,60 @@ pub struct LandUi {
 }
 
 impl LandUi {
+    fn sync_name_target(&mut self, handle: RegionHandle, parcel: Option<&ParcelInfo>) {
+        let target = parcel.map(|parcel| (handle, parcel.local_id));
+        if self.name_target != target {
+            self.name.reset(parcel.map_or("", |parcel| parcel.name.as_str()));
+            self.name_target = target;
+        } else if let Some(parcel) = parcel {
+            self.name.sync(&parcel.name);
+        }
+    }
+
+    fn commit_name(&mut self, world: &mut World) {
+        let pending = self.name.take_pending();
+        self.apply_name(world, pending);
+    }
+
+    fn apply_name(&mut self, world: &mut World, pending: Option<String>) {
+        let Some(name) = pending else {
+            return;
+        };
+        let selected = world.land.sel.as_ref().and_then(|selection| {
+            selection
+                .parcel
+                .as_deref()
+                .map(|parcel| ((selection.handle, parcel.local_id), parcel))
+        });
+        let target = selected.map(|(target, _)| target);
+        // LLPanelLandGeneral::refresh / isParcelModifiableByAgent with
+        // GP_LAND_CHANGE_IDENTITY (llfloaterland.cpp, llviewerparcelmgr.cpp).
+        // Ownership, group powers and lease status may change while typing.
+        let can_identity = selected.is_some_and(|(_, parcel)| {
+            modifiable_by_agent(
+                parcel,
+                &AgentRights {
+                    id: world.agent_id,
+                    groups: &world.groups.groups,
+                    god: world.god_level > 0,
+                },
+                crate::world::land::powers::LAND_CHANGE_IDENTITY,
+            )
+        });
+        if target != self.name_target || !can_identity {
+            self.name.reset(selected.map_or("", |(_, parcel)| parcel.name.as_str()));
+            self.name_target = target;
+            return;
+        }
+        world.land.update(|u| u.name = name);
+    }
+
+    fn commit_name_for_transition(&mut self, page: Page, view_as_visitor: bool, world: &mut World) {
+        if page != self.page || view_as_visitor != self.view_as_visitor {
+            self.commit_name(world);
+        }
+    }
+
     /// Open on the parcel at a global position (right-click on land, mini-map).
     pub fn select_at_global(world: &mut World, gx: f64, gy: f64) {
         if let Some((h, pos, size)) = Self::region_at_global(world, gx, gy) {
@@ -327,6 +451,23 @@ impl LandUi {
     /// The pass question is shown.
     fn asks_pass(&self) -> bool {
         matches!(self.dialog, Some(Dialog::Confirm(dialogs::Confirm::BuyPass)))
+    }
+
+    /// The ground menu's pass question, awaited or shown (EXT-6464), or the
+    /// Buy Land window uses the selection: closing the floater keeps it.
+    pub fn keeps_selection(&self) -> bool {
+        self.pass_wanted.is_some() || self.asks_pass() || self.buy_land_holds
+    }
+
+    /// While `@showloc` hides the floater until its parcel is known: the
+    /// ground menu's pass question goes on and stays drawn, and nothing of
+    /// the floater is drawn or closed.
+    pub fn pass_while_hidden(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World) {
+        self.pass_question(world);
+        if self.asks_pass() {
+            let view = self.view(world);
+            dialogs::show(ctx, p, self, &view, world);
+        }
     }
 
     /// LLPanelLandGeneral::onClickBuyPass, once the parcel asked by the
@@ -429,6 +570,14 @@ impl LandUi {
             self.show_once = true;
             return;
         }
+        // "Visibility and search", unfolded (its name, description and
+        // picture rows; the demo parcel then has a long description)
+        if key == "visibility" {
+            self.page = Page::Manage;
+            self.manage_nav.go(manage::Section::Visibility);
+            self.manage_open.insert(manage::Section::Visibility);
+            return;
+        }
         if key == "owners" {
             self.page = Page::People;
             self.refresh_owners_once = true;
@@ -492,6 +641,7 @@ impl LandUi {
         let mut streams_changed = false;
         if !*open {
             if self.was_open {
+                self.commit_name(world);
                 // onVisibilityChanged: the selection is dropped with the
                 // floater, and the objects "Show" highlighted (unhighlightAll);
                 // the pass question keeps it until answered (EXT-6464)
@@ -499,7 +649,7 @@ impl LandUi {
                 if !self.asks_pass() {
                     self.dialog = None;
                 }
-                if self.pass_wanted.is_none() && !self.asks_pass() {
+                if !self.keeps_selection() {
                     world.land.deselect();
                 }
                 self.scripts.open = false;
@@ -508,14 +658,14 @@ impl LandUi {
                 self.was_open = false;
             }
             // the ground menu's question, without the floater; a selection
-            // only the question used goes with it
+            // only the question used goes with it (the Buy Land window keeps it)
             let asking = self.pass_wanted.is_some() || self.asks_pass();
             self.pass_question(world);
             if self.asks_pass() {
                 let view = self.view(world);
                 dialogs::show(ctx, p, self, &view, world);
             }
-            if asking && self.pass_wanted.is_none() && !self.asks_pass() {
+            if asking && !self.keeps_selection() {
                 world.land.deselect();
             }
             return false;
@@ -533,6 +683,10 @@ impl LandUi {
         }
         self.demo = demo;
         let view = self.view(world);
+        // Once before either editor: committing the header must not be
+        // undone by Manage syncing the same frame's older snapshot. A new
+        // parcel target also discards the previous parcel's unfinished draft.
+        self.sync_name_target(view.handle, view.parcel.as_deref());
         let screen = ctx.content_rect();
         // FIRE-17280: no experiences tab where the region has none
         let has_xp = demo
@@ -541,10 +695,11 @@ impl LandUi {
                 .get(&view.handle)
                 .is_some_and(|r| r.caps.contains_key("RegionExperiences"));
         // each layout keeps its own size
-        let (id, size, min_size) = if classic {
-            ("about_land", Vec2::new(790.0, 620.0), Vec2::new(740.0, 470.0))
+        let id = window_id(classic);
+        let (size, min_size) = if classic {
+            (Vec2::new(790.0, 620.0), Vec2::new(740.0, 470.0))
         } else {
-            ("about_land_aurora", aurora::SIZE, aurora::MIN_SIZE)
+            (aurora::SIZE, aurora::MIN_SIZE)
         };
         let mut floater = Floater::new(
             id,
@@ -589,6 +744,11 @@ impl LandUi {
                 });
             });
         });
+        if !*open {
+            // The close button clears `open` after drawing the body, so flush
+            // here before the next frame takes the closed-state early return.
+            self.commit_name(world);
+        }
         dialogs::show(ctx, p, self, &view, world);
         scripts::show(ctx, p, &mut self.scripts, &view, world);
         if let Some(ids) = self.picker.show(ctx, p, world) {
@@ -627,6 +787,9 @@ impl LandUi {
         }
         self.texture_context = texture_context.filter(|_| self.texture.open);
         if let Some(asset) = self.texture.show_live(ctx, p, world, images) {
+            if let Some(slot) = self.texture.dropped_slot() {
+                self.texture_snapshot = slot == 1;
+            }
             if self.texture_snapshot {
                 world.land.update(|u| u.snapshot_id = asset);
             } else {
@@ -644,7 +807,8 @@ impl LandUi {
             r.info.as_ref().map(|i| RegionView {
                 name: i.name.clone(),
                 owner: i.owner,
-                estate_manager: i.is_estate_manager,
+                // LLViewerRegion::canManageEstate counts a god
+                estate_manager: i.is_estate_manager || world.god_level > 0,
                 product: i.product_name.clone(),
                 sim_access: i.sim_access,
                 flags: i.region_flags,
@@ -657,6 +821,7 @@ impl LandUi {
             handle,
             region,
             agent: world.agent_id,
+            god: world.god_level > 0,
             groups: world.groups.groups.clone(),
             same_region: world.main_region == Some(handle),
             now: now_secs(),
@@ -852,14 +1017,14 @@ fn dim(ui: &mut egui::Ui, p: &Palette, s: impl Into<String>) -> egui::Response {
 /// A resident's name that opens the profile (LLSLURL "agent ... inspect").
 fn agent_link(ui: &mut egui::Ui, p: &Palette, world: &mut World, id: Uuid) {
     world.social.want_name(id);
-    let name = world.social.name_of(&id);
+    let name = world.social.name_in(crate::world::names::NameScope::Roster, &id);
     if ui
         .add(egui::Label::new(RichText::new(name).size(12.0).color(p.violet_light)).sense(egui::Sense::click()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(aurora_i18n::tr!("common-view-profile"))
         .clicked()
     {
-        super::profile::request_open(ui.ctx(), id);
+        super::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, id);
     }
 }
 
@@ -940,7 +1105,12 @@ fn maturity(ui: &mut egui::Ui, p: &Palette, v: &View) {
 /// rule, like the bars' clock): (year, month, day, weekday 0 = Sunday, hour,
 /// minute, second).
 pub(crate) fn slt_parts(secs: i64) -> (i64, usize, i64, usize, i64, i64, i64) {
-    let t = secs + crate::world::chat_log::format::pacific_offset_hours(secs) * 3600;
+    parts_at(secs, crate::world::chat_log::format::pacific_offset_hours(secs) * 3600)
+}
+
+/// The same parts at `offset` seconds from UTC (`clock::offset` of a zone).
+pub(crate) fn parts_at(secs: i64, offset: i64) -> (i64, usize, i64, usize, i64, i64, i64) {
+    let t = secs + offset;
     let days = t.div_euclid(86400);
     let tod = t.rem_euclid(86400);
     let (y, m, d) = aurora_net::profile::civil_from_days(days);
@@ -1022,6 +1192,222 @@ fn money(v: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LAND_HANDLE: RegionHandle = 7;
+
+    fn selected_world() -> World {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        world.land.select_at(LAND_HANDLE, glam::Vec3::ZERO, (256.0, 256.0));
+        let parcel = Arc::new(ParcelInfo {
+            local_id: 3,
+            name: "Old name".into(),
+            owner_id: world.agent_id,
+            status: aurora_net::land::OS_LEASED,
+            ..Default::default()
+        });
+        world.land.apply(
+            aurora_net::land::LandEvent::Selected {
+                handle: LAND_HANDLE,
+                info: parcel,
+                result: aurora_net::land::PARCEL_RESULT_SUCCESS,
+            },
+            &crate::world::land::SelectionContext {
+                agent_region: Some(LAND_HANDLE),
+                region_id: Uuid::nil(),
+            },
+        );
+        world.land.take_commands();
+        world
+    }
+
+    fn type_name(ctx: &egui::Context, draft: &mut Draft) {
+        let (responses, _) = name_frame(ctx, draft, "Old name", vec![], true);
+        ctx.memory_mut(|m| m.request_focus(responses[0].id));
+        name_frame(ctx, draft, "Old name", vec![], true);
+        assert!(draft.editing.is_some());
+        // Model the edited field's value after the user's text entry. The
+        // next frame changes context before that response can report focus loss.
+        draft.text = "New name".into();
+        assert_eq!(draft.text, "New name");
+    }
+
+    fn sync_name_target(ui: &mut LandUi, world: &World) {
+        let parcel = world.land.sel.as_ref().and_then(|sel| sel.parcel.as_deref());
+        ui.sync_name_target(LAND_HANDLE, parcel);
+    }
+
+    fn name_frame(
+        ctx: &egui::Context,
+        draft: &mut Draft,
+        server: &str,
+        events: Vec<egui::Event>,
+        editable: bool,
+    ) -> (Vec<egui::Response>, Vec<String>) {
+        let mut responses = Vec::new();
+        let mut commits = Vec::new();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                draft.sync(server);
+                for location in ["header", "manage"] {
+                    ui.push_id(location, |ui| {
+                        let r = parcel_name_field(ui, editable, draft, 300.0);
+                        if let Some(name) = draft.after(&r) {
+                            commits.push(name);
+                        }
+                        responses.push(r);
+                    });
+                }
+            },
+        );
+        output.textures_delta.clear();
+        (responses, commits)
+    }
+
+    #[test]
+    fn parcel_rename_limits_typed_ascii_to_63_characters() {
+        for field in 0..2 {
+            let ctx = egui::Context::default();
+            let mut draft = Draft::default();
+            let (responses, _) = name_frame(&ctx, &mut draft, "", vec![], true);
+            ctx.memory_mut(|m| m.request_focus(responses[field].id));
+            name_frame(&ctx, &mut draft, "", vec![egui::Event::Text("a".repeat(70))], true);
+            assert_eq!(draft.text, "a".repeat(63));
+        }
+    }
+
+    #[test]
+    fn parcel_rename_shared_editors_keep_focus_and_commit_once() {
+        for field in 0..2 {
+            let ctx = egui::Context::default();
+            let mut draft = Draft::default();
+            let (responses, _) = name_frame(&ctx, &mut draft, "", vec![], true);
+            ctx.memory_mut(|m| m.request_focus(responses[field].id));
+            name_frame(&ctx, &mut draft, "", vec![egui::Event::Text("New".into())], true);
+            assert_eq!(draft.editing, Some(responses[field].id));
+            // A simulator refresh while either copy is focused cannot erase typing.
+            name_frame(&ctx, &mut draft, "Old name", vec![egui::Event::Text(" name".into())], true);
+            assert_eq!(draft.text, "New name");
+            let (_, commits) = name_frame(
+                &ctx,
+                &mut draft,
+                "Old name",
+                vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                true,
+            );
+            assert_eq!(commits, ["New name"]);
+            assert_eq!(draft.text, "New name");
+            assert!(draft.editing.is_none());
+            let (_, commits) = name_frame(&ctx, &mut draft, "New name", vec![], true);
+            assert!(commits.is_empty());
+            assert_eq!(draft.text, "New name");
+        }
+    }
+
+    #[test]
+    fn parcel_rename_commits_before_page_or_visitor_preview_changes() {
+        for (page, visitor) in [(Page::Manage, false), (Page::Overview, true)] {
+            let ctx = egui::Context::default();
+            let mut ui = LandUi::default();
+            let mut world = selected_world();
+            sync_name_target(&mut ui, &world);
+            type_name(&ctx, &mut ui.name);
+
+            ui.page = page;
+            ui.view_as_visitor = visitor;
+            ui.commit_name_for_transition(Page::Overview, false, &mut world);
+
+            assert_eq!(
+                world.land.sel.as_ref().and_then(|s| s.parcel.as_ref()).map(|p| p.name.as_str()),
+                Some("New name")
+            );
+            assert!(world.land.take_commands().iter().any(|cmd| matches!(
+                cmd,
+                aurora_net::NetCommand::Land(aurora_net::land::LandCommand::Update { update, .. }) if update.name == "New name"
+            )));
+        }
+    }
+
+    #[test]
+    fn parcel_rename_commits_when_the_about_land_window_closes() {
+        let ctx = egui::Context::default();
+        let mut ui = LandUi::default();
+        let mut world = selected_world();
+        sync_name_target(&mut ui, &world);
+        type_name(&ctx, &mut ui.name);
+
+        ui.commit_name(&mut world);
+        assert_eq!(
+            world.land.sel.as_ref().and_then(|s| s.parcel.as_ref()).map(|p| p.name.as_str()),
+            Some("New name")
+        );
+        assert!(world.land.take_commands().iter().any(|cmd| matches!(
+            cmd,
+            aurora_net::NetCommand::Land(aurora_net::land::LandCommand::Update { update, .. }) if update.name == "New name"
+        )));
+    }
+
+    #[test]
+    fn parcel_rename_draft_never_moves_to_a_new_selection() {
+        let ctx = egui::Context::default();
+        let mut ui = LandUi::default();
+        let mut world = selected_world();
+        sync_name_target(&mut ui, &world);
+        type_name(&ctx, &mut ui.name);
+
+        world.land.apply(
+            aurora_net::land::LandEvent::Selected {
+                handle: LAND_HANDLE,
+                info: Arc::new(ParcelInfo {
+                    local_id: 4,
+                    name: "Another parcel".into(),
+                    owner_id: world.agent_id,
+                    ..Default::default()
+                }),
+                result: aurora_net::land::PARCEL_RESULT_SUCCESS,
+            },
+            &crate::world::land::SelectionContext {
+                agent_region: Some(LAND_HANDLE),
+                region_id: Uuid::nil(),
+            },
+        );
+        ui.commit_name(&mut world);
+
+        assert_eq!(ui.name.text, "Another parcel");
+        assert_eq!(
+            world.land.sel.as_ref().and_then(|s| s.parcel.as_ref()).map(|p| p.name.as_str()),
+            Some("Another parcel")
+        );
+        assert!(
+            !world
+                .land
+                .take_commands()
+                .iter()
+                .any(|cmd| matches!(cmd, aurora_net::NetCommand::Land(aurora_net::land::LandCommand::Update { .. })))
+        );
+    }
+
+    #[test]
+    fn parcel_rename_without_identity_power_cannot_change_the_name() {
+        let ctx = egui::Context::default();
+        let mut draft = Draft::default();
+        let (responses, _) = name_frame(&ctx, &mut draft, "Original", vec![], false);
+        ctx.memory_mut(|m| m.request_focus(responses[0].id));
+        let (_, commits) = name_frame(&ctx, &mut draft, "Original", vec![egui::Event::Text("Replacement".into())], false);
+        assert_eq!(draft.text, "Original");
+        assert!(commits.is_empty());
+    }
 
     #[test]
     fn dates_like_the_french_skin() {

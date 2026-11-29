@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llnotecard.cpp, llinventory/llnotecard.h,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llviewerinventory.cpp, newview/llviewertexteditor.cpp,
+//   newview/llviewertexteditor.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notecard import/export following LLNotecard and LLViewerTextEditor
 //! (Firestorm indra/llinventory/llnotecard.cpp and indra/newview/llviewertexteditor.cpp,
 //! originally LGPL 2.1). Inventory records stay opaque so all permissions survive.

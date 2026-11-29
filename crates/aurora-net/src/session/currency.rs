@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcurrencyuimanager.cpp, newview/llcurrencyuimanager.h,
+//   newview/llfloaterbuyland.cpp, newview/llfloaterbuyland.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! L$ and land purchase commands: one XML-RPC exchange each with the grid's
 //! helper pages (`crate::currency`, `crate::land_tool`), answered as an
 //! event.
@@ -24,6 +36,11 @@ impl Session<'_> {
     /// LLCurrencyUIManager::Impl::startCurrencyBuy.
     pub(super) fn buy_currency(&mut self, helper: String, quote: CurrencyQuote, password: Password) {
         log::info!("buyCurrency: L$ {}", quote.amount);
+        if let Some(refused) = currency::password_refused(&helper, &password) {
+            log::warn!("buyCurrency: the helper is not https, the password is not sent");
+            let _ = self.sh.events.send(NetEvent::CurrencyBought(Err(refused)));
+            return;
+        }
         let params = currency::buy_params(self.login.agent_id, self.login.secure_session_id, &quote, &password);
         let http = self.sh.http.clone();
         let events = self.sh.events.clone();
@@ -59,6 +76,11 @@ impl Session<'_> {
     /// LLFloaterBuyLandUI::runWebSitePrep.
     pub(super) fn land_tool_buy(&mut self, helper: String, request: LandToolBuy) {
         log::info!("buyLandPrep: {} m², L$ {}", request.billable_area, request.currency_buy);
+        if let Some(refused) = currency::password_refused(&helper, &request.password) {
+            log::warn!("buyLandPrep: the helper is not https, the password is not sent");
+            let _ = self.sh.events.send(NetEvent::LandToolPrepared(Err(refused)));
+            return;
+        }
         let params = land_tool::buy_params(self.login.agent_id, self.login.secure_session_id, &request);
         let http = self.sh.http.clone();
         let events = self.sh.events.clone();

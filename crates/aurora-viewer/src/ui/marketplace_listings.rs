@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h,
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llinventorybridge.cpp,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, llui/llnotifications.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Marketplace listings" window: LLFloaterMarketplaceListings and
 //! LLPanelMarketplaceListings (Firestorm indra/newview/
 //! llfloatermarketplacelistings.cpp), the marketplace entries of the folder
@@ -51,9 +67,11 @@ pub enum Action {
     CreateRoot,
     /// Inventory changes: a drop, the fixes of an audit, a new folder.
     Edit(Mutation),
+    Delete(Box<super::inventory::DeleteRequest>),
     Paste {
         change: Mutation,
         cut: bool,
+        editor: Uuid,
     },
     /// A Marketplace page, in the Marketplace window.
     OpenMarketplace(String),
@@ -67,8 +85,10 @@ pub enum Action {
 }
 
 /// What a move or an edit of the listings asks first (notifications.xml).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Prompt {
+/// Each one can be turned off ("Do not show again", or Preferences ›
+/// Confirmations), like the "ignore" box of its okcancelignore template.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Prompt {
     /// ConfirmMerchantMoveInventory: moved there, not copied.
     MoveInventory,
     /// ConfirmMerchantActiveChange: the content of a listed listing changes.
@@ -77,15 +97,26 @@ enum Prompt {
     ClearVersion,
     /// ConfirmListingCutOrDelete: SLM archives the listing.
     ListingCutOrDelete,
+    /// ConfirmMerchantUnlist: associating a listed listing.
+    Unlist,
 }
 
 impl Prompt {
+    pub const ALL: [Self; 5] = [
+        Self::MoveInventory,
+        Self::ActiveChange,
+        Self::ClearVersion,
+        Self::ListingCutOrDelete,
+        Self::Unlist,
+    ];
+
     fn text(self) -> &'static str {
         match self {
             Self::MoveInventory => aurora_i18n::tr!("marketplace-confirm-move"),
             Self::ActiveChange => aurora_i18n::tr!("marketplace-confirm-active-change"),
             Self::ClearVersion => aurora_i18n::tr!("marketplace-confirm-clear-version"),
             Self::ListingCutOrDelete => aurora_i18n::tr!("marketplace-confirm-listing-cut-or-delete"),
+            Self::Unlist => aurora_i18n::tr!("marketplace-confirm-unlist"),
         }
     }
 }
@@ -94,32 +125,40 @@ impl Prompt {
 #[derive(Debug, Clone)]
 enum Confirm {
     /// A drop on a row of the window.
-    Drop {
-        dest: Uuid,
-        ids: Vec<Uuid>,
-        prompt: Prompt,
-    },
+    Drop { dest: Uuid, ids: Vec<Uuid>, prompt: Prompt },
     /// ConfirmMerchantUnlist: associating a listed listing.
-    Associate {
-        folder: Uuid,
-        id: i32,
-    },
+    Associate { folder: Uuid, id: i32 },
     Inventory {
         change: Mutation,
         cut: bool,
         prompt: Prompt,
+        // Dialog redraws clone Confirm; share the potentially large row order.
+        editor: Uuid,
+        after_delete: Option<std::sync::Arc<super::inventory::DeleteSelection>>,
     },
     Paste {
         to: Uuid,
         ids: Vec<Uuid>,
         copy: bool,
-        active: bool,
+        prompt: Prompt,
     },
+}
+
+impl Confirm {
+    fn prompt(&self) -> Prompt {
+        match self {
+            Self::Drop { prompt, .. } | Self::Inventory { prompt, .. } | Self::Paste { prompt, .. } => *prompt,
+            Self::Associate { .. } => Prompt::Unlist,
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct ListingsUi {
     pub open: bool,
+    /// A question or a window of an inventory command shown in it: it
+    /// expands when minimized, at its next frame (`widgets::open_floater`).
+    shown: bool,
     pub data: MarketplaceData,
     tab: usize,
     filter: String,
@@ -130,12 +169,25 @@ pub struct ListingsUi {
     /// LLFloaterAssociateListing: the folder and the id typed.
     associate: Option<(Uuid, String)>,
     confirm: Option<Confirm>,
+    /// The "Do not show again" box of the open question.
+    dont_ask: bool,
+    /// The questions turned off, from the settings every frame.
+    pub silenced: HashSet<Prompt>,
+    /// A question just turned off, for the application to save.
+    pub silence: Option<Prompt>,
     /// Why the last drop or action was refused.
     pub message: String,
     root_requested: bool,
     reconciled: u64,
     demo_audited: bool,
     demo_menu: Option<Uuid>,
+}
+
+impl ListingsUi {
+    /// Whether `prompt` is still asked; a silenced one answers OK.
+    fn asks(&self, prompt: Prompt) -> bool {
+        !self.silenced.contains(&prompt)
+    }
 }
 
 /// The inventory a drag holds over `r`: an item, a folder or a selection.
@@ -257,9 +309,10 @@ pub fn alert_text(alert: &Alert) -> (String, Option<String>) {
 impl ListingsUi {
     /// LLFloaterMarketplaceListings::onOpen; true when GET /merchant must
     /// be sent (initializeSLM).
-    pub fn open(&mut self) -> bool {
+    pub fn open(&mut self, ctx: &egui::Context) -> bool {
         log::info!("marketplace listings window opened");
-        self.open = true;
+        // shown again, a minimized window expands (LLFloaterReg::showInstance)
+        super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         self.data.initialize()
     }
 
@@ -289,6 +342,9 @@ impl ListingsUi {
         let mut actions = Vec::new();
         if !self.open {
             return actions;
+        }
+        if std::mem::take(&mut self.shown) {
+            super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         }
         panel.begin();
         self.expanded.extend(panel.reveal());
@@ -352,7 +408,9 @@ impl ListingsUi {
         }
         if let (true, Some(root)) = (merchant, root) {
             self.data.fetch_contents(root);
-            if inv.folders.get(&root).is_some_and(|f| f.state != FetchState::Fetched) || ui.ctx().cumulative_pass_nr().is_multiple_of(30) {
+            if inv.folders.get(&root).is_some_and(|f| f.state != FetchState::Fetched)
+                || ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT).is_multiple_of(30)
+            {
                 // LLInventoryModelBackgroundFetch::start(mRootFolderId)
                 request_tree(inv, root);
             }
@@ -799,7 +857,7 @@ impl ListingsUi {
             return;
         }
         match plan {
-            Ok(_) => match self.drop_prompt(inv, root, &ids, dest) {
+            Ok(_) => match self.drop_prompt(inv, root, &ids, dest).filter(|prompt| self.asks(*prompt)) {
                 Some(prompt) => self.confirm = Some(Confirm::Drop { dest, ids, prompt }),
                 None => self.apply_drop(inv, worn, root, dest, &ids, actions),
             },
@@ -857,13 +915,9 @@ impl ListingsUi {
             return;
         };
         if let Some(confirm) = self.confirm.clone() {
-            let text = match &confirm {
-                Confirm::Drop { prompt, .. } | Confirm::Inventory { prompt, .. } => prompt.text(),
-                Confirm::Paste { active: true, .. } => aurora_i18n::tr!("marketplace-confirm-active-change"),
-                Confirm::Paste { .. } => aurora_i18n::tr!("marketplace-confirm-move"),
-                Confirm::Associate { .. } => aurora_i18n::tr!("marketplace-confirm-unlist"),
-            };
+            let text = confirm.prompt().text();
             let mut answer = None;
+            let mut dont_ask = self.dont_ask;
             Modal::new(egui::Id::unique("marketplace_listings_confirm")).show(ctx, |ui| {
                 ui.set_max_width(380.0);
                 ui.label(
@@ -874,7 +928,16 @@ impl ListingsUi {
                 );
                 ui.add_space(8.0);
                 ui.label(RichText::new(text).color(p.ink));
-                ui.add_space(12.0);
+                ui.add_space(8.0);
+                widgets::checkbox(
+                    ui,
+                    p,
+                    &mut dont_ask,
+                    RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
+                        .size(12.5)
+                        .color(p.muted),
+                );
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if widgets::action_button(
                         ui,
@@ -902,16 +965,40 @@ impl ListingsUi {
                     }
                 });
             });
+            self.dont_ask = dont_ask;
             if let Some(yes) = answer {
                 self.confirm = None;
+                self.dont_ask = false;
                 if yes {
+                    // the box counts with OK, like Aurora's other questions;
+                    // silenced, the question answers OK from then on
+                    // (IGNORE_WITH_DEFAULT_RESPONSE, llnotifications.cpp)
+                    if dont_ask {
+                        self.silenced.insert(confirm.prompt());
+                        self.silence = Some(confirm.prompt());
+                    }
                     match confirm {
                         Confirm::Drop { dest, ids, .. } => self.apply_drop(inv, worn, root, dest, &ids, actions),
                         Confirm::Associate { folder, id } => {
                             let source = self.data.listing_folder(id);
                             self.data.associate_listing(inv, folder, source, id);
                         }
-                        Confirm::Inventory { change, cut, .. } => actions.push(Action::Paste { change, cut }),
+                        Confirm::Inventory {
+                            change,
+                            cut,
+                            editor,
+                            after_delete,
+                            ..
+                        } => {
+                            if let Some(selection) = after_delete {
+                                actions.push(Action::Delete(Box::new(super::inventory::DeleteRequest {
+                                    change,
+                                    selection: std::sync::Arc::unwrap_or_clone(selection),
+                                })));
+                            } else {
+                                actions.push(Action::Paste { change, cut, editor });
+                            }
+                        }
                         Confirm::Paste { to, ids, copy, .. } => self.paste_inventory(inv, worn, protected, to, &ids, copy, true, actions),
                     }
                 }
@@ -930,9 +1017,9 @@ impl ListingsUi {
             );
             ui.add_space(8.0);
             ui.label(RichText::new(aurora_i18n::tr!("marketplace-associate-prompt")).color(p.ink));
-            let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(200.0));
-            // validateNonNegativeS32
-            text.retain(|c| c.is_ascii_digit());
+            let edit = widgets::restricted_text_field(ui, true, &mut text, widgets::TextPolicy::Digits, |b, _| {
+                egui::TextEdit::singleline(b).desired_width(200.0)
+            });
             text.truncate(10);
             if edit.lost_focus() && widgets::enter_pressed(ui) {
                 answer = Some(true);
@@ -973,7 +1060,11 @@ impl ListingsUi {
                 // LLFloaterAssociateListing::apply
                 Some(id) => {
                     let source = self.data.listing_folder(id);
-                    if !source.is_nil() && self.data.activation_state(source) && mp::subfolders(inv, folder).len() != 1 {
+                    if !source.is_nil()
+                        && self.data.activation_state(source)
+                        && mp::subfolders(inv, folder).len() != 1
+                        && self.asks(Prompt::Unlist)
+                    {
                         self.confirm = Some(Confirm::Associate { folder, id });
                     } else {
                         self.data.associate_listing(inv, folder, source, id);
@@ -1096,9 +1187,22 @@ mod tests {
         inv
     }
 
+    /// Me › Marketplace listings expands the minimized window
+    /// (LLFloaterReg::showInstance → LLFloater::openFloater).
+    #[test]
+    fn the_listings_shown_again_expand() {
+        let ctx = egui::Context::default();
+        let mut ui = ListingsUi::default();
+        ui.open(&ctx);
+        assert!(ui.open);
+        crate::ui::widgets::minimize_floater(&ctx, WINDOW);
+        ui.open(&ctx);
+        assert!(crate::ui::widgets::floater_expand_asked(&ctx, WINDOW));
+    }
+
     fn merchant(inv: &Inventory) -> ListingsUi {
         let mut ui = ListingsUi::default();
-        assert!(ui.open());
+        assert!(ui.open(&egui::Context::default()));
         let mut slm = demo::DemoSlm::new(demo::Mode::Merchant);
         ui.data.set_status(slm.merchant());
         let root = mp::root(inv).unwrap();
@@ -1164,30 +1268,147 @@ mod tests {
         // doToSelected asks before "rename" and "properties" too
         let change =
             crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false).is_none());
+        let origin = Uuid::from_u128(102);
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         assert!(ui.open);
         ui.confirm = None;
         let change = crate::world::inventory::actions::patch(&inv, item, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
-        assert!(ui.guard_inventory_change(&inv, change, false).is_none());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_none());
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Inventory {
                 prompt: Prompt::ActiveChange,
+                editor,
                 ..
-            })
+            }) if editor == origin
         ));
         // the same edits outside an active listing go through
         let idle = Uuid::from_u128(8_400_101);
         let change =
             crate::world::inventory::actions::patch(&inv, idle, aurora_llsd::llsd_map! { "name" => "Renamed" }).expect("name edit");
-        assert!(ui.guard_inventory_change(&inv, change, false).is_some());
+        assert!(ui.guard_inventory_change(&inv, change, false, false, origin).is_some());
+    }
+
+    #[test]
+    fn inventory_deletion_keeps_its_origin_through_marketplace_confirmation() {
+        fn frame(
+            ctx: &egui::Context,
+            inv: &Inventory,
+            listings: &mut ListingsUi,
+            events: Vec<egui::Event>,
+            time: f64,
+        ) -> (Vec<Action>, egui::FullOutput) {
+            let mut actions = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |_| {
+                    listings.dialogs(
+                        ctx,
+                        &crate::theme::Theme::default().palette(),
+                        inv,
+                        &HashSet::new(),
+                        &HashSet::new(),
+                        &mut actions,
+                    )
+                },
+            );
+            output.textures_delta.clear();
+            (actions, output)
+        }
+        fn button(shape: &egui::epaint::Shape, label: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(text) if text.galley.text().ends_with(label) => {
+                    Some(text.galley.rect.translate(text.pos.to_vec2()).center())
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().find_map(|shape| button(shape, label)),
+                _ => None,
+            }
+        }
+        let inv = demo_inventory();
+        for approve in [true, false] {
+            let mut listings = merchant(&inv);
+            let item = Uuid::from_u128(8_400_102);
+            let mut origin = super::super::inventory::InventoryUi::default();
+            origin.show_original(&inv, item);
+            origin.ui_id = Uuid::from_u128(77);
+            let change = rules::patch(&inv, item, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move from active listing");
+            let deletion = super::super::inventory::DeleteRequest::new(&inv, &origin, &[item], change);
+            let saved = deletion.selection.clone();
+            assert!(listings.guard_inventory_delete(&inv, deletion).is_none());
+            assert!(matches!(&listings.confirm, Some(Confirm::Inventory { after_delete: Some(selection), .. }) if **selection == saved));
+            let ctx = egui::Context::default();
+            ctx.global_style_mut(|style| style.animation_time = 0.0);
+            frame(&ctx, &inv, &mut listings, Vec::new(), 0.0);
+            frame(&ctx, &inv, &mut listings, Vec::new(), 0.2);
+            let (_, output) = frame(&ctx, &inv, &mut listings, Vec::new(), 0.4);
+            let label = if approve {
+                aurora_i18n::tr!("common-ok")
+            } else {
+                aurora_i18n::tr!("common-cancel")
+            };
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|shape| button(&shape.shape, label))
+                .expect("confirmation button");
+            let mut actions = Vec::new();
+            for (pressed, time) in [(true, 0.6), (false, 0.8)] {
+                actions.extend(
+                    frame(
+                        &ctx,
+                        &inv,
+                        &mut listings,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        time,
+                    )
+                    .0,
+                );
+            }
+            assert!(listings.confirm.is_none());
+            if approve {
+                assert!(matches!(&actions[..], [Action::Delete(deletion)] if deletion.selection == saved));
+            } else {
+                assert!(actions.is_empty(), "cancel must not submit or retain a deletion");
+            }
+            assert_eq!(
+                origin.selection,
+                HashSet::from([item]),
+                "the question never speculates on selection"
+            );
+        }
+        let mut listings = merchant(&inv);
+        let mut actions = Vec::new();
+        let root = mp::root(&inv).expect("marketplace root");
+        listings.inventory_command(&inv, &HashSet::new(), root, demo::HOODIE, Command::Unlist, &mut actions);
+        let item = Uuid::from_u128(8_400_102);
+        let change = rules::patch(&inv, item, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
+        let deletion = super::super::inventory::DeleteRequest::new(&inv, &Default::default(), &[item], change);
+        assert!(
+            listings.guard_inventory_delete(&inv, deletion).is_none(),
+            "updating listing refuses the edit"
+        );
+        assert!(listings.confirm.is_none(), "refusal must not leave a deletion for later approval");
     }
 
     #[test]
@@ -1218,13 +1439,26 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_version_or_listing_folder_asks_like_the_legacy_viewer() {
+    fn moves_ask_like_the_legacy_viewer_by_how_they_come() {
         let inv = demo_inventory();
         let mut ui = merchant(&inv);
-        let mut ask = |id: Uuid, cut: bool| {
+        let chair = Uuid::from_u128(8_400_110);
+        // how a change arrives: a drag, a paste of a cut, or a menu
+        #[derive(Clone, Copy)]
+        enum Way {
+            Drag,
+            Paste,
+            Menu,
+        }
+        let ask = |ui: &mut ListingsUi, id: Uuid, to: Uuid, way: Way| {
             ui.confirm = None;
-            let change = rules::patch(&inv, id, aurora_llsd::llsd_map! { "parent_id" => inv.root }).expect("move");
-            let passed = ui.guard_inventory_change(&inv, change, cut).is_some();
+            let change = rules::patch(&inv, id, aurora_llsd::llsd_map! { "parent_id" => to }).expect("move");
+            let (cut, drag) = match way {
+                Way::Drag => (false, true),
+                Way::Paste => (true, false),
+                Way::Menu => (false, false),
+            };
+            let passed = ui.guard_inventory_change(&inv, change, cut, drag, Uuid::nil()).is_some();
             match &ui.confirm {
                 Some(Confirm::Inventory { prompt, .. }) => Some(*prompt),
                 _ => {
@@ -1233,12 +1467,20 @@ mod tests {
                 }
             }
         };
-        assert_eq!(ask(demo::POSTER_VERSION, false), Some(Prompt::ClearVersion));
-        // pasteFromClipboard only asks for an active listing
-        assert_eq!(ask(demo::POSTER_VERSION, true), None);
-        assert_eq!(ask(demo::POSTER, false), Some(Prompt::ListingCutOrDelete));
-        assert_eq!(ask(demo::POSTER, true), Some(Prompt::ListingCutOrDelete));
-        assert_eq!(ask(demo::LANTERN, false), None, "a folder with no listing");
+        let home = inv.root;
+        // dragCategoryIntoFolder only: Delete and a paste ask nothing
+        assert_eq!(ask(&mut ui, demo::POSTER_VERSION, home, Way::Drag), Some(Prompt::ClearVersion));
+        assert_eq!(ask(&mut ui, demo::POSTER_VERSION, home, Way::Paste), None);
+        assert_eq!(ask(&mut ui, demo::POSTER_VERSION, home, Way::Menu), None);
+        assert_eq!(ask(&mut ui, demo::POSTER, home, Way::Drag), Some(Prompt::ListingCutOrDelete));
+        assert_eq!(ask(&mut ui, demo::POSTER, home, Way::Paste), Some(Prompt::ListingCutOrDelete));
+        assert_eq!(ask(&mut ui, demo::LANTERN, home, Way::Drag), None, "a folder with no listing");
+        // dragged in from the inventory; "Move to Marketplace Listings" asks nothing
+        assert_eq!(ask(&mut ui, chair, demo::DRAFT_VERSION, Way::Drag), Some(Prompt::MoveInventory));
+        assert_eq!(ask(&mut ui, chair, demo::DRAFT_VERSION, Way::Menu), None);
+        // a silenced question answers OK
+        ui.silenced.insert(Prompt::ListingCutOrDelete);
+        assert_eq!(ask(&mut ui, demo::POSTER, home, Way::Drag), None);
     }
 
     #[test]
@@ -1253,7 +1495,7 @@ mod tests {
         assert!(matches!(
             ui.confirm,
             Some(Confirm::Paste {
-                active: true,
+                prompt: Prompt::ActiveChange,
                 copy: true,
                 ..
             })

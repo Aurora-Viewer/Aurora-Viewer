@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llfloaterpreference.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The account's directory settings of Preferences › Privacy: who sees that
 //! we are online, and offline IMs sent by e-mail. The `UserInfo` capability
 //! and its UDP fallback (UserInfoRequest / UserInfoReply / UpdateUserInfo),
@@ -258,7 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_capability_is_read_and_written_and_its_errors_kept_apart() {
-        let http = reqwest::Client::new();
+        let http = crate::test_http_client();
         let info = llsd_map! { "success" => true, "directory_visibility" => "default", "email" => "a@example.com" };
         let (url, server) = serve_once("200 OK", info).await;
         let got = fetch(&http, &url).await.expect("info");

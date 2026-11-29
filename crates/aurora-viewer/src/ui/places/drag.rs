@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFavoritesBarCtrl::handleHover / LLFolderView::startDrag expose the same
 //! landmark from favorites and Places (indra/newview, indra/llui, LGPL 2.1).
 //! This cargo keeps list reordering separate from inventory moves and gifts.
@@ -36,7 +47,6 @@ pub(crate) struct LocationDrag {
     pub target: Target,
     pub position: egui::Pos2,
     pub released: bool,
-    pub shift: bool,
 }
 
 pub(crate) fn location_world_drag(ctx: &egui::Context) -> Option<LocationDrag> {
@@ -44,7 +54,7 @@ pub(crate) fn location_world_drag(ctx: &egui::Context) -> Option<LocationDrag> {
     if matches!(target, Target::Landmark(_)) {
         return None;
     }
-    if ctx.is_pointer_over_egui() {
+    if !crate::ui::inventory::drag::over_world(ctx) {
         return None;
     }
     ctx.input(|i| {
@@ -52,7 +62,6 @@ pub(crate) fn location_world_drag(ctx: &egui::Context) -> Option<LocationDrag> {
             target,
             position: i.pointer.interact_pos()?,
             released: i.pointer.button_released(egui::PointerButton::Primary),
-            shift: i.modifiers.shift,
         })
     })
 }

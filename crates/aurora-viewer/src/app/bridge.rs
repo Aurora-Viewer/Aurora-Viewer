@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Worn bridge lifecycle and the single Movelock action used by all inputs.
 use super::*;
 use uuid::Uuid;
@@ -13,6 +24,8 @@ impl App {
         if !self.in_world() {
             return;
         }
+        // FSSelfToggleMoveLock (llviewermenu.cpp)
+        self.world.ui_sounds.push(UiSound::MovelockToggle);
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         prefs.enabled = !prefs.enabled;
         if prefs.enabled && self.bridge_runtime.error.is_some() {
@@ -58,7 +71,12 @@ impl App {
                 self.panels.chat = false;
                 self.panels.inventory = false;
                 self.panels.people = false;
-                crate::ui::widgets::place_floater(&self.egui_ctx, "movelock", egui::pos2(60.0, 90.0), egui::vec2(470.0, 450.0));
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::movelock::WINDOW,
+                    egui::pos2(60.0, 90.0),
+                    egui::vec2(470.0, 450.0),
+                );
                 let selected = crate::ao::demo::seed(&mut self.world.inventory, self.world.agent_id);
                 self.settings.ao.accounts.insert(
                     self.world.agent_id,
@@ -88,7 +106,8 @@ impl App {
             .data_mut(|d| d.insert_temp(egui::Id::unique("movelock_requested"), prefs.enabled));
         if self.demo {
             let mode = std::env::var("AURORA_DEMO_MOVELOCK").unwrap_or_default();
-            self.bridge_demo.startup_stalled = mode == "timeout";
+            self.bridge_demo.container = mode == "container";
+            self.bridge_demo.startup_stalled = mode == "timeout" || mode == "container";
             self.bridge_demo.invalid_endpoint = mode == "endpoint";
             self.bridge_demo.halt = mode == "halted";
             let prefs = self.settings.bridge.get(&self.world.agent_id).copied().unwrap_or_default();
@@ -231,7 +250,7 @@ impl App {
     }
     pub(super) fn movelock_window(&mut self, ctx: &egui::Context, p: &Palette) {
         if std::mem::take(&mut self.toolbar_ui.movelock_options) {
-            self.movelock_ui.open = true;
+            ui::widgets::open_floater(ctx, ui::movelock::WINDOW, &mut self.movelock_ui.open);
         }
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         let fallback = prefs.enabled && prefs.mode == crate::world::bridge::LockMode::NativeSit && self.native_anchor.bridge_fallback();

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   llui/llbutton.cpp, llui/llbutton.h, newview/llimview.cpp,
+//   llui/llmultifloater.cpp, llui/llmultifloater.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The flash of a conversation's entry when a message comes in while
 //! another conversation is shown: LLMultiFloater::setFloaterFlashing as
 //! FSFloaterIMContainer::startFlashingTab calls it (FlashCount 8 times
@@ -232,6 +249,7 @@ pub enum ButtonMenu {
     Open,
     /// Whether nearby chat flashes the button from now on.
     NearbyFlash(bool),
+    CloseAll,
 }
 
 /// The rows of the Conversations button's right-click menu, `nearby_on`
@@ -239,11 +257,14 @@ pub enum ButtonMenu {
 /// and leaving nearby chat out of the flash while IMs, group chats and
 /// conferences keep it. Shared by the chat island's button and the
 /// toolbars' Conversations button.
-pub fn button_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, nearby_on: bool) -> Option<ButtonMenu> {
+pub fn button_menu(ui: &mut egui::Ui, p: &crate::theme::Palette, nearby_on: bool, has_open_ims: bool) -> Option<ButtonMenu> {
     use crate::ui::menu;
     let mut out = None;
     if menu::item(ui, p, "message-filled", aurora_i18n::tr!("ui-bars-conversations-open")) {
         out = Some(ButtonMenu::Open);
+    }
+    if super::close_all::menu_item(ui, p, has_open_ims) {
+        out = Some(ButtonMenu::CloseAll);
     }
     menu::separator(ui, p);
     if menu::check(

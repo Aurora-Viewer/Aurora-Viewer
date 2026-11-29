@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, newview/llagentaccess.cpp,
+//   newview/llagentaccess.h, llmessage/lleventflags.h,
+//   newview/lleventnotifier.cpp, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h,
+//   newview/llproductinforequest.cpp, newview/llproductinforequest.h,
+//   llmessage/llqueryflags.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llmessage/llclassifiedflags.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright 2005, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatersearch.cpp
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Directory search ("Search"): the queries of Firestorm's legacy
 //! search floater and what the directory answers. Port of the query builders
 //! of FSPanelSearchPeople / Groups / Places / Land / Classifieds / Events

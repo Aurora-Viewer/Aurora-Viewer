@@ -176,6 +176,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "brand: the painting of the aurora sky (stars, depths of the navy)",
     ),
     (
+        "ui/aurora_bg/snow.rs",
+        COLOR,
+        "brand: the white of the snow falling over the aurora sky in December",
+    ),
+    (
         "ui/voice_tag.rs",
         RADIUS,
         "voice ring around a name tag: a visual of the world, kept with the tag",
@@ -186,7 +191,14 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 const MARKER: &str = "// theme-guard:";
 
 /// What is scanned, under `src/`.
-const ROOTS: &[&str] = &["ui", "build/ui", "crash/window.rs", "imports/ui", "imports/ui.rs"];
+const ROOTS: &[&str] = &[
+    "ui",
+    "build/ui",
+    "crash/window.rs",
+    "splash/window.rs",
+    "imports/ui",
+    "imports/ui.rs",
+];
 
 fn sources(path: &Path, out: &mut Vec<PathBuf>) {
     if path.is_dir() {

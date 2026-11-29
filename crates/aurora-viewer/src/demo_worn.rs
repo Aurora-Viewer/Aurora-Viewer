@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline worn object (AURORA_DEMO_WORN): a two-prim linkset on the back
 //! of our avatar, with the flags and the inventory item the menus of worn
 //! objects depend on. It goes through the same ObjectUpdate, selection and
@@ -87,6 +99,41 @@ pub fn events() -> Vec<NetEvent> {
     }]
 }
 
+/// #1694: a small two-prim book on Right Hand. Only the attachment point
+/// is keyed; the wrist itself stays in the ordinary standing pose.
+pub fn animated_events() -> Vec<NetEvent> {
+    let mut objects = linkset(ROOT, 6);
+    objects[0].position = Vec3::ZERO;
+    objects[0].scale = Vec3::new(0.08, 0.3, 0.4);
+    objects[1].position = Vec3::new(0.05, 0.0, 0.0);
+    objects[1].rotation = Quat::IDENTITY;
+    objects[1].scale = Vec3::new(0.04, 0.27, 0.36);
+    vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+pub const POINT_ANIMATION: Uuid = Uuid::from_u128(0xA0E0_1694_0000_0000_0000_0000_0000_0001);
+
+pub fn point_animation() -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, PosKey, RotKey};
+    let mut anim = idle_animation();
+    anim.joints.push(JointMotion {
+        joint_name: "Right Hand".into(),
+        priority: 4,
+        rot_keys: [(0.0, 0.0), (2.0, 2.5), (4.0, 0.0)]
+            .into_iter()
+            .map(|(time, angle)| RotKey {
+                time,
+                rotation: Quat::from_rotation_y(angle),
+            })
+            .collect(),
+        pos_keys: [(0.0, Vec3::ZERO), (2.0, Vec3::new(0.6, 0.0, 0.8)), (4.0, Vec3::ZERO)]
+            .into_iter()
+            .map(|(time, position)| PosKey { time, position })
+            .collect(),
+    });
+    anim
+}
+
 /// The inventory item of the worn object ("Demo backpack"): the object id
 /// of its first rez.
 pub fn item_id() -> Uuid {
@@ -166,10 +213,23 @@ pub fn seed_library(world: &mut crate::world::World) {
         library: true,
     });
     let owner = inv.lib_owner;
+    // what a Library item allows everyone is what the agent holds on it
+    let everyone = |item: InvItem| InvItem {
+        everyone_mask: item.owner_mask,
+        ..item
+    };
     inv.add_items(vec![
-        demo_item(LIBRARY[0], root, owner, aurora_i18n::tr!("demo-library-hat"), 6, 6, 2),
-        demo_item(LIBRARY[1], root, owner, aurora_i18n::tr!("demo-library-shirt"), 5, 18, 4),
-        demo_item(LIBRARY[2], root, owner, aurora_i18n::tr!("demo-library-shape"), 13, 18, 0),
+        everyone(demo_item(LIBRARY[0], root, owner, aurora_i18n::tr!("demo-library-hat"), 6, 6, 2)),
+        everyone(demo_item(LIBRARY[1], root, owner, aurora_i18n::tr!("demo-library-shirt"), 5, 18, 4)),
+        everyone(demo_item(
+            LIBRARY[2],
+            root,
+            owner,
+            aurora_i18n::tr!("demo-library-shape"),
+            13,
+            18,
+            0,
+        )),
     ]);
 }
 

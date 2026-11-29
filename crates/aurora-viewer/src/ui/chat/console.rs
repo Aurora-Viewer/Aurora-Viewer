@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h, llui/llconsole.cpp,
+//   llui/llconsole.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The nearby chat lines above the chat bar, Aurora's look: the recent lines
 //! grouped by sender in cards like the Conversations window's messages (the
 //! sender's picture, their name, the time and the volume on a head row, the
@@ -40,7 +57,8 @@ pub(super) fn groups<'a>(lines: &[&'a ChatLine]) -> Vec<Vec<&'a ChatLine>> {
 }
 
 /// Two lines under one head: the same resident or object, said in a row
-/// at the same volume (the SHOUTS / WHISPERS tag is the head's, #1323);
+/// at the same volume (the SHOUTS / WHISPERS tag is the head's, #1323)
+/// and from the same side of the say range (a card is dimmed whole);
 /// notices stand alone.
 fn same_sender(a: &ChatLine, b: &ChatLine) -> bool {
     !a.kind.is_notice()
@@ -50,6 +68,7 @@ fn same_sender(a: &ChatLine, b: &ChatLine) -> bool {
         && is_object(a.kind) == is_object(b.kind)
         && a.kind.is_own() == b.kind.is_own()
         && a.kind.volume() == b.kind.volume()
+        && a.beyond_range == b.beyond_range
 }
 
 fn is_object(kind: ChatKind) -> bool {
@@ -62,19 +81,57 @@ fn alpha(seconds: f32, line: &ChatLine, now: std::time::SystemTime) -> f32 {
     ((seconds - age) / 3.0).clamp(0.0, 1.0)
 }
 
-/// The colour of a head's name: ours in the theme's teal, an object's in
-/// its kind's colour, a resident's in ink (the Conversations thread's).
-fn name_color(p: &Palette, line: &ChatLine, world: &World) -> Color32 {
-    if let Some(color) = crate::ui::colors::contact_sender_color(line, world) {
-        return color;
+/// Newest whole messages within the wrapped-text budget, in reading order,
+/// following LLConsole::draw (indra/llui/llconsole.cpp). Headers of Aurora's
+/// cards are presentation, not message text. Measure only until the budget
+/// is full; the renderer reuses egui's cached text layouts.
+pub(super) fn recent(
+    world: &World,
+    now: std::time::SystemTime,
+    seconds: f32,
+    max_lines: u32,
+    residents: bool,
+    mut rows: impl FnMut(&ChatLine) -> usize,
+) -> Vec<&ChatLine> {
+    let mut remaining = max_lines as usize;
+    let mut recent = Vec::new();
+    for line in world
+        .chat
+        .iter()
+        .rev()
+        // a blocked resident's line stays in the history (LLNearbyChatHandler
+        // never sees a muted line)
+        .filter(|l| !l.blocked && (residents || !super::said_by_resident(l)))
+        // Bound the look-back even when every recent message has expired.
+        .take(max_lines as usize)
+        .filter(|l| now.duration_since(l.time).map(|d| d.as_secs_f32() < seconds).unwrap_or(false))
+    {
+        let count = rows(line).max(1);
+        if count > remaining {
+            break;
+        }
+        recent.push(line);
+        remaining -= count;
+        if remaining == 0 {
+            break;
+        }
     }
-    if is_object(line.kind) {
-        return crate::ui::colors::sender_color(line);
-    }
-    if line.kind.is_own() {
-        return p.teal;
-    }
-    p.ink
+    recent.reverse();
+    recent
+}
+
+/// Count the same bidi and emoji layout the line's painter uses, including
+/// explicit newlines, wrapping, link badges and the selected chat font.
+pub(super) fn rows(ctx: &egui::Context, line: &ChatLine, job: BubbleJob) -> usize {
+    let base = super::bidi_base(&job.name, &line.from);
+    ctx.fonts_mut(|f| crate::ui::bidi::layout(f, job.job, base).galley.rows.len())
+}
+
+/// The colour of a head's name: the senders' colour of Preferences ›
+/// Emitter (Avatars, ours included, or Objects), as in the Conversations
+/// thread (`thread::name_color`), unless a contact set colours it.
+fn name_color(line: &ChatLine, world: &World) -> Color32 {
+    crate::ui::colors::contact_sender_color(line, world).unwrap_or_else(|| crate::ui::colors::sender_color(line))
 }
 
 /// The recent nearby chat in cards (see the module).
@@ -82,95 +139,110 @@ fn name_color(p: &Palette, line: &ChatLine, world: &World) -> Color32 {
 pub(super) fn cards(
     ctx: &egui::Context,
     p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
     world: &World,
     pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
     want_names: &mut HashSet<uuid::Uuid>,
     wanted_pics: &mut HashSet<uuid::Uuid>,
-    bottom: f32,
+    place: super::LinesPlace,
     seconds: f32,
+    max_lines: u32,
     times: bool,
     compact_automated: bool,
     residents: bool,
 ) {
     let now = std::time::SystemTime::now();
-    let mut recent: Vec<&ChatLine> = world
-        .chat
-        .iter()
-        .rev()
-        .filter(|l| residents || !super::said_by_resident(l))
-        .take(6)
-        .filter(|l| now.duration_since(l.time).map(|d| d.as_secs_f32() < seconds).unwrap_or(false))
-        .collect();
+    let recent = recent(world, now, seconds, max_lines, residents, |line| {
+        let small = super::object_row::compact(line, compact_automated);
+        let (width, size, look) = if small {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let time_w = if times {
+                super::object_row::time_galley(&painter, p, line).size().x + 5.0
+            } else {
+                0.0
+            };
+            let size = chat_size(ctx, super::object_row::TEXT);
+            let lead = time_w + if line.kind.is_notice() { super::pic_side(size) + 2.0 } else { 0.0 };
+            (WIDTH - 18.0 - lead, size, JobLook::Compact)
+        } else {
+            let width = WIDTH - 18.0 - if line.kind.is_notice() { 0.0 } else { PICTURE + GAP };
+            (width, chat_size(ctx, TEXT), JobLook::Body)
+        };
+        rows(ctx, line, line_job(ctx, line, p, world, want_names, width, size, false, look))
+    });
     if recent.is_empty() {
         return;
     }
-    recent.reverse();
     let mut links: Vec<(egui::Rect, Link, Color32)> = Vec::new();
     let mut names: Vec<(egui::Rect, &ChatLine)> = Vec::new();
-    egui::Area::new(egui::Id::unique("chat_toasts"))
-        .anchor(
-            egui::Align2::LEFT_BOTTOM,
-            egui::vec2(8.0, -(ctx.content_rect().bottom() - bottom) - 6.0),
-        )
-        .interactable(false)
-        .order(egui::Order::Background)
-        .show(ctx, |ui| {
-            ui.set_max_width(WIDTH);
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for group in groups(&recent) {
-                let card_alpha = group.iter().map(|l| alpha(seconds, l, now)).fold(0.0_f32, f32::max);
-                let tint = Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (190.0 * card_alpha) as u8);
-                let radius = ui.visuals().window_corner_radius;
-                let glass = p.panel_alpha < 255;
-                let mut slot = None;
-                let small = super::object_row::compact(group[0], compact_automated);
-                let card = egui::Frame::new()
-                    .fill(if glass { Color32::TRANSPARENT } else { tint })
-                    .corner_radius(radius)
-                    .inner_margin(if small {
-                        egui::Margin::symmetric(9, 3)
-                    } else {
-                        egui::Margin::symmetric(9, 6)
-                    })
-                    .show(ui, |ui| {
-                        slot = Some(ui.painter().add(egui::Shape::Noop));
-                        ui.multiply_opacity(card_alpha);
-                        if small {
-                            compact_card(
-                                ui, p, world, want_names, &group, seconds, now, card_alpha, times, &mut links, &mut names,
-                            );
-                            return;
-                        }
-                        card(
-                            ui,
-                            p,
-                            world,
-                            pics,
-                            want_names,
-                            wanted_pics,
-                            &group,
-                            seconds,
-                            now,
-                            card_alpha,
-                            times,
-                            &mut links,
-                            &mut names,
+    let shift = super::lines_area(ctx, place, WIDTH, |ui, right| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for group in groups(&recent) {
+            let card_alpha = group.iter().map(|l| alpha(seconds, l, now)).fold(0.0_f32, f32::max);
+            let (console_tint, console_blur) =
+                crate::ui::surface_opacity::relative(crate::ui::surface_opacity::console(), crate::ui::surface_opacity::CONSOLE);
+            let tint = Color32::from_rgba_unmultiplied(
+                p.bar.r(),
+                p.bar.g(),
+                p.bar.b(),
+                (190.0 * console_tint * card_alpha).min(255.0) as u8,
+            );
+            let radius = ui.visuals().window_corner_radius;
+            let glass = p.panel_alpha < 255;
+            let mut slot = None;
+            let small = super::object_row::compact(group[0], compact_automated);
+            let (start, link0, name0) = (super::painted(ui), links.len(), names.len());
+            let card = egui::Frame::new()
+                .fill(if glass { Color32::TRANSPARENT } else { tint })
+                .corner_radius(radius)
+                .inner_margin(if small {
+                    egui::Margin::symmetric(9, 3)
+                } else {
+                    egui::Margin::symmetric(9, 6)
+                })
+                .show(ui, |ui| {
+                    slot = Some(ui.painter().add(egui::Shape::Noop));
+                    // a card from beyond the say range has its content
+                    // dimmed, never its glass (one range per card)
+                    ui.multiply_opacity(card_alpha * crate::ui::colors::beyond_range_alpha(group[0]));
+                    if small {
+                        compact_card(
+                            ui, p, emoji, world, want_names, &group, seconds, now, card_alpha, times, &mut links, &mut names,
                         );
-                    });
-                if glass && let Some(slot) = slot {
-                    ui.painter().set(
-                        slot,
-                        aurora_render::glass_panel_faded(card.response.rect, f32::from(radius.nw), tint, card_alpha),
+                        return;
+                    }
+                    card(
+                        ui,
+                        p,
+                        emoji,
+                        world,
+                        pics,
+                        want_names,
+                        wanted_pics,
+                        &group,
+                        seconds,
+                        now,
+                        card_alpha,
+                        times,
+                        &mut links,
+                        &mut names,
                     );
-                }
-                ui.add_space(4.0);
+                });
+            let rect = super::align_line(ui, right, start, card.response.rect, &mut links[link0..], &mut names[name0..]);
+            if glass && let Some(slot) = slot {
+                ui.painter().set(
+                    slot,
+                    aurora_render::glass_panel_faded(rect, f32::from(radius.nw), tint, card_alpha * console_blur),
+                );
             }
-        });
+            ui.add_space(4.0);
+        }
+    });
     for (k, (rect, link, col)) in links.iter().enumerate() {
-        bubble_link(ctx, p, world, k, *rect, link, *col);
+        bubble_link(ctx, p, world, k, rect.translate(shift), link, *col);
     }
     for (k, (rect, line)) in names.into_iter().enumerate() {
-        bubble_sender_link(ctx, p, world, k, rect, line);
+        bubble_sender_link(ctx, p, world, k, rect.translate(shift), line);
     }
 }
 
@@ -180,6 +252,7 @@ pub(super) fn cards(
 fn card<'a>(
     ui: &mut egui::Ui,
     p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
     world: &World,
     pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
     want_names: &mut HashSet<uuid::Uuid>,
@@ -194,9 +267,16 @@ fn card<'a>(
 ) {
     let first = group[0];
     if first.kind.is_notice() {
+        // its time above it, as a card's head shows it (FSChatHistory::
+        // appendMessage stamps the system's lines too, #1999)
+        let time = hhmm(first.time);
+        if times && !time.is_empty() {
+            ui.label(egui::RichText::new(time).size(chat_size(ui.ctx(), 10.5)).color(p.muted_dim));
+        }
         body(
             ui,
             p,
+            emoji,
             world,
             want_names,
             first,
@@ -219,12 +299,13 @@ fn card<'a>(
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                let font = egui::FontId::new(chat_size(ui.ctx(), 12.5), crate::ui::fonts::semibold(ui.ctx()));
+                let size = chat_size(ui.ctx(), 12.5);
+                let font = egui::FontId::new(size, crate::ui::fonts::semibold(ui.ctx()));
                 let galley = ui
                     .painter()
-                    .layout(first.from.clone(), font, name_color(p, first, world), text_w * 0.6);
+                    .layout(first.from.clone(), font, name_color(first, world), text_w * 0.6);
                 let (r, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                ui.painter().galley(r.min, galley, p.ink);
+                emoji.paint_galley(ui.painter(), r.min, galley, size, p.ink, 1.0);
                 names.push((r, first));
                 // a member of the Aurora team (objects never are)
                 let author = if first.kind.is_own() { world.agent_id } else { first.source };
@@ -242,7 +323,7 @@ fn card<'a>(
             });
             for &line in group {
                 let fade = alpha(seconds, line, now) / card_alpha.max(0.01);
-                body(ui, p, world, want_names, line, text_w, fade, links);
+                body(ui, p, emoji, world, want_names, line, text_w, fade, links);
             }
         });
     });
@@ -255,6 +336,7 @@ fn card<'a>(
 fn compact_card<'a>(
     ui: &mut egui::Ui,
     p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
     world: &World,
     want_names: &mut HashSet<uuid::Uuid>,
     group: &[&'a ChatLine],
@@ -303,7 +385,7 @@ fn compact_card<'a>(
         let mut painter = ui.painter().clone();
         painter.multiply_opacity(fade);
         let origin = (rect.min + egui::vec2(lead, 0.0)).round_to_pixels(painter.pixels_per_point());
-        painter.galley(origin, galley.clone(), p.ink);
+        emoji.paint_galley(&painter, origin, galley.clone(), size, p.ink, 1.0);
         let baseline = origin.y + crate::ui::widgets::galley_baseline(&painter, &galley);
         if let Some(time) = time {
             crate::ui::widgets::paint_on_baseline(&painter, time, rect.left(), baseline, p.muted_dim);
@@ -362,7 +444,7 @@ fn picture(
         thread::paint_icon(ui.painter(), glyph, rect.shrink(6.0), tint);
         return;
     }
-    let id = line.source;
+    let id = if line.anonymous() { uuid::Uuid::nil() } else { line.source };
     if !id.is_nil() {
         wanted_pics.insert(id);
     }
@@ -375,6 +457,7 @@ fn picture(
 fn body(
     ui: &mut egui::Ui,
     p: &Palette,
+    emoji: &mut crate::ui::emoji::Emoji,
     world: &World,
     want_names: &mut HashSet<uuid::Uuid>,
     line: &ChatLine,
@@ -396,7 +479,7 @@ fn body(
     let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
     let mut painter = ui.painter().clone();
     painter.multiply_opacity(fade);
-    painter.galley(rect.min, galley.clone(), p.ink);
+    emoji.paint_galley(&painter, rect.min, galley.clone(), size, p.ink, 1.0);
     let col = super::message_color(line, p, world).gamma_multiply(fade);
     line_extras(ui, p, world, &visual, rect.min, size, fade, badges, line_links, col, links);
 }
@@ -414,7 +497,127 @@ mod tests {
             kind,
             source: uuid::Uuid::from_u128(source),
             origin: Origin::Live,
+            blocked: false,
+            beyond_range: false,
+            speaker: Default::default(),
+            private_history: false,
         }
+    }
+
+    /// Count painted text rows rather than messages, with each renderer's
+    /// actual widths, timestamp gutter and chat font scale. Older messages
+    /// leave as whole paragraphs when they no longer fit (LLConsole::draw).
+    #[test]
+    fn console_max_lines_counts_wrapping_in_both_styles() {
+        for (cards, pills) in [(true, false), (false, false), (false, true)] {
+            for (kind, compact) in [
+                (ChatKind::OWN, false),
+                (ChatKind::Object(ChatType::Normal), false),
+                (ChatKind::System, false),
+                (ChatKind::Object(ChatType::Normal), true),
+                (ChatKind::System, true),
+            ] {
+                for scale in [1.0, 1.5] {
+                    let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+                    for text in [
+                        "console-oldest".to_owned(),
+                        format!("console-wrapped {}\nconsole-newline", "a longer chat message that wraps ".repeat(8)),
+                        "console-newest".to_owned(),
+                    ] {
+                        let mut said = line(kind, "Nova", 1);
+                        said.text = text;
+                        world.chat.push_back(said);
+                    }
+                    let ctx = egui::Context::default();
+                    let theme = crate::theme::Theme::default();
+                    theme.apply(&ctx, 1.0);
+                    crate::ui::fonts::set_chat_scale(&ctx, scale, 1.0);
+                    let p = theme.palette();
+                    let mut emoji = crate::ui::emoji::Emoji::load();
+                    let mut draw = |limit| {
+                        let mut out = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 1000.0))),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                super::super::toasts(
+                                    ui.ctx(),
+                                    &p,
+                                    &mut emoji,
+                                    &world,
+                                    &HashMap::new(),
+                                    &mut HashSet::new(),
+                                    &mut HashSet::new(),
+                                    crate::ui::chat::LinesPlace::above(900.0),
+                                    60.0,
+                                    limit,
+                                    true,
+                                    pills,
+                                    cards,
+                                    compact,
+                                    true,
+                                );
+                            },
+                        );
+                        out.textures_delta.clear();
+                        out.shapes
+                            .iter()
+                            .filter_map(|s| match &s.shape {
+                                egui::Shape::Text(t) if t.galley.text().contains("console-") => {
+                                    Some((t.galley.text().to_owned(), t.galley.rows.len()))
+                                }
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    draw(50);
+                    let all = draw(50);
+                    let case = format!("cards={cards}, pills={pills}, kind={kind:?}, compact={compact}, scale={scale}");
+                    assert_eq!(all.len(), 3, "{case}: {all:?}");
+                    let wrapped = all.iter().find(|(text, _)| text.contains("console-wrapped")).unwrap().1;
+                    assert!(wrapped > 2, "{case}: a newline and width wrapping both count");
+                    let limit = wrapped as u32 + 1;
+                    let within = draw(limit);
+                    assert_eq!(within.len(), 2, "{case}: {within:?}");
+                    assert!(within[0].0.contains("console-wrapped"), "{case}: {within:?}");
+                    assert!(within[1].0.contains("console-newest"), "{case}: {within:?}");
+                    assert_eq!(within.iter().map(|(_, rows)| rows).sum::<usize>(), limit as usize, "{case}");
+                    let newest = draw(limit - 1);
+                    assert_eq!(newest.len(), 1, "{case}: {newest:?}");
+                    assert!(newest[0].0.contains("console-newest"), "{case}: {newest:?}");
+                    assert!(draw(0).is_empty(), "{case}: zero hides all text");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn console_max_lines_filters_age_and_residents_before_spending_the_budget() {
+        let now = std::time::SystemTime::now();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut older = line(ChatKind::System, "", 0);
+        older.text = "older".into();
+        let mut expired = line(ChatKind::System, "", 0);
+        expired.time = now - std::time::Duration::from_secs(21);
+        let mut resident = line(ChatKind::OWN, "Nova", 1);
+        resident.time = now;
+        resident.text = "resident".into();
+        let mut newest = line(ChatKind::System, "", 0);
+        newest.time = now;
+        newest.text = "newest".into();
+        older.time = now;
+        world.chat.extend([expired, older, resident, newest]);
+        let selected = recent(&world, now, 20.0, 2, false, |_| 1);
+        assert_eq!(selected.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["older", "newest"]);
+        let selected = recent(&world, now, 20.0, 2, true, |_| 1);
+        assert_eq!(selected.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["resident", "newest"]);
+        assert!(recent(&world, now, 0.0, 40, true, |_| panic!("expired text must not be measured")).is_empty());
+        assert!(recent(&world, now, 20.0, 0, true, |_| panic!("hidden text must not be measured")).is_empty());
+        assert!(
+            recent(&world, now, 20.0, 1, true, |_| 2).is_empty(),
+            "an oversized newest message is not cut"
+        );
     }
 
     /// Lines of one sender said in a row share a card; another sender, an
@@ -468,8 +671,9 @@ mod tests {
                 ctx.set_pixels_per_point(pixels);
                 let p = crate::theme::Theme::default().palette();
                 let _icons = crate::ui::icons::Icons::load(&ctx, None);
+                let mut emoji = crate::ui::emoji::Emoji::load();
                 // (an area shows from its second frame)
-                let run = || {
+                let mut run = || {
                     ctx.run_ui(
                         egui::RawInput {
                             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
@@ -479,12 +683,14 @@ mod tests {
                             cards(
                                 ui.ctx(),
                                 &p,
+                                &mut emoji,
                                 &world,
                                 &HashMap::new(),
                                 &mut HashSet::new(),
                                 &mut HashSet::new(),
-                                700.0,
+                                crate::ui::chat::LinesPlace::above(700.0),
                                 1e10,
+                                40,
                                 true,
                                 true,
                                 true,
@@ -561,6 +767,22 @@ mod tests {
         assert!(same_sender(&said, &line(ChatKind::OWN, "Me", 0)));
     }
 
+    /// A resident who walks out of the say range between two lines: the
+    /// far line gets its own card, dimmed whole.
+    #[test]
+    fn a_line_from_beyond_the_say_range_gets_its_own_card() {
+        let said = ChatKind::Local(ChatType::Normal);
+        let near = line(said, "Nova", 1);
+        let mut far = line(said, "Nova", 1);
+        far.beyond_range = true;
+        let far_again = far.clone();
+        assert!(!same_sender(&near, &far));
+        assert!(same_sender(&far, &far_again));
+        let lines = [&near, &far, &far_again];
+        let sizes: Vec<usize> = groups(&lines).iter().map(Vec::len).collect();
+        assert_eq!(sizes, vec![1, 2]);
+    }
+
     /// A card's body leaves the name to the head, except an emote's, whose
     /// name is part of its sentence.
     #[test]
@@ -583,6 +805,63 @@ mod tests {
         assert_eq!(job(&emote), "Orion waves");
     }
 
+    /// Under RLVa's `@shownames` and `@showloc` the on-screen chat hides who
+    /// speaks and shows what they typed as typed; what an object says is
+    /// rewritten (LLFloaterIMNearbyChatHandler::processChat filters only
+    /// when the source is not an avatar). Both are decided when the line
+    /// arrives (`World::rlva_freeze_line`), and drawn as they were kept.
+    #[test]
+    fn rlva_keeps_what_a_resident_typed_and_rewrites_what_an_object_says() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+        let p = crate::theme::Theme::default().palette();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let me = world.agent_id;
+        let near = world.objects.avatars().map(|(_, o)| o.full_id).find(|id| *id != me).unwrap();
+        world.social.avatar_names.on_legacy(near, "Near", "Tester");
+        let handle = world.main_region.unwrap();
+        world.regions.get_mut(&handle).unwrap().name = "Secret Region".into();
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Fixture".into(),
+            source_id: uuid::Uuid::from_u128(1),
+            owner_id: me,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@shownames=n,showloc=n".into(),
+        }));
+        world.refresh_rlva_privacy();
+        let text = "Near Tester waits in Secret Region";
+        let mut job = |source_type, source_id: uuid::Uuid, from: &str| {
+            world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+                from_name: from.into(),
+                source_id,
+                owner_id: me,
+                source_type,
+                chat_type: ChatType::Normal,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.into(),
+            }));
+            let l = world.chat.back().expect("the line");
+            assert_eq!(l.source, source_id);
+            line_job(&ctx, l, &p, &world, &mut HashSet::new(), 800.0, TEXT, false, JobLook::Line)
+                .job
+                .text
+        };
+        let said = job(aurora_net::ChatSourceType::Agent, near, "Near Tester");
+        assert!(said.ends_with(text), "the text as typed: {said}");
+        assert!(!said[..said.len() - text.len()].contains("Tester"), "the speaker hidden: {said}");
+        let object = job(aurora_net::ChatSourceType::Object, uuid::Uuid::from_u128(0xB0C5), "Box");
+        assert!(!object.contains("Tester") && !object.contains("Secret Region"), "{object}");
+    }
+
     /// The picture and the name of a card open the profile, and offer the
     /// sender's menu of the Conversations thread on a right click; its
     /// text, and the room beside a short card, let the click through to
@@ -599,7 +878,8 @@ mod tests {
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let p = crate::theme::Theme::default().palette();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1536.0, 864.0));
-        let frame = |events: Vec<egui::Event>| {
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let mut frame = |events: Vec<egui::Event>| {
             let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -610,12 +890,14 @@ mod tests {
                     cards(
                         ui.ctx(),
                         &p,
+                        &mut emoji,
                         &world,
                         &HashMap::new(),
                         &mut HashSet::new(),
                         &mut HashSet::new(),
-                        800.0,
+                        crate::ui::chat::LinesPlace::above(800.0),
                         20.0,
+                        40,
                         false,
                         false,
                         true,

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerregion.cpp, newview/llviewerregion.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The region restart alert, as the human chose it in the animated mockup
 //! (variant B, "alert card"): Firestorm's box (floater_region_restarting.xml)
 //! redrawn as a card in the top third of the view, big figures, a bar that
@@ -167,7 +178,7 @@ pub fn listed<'a>(landmarks: &'a [Landmark], query: &str) -> Vec<&'a Landmark> {
         v.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| a.name.cmp(&b.name)));
         v.truncate(3);
     } else {
-        v.sort_by_key(|l| (!l.name.to_lowercase().starts_with(&q), l.name.to_lowercase()));
+        v.sort_by_key(|l| (!l.name.to_lowercase().starts_with(&q), crate::natural_order::key(&l.name)));
         v.truncate(8);
     }
     v
@@ -733,15 +744,12 @@ fn landmark_menu(ui: &mut egui::Ui, p: &Palette, st: &mut RestartUi, v: &View<'_
                     Rect::from_center_size(r.center(), Vec2::splat(13.0)),
                     p.muted_dim,
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut st.query)
-                        .frame(egui::Frame::NONE.inner_margin(crate::ui::widgets::field_text_margin(
-                            ui.ctx(),
-                            &egui::TextStyle::Body.resolve(ui.style()),
-                        )))
+                let margin = crate::ui::widgets::field_text_margin(ui.ctx(), &egui::TextStyle::Body.resolve(ui.style()));
+                crate::ui::widgets::search_text_edit_with_margin(ui, p, &mut st.query, margin, |edit| {
+                    edit.frame(egui::Frame::NONE)
                         .hint_text(aurora_i18n::tr!("region-restart-search"))
-                        .desired_width(f32::INFINITY),
-                );
+                        .desired_width(f32::INFINITY)
+                });
             });
         });
     ui.add_space(4.0);
@@ -1079,7 +1087,7 @@ pub fn legacy_box(
                 .selected_text(selected)
                 .show_ui(&mut child, |ui| {
                     let mut sorted: Vec<&Landmark> = landmarks.iter().collect();
-                    sorted.sort_by_key(|l| l.name.to_lowercase());
+                    sorted.sort_by_key(|l| crate::natural_order::key(&l.name));
                     for l in sorted {
                         ui.selectable_value(pick, Some(l.asset), &l.name);
                     }

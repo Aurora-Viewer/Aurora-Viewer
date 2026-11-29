@@ -1,12 +1,65 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml,
+//   newview/app_settings/settings_per_account.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// ----------------------------------------------------------------------------
+// Notice of indra/newview/chatbar_as_cmdline.cpp, kept as its licence asks:
+//
+// Copyright (c) 2010
+//
+// Modular Systems All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or
+// without modification, are permitted provided that the following
+// conditions are met:
+//
+//   1. Redistributions of source code must retain the above copyright
+//      notice, this list of conditions and the following disclaimer.
+//   2. Redistributions in binary form must reproduce the above
+//      copyright notice, this list of conditions and the following
+//      disclaimer in the documentation and/or other materials provided
+//      with the distribution.
+//   3. Neither the name Modular Systems nor the names of its contributors
+//      may be used to endorse or promote products derived from this
+//      software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY MODULAR SYSTEMS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+// THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL MODULAR SYSTEMS OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+// THE POSSIBILITY OF SUCH DAMAGE.
+// ----------------------------------------------------------------------------
+
 //! The chat bar as a command line (Firestorm's "CmdLine" preferences).
 //!
-//! Port of cmd_line_chat (indra/newview/chatbar_as_cmdline.cpp, Firestorm):
+//! Port of cmd_line_chat (indra/newview/chatbar_as_cmdline.cpp, Firestorm,
+//! originally BSD-3-Clause: its notice is above and in NOTICE.md):
 //! local chat whose first word is one of the configured command names is
 //! not sent, it runs a viewer command instead (`gtp 128 128 30`, `dd 256`,
 //! `calc 2+2`…). [`parse`] decides, from the text alone, whether the line is
 //! a command and which one; the app runs it (`App::run_chat_command`).
 //! Like Firestorm, a command with missing arguments is sometimes sent as
 //! ordinary chat (`gtp 12`, `calc`): [`parse`] returns `None` for those.
+//!
+//! `fps 120` ([`FrameLimit`]) is Aurora's own: the Legacy Viewer has no
+//! command for the frame rate limit.
 
 pub mod calc;
 pub mod dice;
@@ -25,6 +78,8 @@ pub struct ChatCommandSettings {
     pub enabled: bool,
     pub calc: String,
     pub draw_distance: String,
+    /// Aurora's own, no FSCmdLine setting: the frame rate limit.
+    pub frame_limit: String,
     pub bandwidth: String,
     pub copy_cam: String,
     pub paste_cam: String,
@@ -61,6 +116,7 @@ impl Default for ChatCommandSettings {
             enabled: true,
             calc: "calc".into(),
             draw_distance: "dd".into(),
+            frame_limit: "fps".into(),
             bandwidth: "bw".into(),
             copy_cam: "cpcampos".into(),
             paste_cam: "pstcampos".into(),
@@ -94,6 +150,10 @@ impl ChatCommandSettings {
     }
 }
 
+/// AvatarHoverOffsetStepSize (settings_per_account.xml): the step of
+/// `/zoffset_up` and `/zoffset_down`, in metres.
+pub const HOVER_STEP: f32 = 0.05;
+
 /// A number typed as `12` (absolute) or `+12` / `-12` (relative to the
 /// current value): parseAbsoluteOrRelativeF32.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,8 +171,35 @@ impl Amount {
         })
     }
 
+    fn step(value: f32) -> Amount {
+        Amount { value, relative: true }
+    }
+
     pub fn apply(self, base: f32) -> f32 {
         if self.relative { base + self.value } else { self.value }
+    }
+}
+
+/// What `fps` asks of the frame rate limit: `fps 120` sets it, a signed
+/// number moves it (`fps +10`, `fps -10`), `fps 0` removes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameLimit {
+    Off,
+    Set(u32),
+    Step(i32),
+}
+
+impl FrameLimit {
+    /// The whole token must be a number: `120fps` or `59.9` is chat.
+    fn parse(token: &str) -> Option<FrameLimit> {
+        let value: i32 = token.parse().ok()?;
+        Some(if token.starts_with(['+', '-']) {
+            FrameLimit::Step(value)
+        } else if value == 0 {
+            FrameLimit::Off
+        } else {
+            FrameLimit::Set(value.unsigned_abs())
+        })
     }
 }
 
@@ -188,6 +275,8 @@ pub enum Command {
     },
     /// `dd [+-]meters`.
     DrawDistance(Amount),
+    /// `fps [+-]n`, `fps 0`: the frame rate limit (Aurora's own).
+    FrameLimit(FrameLimit),
     TeleportToCamera,
     /// `/media url type`: play a media URL as the parcel media.
     Media {
@@ -201,9 +290,9 @@ pub enum Command {
     /// `bw kbps`: the maximum bandwidth, within the range of the
     /// Preferences (Firestorm's command stops at 3,000).
     Bandwidth(u32),
-    /// A command Aurora can't do yet: said in the chat
-    /// instead of sending the line.
-    Unavailable(&'static str),
+    /// `/zoffset_up`, `/zoffset_down`, `/zoffset_reset`, `/zoffset [+-]z`:
+    /// our avatar's hover height (AvatarHoverOffsetZ).
+    HoverHeight(Amount),
     /// `key2name uuid`: tell the avatar name once known.
     KeyToName(Uuid),
     /// `/touch uuid`, `/siton uuid`, `/standup`.
@@ -237,8 +326,8 @@ pub enum Command {
     PasteCamera(CameraSpec),
 }
 
-fn hover_unavailable() -> &'static str {
-    aurora_i18n::tr!("cmdline-mod-use-hover-height-in-appearance")
+fn hover_usage() -> &'static str {
+    aurora_i18n::tr!("cmdline-mod-zoffset-usage")
 }
 fn camera_parse_error() -> &'static str {
     aurora_i18n::tr!("cmdline-mod-invalid-camera-position-expected-x-y-z-or-x")
@@ -266,6 +355,12 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
     }
     if is(&s.draw_distance) {
         return i.word().and_then(Amount::parse).map(Command::DrawDistance);
+    }
+    if is(&s.frame_limit) {
+        // Stricter than the ported commands: a number and nothing after
+        // it, so that "fps 20 here, and you?" still goes out as chat.
+        let limit = i.word().and_then(FrameLimit::parse)?;
+        return i.word().is_none().then_some(Command::FrameLimit(limit));
     }
     if is(&s.teleport_to_cam) {
         return Some(Command::TeleportToCamera);
@@ -306,7 +401,22 @@ pub fn parse(text: &str, s: &ChatCommandSettings, mut roll: impl FnMut(u32) -> u
         "/touch" => return Some(i.uuid().map_or(Command::Report(Vec::new()), Command::Touch)),
         "/siton" => return Some(i.uuid().map_or(Command::Report(Vec::new()), Command::SitOn)),
         "/standup" => return Some(Command::StandUp),
-        "/zoffset_up" | "/zoffset_down" | "/zoffset_reset" | "/zoffset" => return Some(Command::Unavailable(hover_unavailable())),
+        // AvatarHoverOffsetStepSize up or down, 0, or a value or +delta;
+        // a value that is not a number does nothing, like the Legacy Viewer.
+        "/zoffset_up" => return Some(Command::HoverHeight(Amount::step(HOVER_STEP))),
+        "/zoffset_down" => return Some(Command::HoverHeight(Amount::step(-HOVER_STEP))),
+        "/zoffset_reset" => {
+            return Some(Command::HoverHeight(Amount {
+                value: 0.0,
+                relative: false,
+            }));
+        }
+        "/zoffset" => {
+            return Some(match i.word() {
+                Some(token) => Amount::parse(token).map_or(Command::Report(Vec::new()), Command::HoverHeight),
+                None => Command::Report(vec![hover_usage().into()]),
+            });
+        }
         _ => {}
     }
     if is(&s.offer_tp) {
@@ -521,6 +631,42 @@ mod tests {
     }
 
     #[test]
+    fn frame_limit_command() {
+        let limit = |text: &str| match cmd(text) {
+            Some(Command::FrameLimit(limit)) => Some(limit),
+            other => {
+                assert_eq!(other, None, "{text}");
+                None
+            }
+        };
+        assert_eq!(limit("fps 120"), Some(FrameLimit::Set(120)));
+        assert_eq!(limit("fps +10"), Some(FrameLimit::Step(10)));
+        assert_eq!(limit("fps -10"), Some(FrameLimit::Step(-10)));
+        assert_eq!(limit("fps 0"), Some(FrameLimit::Off));
+        // a step of nothing is still a step: it turns the limit back on
+        assert_eq!(limit("fps +0"), Some(FrameLimit::Step(0)));
+        // anything else is chat
+        for chat in [
+            "fps",
+            "fps high",
+            "fps 120fps",
+            "fps 59.9",
+            "fps 20 here",
+            "fps 99999999999",
+            "fps?",
+            "FPS 120",
+        ] {
+            assert_eq!(limit(chat), None, "{chat}");
+        }
+        let renamed = ChatCommandSettings {
+            frame_limit: "/fps".into(),
+            ..Default::default()
+        };
+        assert_eq!(parse("fps 120", &renamed, |_| 0), None);
+        assert_eq!(parse("/fps 120", &renamed, |_| 0), Some(Command::FrameLimit(FrameLimit::Set(120))));
+    }
+
+    #[test]
     fn renamed_command() {
         let s = ChatCommandSettings {
             pos: "goto".into(),
@@ -548,6 +694,25 @@ mod tests {
         assert_eq!(cmd("key2name nope"), Some(Command::Report(Vec::new())));
         assert_eq!(cmd(&format!("offertp {id}")), Some(Command::OfferTeleport(id)));
         assert_eq!(cmd(&format!("/siton {id}")), Some(Command::SitOn(id)));
+    }
+
+    #[test]
+    fn hover_height_commands() {
+        let amount = |value, relative| Some(Command::HoverHeight(Amount { value, relative }));
+        assert_eq!(cmd("/zoffset_up"), amount(HOVER_STEP, true));
+        assert_eq!(cmd("/zoffset_down"), amount(-HOVER_STEP, true));
+        assert_eq!(cmd("/zoffset_reset"), amount(0.0, false));
+        assert_eq!(cmd("/zoffset 0.25"), amount(0.25, false));
+        assert_eq!(cmd("/zoffset +0.1"), amount(0.1, true));
+        assert_eq!(cmd("/zoffset -0.1"), amount(-0.1, true));
+        assert_eq!(cmd("/zoffset high"), Some(Command::Report(Vec::new())));
+        assert_eq!(cmd("/zoffset"), Some(Command::Report(vec![hover_usage().into()])));
+        // inside FSCmdLine, like every command of cmd_line_chat
+        let off = ChatCommandSettings {
+            enabled: false,
+            ..Default::default()
+        };
+        assert_eq!(parse("/zoffset_up", &off, |_| 0), None);
     }
 
     #[test]

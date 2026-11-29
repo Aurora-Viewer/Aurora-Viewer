@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h,
+//   newview/llsettingsvo.cpp, newview/llsettingsvo.h
+//     Copyright (C) 2011-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The day cycle editor's work outside the window: loading the day item,
 //! the skies, waters and days it loads frames and tracks from, saving and
 //! applying (LLFloaterEditExtDayCycle, newview/llfloatereditextdaycycle.cpp,
@@ -23,6 +41,10 @@ pub(super) enum DayFetch {
 impl App {
     /// loadInventoryItem for a day cycle item (edit_context "inventory").
     pub(super) fn day_editor_load(&mut self, item: Uuid) {
+        // env_edit_extdaycycle is filtered under @setenv (rlvhandler.cpp)
+        if self.rlva_environment_windows_locked() {
+            return;
+        }
         let Some(it) = self.world.inventory.items.get(&item).cloned() else {
             return;
         };
@@ -58,7 +80,7 @@ impl App {
                 self.day_editor.message = Some((aurora_i18n::tr!("ui-env-editor-load-failed", name = name), true));
                 return true;
             };
-            let rights = Rights::from_item(it.owner_mask, doc.flags());
+            let rights = Rights::from_item(crate::world::inventory::actions::held(&self.world.inventory, &it), doc.flags());
             if rights.save {
                 doc.set_name(&it.name);
                 doc.set_flags(rights.flags(doc.flags()));
@@ -77,14 +99,12 @@ impl App {
         let mut out = Vec::new();
         // onAssetLoadedForInsertion: settings that cannot be transferred or
         // copied make the edited day no-transfer, after SettingsMakeNoTrans
-        let restricted = self
-            .world
-            .inventory
-            .items
-            .get(&item)
-            .is_some_and(|it| it.owner_mask & 0x2000 == 0 || it.owner_mask & 0x8000 == 0);
+        let restricted = self.world.inventory.items.get(&item).is_some_and(|it| {
+            let mask = crate::world::inventory::actions::held(&self.world.inventory, it);
+            mask & 0x2000 == 0 || mask & 0x8000 == 0
+        });
         let edited_no_trans = match self.day_editor.item.and_then(|id| self.world.inventory.items.get(&id)) {
-            Some(it) => it.owner_mask & 0x2000 == 0,
+            Some(it) => crate::world::inventory::actions::held(&self.world.inventory, it) & 0x2000 == 0,
             None => self.day_editor.doc.as_ref().is_some_and(|d| d.flags() & FLAG_NOTRANS != 0),
         };
         let make_no_trans = restricted && !edited_no_trans;
@@ -203,6 +223,12 @@ impl App {
         let Some(mut doc) = self.day_editor.doc.clone() else {
             return;
         };
+        if let Some(name) = new_name.as_deref()
+            && let Err(reason) = crate::text_validation::require(crate::text_validation::Policy::Ascii, name)
+        {
+            self.day_editor.message = Some((reason, true));
+            return;
+        }
         if self.day_editor.saving.is_some() {
             return;
         }
@@ -226,20 +252,40 @@ impl App {
                 self.day_editor.message = Some((aurora_i18n::tr!("ui-env-editor-copied").into(), false));
             }
             (None, Some(it)) => {
+                // renamed too when saved over with another name, as
+                // LLSettingsVOBase::updateInventoryItem does (update_name)
+                self.rename_settings_item(&it, doc.name());
                 self.day_editor.saving = Some(request);
                 self.send(NetCommand::SaveInventoryContent {
                     request,
                     item: it.id,
                     asset_type: 56,
+                    lua: false,
                     data: doc.to_asset(),
                 });
             }
             (name, it) => {
+                let rights = self.day_editor.rights;
+                if !(rights.save && rights.copy) {
+                    // the menu entry is off: a direct call stops here
+                    return;
+                }
                 let inv = &self.world.inventory;
                 let settings_folder = crate::world::inventory::actions::system(inv, 56).unwrap_or(inv.root);
                 let own = it.as_ref().filter(|it| !crate::world::inventory::actions::library(inv, it.id));
                 let parent = own.map_or(settings_folder, |it| it.parent);
-                let next_owner_mask = own.map(|it| it.next_owner_mask);
+                // without transfer at the source, the new item's next owner
+                // gets none either (the defaults otherwise)
+                let next_owner_mask = match own {
+                    Some(it) => Some(rights.next_owner_mask(it.next_owner_mask)),
+                    None if !rights.transfer => self
+                        .settings
+                        .inventory
+                        .creation_permissions
+                        .for_item(aurora_net::inventory::operations::NewItem::Settings(2))
+                        .map(|p| rights.next_owner_mask(p.next_owner)),
+                    None => None,
+                };
                 let name = name.unwrap_or_else(|| doc.name().to_owned());
                 doc.set_name(&name);
                 self.day_editor.saving = Some(request);
@@ -258,9 +304,19 @@ impl App {
     pub(super) fn day_editor_saved(&mut self, result: Result<aurora_net::inventory::InvItem, String>) {
         self.day_editor.saving = None;
         match result {
-            Ok(it) => {
+            Ok(mut it) => {
+                if self.day_editor.item == Some(it.id)
+                    && let Some(doc) = &self.day_editor.doc
+                {
+                    // (trimmed, as the rename sent it)
+                    it.name = doc.name().trim().to_owned();
+                }
                 self.world.inventory.add_items(vec![it.clone()]);
-                self.day_editor.saved(it.id, &it.name, Rights::from_item(it.owner_mask, 0));
+                self.day_editor.saved(
+                    it.id,
+                    &it.name,
+                    Rights::from_item(crate::world::inventory::actions::agent_mask(&it, self.world.agent_id), 0),
+                );
                 log::info!("day cycle saved: {} ({})", it.name, it.asset_id);
             }
             Err(e) => {

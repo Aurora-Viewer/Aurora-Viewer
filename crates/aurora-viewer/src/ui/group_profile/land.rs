@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Land and L$" tab (LLPanelGroupLandMoney, indra/newview/
 //! llpanelgrouplandmoney.cpp, panel_group_land_money.xml, originally LGPL
 //! 2.1): the land the group uses, has left and was given, with our own
@@ -9,12 +20,14 @@
 //! Firestorm.
 
 use super::view::{self, View};
-use super::{GroupAction, GroupProfileUi};
+use super::{GroupAction, GroupWindow};
 use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::Ctx;
 use crate::ui::{menu, widgets};
 use crate::world::group_money::GroupMoneyData;
+use crate::world::worldmap::WorldMap;
+use aurora_i18n::UiUpper;
 use aurora_net::GroupMembership;
 use aurora_net::group_money::{AccountBody, AccountLine, AccountSummary, GroupParcel, LandTotals, Ledger, Transaction, trans};
 use egui::{Color32, FontId, Pos2, Rect, Sense, Vec2};
@@ -45,7 +58,7 @@ pub fn visible(v: &View) -> bool {
     v.member.is_some()
 }
 
-pub fn show(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
+pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
     let Some(me) = v.member else { return };
     if st.land.active != Some(v.id) {
         st.land.active = Some(v.id);
@@ -119,7 +132,7 @@ fn figure(ui: &mut egui::Ui, p: &Palette, value: &str, color: Color32, name: &st
 /// Land in use, available, contributed (processGroupLand's totals), and our
 /// contribution.
 fn stats(
-    st: &mut GroupProfileUi,
+    st: &mut GroupWindow,
     ui: &mut egui::Ui,
     c: &mut Ctx,
     v: &View,
@@ -174,17 +187,17 @@ fn stats(
 
 /// Our contribution, applied when the field is left
 /// (LLPanelGroupLandMoney::impl::applyContribution).
-fn contribution(st: &mut GroupProfileUi, ui: &mut egui::Ui, v: &View, me: &GroupMembership, actions: &mut Vec<GroupAction>) {
+fn contribution(st: &mut GroupWindow, ui: &mut egui::Ui, v: &View, me: &GroupMembership, actions: &mut Vec<GroupAction>) {
     let stored = me.contribution;
     let mut text = st.land.contribution.clone().unwrap_or_else(|| stored.to_string());
-    let resp = ui
-        .add(egui::TextEdit::singleline(&mut text).char_limit(10).desired_width(64.0))
-        .on_hover_text(aurora_i18n::tr!(
-            "ui-group-land-contribution-tip",
-            max = aurora_i18n::integer(i64::from(st.land.max))
-        ));
+    let resp = crate::ui::widgets::restricted_text_field(ui, true, &mut text, crate::ui::widgets::TextPolicy::Digits, |b, _| {
+        egui::TextEdit::singleline(b).char_limit(10).desired_width(64.0)
+    })
+    .on_hover_text(aurora_i18n::tr!(
+        "ui-group-land-contribution-tip",
+        max = aurora_i18n::integer(i64::from(st.land.max))
+    ));
     if resp.has_focus() {
-        text.retain(|ch| ch.is_ascii_digit());
         st.land.contribution = Some(text.clone());
     }
     if resp.lost_focus() {
@@ -222,7 +235,7 @@ fn head_label(ui: &egui::Ui, p: &Palette, text: &str, cell: Rect, right: bool) {
     let mut job = egui::text::LayoutJob::default();
     let mut format = crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, p.muted_dim);
     format.extra_letter_spacing = 0.4;
-    job.append(&text.to_uppercase(), 0.0, format);
+    job.append(&text.ui_upper(), 0.0, format);
     let galley = ui.painter().layout_job(job);
     let x = if right {
         cell.right() - 8.0 - galley.size().x
@@ -235,10 +248,9 @@ fn head_label(ui: &egui::Ui, p: &Palette, text: &str, cell: Rect, right: bool) {
 
 /// The region and the position in it, as Firestorm's "location" column
 /// ("Sim (x, y)").
-fn location(parcel: &GroupParcel) -> String {
-    let x = (parcel.global_x.round() as i64).rem_euclid(256);
-    let y = (parcel.global_y.round() as i64).rem_euclid(256);
-    format!("{} ({x}, {y})", parcel.sim_name)
+fn location(parcel: &GroupParcel, map: &WorldMap) -> String {
+    let (x, y) = map.local_xy(f64::from(parcel.global_x).round(), f64::from(parcel.global_y).round());
+    format!("{} ({}, {})", parcel.sim_name, x.round() as i64, y.round() as i64)
 }
 
 /// "4 096 m²", or "billable / actual m²" when they differ.
@@ -262,7 +274,7 @@ enum ParcelAct {
 }
 
 /// The group's parcels (group_parcel_list).
-fn parcels(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
+fn parcels(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let width = ui.available_width();
     let shares = [1.1_f32, 1.5, 1.1];
@@ -348,7 +360,7 @@ fn parcels(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, data: Option
         }
         widgets::paint_elided(
             ui,
-            &location(parcel),
+            &location(parcel, &c.world.map),
             Pos2::new(text_x, mid),
             x + widths[1] - 8.0 - text_x,
             FontId::proportional(12.5),
@@ -409,7 +421,8 @@ fn parcels(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, data: Option
             ParcelAct::Map => actions.push(GroupAction::ShowOnMap { x, y }),
             ParcelAct::AboutLand => actions.push(GroupAction::AboutLand { x, y }),
             ParcelAct::PlaceProfile => {
-                let pos = glam::Vec3::new(x.rem_euclid(256.0) as f32, y.rem_euclid(256.0) as f32, parcel.global_z);
+                let (lx, ly) = c.world.map.local_xy(x, y);
+                let pos = glam::Vec3::new(lx as f32, ly as f32, parcel.global_z);
                 context::request(ui.ctx(), CtxAction::ShowPlaceInfo(parcel.sim_name.clone(), pos));
             }
         }
@@ -453,7 +466,7 @@ fn chevron(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool)
 }
 
 /// The group's L$: the three pages, the week and its arrows.
-fn money(st: &mut GroupProfileUi, ui: &mut egui::Ui, c: &mut Ctx, v: &View, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
+fn money(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, data: Option<&GroupMoneyData>, actions: &mut Vec<GroupAction>) {
     let p = c.p;
     let ledger = st.land.ledger;
     let page = data.and_then(|d| d.page(ledger));
@@ -694,7 +707,7 @@ mod tests {
             sku: String::new(),
         };
         // ll_round(global) % REGION_WIDTH_UNITS
-        assert_eq!(location(&parcel), "Sablière (30, 0)");
+        assert_eq!(location(&parcel, &WorldMap::default()), "Sablière (30, 0)");
         assert!(parcel_area(&parcel).contains(&aurora_i18n::integer(512)));
         assert!(lindens(-300).starts_with('−'));
         assert!(!lindens(300).starts_with('−'));

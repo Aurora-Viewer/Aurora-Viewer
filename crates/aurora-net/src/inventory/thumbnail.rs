@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterChangeItemThumbnail: free dedicated thumbnail upload, followed
 //! by an AIS patch and authoritative parent re-read (Firestorm, LGPL 2.1).
 
@@ -151,7 +163,7 @@ mod tests {
             requests
         });
         assert_eq!(
-            upload(&reqwest::Client::new(), &base, id, true, vec![255, 79, 0, 1])
+            upload(&crate::test_http_client(), &base, id, true, vec![255, 79, 0, 1])
                 .await
                 .expect("upload"),
             asset
@@ -171,7 +183,7 @@ mod tests {
     #[tokio::test]
     async fn an_upload_without_confirmation_never_supplies_an_asset() {
         let (url, task) = crate::outfits::tests::server(vec![(200, Llsd::new_map())]).await;
-        let error = upload(&reqwest::Client::new(), &url, Uuid::from_u128(1), false, vec![1])
+        let error = upload(&crate::test_http_client(), &url, Uuid::from_u128(1), false, vec![1])
             .await
             .expect_err("no uploader");
         assert!(!error.contains(&url));

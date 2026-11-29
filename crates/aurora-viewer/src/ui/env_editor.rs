@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloaterfixedenvironment.cpp, newview/llpaneleditsky.cpp,
+//   newview/llpaneleditwater.cpp, newview/lltexturectrl.cpp,
+//   newview/lltexturectrl.h, llui/llvirtualtrackball.cpp,
+//   llui/llvirtualtrackball.h, llui/llxyvector.cpp, llui/llxyvector.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Sky and water editors: Firestorm's LLFloaterFixedEnvironmentSky and
 //! LLFloaterFixedEnvironmentWater (newview/llfloaterfixedenvironment.cpp,
 //! llfloatereditenvironmentbase.cpp, floater_fixedenvironment.xml) with the
@@ -145,7 +161,7 @@ impl EnvEditorUi {
 
     /// "SaveSettingAs": the name prompt, filled with the settings' name.
     pub fn ask_save_as(&mut self) {
-        self.save_as = Some(self.name.clone());
+        self.save_as = Some(crate::text_validation::generated_name(&self.name, 63));
     }
 
     /// The tab shown (sky: Atmosphere & Lighting, Clouds, Sun & Moon).
@@ -326,9 +342,10 @@ impl EnvEditorUi {
             // a fixed width: a field following the window would grow it
             let w = 280.0;
             let enabled = self.rights.modify && self.doc.is_some();
-            let r = crate::ui::widgets::text_field(ui, enabled, &mut self.name, |b, _| {
-                egui::TextEdit::singleline(b).desired_width(w).char_limit(63)
-            });
+            let r =
+                crate::ui::widgets::restricted_text_field(ui, enabled, &mut self.name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(w).char_limit(63)
+                });
             // setCommitOnFocusLost: the name is committed when the field is left
             if (r.lost_focus() || r.changed() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                 && let Some(doc) = &mut self.doc
@@ -346,9 +363,11 @@ impl EnvEditorUi {
                 Vec2::new(0.0, 24.0),
             )
             .on_hover_text(aurora_i18n::tr!("ui-env-editor-load-tip"));
-            super::menu::dropdown(&load, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                let order = super::inventory::view::picker_order(ui.ctx(), inv);
-                let items = SettingsCatalog::items_of(inv, kind, |id| order.rank(id));
+            super::menu::dropdown(&load, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+                // the switch stays open in the menu; a name closes it
+                super::environment::order_menu_row(ui, p);
+                let ranks = super::environment::list_ranks(ui.ctx(), inv);
+                let items = SettingsCatalog::items_of(inv, kind, |id| ranks.rank(id));
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-env-editor-no-items")).size(12.0).color(p.muted));
                 }
@@ -492,7 +511,9 @@ impl EnvEditorUi {
                 ui.add_space(6.0);
                 ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
-                ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY).char_limit(63));
+                crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)
+                });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let size = Vec2::new(0.0, 26.0);
@@ -521,7 +542,11 @@ impl EnvEditorUi {
     ) -> bool {
         let chosen = self.picker.show_live(ctx, p, world, images);
         self.wanted_images.extend(self.picker.wanted_images.drain());
-        let slot = self.picking;
+        let slot = self
+            .picker
+            .dropped_slot()
+            .and_then(|i| [TexSlot::Cloud, TexSlot::Sun, TexSlot::Moon, TexSlot::Normal].get(i).copied())
+            .or(self.picking);
         if !self.picker.open {
             self.picking = None;
         }
@@ -583,6 +608,8 @@ impl EnvEditorUi {
                 ui.painter()
                     .rect_stroke(rect, radius, egui::Stroke::new(1.0, p.violet), egui::StrokeKind::Inside);
             }
+            widgets::local_texture::asset(ui, p, rect, Some(id));
+            self.picker.drop_target_slot(ui, rect, false, enabled, slot as usize);
             if resp.clicked() {
                 self.open_texture(slot, label, id);
             }
@@ -990,22 +1017,24 @@ fn xy_pad(ui: &mut egui::Ui, p: &Palette, salt: &str, v: &mut V2, range: f32, lo
         ui.spacing_mut().interact_size.x = 50.0;
         ui.push_id(salt, |ui| {
             changed |= ui
-                .add(
+                .add(widgets::restricted_number(
                     egui::DragValue::new(&mut v.x)
                         .range(-range..=range)
                         .speed(0.01)
                         .max_decimals(2)
                         .prefix("X "),
-                )
+                    widgets::TextPolicy::Decimal,
+                ))
                 .changed();
             changed |= ui
-                .add(
+                .add(widgets::restricted_number(
                     egui::DragValue::new(&mut v.y)
                         .range(-range..=range)
                         .speed(0.01)
                         .max_decimals(2)
                         .prefix("Y "),
-                )
+                    widgets::TextPolicy::Decimal,
+                ))
                 .changed();
         });
     });

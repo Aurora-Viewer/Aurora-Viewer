@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatergroupinvite.cpp, newview/llfloatergroupinvite.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   llmessage/llinstantmessage.h, newview/llpanelgroup.cpp,
+//   newview/llpanelgroup.h, newview/llpanelgroupbulkban.cpp,
+//   newview/llpanelgroupbulkban.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpanelgroupinvite.cpp,
+//   newview/llpanelgroupinvite.h, newview/llpanelgroupnotices.cpp,
+//   newview/llpanelgroupnotices.h, newview/llpanelgrouproles.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the viewer knows of the groups whose profile is open, as LLGroupMgr
 //! keeps it (indra/newview/llgroupmgr.cpp, originally LGPL 2.1): the member
 //! list, the roles, which member has which role, the titles we can wear and
@@ -8,13 +28,19 @@
 
 use aurora_net::groups::{GroupMember, GroupRole, GroupTitle, MembersPage, NoticeSummary, RoleMembersPage, RolesPage};
 use aurora_net::{NetCommand, NetEvent};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Groups kept at most (MAX_CACHED_GROUPS): the least recently opened one
-/// goes first.
+/// that no profile window shows goes first.
 const MAX_CACHED_GROUPS: usize = 20;
+
+/// A member request that never answered (a lost UDP reply; a failed
+/// GroupMemberData POST sends `GroupMembersFailed`) stops holding back the
+/// next one after this.
+const MEMBER_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The notices read, per account: a group's notices are unread once they
 /// arrived after its list was first seen and were never opened.
@@ -85,6 +111,10 @@ pub struct GroupData {
     pub notice: Option<NoticeView>,
     asked_notice: Option<Uuid>,
     accessed: u64,
+    /// A ban asked before the members and roles were known
+    /// (mPendingBanRequest, mPendingBanMemberID): sent once they are; the
+    /// resident, then us.
+    pending_ban: Option<(Uuid, Uuid)>,
 }
 
 impl GroupData {
@@ -95,7 +125,19 @@ impl GroupData {
             .filter(|m| m.last_seen == aurora_net::groups::LastSeen::Online)
     }
 
-    /// The title we wear (the selected one of GroupTitlesReply).
+    /// A ban waits for the group's members and roles (mPendingBanRequest).
+    pub fn ban_pending(&self) -> bool {
+        self.pending_ban.is_some()
+    }
+
+    /// The members, their roles and the role / member pairs are all known
+    /// (isMemberDataComplete, isRoleDataComplete, isRoleMemberDataComplete).
+    fn loaded(&self) -> bool {
+        self.members_complete && self.roles_complete && self.role_members_complete && !self.members.is_empty()
+    }
+
+    /// The title we wear (the selected one of GroupTitlesReply), including
+    /// a blank one. The group profile combo is what hides that blank title.
     pub fn selected_title(&self) -> Option<&GroupTitle> {
         self.titles.iter().find(|t| t.selected)
     }
@@ -132,6 +174,18 @@ pub struct GroupMgr {
     read: HashMap<Uuid, HashSet<Uuid>>,
     read_path: Option<PathBuf>,
     pub out: Vec<NetCommand>,
+    /// (group, resident) banned by `ban_member`, to be told
+    /// (the EjectAvatarFromGroup notice).
+    pub banned: Vec<(Uuid, Uuid)>,
+    /// The groups an open profile window shows (LLGroupMgr's observers):
+    /// never dropped from the cache while shown.
+    observed: HashSet<Uuid>,
+    /// Groups whose member list waits to be asked, oldest first, and the
+    /// request out now: one at a time, one a frame at most
+    /// (LLGroupMgr::sendCapGroupMembersRequest's lastGroupMemberRequestFrame
+    /// and mMemberRequestInFlight).
+    members_queue: VecDeque<Uuid>,
+    member_in_flight: Option<(Uuid, Instant)>,
 }
 
 impl GroupMgr {
@@ -148,16 +202,60 @@ impl GroupMgr {
             .or_else(|| profile.map(|g| i64::from(g.members.max(0))))
     }
 
+    /// What to send this frame, with the next member request when none is
+    /// out.
     pub fn take_commands(&mut self) -> Vec<NetCommand> {
+        self.pump_members(Instant::now());
         std::mem::take(&mut self.out)
     }
 
-    /// createGroupData, the least recently opened group dropped past
-    /// MAX_CACHED_GROUPS (LLGroupMgr::addGroup).
+    /// The next queued member request goes out when the last one answered
+    /// or timed out. Where the Legacy Viewer drops a request asked while
+    /// another is out (and its panel asks again later), Aurora keeps it
+    /// waiting: a copied notice opens up to 10 windows in one frame.
+    fn pump_members(&mut self, now: Instant) {
+        if self
+            .member_in_flight
+            .is_some_and(|(_, sent)| now.duration_since(sent) < MEMBER_REQUEST_TIMEOUT)
+        {
+            return;
+        }
+        self.member_in_flight = None;
+        while let Some(group) = self.members_queue.pop_front() {
+            // forgotten or answered meanwhile: nothing to ask
+            let Some(request) = self.groups.get(&group).and_then(|g| g.member_request) else {
+                continue;
+            };
+            self.member_in_flight = Some((request, now));
+            self.out.push(NetCommand::GroupMembersRequest { group, request });
+            return;
+        }
+    }
+
+    /// The groups the profile windows show now (LLGroupMgr::addObserver /
+    /// removeObserver of each LLPanelGroup).
+    pub fn observe(&mut self, groups: HashSet<Uuid>) {
+        self.observed = groups;
+    }
+
+    #[cfg(test)]
+    pub fn observed(&self) -> &HashSet<Uuid> {
+        &self.observed
+    }
+
+    /// createGroupData, the least recently opened group that no window
+    /// shows dropped past MAX_CACHED_GROUPS (LLGroupMgr::addGroup: "remove
+    /// the oldest un-observed group"; with every group shown, none goes and
+    /// the cache grows past the limit).
     fn data(&mut self, group: Uuid) -> &mut GroupData {
         if !self.groups.contains_key(&group)
             && self.groups.len() >= MAX_CACHED_GROUPS
-            && let Some(oldest) = self.groups.iter().min_by_key(|(_, g)| g.accessed).map(|(id, _)| *id)
+            && let Some(oldest) = self
+                .groups
+                .iter()
+                .filter(|(id, _)| !self.observed.contains(id))
+                .min_by_key(|(_, g)| g.accessed)
+                .map(|(id, _)| *id)
         {
             self.groups.remove(&oldest);
         }
@@ -219,14 +317,16 @@ impl GroupMgr {
     }
 
     /// LLGroupMgr::sendCapGroupMembersRequest: a new request id marks the
-    /// list pending.
+    /// list pending, and the request waits its turn (`pump_members`).
     pub fn request_members(&mut self, group: Uuid) {
         let request = Uuid::new_v4();
         let g = self.data(group);
         g.members.clear();
         g.members_complete = false;
         g.member_request = Some(request);
-        self.out.push(NetCommand::GroupMembersRequest { group, request });
+        if !self.members_queue.contains(&group) {
+            self.members_queue.push_back(group);
+        }
     }
 
     /// sendGroupRoleDataRequest: not again while one is pending.
@@ -327,6 +427,66 @@ impl GroupMgr {
         self.eject(group, members, me);
     }
 
+    /// LLGroupMgrGroupData::banMemberById, from a group chat's members: a
+    /// group whose members and roles are not known yet asks for them and
+    /// keeps the ban until they come; a resident not in the list asks for
+    /// it once more, then gives up; an owner is never banned. The ban, the
+    /// ejection, then the members asked again.
+    pub fn ban_member(&mut self, group: Uuid, member: Uuid, me: Uuid) {
+        if group.is_nil() || member.is_nil() || member == me {
+            return;
+        }
+        let g = self.data(group);
+        if !g.loaded() {
+            g.pending_ban = Some((member, me));
+            let (members, roles, pairs) = (
+                g.members_complete && !g.members.is_empty(),
+                g.roles_complete,
+                g.role_members_complete,
+            );
+            if !members {
+                self.request_members(group);
+            }
+            if !roles {
+                self.request_roles(group);
+            }
+            // the pairs, whose reply sends the ban (processGroupRoleMembersReply)
+            if !members || !roles || !pairs {
+                self.request_role_members(group);
+            }
+            return;
+        }
+        let owner = match g.members.get(&member) {
+            // isInRole(mOwnerRole): the members' list says it
+            Some(m) => m.is_owner,
+            None => {
+                // not in the list: asked once more, then dropped
+                if g.pending_ban.take().is_none() {
+                    g.pending_ban = Some((member, me));
+                    self.request_members(group);
+                    self.request_role_members(group);
+                }
+                return;
+            }
+        };
+        g.pending_ban = None;
+        if owner {
+            log::info!("group {group}: an owner is not banned");
+            return;
+        }
+        self.ban(group, vec![member], me);
+        self.request_members(group);
+        self.request_role_members(group);
+        self.banned.push((group, member));
+    }
+
+    /// The ban kept by `ban_member`, once the group is known.
+    fn send_pending_ban(&mut self, group: Uuid) {
+        if let Some((member, me)) = self.groups.get(&group).filter(|g| g.loaded()).and_then(|g| g.pending_ban) {
+            self.ban_member(group, member, me);
+        }
+    }
+
     /// The ban list (getGroupBanRequestCoro).
     pub fn request_bans(&mut self, group: Uuid) {
         self.out.push(NetCommand::GroupBans {
@@ -352,6 +512,20 @@ impl GroupMgr {
             ids,
             refresh: true,
         });
+    }
+
+    /// A ban the server took outside this window (a ban in all our groups):
+    /// our copy of the list follows, when we have one (createBanEntry /
+    /// removeBanEntry).
+    pub fn note_ban(&mut self, group: Uuid, agent: Uuid, ban: bool) {
+        let Some(bans) = self.groups.get_mut(&group).and_then(|g| g.bans.as_mut()) else {
+            return;
+        };
+        bans.retain(|(id, _)| *id != agent);
+        if ban {
+            // no date, as `ban` adds them
+            bans.push((agent, 0.0));
+        }
     }
 
     /// LLPanelGroupBulkBan::submit: residents banned by name (not ourselves,
@@ -632,6 +806,11 @@ impl GroupMgr {
     pub fn on_event(&mut self, ev: &NetEvent) -> bool {
         match ev {
             NetEvent::GroupMembers(page) => self.on_members(page),
+            NetEvent::GroupMembersFailed { request } => {
+                if self.member_in_flight.is_some_and(|(r, _)| r == *request) {
+                    self.member_in_flight = None;
+                }
+            }
             NetEvent::GroupRoles(page) => self.on_roles(page),
             NetEvent::GroupRoleMembers(page) => self.on_role_members(page),
             NetEvent::GroupTitles { group, request, titles } => match self.groups.get_mut(group) {
@@ -668,6 +847,10 @@ impl GroupMgr {
 
     /// processGroupMembersReply / processCapGroupMembersResponse.
     fn on_members(&mut self, page: &MembersPage) {
+        // an answer, stale or not, frees the way for the next request
+        if self.member_in_flight.is_some_and(|(request, _)| request == page.request) {
+            self.member_in_flight = None;
+        }
         let Some(g) = self.groups.get_mut(&page.group).filter(|g| g.member_request == Some(page.request)) else {
             log::warn!("group members: stale group or request id");
             return;
@@ -753,6 +936,7 @@ impl GroupMgr {
             }
             g.role_members_complete = true;
             g.role_members_request = None;
+            self.send_pending_ban(page.group);
         }
     }
 }
@@ -810,8 +994,19 @@ mod tests {
     fn an_invitation_from_a_menu_asks_the_roles_and_members_again_without_titles_or_notices() {
         let mut mgr = GroupMgr::default();
         mgr.open(G, true);
-        mgr.take_commands();
+        let first = request_of(&mgr.take_commands(), |c| match c {
+            NetCommand::GroupMembersRequest { request, .. } => Some(*request),
+            _ => None,
+        });
         mgr.reload_for_invite(G);
+        // the first member list answers (stale now), freeing the way
+        mgr.on_event(&NetEvent::GroupMembers(Box::new(MembersPage {
+            group: G,
+            request: first,
+            total: 0,
+            members: Vec::new(),
+            whole: true,
+        })));
         let cmds = mgr.take_commands();
         assert!(
             cmds.iter()
@@ -935,6 +1130,40 @@ mod tests {
         assert_eq!(g.online().count(), 2);
     }
 
+    /// GroupTitlesReply is stored as it arrives. A blank title is not
+    /// dropped here (the net parser used to drop it; the profile combo
+    /// hides it).
+    #[test]
+    fn an_empty_title_stays_in_the_profile_data() {
+        let mut mgr = GroupMgr::default();
+        mgr.open(G, true);
+        let cmds = mgr.take_commands();
+        let request = request_of(&cmds, |c| match c {
+            NetCommand::GroupTitlesRequest { request, .. } => Some(*request),
+            _ => None,
+        });
+        mgr.on_event(&NetEvent::GroupTitles {
+            group: G,
+            request,
+            titles: vec![
+                GroupTitle {
+                    title: String::new(),
+                    role: Uuid::from_u128(6),
+                    selected: true,
+                },
+                GroupTitle {
+                    title: "Member".into(),
+                    role: Uuid::nil(),
+                    selected: false,
+                },
+            ],
+        });
+        let blank = mgr.get(&G).unwrap().selected_title().unwrap();
+        assert!(blank.title.is_empty());
+        assert_eq!(blank.role, Uuid::from_u128(6));
+        assert_eq!(mgr.get(&G).unwrap().titles.len(), 2);
+    }
+
     #[test]
     fn titles_follow_our_choice_and_notices_come_once_newest_first() {
         let mut mgr = GroupMgr::default();
@@ -995,5 +1224,181 @@ mod tests {
         assert_eq!(mgr.groups.len(), MAX_CACHED_GROUPS);
         assert!(mgr.get(&Uuid::from_u128(1)).is_none(), "the oldest one went");
         assert!(mgr.get(&Uuid::from_u128(21)).is_some());
+    }
+
+    #[test]
+    fn a_group_a_window_shows_is_kept_past_twenty() {
+        let mut mgr = GroupMgr::default();
+        mgr.observe([Uuid::from_u128(1)].into());
+        for i in 1..=21u128 {
+            mgr.open(Uuid::from_u128(i), false);
+        }
+        assert!(mgr.get(&Uuid::from_u128(1)).is_some(), "shown in a window");
+        assert!(mgr.get(&Uuid::from_u128(2)).is_none(), "the oldest one not shown went");
+        // every group shown: none goes, the cache grows
+        mgr.observe((1..=22u128).map(Uuid::from_u128).collect());
+        mgr.open(Uuid::from_u128(22), false);
+        assert_eq!(mgr.groups.len(), MAX_CACHED_GROUPS + 1);
+    }
+    /// Answer what the manager asked: the members (owners marked), the
+    /// "everyone" role, and the pairs once asked.
+    fn answer(mgr: &mut GroupMgr, members: &[(u128, bool)]) -> Vec<NetCommand> {
+        let mut sent = Vec::new();
+        for _ in 0..4 {
+            let cmds = mgr.take_commands();
+            if cmds.is_empty() {
+                break;
+            }
+            for c in &cmds {
+                let ev = match c {
+                    NetCommand::GroupMembersRequest { group, request } => NetEvent::GroupMembers(Box::new(MembersPage {
+                        group: *group,
+                        request: *request,
+                        total: members.len() as i32,
+                        members: members
+                            .iter()
+                            .map(|(id, owner)| GroupMember {
+                                is_owner: *owner,
+                                ..member(*id, true)
+                            })
+                            .collect(),
+                        whole: true,
+                    })),
+                    NetCommand::GroupRoleDataRequest { group, request } => NetEvent::GroupRoles(Box::new(RolesPage {
+                        group: *group,
+                        request: *request,
+                        total: 1,
+                        roles: vec![role(0, "Everyone")],
+                    })),
+                    NetCommand::GroupRoleMembersRequest { group, request } => NetEvent::GroupRoleMembers(Box::new(RoleMembersPage {
+                        group: *group,
+                        request: *request,
+                        total_pairs: 0,
+                        pairs: Vec::new(),
+                    })),
+                    _ => continue,
+                };
+                mgr.on_event(&ev);
+            }
+            sent.extend(cmds);
+        }
+        sent
+    }
+
+    fn banned_and_ejected(cmds: &[NetCommand], who: Uuid) -> bool {
+        cmds.iter().any(
+            |c| matches!(c, NetCommand::GroupBans { action: Some(a), ids, .. } if *a == aurora_net::groups::ban::CREATE && ids == &[who]),
+        ) && cmds
+            .iter()
+            .any(|c| matches!(c, NetCommand::EjectGroupMembers { members, .. } if members == &[who]))
+    }
+
+    #[test]
+    fn a_ban_from_a_chat_waits_for_the_group_then_goes_out() {
+        let (me, bob) = (Uuid::from_u128(1), Uuid::from_u128(10));
+        let mut mgr = GroupMgr::default();
+        mgr.ban_member(G, bob, me);
+        assert!(mgr.get(&G).is_some_and(GroupData::ban_pending));
+        assert!(!banned_and_ejected(&mgr.out, bob), "nothing sent before the group is known");
+        let cmds = answer(&mut mgr, &[(1, false), (10, false), (12, true)]);
+        assert!(banned_and_ejected(&cmds, bob), "{cmds:?}");
+        assert!(!mgr.get(&G).is_some_and(GroupData::ban_pending));
+        assert_eq!(mgr.banned, [(G, bob)]);
+    }
+
+    #[test]
+    fn a_ban_from_a_chat_never_reaches_an_owner_ourselves_or_a_stranger() {
+        let me = Uuid::from_u128(1);
+        let mut mgr = GroupMgr::default();
+        mgr.ban_member(G, Uuid::from_u128(12), me);
+        let cmds = answer(&mut mgr, &[(1, false), (10, false), (12, true)]);
+        assert!(
+            !cmds
+                .iter()
+                .any(|c| matches!(c, NetCommand::GroupBans { .. } | NetCommand::EjectGroupMembers { .. })),
+            "{cmds:?}"
+        );
+        mgr.ban_member(G, me, me);
+        assert!(mgr.take_commands().is_empty());
+        // not in the list: asked once more, then given up
+        mgr.ban_member(G, Uuid::from_u128(77), me);
+        let cmds = answer(&mut mgr, &[(1, false), (10, false), (12, true)]);
+        assert!(cmds.iter().any(|c| matches!(c, NetCommand::GroupMembersRequest { .. })));
+        assert!(!cmds.iter().any(|c| matches!(c, NetCommand::GroupBans { .. })));
+        assert!(!mgr.get(&G).is_some_and(GroupData::ban_pending));
+        assert!(mgr.banned.is_empty());
+    }
+
+    /// #4964 review: a copy opens up to 10 windows in one frame; their
+    /// member lists are asked one at a time, as LLGroupMgr does.
+    #[test]
+    fn member_lists_are_asked_one_at_a_time() {
+        let mut mgr = GroupMgr::default();
+        let groups: Vec<Uuid> = (1..=3u128).map(Uuid::from_u128).collect();
+        for g in &groups {
+            mgr.open(*g, false);
+        }
+        let asked = |cmds: &[NetCommand]| -> Vec<(Uuid, Uuid)> {
+            cmds.iter()
+                .filter_map(|c| match c {
+                    NetCommand::GroupMembersRequest { group, request } => Some((*group, *request)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = asked(&mgr.take_commands());
+        assert_eq!(first.len(), 1, "one request out");
+        assert_eq!(first[0].0, groups[0]);
+        assert!(asked(&mgr.take_commands()).is_empty(), "the next waits for the answer");
+        mgr.on_event(&NetEvent::GroupMembers(Box::new(MembersPage {
+            group: groups[0],
+            request: first[0].1,
+            total: 0,
+            members: Vec::new(),
+            whole: true,
+        })));
+        let second = asked(&mgr.take_commands());
+        assert_eq!(second.iter().map(|a| a.0).collect::<Vec<_>>(), [groups[1]]);
+        // no answer: the next one goes after the time-out
+        mgr.pump_members(Instant::now() + MEMBER_REQUEST_TIMEOUT + Duration::from_secs(1));
+        let third = asked(&std::mem::take(&mut mgr.out));
+        assert_eq!(third.iter().map(|a| a.0).collect::<Vec<_>>(), [groups[2]]);
+        // a request that failed frees the way at once, not after the time-out
+        let third = third[0].1;
+        mgr.request_members(groups[0]);
+        mgr.on_event(&NetEvent::GroupMembersFailed { request: third });
+        assert_eq!(asked(&mgr.take_commands()).iter().map(|a| a.0).collect::<Vec<_>>(), [groups[0]]);
+        // a group forgotten while waiting is not asked
+        mgr.request_members(groups[0]);
+        mgr.clear(&groups[0]);
+        mgr.member_in_flight = None;
+        assert!(asked(&mgr.take_commands()).is_empty());
+    }
+
+    /// The failure event has to get through `World::apply`, which routes the
+    /// network events to the group data (#4964 review: it was dropped there,
+    /// so the queue waited the whole time-out).
+    #[test]
+    fn a_failed_member_request_frees_the_queue_through_the_world() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (a, b) = (Uuid::from_u128(0xA), Uuid::from_u128(0xB));
+        world.group_data.open(a, false);
+        world.group_data.open(b, false);
+        let asked = |cmds: Vec<NetCommand>| -> Vec<(Uuid, Uuid)> {
+            cmds.into_iter()
+                .filter_map(|c| match c {
+                    NetCommand::GroupMembersRequest { group, request } => Some((group, request)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = asked(world.group_data.take_commands());
+        assert_eq!(first.len(), 1, "one request out");
+        assert!(
+            world.apply(NetEvent::GroupMembersFailed { request: first[0].1 }).is_none(),
+            "kept by the world"
+        );
+        let second = asked(world.group_data.take_commands());
+        assert_eq!(second.iter().map(|r| r.0).collect::<Vec<_>>(), [b], "the next one goes at once");
     }
 }

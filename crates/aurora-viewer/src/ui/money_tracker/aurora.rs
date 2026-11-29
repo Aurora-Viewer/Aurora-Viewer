@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     Copyright (c) 2011 Arrehn Oberlander
+//     Copyright (c) 2015 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_fs_moneytracker_list.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Aurora look of the money tracker (the mockup's variant A, chosen by
 //! the human): the totals received, paid and net, a filter, the newest
 //! transaction first with what it was, and an undo after a deletion.
@@ -7,6 +22,7 @@ use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind, Floater};
 use crate::ui::{fonts, icons, menu};
 use crate::world::World;
+use aurora_i18n::UiUpper;
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -20,7 +36,7 @@ const UNDO_SECONDS: f64 = 8.0;
 /// "+L$ 1,000" / "−L$ 450".
 fn signed_money(x: &Payment) -> String {
     let sign = if x.received { '+' } else { '−' };
-    format!("{sign}L$ {}", aurora_i18n::integer(i64::from(x.amount)))
+    format!("{sign}{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(x.amount)))
 }
 
 /// A total of the head: "+1,825", "−630".
@@ -103,7 +119,7 @@ impl MoneyTrackerUi {
         for (i, (label, value, color)) in tiles.into_iter().enumerate() {
             let tile = Rect::from_min_size(Pos2::new(row.left() + i as f32 * (w + gap), row.top()), Vec2::new(w, row.height()));
             ui.painter().rect_filled(tile, radius, p.field);
-            let label = label.to_uppercase();
+            let label = label.ui_upper();
             widgets::paint_elided(
                 ui,
                 &label,
@@ -122,7 +138,7 @@ impl MoneyTrackerUi {
             );
         }
         let count = self.tracker.payments().len();
-        let since = self.tracker.since().map(crate::ui::chat::hhmm).unwrap_or_default();
+        let since = self.tracker.since().map(crate::ui::chat::hhmm_24).unwrap_or_default();
         ui.label(
             egui::RichText::new(aurora_i18n::tr!("money-tracker-since", time = since, count = count))
                 .size(11.5)
@@ -224,7 +240,7 @@ impl MoneyTrackerUi {
                 painter.rect_filled(rect, radius, p.raised.gamma_multiply(0.6));
             }
             let mid = rect.center().y;
-            let time = crate::ui::chat::hhmm(x.time);
+            let time = crate::ui::chat::hhmm_24(x.time);
             widgets::paint_elided(
                 ui,
                 &time,
@@ -297,7 +313,7 @@ impl MoneyTrackerUi {
                     if menu::item(ui, p, "user-filled", aurora_i18n::tr!("money-tracker-profile")) {
                         actions.push(TrackerAction::Profile(id));
                     }
-                    if menu::item(ui, p, "coin-filled", aurora_i18n::tr!("money-tracker-pay")) {
+                    if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("money-tracker-pay"), world.rlva_can_pay()) {
                         actions.push(TrackerAction::Pay { id, group: false });
                     }
                 }
@@ -305,7 +321,7 @@ impl MoneyTrackerUi {
                     if menu::item(ui, p, "users-group", aurora_i18n::tr!("money-tracker-group-profile")) {
                         actions.push(TrackerAction::GroupProfile(id));
                     }
-                    if menu::item(ui, p, "coin-filled", aurora_i18n::tr!("money-tracker-pay")) {
+                    if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("money-tracker-pay"), world.rlva_can_pay()) {
                         actions.push(TrackerAction::Pay { id, group: true });
                     }
                 }

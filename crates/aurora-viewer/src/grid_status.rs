@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llfloatergridstatus.cpp, newview/llfloatergridstatus.h,
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h
+//     Copyright (C) 2011-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Help › Grid status: the grid's status feed, read off the frame.
 //!
 //! Port of LLFloaterGridStatus::startGridStatusTimer / getGridStatusRSSCoro
@@ -337,10 +355,7 @@ fn decode_entities(s: &str) -> String {
 
 /// GET the feed, at most MAX_FEED bytes.
 async fn fetch(url: &str) -> Result<Vec<Entry>, String> {
-    let http = reqwest::Client::builder()
-        .user_agent(aurora_version::user_agent())
-        .timeout(Duration::from_secs(20))
-        .build()
+    let http = aurora_proxy::http_client(|b| b.user_agent(aurora_version::user_agent()).timeout(Duration::from_secs(20)))
         .map_err(|e| e.to_string())?;
     let response = http.get(url).send().await.map_err(|e| e.to_string())?;
     let mut response = response.error_for_status().map_err(|e| e.to_string())?;

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, llui/llfloater.cpp,
+//   llui/llfloater.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
@@ -56,10 +68,17 @@ fn restore(ctx: &egui::Context, saved: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Save the layout now (on exit, after a restored backup).
+/// Save the layout now (on exit, after a restored backup), on a save
+/// thread (saves.rs); the exit waits for it.
 pub fn save(ctx: &egui::Context) {
     let (generation, mem) = snapshot(ctx);
-    write(generation, &mem);
+    queue(generation, mem);
+}
+
+/// Hands the snapshot's write to a save thread: one after the other, a
+/// snapshot not written yet replaced by the newer one.
+fn queue(generation: u64, mem: egui::Memory) {
+    crate::saves::replace(path(), move || write(generation, &mem));
 }
 
 /// The layout as `ui_layout.ron` holds it (and a settings backup).
@@ -153,12 +172,7 @@ impl Autosave {
         self.room = Some(room);
         if self.mark(released || resized, now) {
             let (generation, mem) = snapshot(ctx);
-            let spawned = std::thread::Builder::new()
-                .name("aurora-layout-save".into())
-                .spawn(move || write(generation, &mem));
-            if let Err(e) = spawned {
-                log::warn!("ui layout not saved: {e}");
-            }
+            queue(generation, mem);
         }
     }
 
@@ -190,6 +204,75 @@ pub fn forget(ctx: &egui::Context) {
     let options = ctx.options(|o| o.clone());
     ctx.memory_mut(|m| *m = egui::Memory::default());
     ctx.options_mut(|o| *o = options);
+}
+
+/// "Reset window positions and sizes" (Preferences › Layout): every
+/// window goes back to its default place and size, expanded, and leaves the
+/// group it was glued to; the settings stay as they are. The Legacy Viewer
+/// has no such button: its floater rects are settings, which only "Reset
+/// All Settings" brings back (LLFloater::storeRectControl,
+/// indra/llui/llfloater.cpp). The windows on screen go back at their next
+/// frame, the others when they open (`take_reset`); the toolstrips, placed
+/// by their default anchor once forgotten here, need nothing more.
+pub(crate) fn reset_windows(ctx: &egui::Context) {
+    windows(ctx, |w| {
+        w.placed.clear();
+        w.links.clear();
+        w.parked_moves.clear();
+        w.resets += 1;
+        w.reset_done.clear();
+        w.live.followed = None;
+        w.live.follow.clear();
+        w.live.settle.clear();
+        w.live.places.clear();
+    });
+}
+
+/// The reset button of one window's title bar (#4756): `reset_windows` for
+/// that window alone. It forgets where the window stood, leaves the group it
+/// was glued to (the rest of the group stays glued and keeps its place), and
+/// takes its default place, size and expanded state at its next frame
+/// (`take_reset`). The other windows and the settings are left as they are.
+/// An Aurora addition: the Legacy Viewer has no per-floater reset.
+pub(crate) fn reset_window(ctx: &egui::Context, id: Id) {
+    let key = id.value();
+    windows(ctx, |w| {
+        let neighbours: Vec<u64> = w
+            .links
+            .iter()
+            .filter_map(|&(a, b)| (a == key).then_some(b).or((b == key).then_some(a)))
+            .collect();
+        w.links.retain(|&(a, b)| a != key && b != key);
+        // what is left of its group is anchored again as a block of its own
+        w.live.reanchor.extend(neighbours);
+        w.placed.remove(&key);
+        w.parked_moves.remove(&key);
+        w.live.follow.remove(&key);
+        w.live.settle.remove(&key);
+        w.live.places.remove(&key);
+        w.live.reset_one.insert(key);
+    });
+    ctx.request_repaint();
+}
+
+/// True once per window after a "Reset window positions and sizes", or
+/// after its own reset button (`reset_window`): the window then takes its
+/// default place, size and expanded state.
+pub(crate) fn take_reset(ctx: &egui::Context, id: Id) -> bool {
+    windows(ctx, |w| {
+        let one = w.live.reset_one.remove(&id.value());
+        let all = w.resets > 0 && w.reset_done.insert(id.value());
+        one || all
+    })
+}
+
+/// `take_reset` would answer true for `id`, without taking it: a window
+/// outside the viewer's comes back inside before it takes its default
+/// place.
+pub(crate) fn reset_pending(ctx: &egui::Context, id: Id) -> bool {
+    windows(ctx, |w| {
+        w.live.reset_one.contains(&id.value()) || (w.resets > 0 && !w.reset_done.contains(&id.value()))
+    })
 }
 
 /// Remove the file; a background save still on its way, older than
@@ -271,10 +354,9 @@ pub(crate) fn move_area(ctx: &egui::Context) -> Rect {
 pub(crate) const TITLE_BAR_H: f32 = 38.0;
 pub(crate) const TITLE_GRIP: f32 = 96.0;
 
-/// Which edges of the room stop the windows (`Settings::windows_stop_*`,
-/// all by default): a window stays whole on the screen on that side; off,
-/// it may cross that edge, its title bar kept within reach. The top edge
-/// always stops them: a title bar above it could not be grabbed.
+/// Enabled stops keep windows whole on those sides (`Settings::windows_stop_*`).
+/// With a stop disabled, a window may cross that edge while its title bar
+/// stays within reach. The top edge always stops windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Edges {
     pub left: bool,
@@ -284,7 +366,7 @@ pub(crate) struct Edges {
 
 impl Default for Edges {
     fn default() -> Self {
-        Edges {
+        Self {
             left: true,
             right: true,
             bottom: true,
@@ -310,8 +392,8 @@ pub(crate) fn set_window_edges(ctx: &egui::Context, edges: Edges) {
     ctx.data_mut(|d| d.insert_temp(edges_id(), edges));
 }
 
-/// The edges that stop the windows (`set_window_edges`); all of them when
-/// nothing set it.
+/// The window stops applied by the viewer. A context without a policy
+/// keeps windows within its bounds.
 pub(crate) fn window_edges(ctx: &egui::Context) -> Edges {
     ctx.data(|d| d.get_temp::<Edges>(edges_id())).unwrap_or_default()
 }
@@ -362,7 +444,7 @@ fn islands_id() -> Id {
 /// An island of the bars was drawn this frame at `rect` (`bars::islands`):
 /// the windows keep their title clear of them (`clear_of_islands`).
 pub(crate) fn island_drawn(ctx: &egui::Context, rect: Rect) {
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
         let islands = d.get_temp_mut_or_default::<(u64, Vec<Rect>)>(islands_id());
         if islands.0 != frame {
@@ -374,7 +456,7 @@ pub(crate) fn island_drawn(ctx: &egui::Context, rect: Rect) {
 
 /// The islands drawn this frame.
 pub(crate) fn islands(ctx: &egui::Context) -> Vec<Rect> {
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data(|d| d.get_temp::<(u64, Vec<Rect>)>(islands_id()))
         .filter(|(drawn, _)| *drawn == frame)
         .map(|(_, rects)| rects)
@@ -499,6 +581,10 @@ struct Live {
     /// Explicit placements may be requested before layout::frame runs;
     /// wait until Slot::shown has recorded their actual result.
     reanchor_after_show: BTreeSet<u64>,
+    /// Windows whose own reset button was pressed (`reset_window`), until
+    /// their next frame takes it: the window is open at the press, so the
+    /// session is enough.
+    reset_one: BTreeSet<u64>,
 }
 
 /// The windows the user places, by `Id::value`; persisted with egui's
@@ -510,6 +596,23 @@ struct Windows {
     /// Windows snapped side by side: they move together (`snap::group`).
     #[serde(default)]
     links: BTreeSet<snap::Link>,
+    /// How many times "Reset window positions and sizes" was pressed, and
+    /// the windows that went back to their defaults since the last press
+    /// (`take_reset`): a window closed at the press goes back the next time
+    /// it opens, whatever session that is.
+    #[serde(default)]
+    resets: u64,
+    #[serde(default)]
+    reset_done: BTreeSet<u64>,
+    /// Windows hidden for a while by their owner, not closed by the user
+    /// (the blocks taken out of the build window): their groups wait for
+    /// them, and a group dragged meanwhile takes them along (`park`).
+    #[serde(default)]
+    parked: BTreeSet<u64>,
+    /// Where each parked window goes when it shows again, its group having
+    /// moved while it was hidden.
+    #[serde(default)]
+    parked_moves: BTreeMap<u64, Pos2>,
     #[serde(skip)]
     live: Live,
 }
@@ -616,7 +719,7 @@ pub(crate) fn slot(ctx: &egui::Context, id: Id) -> Slot {
         let followed = usable(screen).then(|| w.follow(key, screen, room)).flatten();
         let preserve_anchor = followed.is_some() || !sized || w.live.settle.contains_key(&key);
         let limits = w.live.limits.filter(|(window, _)| *window == key).map(|(_, limits)| limits);
-        let mut pos = w.live.places.remove(&key).or(followed);
+        let mut pos = w.live.places.remove(&key).or(followed).or_else(|| w.parked_moves.remove(&key));
         if sized {
             // measured last frame: back where it belongs, unless it is
             // given another place now
@@ -720,6 +823,19 @@ impl Slot {
 }
 
 /// An explicit placement follows the same rule as a completed mouse move.
+/// Window `id` is parked (or no longer): hidden by its owner while closed,
+/// it keeps the windows it is glued to, and follows them if they are moved
+/// meanwhile; shown again, it is glued to them as before.
+pub(crate) fn park(ctx: &egui::Context, id: Id, parked: bool) {
+    windows(ctx, |w| {
+        if parked {
+            w.parked.insert(id.value());
+        } else if w.parked.remove(&id.value()) {
+            w.parked_moves.remove(&id.value());
+        }
+    });
+}
+
 pub(crate) fn reanchor(ctx: &egui::Context, id: Id) {
     windows(ctx, |w| {
         w.live.reanchor_after_show.insert(id.value());
@@ -1153,6 +1269,155 @@ mod tests {
         assert_eq!(1600.0 - rect.right(), 8.0, "{rect:?}");
     }
 
+    /// "Reset window positions and sizes": a window moved, resized and
+    /// minimized takes the rect of its first opening again, expanded; one
+    /// closed at the press does when it opens; "Undo" (the layout taken
+    /// before the press) puts the moved one back.
+    #[test]
+    fn reset_windows_brings_a_moved_resized_minimized_window_back() {
+        const WINDOW: &str = "layout_reset";
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let mut time = 0.0;
+        let mut frames = |ctx: &egui::Context, open: bool| {
+            for _ in 0..3 {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen(1280.0, 720.0)),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    crate::ui::widgets::Floater::new(WINDOW, "Window", Pos2::new(200.0, 150.0), Vec2::new(300.0, 200.0))
+                        .silent()
+                        .show(ui.ctx(), &palette, &mut { open }, |ui| {
+                            ui.label("content");
+                        });
+                });
+                output.textures_delta.clear();
+            }
+        };
+        let rect = |ctx: &egui::Context| ctx.memory(|m| m.area_rect(Id::unique(WINDOW))).expect("shown");
+        let minimized = |ctx: &egui::Context| crate::ui::widgets::floater_minimized(ctx, WINDOW);
+        frames(&ctx, true);
+        let first = rect(&ctx);
+        // moved and resized as by the user, then minimized
+        let moved = Rect::from_min_size(Pos2::new(640.0, 320.0), Vec2::new(420.0, 260.0));
+        crate::ui::widgets::place_floater(&ctx, WINDOW, moved.min, moved.size());
+        frames(&ctx, true);
+        let placed = rect(&ctx);
+        assert_eq!(placed.min, moved.min);
+        assert_ne!(placed.size(), first.size());
+        crate::ui::widgets::minimize_floater(&ctx, WINDOW);
+        frames(&ctx, true);
+        assert!(minimized(&ctx));
+        let before = text(&ctx).expect("layout");
+
+        crate::ui::widgets::reset_windows(&ctx);
+        frames(&ctx, true);
+        assert!(!minimized(&ctx));
+        assert_eq!(rect(&ctx), first);
+        let recorded = windows(&ctx, |w| w.placed[&Id::unique(WINDOW).value()]);
+        assert_eq!(recorded.rect, first);
+
+        // "Undo": the layout of before the press
+        restore(&ctx, &before).expect("restore");
+        frames(&ctx, true);
+        assert!(minimized(&ctx));
+        assert_eq!(rect(&ctx).min, moved.min);
+
+        // closed at the press, still minimized: back when it opens
+        frames(&ctx, false);
+        crate::ui::widgets::reset_windows(&ctx);
+        frames(&ctx, false);
+        assert!(minimized(&ctx), "a closed window is left alone until it opens");
+        frames(&ctx, true);
+        assert!(!minimized(&ctx));
+        assert_eq!(rect(&ctx), first);
+        // once only: moved after the reset, it stays where it is put
+        crate::ui::widgets::place_floater(&ctx, WINDOW, moved.min, moved.size());
+        frames(&ctx, true);
+        assert_eq!(rect(&ctx), placed);
+    }
+
+    /// The reset button of one window's title bar (#4756): that window takes
+    /// the rect of its first opening again, expanded, and leaves its group;
+    /// the other window keeps where it was put, and a later "Reset windows…"
+    /// still reaches both.
+    #[test]
+    fn reset_window_brings_only_that_window_back() {
+        const ONE: &str = "layout_reset_one";
+        const OTHER: &str = "layout_reset_other";
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let mut time = 0.0;
+        let mut frames = |ctx: &egui::Context| {
+            for _ in 0..3 {
+                time += 1.0 / 60.0;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen(1280.0, 720.0)),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    for (id, pos) in [(ONE, Pos2::new(200.0, 150.0)), (OTHER, Pos2::new(700.0, 150.0))] {
+                        crate::ui::widgets::Floater::new(id, "Window", pos, Vec2::new(300.0, 200.0))
+                            .silent()
+                            .show(ui.ctx(), &palette, &mut true, |ui| {
+                                ui.label("content");
+                            });
+                    }
+                });
+                output.textures_delta.clear();
+            }
+        };
+        let rect = |ctx: &egui::Context, id: &str| ctx.memory(|m| m.area_rect(Id::unique(id))).expect("shown");
+        frames(&ctx);
+        let first = rect(&ctx, ONE);
+        let one = Rect::from_min_size(Pos2::new(640.0, 320.0), Vec2::new(420.0, 260.0));
+        let other = Rect::from_min_size(Pos2::new(100.0, 400.0), Vec2::new(360.0, 240.0));
+        crate::ui::widgets::place_floater(&ctx, ONE, one.min, one.size());
+        crate::ui::widgets::place_floater(&ctx, OTHER, other.min, other.size());
+        frames(&ctx);
+        crate::ui::widgets::minimize_floater(&ctx, ONE);
+        frames(&ctx);
+        let other_placed = rect(&ctx, OTHER);
+        assert_eq!(other_placed.min, other.min);
+        let (a, b) = (Id::unique(ONE).value(), Id::unique(OTHER).value());
+        windows(&ctx, |w| w.links.insert(snap::link(a, b)));
+
+        crate::ui::widgets::reset_window(&ctx, ONE);
+        assert!(reset_pending(&ctx, Id::unique(ONE)));
+        assert!(!reset_pending(&ctx, Id::unique(OTHER)));
+        frames(&ctx);
+        assert!(!crate::ui::widgets::floater_minimized(&ctx, ONE));
+        assert_eq!(rect(&ctx, ONE), first);
+        assert_eq!(rect(&ctx, OTHER), other_placed, "the other window is left alone");
+        assert!(windows(&ctx, |w| w.links.is_empty()), "it leaves its group");
+        assert!(!reset_pending(&ctx, Id::unique(ONE)), "taken once");
+
+        // once only: moved after its reset, it stays where it is put
+        crate::ui::widgets::place_floater(&ctx, ONE, one.min, one.size());
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE).min, one.min);
+        // left larger than its default, past where its default place would
+        // fit it: one press brings it back whole, not a step closer
+        let large = Rect::from_min_size(Pos2::new(120.0, 100.0), Vec2::new(1100.0, 560.0));
+        crate::ui::widgets::place_floater(&ctx, ONE, large.min, large.size());
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE).size(), large.size());
+        crate::ui::widgets::reset_window(&ctx, ONE);
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE), first, "one press is enough");
+        crate::ui::widgets::place_floater(&ctx, ONE, one.min, one.size());
+        frames(&ctx);
+        // and "Reset windows…" afterwards still reaches every window
+        crate::ui::widgets::reset_windows(&ctx);
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE), first);
+        assert_ne!(rect(&ctx, OTHER).min, other.min);
+    }
+
     #[test]
     fn layout_round_trip_keeps_window_rects() {
         let ctx = egui::Context::default();
@@ -1215,18 +1480,25 @@ mod tests {
         bottom: false,
     };
 
-    /// By default every edge stops a window: it stays whole on the screen,
-    /// anywhere on it, never above the top.
     #[test]
-    fn by_default_a_window_stays_whole_on_the_screen() {
+    fn a_window_stays_whole_on_the_screen_with_all_stops_enabled() {
         let room = screen(1280.0, 720.0);
         let size = Vec2::new(400.0, 300.0);
-        assert_eq!(Edges::default(), ALL);
         assert_eq!(reach(room, size, ALL), room);
         let keep = |x: f32, y: f32| keep_title_in(room, Pos2::new(x, y), size, ALL);
         assert_eq!(keep(5000.0, 5000.0), Pos2::new(880.0, 420.0));
         assert_eq!(keep(-5000.0, -5000.0), Pos2::new(0.0, 0.0));
         assert_eq!(keep(300.0, 200.0), Pos2::new(300.0, 200.0));
+    }
+
+    #[test]
+    fn old_settings_without_edge_stops_allow_partial_windows_and_keep_saved_choices() {
+        let settings: crate::settings::Settings = serde_json::from_str(r#"{"windows_stop_right":true}"#).unwrap();
+        assert!(!settings.windows_stop_left);
+        assert!(settings.windows_stop_right);
+        assert!(!settings.windows_stop_bottom);
+        let defaults = crate::settings::Settings::default();
+        assert!(!defaults.windows_stop_left && !defaults.windows_stop_right && !defaults.windows_stop_bottom);
     }
 
     /// An edge let open: a window crosses it, by the sides but `TITLE_GRIP`

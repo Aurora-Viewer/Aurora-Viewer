@@ -1,12 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
-use crate::world::portals::unix_time;
-use aurora_net::bridge::portal::{Access, LIFETIME, Portal};
+use crate::world::portals::{LIFETIME, Portal, unix_time};
 pub(super) mod demo;
 pub(super) mod landmark;
 const RETURN_DISTANCE: f32 = 4.0;
 
 pub(super) struct Journey {
-    creator: uuid::Uuid,
     agent: uuid::Uuid,
     portal: Portal,
     source: Portal,
@@ -23,10 +33,15 @@ impl Journey {
             && !world.tp_failed
     }
 
-    fn new(world: &World, creator: uuid::Uuid, source: &Portal, now: Instant) -> Self {
+    /// Its time counted from `now`: the crossing waited for a question.
+    pub(super) fn restarted(mut self, now: Instant) -> Self {
+        self.started = now;
+        self
+    }
+
+    fn new(world: &World, source: &Portal, now: Instant) -> Self {
         let normal = Vec3::new(source.yaw.cos(), source.yaw.sin(), 0.0);
         Self {
-            creator,
             agent: world.agent_id,
             portal: Portal {
                 // Paired endpoint IDs alternate on every crossing. Travelers
@@ -39,7 +54,6 @@ impl Journey {
                 yaw: (-normal.y).atan2(-normal.x),
                 destination: world.region_name(),
                 position: (Vec3::from(source.center) - normal * RETURN_DISTANCE).to_array(),
-                access: source.access,
                 expires: source.expires,
             },
             source: source.clone(),
@@ -54,9 +68,8 @@ impl App {
     pub(super) fn tick_portals(&mut self) {
         let now = Instant::now();
         let unix = unix_time();
-        let endpoint = self.bridge_runtime.query_endpoint();
         let mut state = std::mem::take(&mut self.world.portals);
-        state.sync(&self.world, endpoint.as_ref().map(|endpoint| endpoint.token), unix);
+        state.sync(&self.world, unix);
         if self
             .portal_journey
             .as_ref()
@@ -72,11 +85,11 @@ impl App {
             && let Some(region) = self.world.main_region
         {
             journey.portal.region = region;
+            // Within one region, the portal we came through is our way back.
             if journey.source.region == region {
-                state.share_return(journey.source, journey.creator, self.world.agent.position, now, unix);
+                state.add_return(journey.source, self.world.agent.position, now, unix);
             }
             // Landing points can redirect a request within the same region.
-            // The first shared aperture wins when other travelers arrive.
             if Vec3::from(journey.portal.center).distance(self.world.agent.position) > 10.0 {
                 let normal = Vec3::new(journey.portal.yaw.cos(), journey.portal.yaw.sin(), 0.0);
                 journey.portal.center = (self.world.agent.position + normal * RETURN_DISTANCE).to_array();
@@ -84,11 +97,10 @@ impl App {
             if self.world.main().is_some_and(|r| {
                 crate::world::portals::fits_region(Vec3::from(journey.portal.center), [r.heightmap.size_x, r.heightmap.size_y])
             }) {
-                state.share_return(journey.portal, journey.creator, self.world.agent.position, now, unix);
+                // Ours alone, wherever it stands: nothing is placed in the
+                // world, so no land right is needed for the way back.
+                state.add_return(journey.portal, self.world.agent.position, now, unix);
             }
-        }
-        if let Some(group) = state.take_group_refresh() {
-            self.world.group_data.request_members(group);
         }
         let mut input = self.input;
         if self.camera.free().is_none() && !self.joystick.active {
@@ -110,28 +122,11 @@ impl App {
             Vec3::ZERO
         };
         let crossed = state.update(&self.world, intent, now);
-        let command = state.command(endpoint.as_ref(), now);
         self.world.portals = state;
-        if std::mem::take(&mut self.world.portals.failed) {
-            let message = aurora_i18n::tr!("portal-share-failed");
-            self.portal_ui.notice = Some(message.into());
-            self.world.system_message(message);
-        }
-        if let Some(command) = command {
-            self.send(command);
-        }
-        if let Some((creator, portal)) = crossed {
-            // Ordinary location teleports retain RLVa, maturity, map lookup,
-            // cancellation and simulator access checks (LLAgent::teleportViaLocation).
-            let journey = Journey::new(&self.world, creator, &portal, now);
-            let look_at = Vec3::new(portal.yaw.cos(), portal.yaw.sin(), 0.0);
-            self.teleport_to_location_looking(portal.destination, Vec3::from(portal.position), look_at);
-            if self.world.teleporting {
-                self.portal_journey = Some(journey);
-            }
+        if let Some(portal) = crossed {
+            self.cross_portal(portal, now);
         }
         self.update_place_portal();
-        self.exchange_portal_demo();
         if self.seed_portal_drop_demo() {
             return;
         }
@@ -173,16 +168,14 @@ impl App {
                 }
                 .into(),
                 position: [128.0, 128.0, 25.0],
-                access: if mode == "friends" || mode == "return-private" || mode.starts_with("private-") {
-                    Access::Friends
-                } else {
-                    Access::Everyone
-                },
                 expires: unix + LIFETIME,
             };
+            if mode.ends_with("no-build") {
+                self.demo_close_land();
+            }
+            let build = self.build_right_at(center);
             let mut state = std::mem::take(&mut self.world.portals);
             if mode.starts_with("return") {
-                let creator = uuid::Uuid::from_u128(0xA770);
                 self.portal_ui.open = false;
                 self.panels.chat = false;
                 let tangent = Vec3::new(-ahead.y, ahead.x, 0.0);
@@ -192,29 +185,31 @@ impl App {
                     &mut self.world.agent,
                     &self.settings.camera,
                 );
-                state.share_return(portal.clone(), creator, position, now, unix);
-                let mut announcement = portal.announcement();
-                announcement.creator = Some(creator);
-                for peer in [0xA771, 0xA772] {
-                    let peer = uuid::Uuid::from_u128(peer);
-                    if let Some(wire) = aurora_net::bridge::portal::Message::Open(announcement.clone()).encode() {
-                        state.receive(&self.world, &format!("<auroraPortal>{peer}|{wire}</auroraPortal>"), now, unix);
-                    }
-                }
-            } else if mode == "friends" || mode.starts_with("private-") {
-                self.portal_ui.open = false;
-                self.portal_ui.destination.clear();
-                let owner = uuid::Uuid::from_u128(0xA770);
-                if mode.starts_with("private-") {
-                    self.seed_portal_peer_demo(&mode, portal.clone(), owner);
-                }
-                if let Some(wire) = aurora_net::bridge::portal::Message::Open(portal.announcement()).encode() {
-                    state.receive(&self.world, &format!("<auroraPortal>{owner}|{wire}</auroraPortal>"), now, unix);
-                }
+                state.add_return(portal, position, now, unix);
             } else {
-                state.create(portal, position, now, unix);
+                if mode.starts_with("walk") {
+                    // `portal_demo_input` walks through it from frame 600.
+                    self.portal_ui.open = false;
+                }
+                if let Err(refusal) = state.create(portal, build, position, now, unix) {
+                    self.portal_ui.notice = Some(refusal.message().into());
+                }
             }
             self.world.portals = state;
+        }
+    }
+
+    fn cross_portal(&mut self, portal: Portal, now: Instant) {
+        // Ordinary location teleports retain RLVa, maturity, map lookup,
+        // cancellation and simulator access checks (LLAgent::teleportViaLocation).
+        let journey = Journey::new(&self.world, &portal, now);
+        let look_at = Vec3::new(portal.yaw.cos(), portal.yaw.sin(), 0.0);
+        self.teleport_to_location_looking(portal.destination, Vec3::from(portal.position), look_at);
+        if self.world.teleporting {
+            self.portal_journey = Some(journey);
+        } else if let Some(ask) = self.suitcase_ask.as_mut() {
+            // held for the Hypergrid question: the journey goes with it
+            ask.portal = Some(journey);
         }
     }
 
@@ -316,11 +311,10 @@ impl App {
     }
 
     pub(super) fn portals_window(&mut self, ctx: &egui::Context, palette: &Palette) {
-        let ready = self.demo || self.bridge_runtime.query_endpoint().is_some();
-        let actions = self.portal_ui.show(ctx, palette, &self.world, ready);
+        let actions = self.portal_ui.show(ctx, palette, &self.world);
         if actions.close {
             self.portal_drop = None;
-            self.world.portals.close(unix_time());
+            self.world.portals.close();
         }
         if !actions.create {
             return;
@@ -330,11 +324,6 @@ impl App {
         let Some(location) = crate::slurl::parse(&self.portal_ui.destination).filter(|location| location.grid.is_none()) else {
             return;
         };
-        if let Access::Group(id) = self.portal_ui.access
-            && !self.world.groups.groups.iter().any(|group| group.id == id)
-        {
-            return;
-        }
         let Some(region) = self.world.main_region else { return };
         let yaw = self.world.agent.yaw;
         let mut center = self.world.agent.position + Vec3::new(yaw.cos(), yaw.sin(), 0.0) * 4.0;
@@ -350,6 +339,7 @@ impl App {
         if let Some(floor) = self.scene.preview_floor(&self.world, center, self.world.agent.position.z + 1.0) {
             center.z = floor + crate::world::portals::HEIGHT;
         }
+        let build = self.build_right_at(center);
         let portal = Portal {
             id: uuid::Uuid::new_v4(),
             region,
@@ -357,19 +347,18 @@ impl App {
             yaw,
             destination: location.region,
             position: location.pos.to_array(),
-            access: self.portal_ui.access,
             expires: unix_time() + LIFETIME,
         };
-        if !self
+        if let Err(refusal) = self
             .world
             .portals
-            .create(portal, self.world.agent.position, Instant::now(), unix_time())
+            .create(portal, build, self.world.agent.position, Instant::now(), unix_time())
         {
-            self.portal_ui.notice = Some(aurora_i18n::tr!("portal-invalid").into());
+            self.portal_ui.notice = Some(refusal.message().into());
         }
     }
 
-    pub(super) fn create_portal_at(&mut self, destination: String, position: Vec3, access: Access, center: Vec3, yaw: f32) {
+    pub(super) fn create_portal_at(&mut self, destination: String, position: Vec3, center: Vec3, yaw: f32) {
         let Some(region) = self.world.main_region else { return };
         let valid = self
             .world
@@ -380,6 +369,7 @@ impl App {
         } else {
             crate::slurl::make(&destination, position)
         };
+        let build = self.build_right_at(center);
         let portal = Portal {
             id: uuid::Uuid::new_v4(),
             region,
@@ -387,19 +377,19 @@ impl App {
             yaw,
             destination,
             position: position.to_array(),
-            access,
             expires: unix_time() + LIFETIME,
         };
-        if !valid
-            || !self
-                .world
+        let created = if valid {
+            self.world
                 .portals
-                .create(portal, self.world.agent.position, Instant::now(), unix_time())
-        {
-            self.portal_drop_notice("portal-invalid");
+                .create(portal, build, self.world.agent.position, Instant::now(), unix_time())
+        } else {
+            Err(crate::world::portals::Refusal::Invalid)
+        };
+        if let Err(refusal) = created {
+            self.portal_notice(refusal.message());
         } else {
             self.portal_ui.destination = destination_text;
-            self.portal_ui.access = access;
             self.portal_ui.notice = None;
         }
     }
@@ -430,11 +420,10 @@ mod tests {
             yaw: 0.0,
             destination: "Demo destination".into(),
             position: [128.0, 128.0, 25.0],
-            access: Access::Friends,
             expires: 1120,
         };
         let now = Instant::now();
-        let mut outward = Journey::new(&world, world.agent_id, &source, now);
+        let mut outward = Journey::new(&world, &source, now);
         // Supply the region name normally provided by the region handshake.
         outward.portal.destination = "Demo source".into();
         assert!(!outward.arrived, "a teleport request is not an arrival");
@@ -445,8 +434,7 @@ mod tests {
             "the return is behind the arrival"
         );
         assert_eq!(outward.portal.expires, source.expires);
-        assert_eq!(outward.portal.access, source.access);
-        let back = Journey::new(&world, world.agent_id, &outward.portal, now);
+        let back = Journey::new(&world, &outward.portal, now);
         assert_eq!(back.portal.id, source.id);
         assert!(Vec3::from(back.portal.center).distance(Vec3::from(source.center)) < 1e-5);
         assert_eq!(back.portal.position, source.position);

@@ -119,14 +119,14 @@ fn object_profile_edits_name_and_description_directly_through_native_messages() 
     h.type_and_commit("Profile renamed");
     let (commands, _, _) = h.profile.take_output();
     assert!(commands.iter().any(
-        |command| matches!(command, NetCommand::Build(BuildCmd::SetName { handle, local_id, name })
-        if *handle == h.key.region && *local_id == h.key.local_id && name == "Profile renamed")
+        |command| matches!(command, NetCommand::Build(BuildCmd::SetName { handle, local_ids, name })
+        if *handle == h.key.region && local_ids == &[h.key.local_id] && name == "Profile renamed")
     ));
     h.click("Original description");
     h.type_and_commit("Changed description");
     assert!(h.profile.take_output().0.iter().any(
-        |command| matches!(command, NetCommand::Build(BuildCmd::SetDescription { local_id, description, .. })
-        if *local_id == h.key.local_id && description == "Changed description")
+        |command| matches!(command, NetCommand::Build(BuildCmd::SetDescription { local_ids, description, .. })
+        if local_ids == &[h.key.local_id] && description == "Changed description")
     ));
 }
 
@@ -265,8 +265,8 @@ fn object_profile_hud_edits_only_its_root_and_resolves_the_group_name() {
     h.click("HUD root");
     h.type_and_commit("Edited HUD");
     assert!(h.profile.take_output().0.iter().any(
-        |command| matches!(command, NetCommand::Build(BuildCmd::SetName { local_id, name, .. })
-        if *local_id == key.local_id && name == "Edited HUD")
+        |command| matches!(command, NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })
+        if local_ids == &[key.local_id] && name == "Edited HUD")
     ));
 }
 
@@ -290,4 +290,20 @@ fn object_profile_keeps_its_live_properties_subscription_without_holding_other_s
         local_ids: vec![h.key.local_id],
     });
     assert!(h.profile.retain_selection(&h.world, &mut command));
+}
+
+/// #4864: the Object profile keeps the size it is given, at its default,
+/// its minimum and enlarged, at every interface and text scale: its rows
+/// measured a little wider than the room they were given, and the window
+/// grew by that at every frame of a resize until it filled the screen.
+#[test]
+fn object_profile_keeps_its_size() {
+    crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+        "object_profile",
+        &[egui::vec2(490.0, 760.0), egui::vec2(380.0, 420.0), egui::vec2(900.0, 700.0)],
+        &[(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (1.0, 1.4), (1.0, 2.0)],
+        Harness::new,
+        |h, ctx, p| h.profile.show(ctx, p, &mut h.world, &h.facts),
+        |_, _, _, _, _| {},
+    );
 }

@@ -48,11 +48,30 @@ pub fn card<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui) 
 
 /// A card's title row: the title in ink, a note on the right in muted.
 pub fn card_title(ui: &mut egui::Ui, p: &Palette, title: &str, right: &str) {
+    card_title_tagged(ui, p, title, right, None, "");
+}
+
+/// A card's title, with `lead` on its right, and before it `rest`, cut
+/// short when the room runs out; frame generation's tag, on `fg`'s colour,
+/// ends the line (the frame time card: why, then its frame rates, whole).
+pub fn card_title_tagged(ui: &mut egui::Ui, p: &Palette, title: &str, lead: &str, fg: Option<egui::Color32>, rest: &str) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).size(13.0).strong().color(p.ink));
-        if !right.is_empty() {
+        if !lead.is_empty() || !rest.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(right).size(BODY).color(p.muted)).truncate());
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(fill) = fg {
+                    crate::ui::perf::fg_tag(ui, p, BODY, fill);
+                }
+                let text = |s: &str| egui::RichText::new(s).size(BODY).color(p.muted);
+                if rest.is_empty() {
+                    ui.add(egui::Label::new(text(lead)).truncate());
+                } else {
+                    if !lead.is_empty() {
+                        ui.add(egui::Label::new(text(lead)).wrap_mode(egui::TextWrapMode::Extend));
+                    }
+                    ui.add(egui::Label::new(text(rest)).truncate());
+                }
             });
         }
     });
