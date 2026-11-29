@@ -8,6 +8,22 @@
 use aurora_translate::Architecture;
 use std::path::{Path, PathBuf};
 
+/// A companion file downloaded beside the model in its folder (such as
+/// `tokenizer.json` for safetensors models).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtraFile {
+    pub file: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+    pub url: &'static str,
+}
+
+impl ExtraFile {
+    pub fn sha256_bytes(&self) -> Option<[u8; 32]> {
+        parse_sha256(self.sha256)
+    }
+}
+
 /// A model of the catalogue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Model {
@@ -17,7 +33,7 @@ pub struct Model {
     pub id: &'static str,
     /// As its authors name it (not translated).
     pub name: &'static str,
-    /// The GGUF file, as published.
+    /// The model file (GGUF or safetensors), as published.
     pub file: &'static str,
     pub size: u64,
     /// Hex, the file's LFS object id.
@@ -25,6 +41,8 @@ pub struct Model {
     /// `https://huggingface.co/<repo>/resolve/<commit>/<file>`: a fixed
     /// revision, never `main`.
     pub url: &'static str,
+    /// Companion files downloaded into the same folder before the model.
+    pub extra_files: &'static [ExtraFile],
     /// The Hugging Face repository, shown as its source.
     pub repo: &'static str,
     /// Its licence, as its repository states it (SPDX).
@@ -36,56 +54,62 @@ pub struct Model {
     pub description: &'static str,
 }
 
-/// The models offered, in this order after the recommended one. Sizes and
-/// hashes from the Hugging Face API (`/api/models/<repo>/tree/<commit>`),
-/// checked against the files.
+/// The specialized translation models offered, ordered from smallest to
+/// largest with no single model marked recommended. Sizes and hashes from
+/// the Hugging Face API (`/api/models/<repo>/tree/<commit>`), checked
+/// against the files.
 pub const MODELS: &[Model] = &[
+    // Tencent Hy-MT3 1.8B imatrix Q4_K_M GGUF (hunyuan-dense, Apache-2.0,
+    // 102 languages including all 16 chat languages).
     Model {
-        id: "qwen2.5-1.5b-instruct-q4_k_m",
-        name: "Qwen2.5 1.5B Instruct",
-        file: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        size: 1_117_320_736,
-        sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        repo: "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+        id: "hy-mt3-1.8b-q4_k_m",
+        name: "Hy-MT3 1.8B",
+        file: "Hy-MT3-1.8B-Q4_K_M.gguf",
+        size: 1_348_432_160,
+        sha256: "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+        url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q4_K_M.gguf",
+        extra_files: &[],
+        repo: "tencent/Hy-MT3-1.8B-GGUF",
         license: "Apache-2.0",
-        architecture: Architecture::Qwen2,
-        recommended: true,
-        description: "ui-options-translate-model-qwen25-1-5b-memory",
-    },
-    // (mostly Q5_0, its width not being a multiple of 256: in this engine
-    // its first token comes later than the 1.5B's, not sooner)
-    Model {
-        id: "qwen2.5-0.5b-instruct-q4_k_m",
-        name: "Qwen2.5 0.5B Instruct",
-        file: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        size: 491_400_032,
-        sha256: "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
-        url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        repo: "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
-        license: "Apache-2.0",
-        architecture: Architecture::Qwen2,
+        architecture: Architecture::HunyuanDense,
         recommended: false,
-        description: "ui-options-translate-model-qwen25-0-5b",
+        description: "ui-options-translate-model-hy-mt3-1-8b",
     },
-    // Unsloth's quantization of Qwen/Qwen3-4B-Instruct-2507 (Qwen publishes
-    // no GGUF of the 2507 instruct): the non-thinking instruct, ChatML.
-    // Better translations than the 1.5B (examples/spike.rs, 30 chat lines
-    // into German and English: 37 of 45 right against 27), at 2.5 times the
-    // time a line and, in the viewer, 7.3 GiB of working set against 2.9
-    // (10.6 GiB of commit against 3.2).
+    // Google TranslateGemma 4B IT quantized to Q4_K_M GGUF (Gemma 3, 55 languages).
     Model {
-        id: "qwen3-4b-instruct-2507-q4_k_m",
-        name: "Qwen3 4B Instruct 2507",
-        file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        size: 2_497_281_120,
-        sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
-        url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        repo: "unsloth/Qwen3-4B-Instruct-2507-GGUF",
-        license: "Apache-2.0",
-        architecture: Architecture::Qwen3,
+        id: "translategemma-4b-it-q4_k_m",
+        name: "TranslateGemma 4B IT",
+        file: "translategemma-4b-it.Q4_K_M.gguf",
+        size: 2_489_909_760,
+        sha256: "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330",
+        url: "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/d37868f759d2f817a43d28dd80cf9f982ffa62fd/translategemma-4b-it.Q4_K_M.gguf",
+        extra_files: &[],
+        repo: "mradermacher/translategemma-4b-it-GGUF",
+        license: "Gemma",
+        architecture: Architecture::Gemma3,
         recommended: false,
-        description: "ui-options-translate-model-qwen3-4b",
+        description: "ui-options-translate-model-translategemma-4b",
+    },
+    // Meta NLLB-200 Distilled 1.3B (M2M100 encoder-decoder, safetensors PR #5
+    // on facebook/nllb-200-distilled-1.3B, with its tokenizer.json beside it).
+    Model {
+        id: "nllb-200-distilled-1.3b",
+        name: "NLLB-200 Distilled 1.3B",
+        file: "model.safetensors",
+        size: 5_482_673_832,
+        sha256: "b1906bf1213d4a5a2762dcde6a78805a32b9e827d6118856a59afc901fc93b5d",
+        url: "https://huggingface.co/facebook/nllb-200-distilled-1.3B/resolve/f9e6ff7fc090740fcce5af7d7636cb27a33d0f18/model.safetensors",
+        extra_files: &[ExtraFile {
+            file: "tokenizer.json",
+            size: 17_331_176,
+            sha256: "e316b82de11d0f951f370943b3c438311629547285129b0b81dadabd01bca665",
+            url: "https://huggingface.co/facebook/nllb-200-distilled-1.3B/resolve/f9e6ff7fc090740fcce5af7d7636cb27a33d0f18/tokenizer.json",
+        }],
+        repo: "facebook/nllb-200-distilled-1.3B",
+        license: "CC-BY-NC-4.0",
+        architecture: Architecture::Nllb,
+        recommended: false,
+        description: "ui-options-translate-model-nllb-1-3b",
     },
 ];
 
@@ -107,10 +131,28 @@ pub fn recommended() -> &'static Model {
     ordered().next().expect("the catalogue is not empty")
 }
 
+fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+    let hex = hex.as_bytes();
+    if hex.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        let pair = std::str::from_utf8(&hex[i * 2..i * 2 + 2]).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(out)
+}
+
 impl Model {
     /// Where it is once downloaded under `models`.
     pub fn path_in(&self, models: &Path) -> PathBuf {
         models.join(self.id).join(self.file)
+    }
+
+    /// Combined size of the model file and any companion files.
+    pub fn total_size(&self) -> u64 {
+        self.size + self.extra_files.iter().map(|f| f.size).sum::<u64>()
     }
 
     /// Its one-line description, in the interface's language.
@@ -120,16 +162,7 @@ impl Model {
 
     /// The SHA-256 a download must have.
     pub fn sha256_bytes(&self) -> Option<[u8; 32]> {
-        let hex = self.sha256.as_bytes();
-        if hex.len() != 64 {
-            return None;
-        }
-        let mut out = [0u8; 32];
-        for (i, byte) in out.iter_mut().enumerate() {
-            let pair = std::str::from_utf8(&hex[i * 2..i * 2 + 2]).ok()?;
-            *byte = u8::from_str_radix(pair, 16).ok()?;
-        }
-        Some(out)
+        parse_sha256(self.sha256)
     }
 }
 
@@ -139,20 +172,25 @@ mod tests {
 
     #[test]
     fn every_model_is_pinned_to_a_commit_with_its_size_and_hash() {
-        for m in MODELS {
-            let commit = m
-                .url
-                .strip_prefix(&format!("https://huggingface.co/{}/resolve/", m.repo))
-                .and_then(|rest| rest.strip_suffix(&format!("/{}", m.file)))
-                .unwrap_or_else(|| panic!("{}: not https://huggingface.co/<repo>/resolve/<commit>/<file>", m.id));
+        let check_pinned = |id: &str, repo: &str, file: &str, url: &str, sha256: &str, size: u64| {
+            let commit = url
+                .strip_prefix(&format!("https://huggingface.co/{repo}/resolve/"))
+                .and_then(|rest| rest.strip_suffix(&format!("/{file}")))
+                .unwrap_or_else(|| panic!("{id}/{file}: not https://huggingface.co/<repo>/resolve/<commit>/<file>"));
             assert!(
                 commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
-                "{}: {commit} is no commit",
-                m.id
+                "{id}/{file}: {commit} is no commit",
             );
-            assert!(m.sha256_bytes().is_some(), "{}: its SHA-256", m.id);
-            assert!(m.sha256.bytes().all(|b| !b.is_ascii_uppercase()));
-            assert!(m.size > 0 && m.file.ends_with(".gguf"));
+            assert!(parse_sha256(sha256).is_some(), "{id}/{file}: its SHA-256");
+            assert!(sha256.bytes().all(|b| !b.is_ascii_uppercase()));
+            assert!(size > 0);
+        };
+        for m in MODELS {
+            check_pinned(m.id, m.repo, m.file, m.url, m.sha256, m.size);
+            assert!(m.file.ends_with(".gguf") || m.file.ends_with(".safetensors"));
+            for extra in m.extra_files {
+                check_pinned(m.id, m.repo, extra.file, extra.url, extra.sha256, extra.size);
+            }
             assert!(!m.license.is_empty() && !m.name.is_empty());
             assert!(
                 m.id.bytes()
@@ -173,8 +211,8 @@ mod tests {
         files.sort_unstable();
         files.dedup();
         assert_eq!(files.len(), MODELS.len());
-        assert_eq!(MODELS.iter().filter(|m| m.recommended).count(), 1);
-        assert!(recommended().recommended);
+        assert!(MODELS.iter().filter(|m| m.recommended).count() <= 1);
+        assert_eq!(recommended().id, ordered().next().unwrap().id);
         assert_eq!(ordered().count(), MODELS.len());
         assert_eq!(get(MODELS[1].id), Some(&MODELS[1]));
         assert_eq!(get("nothing"), None);
