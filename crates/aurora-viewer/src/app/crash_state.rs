@@ -682,9 +682,10 @@ mod tests {
         assert!(dlaa.split(',').any(|w| w == "aa-dlaa") && !dlaa.contains("aa-fsr"), "{dlaa}");
         // FSR standing in for DLSS: the setting's word
         assert!(words(None).split(',').any(|w| w == "aa-fsr2"), "{}", words(None));
-        // the report keeps both DLSS words
+        // the report keeps both DLSS words, and FSR's
         assert!(crate::crash::summary_state_value(&dlss).is_some(), "{dlss}");
         assert!(crate::crash::summary_state_value(&dlaa).is_some(), "{dlaa}");
+        assert!(crate::crash::summary_state_value(&words(None)).is_some(), "{}", words(None));
     }
 
     #[test]
