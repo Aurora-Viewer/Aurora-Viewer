@@ -568,6 +568,11 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
                 super::status_menu(ui, p, st.status, action);
+                // the balance block beside it is not drawn while the balance
+                // is hidden: its switch stays reachable here, not only in
+                // Preferences
+                menu::separator(ui, p);
+                super::balance_switch(ui, p, st, action);
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
                 super::balance_menu(ui, p, st, action);

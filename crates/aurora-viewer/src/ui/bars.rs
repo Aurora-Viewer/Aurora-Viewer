@@ -558,14 +558,23 @@ pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) 
     set
 }
 
+/// "Show the L$ balance" alone. The Legacy Viewer keeps it in the status
+/// bar's right click (menu_hide_navbar.xml), which is still there once the
+/// balance is hidden; here the online status block's right click carries it
+/// too, since a hidden balance block is not drawn and has no right click.
+pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let shown = st.show_balance;
+    if menu::check(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), shown, true) {
+        *action = BarAction::ShowBalance(!shown);
+    }
+}
+
 /// The balance's right click (the account island's in the islands): the
 /// Legacy Viewer's "Show Currency Balance" of its status bar menu
 /// (menu_hide_navbar.xml, FSShowCurrencyBalanceInStatusbar), then Buy L$.
 pub(super) fn balance_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
     let shown = st.show_balance;
-    if menu::check(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), shown, true) {
-        *action = BarAction::ShowBalance(!shown);
-    }
+    balance_switch(ui, p, st, action);
     // the L$ received and spent under it, each on its own: nowhere to show
     // them while it is hidden
     let rows = st.balance_rows;
