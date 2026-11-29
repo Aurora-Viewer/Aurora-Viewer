@@ -1385,6 +1385,49 @@ mod imp {
     #[cfg(windows)]
     static GIVEN_UP: AtomicBool = AtomicBool::new(false);
 
+    /// Windows: the device made through the interposer while `slInit` was
+    /// in effect, which Streamline attached to whether DLSS starts on it or
+    /// not (DLSS off, a refused start, an adapter without the DLSS
+    /// extensions). Held so that the shutdown comes while it lives
+    /// ([`detach`]), not at the next instance ([`fresh`]), by when its
+    /// renderer may have destroyed it. Let go under the lock ([`STARTED`]).
+    #[cfg(windows)]
+    static ATTACHED: Mutex<Option<wgpu::Device>> = Mutex::new(None);
+
+    /// Windows: `device` was made through the interposer; Streamline holds
+    /// it until `slShutdown` if `slInit` is in effect ([`ATTACHED`]).
+    #[cfg(windows)]
+    fn held_attached(device: &wgpu::Device) {
+        if INITED.load(Ordering::Relaxed) {
+            *ATTACHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(device.clone());
+        }
+    }
+
+    /// Windows: the device Streamline attached to ([`ATTACHED`]) is let go,
+    /// only `only`'s when given. With nothing started on it, the library is
+    /// shut down first, while the device still lives (a start is ended by
+    /// [`end`], which holds its own device). Not after a start left on a lost
+    /// device ([`GIVEN_UP`]), which a shutdown would call into. Under the
+    /// lock (`held`).
+    #[cfg(windows)]
+    fn detach(held: &Option<Started>, only: Option<&wgpu::Device>) {
+        let mut attached = ATTACHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(device) = attached.as_ref() else {
+            return;
+        };
+        if only.is_some_and(|d| !same(d, device)) {
+            return;
+        }
+        if held.is_none()
+            && !GIVEN_UP.load(Ordering::Relaxed)
+            && let Some(lib) = sl::loaded()
+        {
+            shut_down(lib);
+        }
+        // (the device goes after the shutdown, when this held it last)
+        *attached = None;
+    }
+
     /// The viewport of the next feature: each feature its own, never
     /// reused in the process (a retired one is freed later, beside the
     /// next).
@@ -1672,6 +1715,10 @@ mod imp {
                 *opened = None;
             }
         }
+        // Windows: with nothing started on it, the library shut down now,
+        // with the device it attached to (DLSS off, refused)
+        #[cfg(windows)]
+        detach(&held, Some(device));
         if !held.as_ref().is_some_and(|st| same(&st.device, device)) {
             return;
         }
@@ -1711,7 +1758,11 @@ mod imp {
         // open now is let go under Streamline's lock, which `with_started` reads it
         // under, so that thread cannot start Streamline on its device from here,
         // and the flag goes, so that the next device's own start is not
-        // taken for that thread's (it is ended as any other).
+        // taken for that thread's (it is ended as any other). Windows: with
+        // nothing started, the library is shut down first, while the device it
+        // attached to still lives ([`detach`]).
+        #[cfg(windows)]
+        detach(&held, None);
         *opened() = None;
         LEFT_BEHIND.store(false, Ordering::Relaxed);
         let Some(old) = held.take() else {
@@ -1731,6 +1782,10 @@ mod imp {
     /// there as on a device of [`request_device`]; without, DLSS is not
     /// offered while the headset owns the device, and Preferences says why.
     pub(crate) fn opened_for_xr(adapter: &wgpu::Adapter, device: &wgpu::Device, with_dlss: bool) {
+        // (with the interposer as the loader, `xr_entry`, Streamline
+        // attached to it either way)
+        #[cfg(windows)]
+        held_attached(device);
         if with_dlss {
             *opened() = Some((adapter.clone(), device.clone()));
             log::info!(
@@ -1934,8 +1989,10 @@ mod imp {
     /// to the first device made through the interposer after `slInit`, and
     /// to no other until `slShutdown`, which must come while the device it
     /// holds lives (its plugins free their objects there). So the shutdown
-    /// comes when a start ends, as on Linux ([`end`]), with the device,
-    /// and again here when nothing is started. A start left on a lost
+    /// comes when a start ends, as on Linux ([`end`]), with the device;
+    /// with nothing started, when the device it attached to is let go
+    /// ([`detach`]); and here only for what neither reached (the library
+    /// no longer holds a device then). A start left on a lost
     /// device ([`abandon`]) cannot be shut down safely, nor let go, as
     /// sl-ngx does: DLSS stays off until the viewer restarts
     /// ([`GIVEN_UP`]). Under the lock (`held`).
@@ -2031,12 +2088,21 @@ mod imp {
                 log::error!("DLSS: {e} on {}: FSR draws", adapter.get_info().name);
                 // SAFETY: `opened` was opened from this adapter with the
                 // descriptor's features and limits
-                return unsafe { adapter.create_device_from_hal::<Vulkan>(opened, desc) }.ok();
+                let pair = unsafe { adapter.create_device_from_hal::<Vulkan>(opened, desc) }.ok();
+                // (made through the interposer all the same: Streamline
+                // attached to it)
+                #[cfg(windows)]
+                if let Some((device, _)) = &pair {
+                    held_attached(device);
+                }
+                return pair;
             }
         };
         // SAFETY: as above
         match unsafe { adapter.create_device_from_hal::<Vulkan>(opened, desc) } {
             Ok(pair) => {
+                #[cfg(windows)]
+                held_attached(&pair.0);
                 *self::opened() = Some((adapter.clone(), pair.0.clone()));
                 log::info!("DLSS: device opened with the DLSS extensions on {}", adapter.get_info().name);
                 Some(pair)
