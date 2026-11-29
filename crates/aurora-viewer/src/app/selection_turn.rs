@@ -2,7 +2,8 @@
 //! FSTurnAvatarToSelectedObject, on). Port of the turn in
 //! LLToolSelect::handleObjectSelection (indra/newview/lltoolselect.cpp) and
 //! of the rotation-only walk it starts (LLAgent::startAutoPilotGlobal with a
-//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp).
+//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp), both
+//! originally LGPL 2.1.
 //!
 //! It turns only while the camera is off the avatar (an Alt zoom, the
 //! camera moved by the build tools): with the camera behind the avatar, it

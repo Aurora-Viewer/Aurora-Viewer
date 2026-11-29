@@ -4,7 +4,7 @@
 //! LLAgent::stopFidget (indra/newview/llagent.cpp), called from
 //! LLVOAvatar::idleUpdate while a stand is signalled
 //! (indra/newview/llvoavatar.cpp), and of LLAgent::onAnimStop, which stops
-//! the variant when the stand ends.
+//! the variant when the stand ends (originally LGPL 2.1).
 //!
 //! Aurora leaves it out while its own AO is on, whose stands replace the
 //! stock one (a scripted AO that overrides Standing already removes the

@@ -180,7 +180,8 @@ impl App {
                 Row::text("about-language", aurora_i18n::language()),
                 Row::text("about-window-size", format!("{w} × {h} px")),
                 Row::text("about-ui-scale", format!("{:.0} %", s.ui_scale * 100.0)),
-                if s.rlva_enabled {
+                // (RlvHandler::isEnabled: what runs, not the preference)
+                if self.rlva_switch.running() {
                     Row::text("about-rlva", crate::world::rlva::VERSION)
                 } else {
                     Row::key("about-rlva", "about-off")
@@ -200,10 +201,7 @@ impl App {
                 None => vec![Row::key("about-os", "about-reading")],
             },
         });
-        let aa = ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
-            .get(s.antialiasing as usize)
-            .copied()
-            .unwrap_or("?");
+        let aa = aa_name(s.antialiasing, renderer.dlss_drawing());
         sections.push(Section {
             icon: "photo-filled",
             title: "about-section-graphics",
@@ -294,6 +292,21 @@ impl App {
 /// out, the server version kept (LLAppViewer::getViewerInfo with
 /// AboutPositionRLVShowLoc, indra/newview/llappviewer.cpp: "You are in
 /// [REGION]").
+/// The anti-aliasing a frame is drawn with, for Help › About and the
+/// Dev Toolbox: the setting's, except FSR 3.1's place taken by DLSS, which
+/// the setting cannot tell from the FSR that stands in for a DLSS that
+/// failed or is still being made (`Renderer::dlss_drawing`).
+pub(super) fn aa_name(antialiasing: u8, dlss: Option<aurora_render::DlssDrawing>) -> &'static str {
+    match (antialiasing, dlss) {
+        (7, Some(aurora_render::DlssDrawing::Dlss)) => "NVIDIA DLSS",
+        (7, Some(aurora_render::DlssDrawing::Dlaa)) => "NVIDIA DLAA",
+        _ => ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
+            .get(antialiasing as usize)
+            .copied()
+            .unwrap_or("?"),
+    }
+}
+
 pub(super) fn place_rows(hidden: bool, region: &str, at: glam::Vec3) -> Vec<Row> {
     if hidden {
         return vec![Row::key("about-region", "rlva-hidden-region")];
