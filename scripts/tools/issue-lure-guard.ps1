@@ -458,11 +458,22 @@ function Test-LureHandled([string[]]$Bodies, [long]$CommentId) {
     $false
 }
 
+# What the alert of a lure starts with: Discord then notifies everyone who
+# is online in the channel. The test of the alert pings nobody.
+$LureGuardPing = '@here'
+
+# Whether a message may ping: it starts with $LureGuardPing and holds no
+# other "@". Discord is then allowed that one mention; for any other text it
+# is allowed none, so that nothing that got into a message can ping anyone.
+function Test-LurePing([string]$Text) {
+    $Text.StartsWith("$LureGuardPing ") -and $Text.IndexOf('@', 1) -lt 0
+}
+
 # The message for the team's Discord channel, under the 2,000 characters
 # Discord takes. Nothing of the comment's text goes in it: the link to the
 # comment on GitHub, built here, the login and the hosts, both of a fixed
-# shape and written as code so that Discord makes no link of them. $Hidden,
-# $Warned: what the guard managed to do.
+# shape (neither can hold an "@") and written as code so that Discord makes
+# no link of them. $Hidden, $Warned: what the guard managed to do.
 function Format-LureAlert([string]$Repo, [int]$Issue, [long]$CommentId, [string]$Login, $Age, $Links, [bool]$Hidden, [bool]$Warned) {
     $who = 'an account GitHub no longer knows'
     $safeLogin = Get-LureLogin $Login
@@ -479,7 +490,7 @@ function Format-LureAlert([string]$Repo, [int]$Issue, [long]$CommentId, [string]
     elseif (-not $Hidden) { $state = '**It could NOT be hidden: hide it by hand (the comment''s menu, Hide, Spam).** The reporter was warned.' }
     elseif (-not $Warned) { $state = 'Hidden as spam, but **the reporter could NOT be warned: post the warning by hand.**' }
     $text = @(
-        "**Malware lure on issue #$Issue** ($Repo)",
+        "$LureGuardPing **Malware lure on issue #$Issue** ($Repo)",
         "From $who. Found: $what.",
         $state,
         'To do: check it, and block the account for the organisation if it is a lure (an admin''s decision). If the comment was genuine, show it again (its menu, Unhide).',
