@@ -38,6 +38,9 @@ const SPLIT: f32 = 10.0;
 /// grid finds a short fetch (water_shelter.rs `exposure`), the open sea's
 /// cascades give way to it, scaled by that fetch (`ocean_weights`).
 pub const LAKE: usize = 2;
+/// The open sea's short cascade (`OCEAN_TILES[1]`): its crests, as the
+/// lakes', leave no foam behind (`Ocean::linger`).
+const SHORT: usize = 1;
 pub const LAKE_FETCH: f32 = 800.0;
 
 /// The angular frequency (rad/s) at the peak of a sea the wind raises at
@@ -524,7 +527,7 @@ impl Ocean {
                 t[lane + 1] = v.1;
             }
         }
-        self.linger(&mut texels, time, toward, speed, lakes);
+        self.linger(&mut texels, time, toward, speed);
         self.maps = std::sync::Arc::new(OceanMaps {
             texels,
             height,
@@ -549,9 +552,9 @@ impl Ocean {
     /// while the crest moves on; and a share of it rides on with the crest
     /// for a moment (carried downwind at the crest's speed, `ride_speed`
     /// in a wind of `speed`, fading over `FOAM_RIDE`): a breaking crest
-    /// keeps a cap of foam at its tip that trails off behind it.
-    /// (`lakes`: as `update`'s; without, the lakes' foam is let go.)
-    fn linger(&mut self, texels: &mut [[f32; 4]], time: f64, toward: Vec2, speed: f32, lakes: bool) {
+    /// keeps a cap of foam at its tip that trails off behind it. Only
+    /// the long cascade's crests leave any (below).
+    fn linger(&mut self, texels: &mut [[f32; 4]], time: f64, toward: Vec2, speed: f32) {
         let n = OCEAN_N;
         let dt = match self.foam_time {
             // (a jump in time: the sea starts afresh)
@@ -574,13 +577,27 @@ impl Ocean {
             let k = (FOAM_STREAK * dt / (texel * texel)).min(0.45);
             let foam = &mut self.foam[c * n * n..(c + 1) * n * n];
             let ride = &mut self.ride[c * n * n..(c + 1) * n * n];
-            if c == LAKE && !lakes {
+            // (only the long cascade's crests leave foam: the short
+            // cascade's and the lakes' waves are far steeper than the
+            // whitecaps' fold, measured on the long one, so nearly every
+            // crest of theirs passed it, and a crest kept past it renewed
+            // its foam all along its way as it ran on, a long tail downwind
+            // of every whitecap, and of every island where the lakes' chop
+            // takes over in its lee: "white stripes" on the grid, gone with
+            // the short cascade's and then the lakes' foam left out,
+            // 2026-11-29. Their whitecaps are their fold, env.wgsl; the
+            // `lakes` flag still says whether the lakes' waves are worked
+            // out at all.)
+            if c == LAKE || c == SHORT {
                 foam.fill(0.0);
                 ride.fill(0.0);
+                let base = c * OCEAN_BLOCKS * n * n;
+                for t in &mut texels[base + 2 * n * n..base + 3 * n * n] {
+                    *t = [0.0; 4];
+                }
                 continue;
             }
-            // (a lake's chop, 2 to 4.5 m long, runs at under 2.7 m/s)
-            let rides = if c == LAKE { (0.15 * speed).min(2.7) } else { ride_speed(c, speed) };
+            let rides = ride_speed(c, speed);
             let shift = toward * rides * dt / texel;
             let at = |foam: &[f32], x: f32, y: f32| {
                 let (bx, by) = (x.floor(), y.floor());
@@ -854,7 +871,7 @@ mod tests {
         // a single fold on the long cascade: ∂Dx/∂x = -0.5
         texels[n * n + 40 * n + 40][2] = -0.5;
         ocean.foam_time = None;
-        ocean.linger(&mut texels, 0.0, toward, 16.0, true);
+        ocean.linger(&mut texels, 0.0, toward, 16.0);
         let foam = |t: &[[f32; 4]], x: usize, y: usize| t[2 * n * n + y * n + x][0];
         assert!((foam(&texels, 40, 40) - 0.5).abs() < 1e-5);
         // the crest moves on: the foam stays, fades, and spreads along x
@@ -862,7 +879,7 @@ mod tests {
         let mut t = 0.0;
         for _ in 0..60 {
             t += 1.0 / 30.0;
-            ocean.linger(&mut texels, t, toward, 16.0, true);
+            ocean.linger(&mut texels, t, toward, 16.0);
         }
         // (a fold one texel wide spreads fast: its peak falls by both)
         let left = foam(&texels, 40, 40);
@@ -872,7 +889,7 @@ mod tests {
         // and is gone some seconds later
         for _ in 0..900 {
             t += 1.0 / 30.0;
-            ocean.linger(&mut texels, t, toward, 16.0, true);
+            ocean.linger(&mut texels, t, toward, 16.0);
         }
         assert!(foam(&texels, 40, 40) < 0.01);
     }
@@ -891,7 +908,7 @@ mod tests {
         texels[n * n + 20 * n + 100][2] = -1.8;
         ocean.foam_from = 0.45;
         ocean.foam_time = None;
-        ocean.linger(&mut texels, 0.0, toward, 16.0, true);
+        ocean.linger(&mut texels, 0.0, toward, 16.0);
         let foam = |t: &[[f32; 4]], x: usize, y: usize| t[2 * n * n + y * n + x][0];
         assert_eq!(foam(&texels, 40, 40), 0.0, "a crest short of breaking white");
         assert!((foam(&texels, 80, 80) - 0.6).abs() < 1e-5, "{}", foam(&texels, 80, 80));
@@ -900,8 +917,30 @@ mod tests {
         assert!((foam(&texels, 100, 20) - 0.675).abs() < 1e-5, "{}", foam(&texels, 100, 20));
         // the whitecap moves on: its foam stays a while
         texels[n * n + 80 * n + 80][2] = 0.0;
-        ocean.linger(&mut texels, 0.5, toward, 16.0, true);
+        ocean.linger(&mut texels, 0.5, toward, 16.0);
         assert!(foam(&texels, 80, 80) > 0.3, "{}", foam(&texels, 80, 80));
+    }
+
+    #[test]
+    fn only_the_long_cascade_leaves_foam_behind() {
+        let mut ocean = Ocean::new();
+        let toward = Vec2::X;
+        ocean.update(10.0, toward, 16.0, Spectrum::Jonswap, 1.0, FETCH, 1.0, true);
+        let n = OCEAN_N;
+        let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
+        // the same deep fold on each cascade
+        for c in 0..OCEAN_TILES.len() {
+            texels[c * OCEAN_BLOCKS * n * n + n * n + 40 * n + 40][2] = -0.9;
+        }
+        ocean.foam_from = 0.45;
+        ocean.foam_time = None;
+        ocean.linger(&mut texels, 0.0, toward, 16.0);
+        let foam = |c: usize| texels[c * OCEAN_BLOCKS * n * n + 2 * n * n + 40 * n + 40][0];
+        assert!(foam(0) > 0.6, "{}", foam(0));
+        // the short and the lakes' waves, far steeper, left a tail behind
+        // every whitecap
+        assert_eq!(foam(SHORT), 0.0);
+        assert_eq!(foam(LAKE), 0.0);
     }
 
     #[test]
@@ -912,12 +951,12 @@ mod tests {
         let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
         texels[n * n + 40 * n + 40][2] = -0.5;
         ocean.foam_time = None;
-        ocean.linger(&mut texels, 0.0, Vec2::X, 16.0, true);
+        ocean.linger(&mut texels, 0.0, Vec2::X, 16.0);
         texels[n * n + 40 * n + 40][2] = 0.0;
         let mut t = 0.0;
         for _ in 0..8 {
             t += 1.0 / 30.0;
-            ocean.linger(&mut texels, t, Vec2::X, 16.0, true);
+            ocean.linger(&mut texels, t, Vec2::X, 16.0);
         }
         // a quarter second on, at 7.2 m/s over 1.5 m texels: some 1.3
         // texels downwind there is more foam than as far upwind

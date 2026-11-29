@@ -1677,6 +1677,9 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // and the lace's thickness where it shows (the foam's look, below)
     var foam_body = 0.0;
     var foam_age = 0.0;
+    // what the crests left behind, as it thins: drawn apart from the
+    // fresh foam (strands and streaks only, below)
+    var old_foam = 0.0;
     var foam_thick = 0.6;
     if((water_fx.counts.z &14u)!=0u) {
         let p=in.world_pos.xy;let depth=max(in.level-bed.x,0.0);
@@ -1718,9 +1721,22 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         if(water_fx_on(2u) && water_fx_on(1u) && swell.breaking>0.01) {
             let plunge=smoothstep(0.4,1.2,swell.surf);
             let crash=smoothstep(2.5,4.0,swell.surf);
-            let spilling=smoothstep(-0.35,0.45,swell.crest)*0.85;
+            // (a spilling wave's white runs down its front from the crest,
+            // not over its whole back: from the middle of the wave up it
+            // laid a smooth sheet round every gentle shore)
+            let spilling=smoothstep(0.0,0.6,swell.crest)*0.85;
             let plunging=smoothstep(0.35,0.95,swell.crest);
-            foam=max(foam,swell.breaking*mix(spilling,plunging,plunge)*(0.55+0.4*rough));
+            // The waves lean and steepen from where they start to break
+            // (`breaking`, as the depth holds them), but they foam up white
+            // only as they break in earnest, over the last of the shallows
+            // before the beach: whitened all the way in from where they
+            // started, a big swell laid a smooth sheet with a hard rim round
+            // every island ("only should really start to foam up when
+            // breaking on the beach", the human, 2026-11-29). Broken into
+            // patches that drift with the water, its edge ragged.
+            let blots=water_fx_noise(p*0.17+vec2<f32>(frame.camera_pos.w*0.04,0.0))*0.6+water_fx_noise(p*0.53+vec2<f32>(7.0,frame.camera_pos.w*0.07))*0.4;
+            let earnest=smoothstep(0.55,0.95,swell.breaking+(blots-0.5)*0.3);
+            foam=max(foam,earnest*mix(spilling,plunging,plunge)*(0.55+0.4*rough));
             // the water over the bed now, the swash's sheet included
             let wet=in.world_pos.z-bed.x;
             foam=max(foam,crash*swell.breaking*exp(-max(wet,0.0)*2.5)*(0.6+0.4*rough));
@@ -1796,11 +1812,19 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             // (past 100 %, more of the dense core only: the veil and what
             // lingers, turned up with it, spread the faint foam behind every
             // crest into a grey haze)
-            let capped=(core*(0.5+0.35*rough)*water_fx.sea.look.x+max(veil*0.28,trail*0.42)*min(water_fx.sea.look.x,1.0))*gusty;
-            foam+=capped;
-            // (fresh where it breaks now, old as what it left thins)
-            let fresh=max(core,smoothstep(0.9,1.2,left));
-            foam_age=select(0.0,(1.0-fresh)*smoothstep(0.0,0.05,capped),capped>0.0);
+            let soft=min(water_fx.sea.look.x,1.0);
+            // (what the crests left is drawn apart from the fresh foam, its
+            // strands and streaks alone, however young: mixed into one
+            // amount with the fresh, a trail took the fresh lace's soft veil
+            // and the bubbles' glow, and showed as a long see-through sheet,
+            // the coarse maps' texels in its edges. The fresh foam of a
+            // breaking crest is its fold, `core`. "White stripes", on the
+            // grid, 2026-11-28 and 29; only the long cascade leaves foam
+            // now, water_fft.rs `linger`)
+            let left_behind=trail*0.42*soft*gusty;
+            foam+=(core*(0.5+0.35*rough)*water_fx.sea.look.x+veil*0.28*soft)*gusty;
+            old_foam=left_behind;
+            foam_age=select(0.0,old_foam/max(foam+old_foam,1e-4),old_foam>0.0);
         }
         // The crests of the small wind waves: a young wind sea's short waves
         // are steep however small, and from a gentle breeze on (Beaufort 3,
@@ -1858,16 +1882,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         var wake_foam=0.0;
         if(water_fx_on(4u)){wake_foam=smoothstep(0.018,0.18,wake.w);}
         foam_body=foam;
-        if(foam>=0.08 || wake_foam>0.0) {
+        if(foam>=0.08 || wake_foam>0.0 || old_foam>0.02) {
             if(water_foam_textured()) {
                 // the foam texture's lace, filtered along the pixel's own
                 // span on the water (water_foam_lace_grad: by one size for
                 // the pixel, its mean or its longest side, it either
                 // stepped from pixel to pixel along the view, or gave way
                 // to its smooth average close in)
-                var lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
-                // (old foam's lace streaked along the wind: water_foam_streak_grad)
-                if(foam_age>0.02){lace=mix(lace,water_foam_streak_grad(rest,fine_dx,fine_dy),foam_age);}
+                let lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
                 foam_thick=lace.y;
                 // Old foam, what a crest left as it thins, keeps fewer of
                 // its strands as it goes, each still drawn, rather than a
@@ -1883,22 +1905,32 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 // faded out: every trail vanished half a second after its
                 // crest broke, all but under the camera. Seen in motion in
                 // the demo, 2026-11-28.)
-                let amount=foam;
-                let thin=smoothstep(0.02,0.4,amount);
+                var old=0.0;
+                if(old_foam>0.02) {
+                // (its lace streaked along the wind: water_foam_streak_grad)
+                let streak=water_foam_streak_grad(rest,fine_dx,fine_dy);
+                let thin=smoothstep(0.02,0.4,old_foam);
                 let cut=mix(0.86,0.5,thin);
-                let strands=smoothstep(cut,cut+0.12,lace.x);
+                let strands=smoothstep(cut,cut+0.12,streak.x);
                 let wdir=water_fx.sea.wind.xy;
                 let drifted=rest-wdir*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
                 let wl=vec2<f32>(dot(drifted,wdir),dot(drifted,vec2<f32>(-wdir.y,wdir.x)));
                 let bend=water_fx_noise(wl*vec2<f32>(0.05,0.2))-0.5;
                 let band=water_fx_noise(vec2<f32>(wl.x*0.18,(wl.y+bend*2.5)*2.2));
-                let lines=mix(smoothstep(cut-0.12,cut+0.06,band),0.3*thin,smoothstep(0.12,0.45,footprint));
-                let old=mix(lines,strands,lace.z)*mix(0.45,0.85,thin);
-                foam=mix(water_foam_lace_cover(amount,lace),old,foam_age);
+                // (the lines give way to a faint average before a pixel
+                // spans a fifth of their spacing: kept sharper, they
+                // shimmered into bands racing across the sea as the view
+                // moved; and that average is faint: a quarter of the foam,
+                // every trail far off read as an even pale band, the sea
+                // striped white, on the grid, 2026-11-28)
+                let lines=mix(smoothstep(cut-0.12,cut+0.06,band),0.1*thin,smoothstep(0.03,0.09,footprint));
+                old=mix(lines,strands,streak.z)*mix(0.45,0.85,thin);
+                }
+                foam=max(water_foam_lace_cover(foam,lace),old);
                 foam+=wake_foam*water_foam_lace_cover(0.7,lace)*0.7;
             } else {
                 let pattern=water_foam_pattern(p,footprint);
-                foam=water_foam_coverage(foam,pattern)+wake_foam*water_foam_coverage(1.0,pattern)*0.55;
+                foam=water_foam_coverage(foam+old_foam*0.5,pattern)+wake_foam*water_foam_coverage(1.0,pattern)*0.55;
             }
         } else {
             foam=0.0;
