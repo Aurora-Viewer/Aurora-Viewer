@@ -1103,8 +1103,7 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
         .chain(cols.iter().map(|c| c.0))
         .collect();
     for (index, (cell, title)) in cells(head).into_iter().zip(&titles).enumerate() {
-        let sense = if list.web_fallback { Sense::hover() } else { Sense::click() };
-        let resp = ui.interact(cell, ui.scope_id().with(("search-header", index)), sense);
+        let resp = ui.interact(cell, ui.scope_id().with(("search-header", index)), Sense::click());
         let sorted = list.sort.filter(|s| s.0 == index);
         let color = if sorted.is_some() || resp.hovered() { p.ink } else { p.muted };
         let left = egui::pos2(cell.left() + if index == 0 { 26.0 } else { 6.0 }, cell.center().y);

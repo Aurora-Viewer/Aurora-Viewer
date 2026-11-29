@@ -141,6 +141,14 @@ impl Search {
     }
 
     pub fn sort_web_column(&mut self, column: usize) {
+        // A list that fell back is a directory list: its headers sort the
+        // page in the viewer, as on the grids without the web search.
+        if self.web_places_fell_back() {
+            if let Some(list) = self.list_mut(Tab::Places) {
+                list.sort_by(column);
+            }
+            return;
+        }
         let sort = match (column, self.web.sort) {
             (0, Sort::NameAscending) => Sort::NameDescending,
             (0, _) => Sort::NameAscending,
@@ -510,7 +518,6 @@ mod tests {
         let id = directory_command(&mut search, ratings, category, 0);
         directory_reply(&mut search, id, page_size + 1);
         assert!(search.list(Tab::Places).unwrap().has_next);
-        search.sort_web_column(0);
         search.sort_web_places(Sort::NameAscending);
         search.turn_page(Tab::Places, true);
         let id = directory_command(&mut search, ratings, category, page_size as i32);
@@ -534,6 +541,44 @@ mod tests {
             rows: aurora_net::search::DirRows::Places(Vec::new()),
         });
         assert_eq!(search.list(Tab::Places).unwrap().status, Status::Searching);
+    }
+
+    #[test]
+    fn web_places_fallback_headers_sort_the_page_like_a_directory_list() {
+        let mut search = Search::default();
+        let ratings = Ratings {
+            pg: false,
+            mature: true,
+            adult: false,
+        };
+        search.set_web_places_session(Some(Uuid::from_u128(1)));
+        find_places(&mut search, ratings, 4);
+        let id = directory_command(&mut search, ratings, 4, 0);
+        directory_reply(&mut search, id, 3);
+        // the selected row asked for its parcel
+        search.take_commands();
+        let names = |search: &Search| -> Vec<String> {
+            let list = search.list(Tab::Places).unwrap();
+            list.sorted().iter().map(|row| row.name.clone()).collect()
+        };
+        assert_eq!(names(&search), ["Example 0", "Example 1", "Example 2"]);
+        // the traffic header reverses the order, the name header sorts by name
+        for (column, sort, first) in [
+            (1, (1, false), "Example 2"),
+            (0, (0, false), "Example 0"),
+            (0, (0, true), "Example 2"),
+            (1, (1, false), "Example 2"),
+            (1, (1, true), "Example 0"),
+        ] {
+            search.sort_web_column(column);
+            assert_eq!(search.list(Tab::Places).unwrap().sort, Some(sort));
+            assert_eq!(names(&search)[0], first);
+        }
+        // nothing is asked again: the page is sorted in the viewer
+        assert!(search.take_commands().is_empty());
+        assert!(search.web.pending.is_none());
+        assert!(search.web_places_fell_back());
+        assert_eq!(search.web_places_sort(), Sort::Relevance);
     }
 
     #[test]

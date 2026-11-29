@@ -330,7 +330,7 @@ impl List {
     /// The rows in display order.
     pub fn sorted(&self) -> Vec<&Row> {
         let mut rows: Vec<&Row> = self.rows.iter().collect();
-        if let Some((column, descending)) = self.sort.filter(|_| self.web_page.is_none() && !self.web_fallback) {
+        if let Some((column, descending)) = self.sort.filter(|_| self.web_page.is_none()) {
             rows.sort_by(|a, b| {
                 let order = match column {
                     0 => crate::natural_order::cmp(&a.name, &b.name),
