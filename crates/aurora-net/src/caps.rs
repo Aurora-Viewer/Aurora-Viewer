@@ -1,3 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
+//   llmessage/llcorehttputil.h, newview/llenvironment.cpp,
+//   newview/llenvironment.h, newview/lleventpoll.cpp,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterabout.cpp, newview/llfloaterabout.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h, newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterregiondebugconsole.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llgroupmgr.cpp,
+//   newview/llgroupmgr.h, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llmaterialmgr.cpp,
+//   newview/llmaterialmgr.h, newview/llnearbyvoicemoderation.cpp,
+//   newview/llnearbyvoicemoderation.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelsnapshotpostcard.cpp,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Capabilities: seed resolution and the `EventQueueGet` long-poll.
 
 use crate::probe::{self, HttpKind};

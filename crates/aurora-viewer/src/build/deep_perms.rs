@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Include objects inside objects" of the Content permissions window
 //! (`build/ui/contents_permissions.rs`): the same Group / Anyone / Next
 //! owner change, applied inside the object items of the selected prims'

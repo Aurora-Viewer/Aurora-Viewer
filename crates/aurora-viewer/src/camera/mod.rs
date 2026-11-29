@@ -1,3 +1,38 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   llcommon/llcriticaldamp.cpp, llmath/llcamera.cpp, llmath/llcamera.h,
+//   llprimitive/object_flags.h, newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llpanelprimmediacontrols.cpp, newview/llpanelprimmediacontrols.h,
+//   newview/lltoolcomp.cpp, newview/lltoolcomp.h, newview/lltoolfocus.cpp,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerinput.cpp,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
+//   newview/llviewermenu.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerwindow.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvmodifiers.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The camera: third person behind the avatar, alt-camera on a point or an
 //! object, sit camera, mouselook, and the animated transitions between them.
 //!
@@ -684,6 +719,12 @@ impl Camera {
         (!self.focus_on_avatar).then_some(self.focus_object).flatten()
     }
 
+    /// Look-at uses the original pick. The camera may track its wearer.
+    pub fn look_at_focus_object_id(&self) -> Option<Uuid> {
+        self.focus_object_id()
+            .map(|id| self.focus_geom.and_then(|geom| geom.picked_attachment).unwrap_or(id))
+    }
+
     pub fn third_person(&self) -> bool {
         self.mode == CameraMode::ThirdPerson
     }
@@ -1107,7 +1148,9 @@ impl Camera {
     }
 
     /// `pstcampos` chat command (cmdline_apply_camera): unlockView, then
-    /// setCameraPosAndFocusGlobal.
+    /// setCameraPosAndFocusGlobal. (indra/newview/chatbar_as_cmdline.cpp,
+    /// originally BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice
+    /// is at the top of `cmdline/mod.rs` and in NOTICE.md.)
     pub fn set_view(&mut self, camera: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
         self.unlock_view(agent, s);
         self.set_camera_pos_and_focus(camera, focus, None, s);
@@ -2780,10 +2823,11 @@ impl Camera {
                 self.focus_object_offset = Vec3::ZERO;
                 self.fov_zoom = 0.0;
             }
-            Some(g) => {
+            Some(mut g) => {
                 if self.focus_geom.is_none() {
                     self.focus_object_offset = self.focus_target - g.position;
                 }
+                g.picked_attachment = self.focus_geom.and_then(|geom| geom.picked_attachment);
                 self.focus_geom = Some(g);
                 if !self.focus_on_avatar {
                     if track {
@@ -3648,6 +3692,7 @@ fn focus_geometry(world: &World, id: &Uuid, now: Instant, rendered_avatar: bool)
         scale: o.scale,
         avatar: o.is_avatar(),
         mesh: o.volume.is_mesh(),
+        picked_attachment: None,
     })
 }
 
@@ -3725,7 +3770,11 @@ pub fn pick_focus_object(world: &World, idx: usize, now: Instant) -> Option<(Uui
         root = parent;
     }
     let id = world.objects.get(focus)?.full_id;
-    Some((id, focus_object_geom(world, &id, now)?))
+    let mut geom = focus_object_geom(world, &id, now)?;
+    if focus != idx {
+        geom.picked_attachment = Some(world.objects.get(idx)?.full_id);
+    }
+    Some((id, geom))
 }
 
 /// A frame's camera position further than this from its view's eye is a
@@ -8029,6 +8078,33 @@ mod tests {
             (w.agent.yaw - (-256.0 * TAU / 1280.0)).abs() < 1e-5,
             "movement folds the orbit into heading"
         );
+    }
+
+    #[test]
+    fn an_attachment_pick_keeps_the_attachment_for_look_at_across_camera_updates() {
+        let (mut world, mut camera, settings, _) = focused_object();
+        for event in crate::demo::animesh_events() {
+            world.apply(event);
+        }
+        let wearer = crate::demo::DEMO_LOUP;
+        let attachment = Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | 9203);
+        let input = frame(1.0 / 60.0);
+        let hit = world.objects.index_of_uuid(&attachment).unwrap();
+        let tracked = pick_focus_object(&world, hit, input.now).unwrap();
+        assert_eq!(tracked.0, wearer);
+        let point = tracked.1.position;
+        let ray = (point + Vec3::X, Vec3::NEG_X);
+        camera.alt_focus(point, Some(tracked), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(attachment));
+
+        let hit = world.objects.index_of_uuid(&wearer).unwrap();
+        let direct = pick_focus_object(&world, hit, input.now).unwrap();
+        camera.alt_focus(point, Some(direct), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(wearer));
     }
 
     #[test]

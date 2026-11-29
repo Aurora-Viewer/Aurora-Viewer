@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/llpanelland.cpp, newview/llpanelland.h, llui/llsliderctrl.cpp,
+//   llui/llsliderctrl.h, newview/lltoolface.cpp, newview/lltoolface.h,
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Top of the build floater: the five tool buttons, the status line and
 //! each tool's options (floater_tools.xml, LLFloaterTools::updatePopup),
 //! the land tool's parcel section (LLPanelLandInfo) and the selection line

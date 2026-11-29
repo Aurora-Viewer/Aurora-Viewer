@@ -1,3 +1,50 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, newview/llpaneleditwearable.cpp,
+//   newview/llpaneleditwearable.h, newview/llpanelobjectinventory.cpp,
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
+//   newview/llpreviewgesture.cpp, newview/llpreviewgesture.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   newview/llpreviewscript.cpp, newview/llsidepaneliteminfo.cpp,
+//   newview/llsidepaneliteminfo.h, newview/lltexturectrl.cpp,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/daeexport.cpp
+//     Copyright (C) 2013 Latif Khalifa
+//     Authors: Latif Khalifa, Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/fsexportperms.cpp
+//     Copyright (C) 2013 Cinder Biscuits
+//     Authors: Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/rlvinventory.cpp, newview/rlvinventory.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLInvFVBridge clipboard, LLFolderBridge and LLItemBridge operations
 //! (Firestorm indra/newview/llinventorybridge.cpp, originally LGPL 2.1).
 

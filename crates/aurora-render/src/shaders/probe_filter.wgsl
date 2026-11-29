@@ -1,3 +1,52 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/interface/radianceGenF.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class2/interface/irradianceGenF.glsl,
+//   llrender/llcubemaparray.cpp, llrender/llcubemaparray.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/app_settings/shaders/class1/interface/reflectionmipF.glsl
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   ibl_filtering.frag of the Khronos glTF Sample Viewer, as
+//   irradianceGenF.glsl derives from it
+//     by The Khronos Group
+//     Apache-2.0
+//   Hammersley Points on the Hemisphere
+//     by Holger Dammertz
+//     CC BY 3.0
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// Parts of this shader are taken, through Firestorm's shaders, from Sascha
+// Willems' Vulkan glTF reference implementation
+// (https://github.com/SaschaWillems/Vulkan-glTF-PBR), MIT License:
+//
+// Copyright (c) 2018 Sascha Willems
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 // Reflection probe filtering, ported from the Second Life / Firestorm viewer
 // sources (LGPL 2.1, Copyright (C) 2022-2024 Linden Research, Inc. and the
 // Firestorm project): interface/reflectionmipF.glsl (mip chain of the

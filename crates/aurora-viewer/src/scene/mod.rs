@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
+//   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
+//   llprimitive/llprimitive.h, llprimitive/material_codes.h,
+//   llrender/llglstates.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/llagent.cpp, newview/llagent.h, newview/lldrawable.cpp,
+//   newview/lldrawable.h, newview/lldrawpool.h, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/lldrawpooltree.cpp,
+//   newview/lldrawpooltree.h, newview/llface.cpp, newview/llface.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llspatialpartition.cpp, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertexture.cpp,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/pipeline.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! GPU scene synchronisation: geometry cache, per-face draw records,
 //! texture/mesh/material streaming, culling and draw-list building.
 
@@ -2606,6 +2645,20 @@ impl Scene {
         renderer.cull.objects.set(i, CullObject::NONE);
     }
 
+    /// Slots whose texels the renderer could not stage (app/lost_textures.rs):
+    /// the streamer's textures and the scene's own are sent again. Returns
+    /// the slots none of them holds; the streamer's and the snow detail's
+    /// sent again that video memory refused a layer for go to `refused`.
+    pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
+        let mut left = self.textures.send_again(slots, renderer, refused);
+        // (each of these holds two slots, lost together or not)
+        self.banlines.texture_lost(&mut left, renderer);
+        self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.spinning_cat.texture_lost(&mut left, renderer);
+        left.retain(|&slot| !self.land_overlays.texture_lost(slot));
+        left
+    }
+
     /// Release everything (logout / teleport cleanup).
     pub fn clear(&mut self, renderer: &mut Renderer) {
         self.remote_soles = Default::default();
@@ -4819,7 +4872,7 @@ impl Scene {
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
                 return false;
             };
@@ -4863,7 +4916,7 @@ impl Scene {
     }
 
     fn wearer_avatar(world: &World, mut idx: usize) -> Option<(Uuid, usize)> {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let o = world.objects.get(idx)?;
             if o.is_avatar() {
                 return Some((o.full_id, idx));
@@ -6730,8 +6783,9 @@ impl Scene {
                 let o = world.objects.get(idx)?;
                 let (p, r, hud) = Self::object_transform(world, idx, now, 0)?;
                 if o.is_avatar() {
+                    // Preserve the default for a self-target that carries no offset.
                     let off = if obj == source && off.length_squared() < 1e-4 {
-                        Vec3::X
+                        crate::world::lookat::SELF_STARE.as_vec3()
                     } else {
                         off
                     };

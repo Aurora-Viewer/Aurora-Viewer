@@ -1,3 +1,29 @@
+// Third-party notices of this file, both MIT License (NOTICE.md):
+// - the `sl` module restates names, values and structure layouts of NVIDIA
+//   Streamline's public headers (https://github.com/NVIDIA-RTX/Streamline):
+//   Copyright (c) 2022-2024 NVIDIA CORPORATION. All rights reserved
+// - the wgpu side follows the dlss_wgpu crate
+//   (https://github.com/bevyengine/dlss_wgpu, MIT OR Apache-2.0, used here
+//   under MIT): Copyright (c) the dlss_wgpu contributors.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 //! NVIDIA DLSS super resolution in FSR's place, from files the user adds,
 //! in a build with the `dlss` feature (off by default).
 //!
@@ -167,10 +193,23 @@ mod sl {
     /// `sl::Feature`
     pub const FEATURE_DLSS: u32 = 0;
     pub const FEATURE_DLSS_RR: u32 = 1001;
+    /// `kFeatureDLSS_G`: frame generation (`RenderSettings::dlss_fg`).
+    /// sl-ngx has the caller evaluate it; Windows' Streamline makes the
+    /// frames itself, at the window's present.
+    pub const FEATURE_DLSS_G: u32 = 1000;
+    /// `kFeatureReflex` and `kFeaturePCL`: frame generation in Windows'
+    /// Streamline runs only with both (its markers name the frame each
+    /// present shows).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const FEATURE_REFLEX: u32 = 3;
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const FEATURE_PCL: u32 = 4;
 
     /// `sl::Result`: `eOk` and the values the viewer tells apart.
     pub const OK: i32 = 0;
     pub const ERROR_DRIVER_OUT_OF_DATE: i32 = 2;
+    #[cfg_attr(not(windows), allow(dead_code, reason = "Windows' Reflex only"))]
+    pub const ERROR_REFLEX_API: i32 = 14;
     pub const ERROR_INVALID_PARAMETER: i32 = 25;
 
     /// `sl::Result`'s name, for the log.
@@ -246,12 +285,17 @@ mod sl {
     pub mod buffer {
         pub const DEPTH: u32 = 0;
         pub const MOTION_VECTORS: u32 = 1;
+        pub const HUDLESS_COLOR: u32 = 2;
         pub const SCALING_INPUT_COLOR: u32 = 3;
         pub const SCALING_OUTPUT_COLOR: u32 = 4;
         pub const ALBEDO: u32 = 7;
         pub const SPECULAR_ALBEDO: u32 = 8;
         /// normals with the roughness in w (`DLSSDNormalRoughnessMode::ePacked`)
         pub const NORMAL_ROUGHNESS: u32 = 14;
+        /// `kBufferTypeUIColorAndAlpha`: the interface alone, premultiplied,
+        /// alpha 0 where there is none (DLSS-G guide, UI handling)
+        #[cfg_attr(not(windows), allow(dead_code))]
+        pub const UI_COLOR_AND_ALPHA: u32 = 23;
     }
 
     /// `sl::DLSSDNormalRoughnessMode::ePacked`
@@ -260,6 +304,11 @@ mod sl {
     /// `sl::ResourceLifecycle::eValidUntilEvaluate`: the viewer's images
     /// stay as they are until `slEvaluateFeature` returns.
     pub const VALID_UNTIL_EVALUATE: u32 = 2;
+    /// `sl::ResourceLifecycle::eValidUntilPresent`: the image stays as
+    /// tagged until the frame is presented, and the library makes no copy
+    /// of it (`ResourceTag::until_present`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const VALID_UNTIL_PRESENT: u32 = 1;
     /// `sl::ResourceType::eTex2d`
     pub const TEX_2D: u8 = 0;
     /// `sl::RenderAPI::eVulkan`
@@ -327,9 +376,180 @@ mod sl {
     id!(DLSSD_OPTIMAL_SETTINGS, 1, [0x37 0xc6 0xd0 0xfb 0x8f 0xa2 0xf2 0x41 0xbc 0x91 0xb4 0x21 0xfa 0xee 0x8e 0x1e]);
     id!(VIEWPORT_HANDLE, 1, [0x35 0x64 0x1b 0x17 0x3c 0x9b 0xc8 0x4f 0x99 0x94 0xfb 0xe5 0x25 0x69 0xaa 0xa4]);
     id!(ADAPTER_INFO, 1, [0x5f 0x31 0x77 0x06 0x46 0xa7 0x92 0x44 0x9f 0x42 0xcb 0x61 0x42 0xc9 0xc3 0xd4]);
+    id!(#[cfg_attr(not(windows), allow(dead_code))] DLSSG_OPTIONS, 5, [0xcb 0xf1 0xc5 0xfa 0xfd 0x2d 0x36 0x4f 0xa1 0xe6 0x3a 0x9e 0x86 0x52 0x56 0xc5]);
+    id!(#[cfg_attr(not(windows), allow(dead_code))] DLSSG_STATE, 4, [0xe1 0xc8 0x8a 0xcc 0x79 0xa1 0xf5 0x44 0x97 0xfa 0xe7 0x41 0x12 0xf9 0xbc 0x61]);
+    id!(#[cfg_attr(not(windows), allow(dead_code))] REFLEX_OPTIONS, 1, [0x1a 0xf8 0x3a 0xf0 0x0b 0x6d 0x02 0x49 0xa6 0x51 0xc4 0x96 0x5e 0x21 0x54 0x34]);
 
     const fn base((id, version): (Guid, usize)) -> Base {
         Base::of(id, version)
+    }
+
+    /// `sl::DLSSGMode`
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub mod dlssg_mode {
+        pub const OFF: u32 = 0;
+        pub const ON: u32 = 1;
+    }
+
+    /// `sl::DLSSGFlags::eRetainResourcesWhenOff`: a pause (a frame DLSS
+    /// did not draw, a modal's blur) keeps the feature's memory.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const DLSSG_RETAIN_RESOURCES_WHEN_OFF: u32 = 1 << 3;
+
+    /// `sl::DLSSGOptions` (sl_dlss_g.h, version 5)
+    #[repr(C)]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub struct DlssgOptions {
+        pub base: Base,
+        pub mode: u32,
+        pub num_frames_to_generate: u32,
+        pub flags: u32,
+        pub dynamic_res_width: u32,
+        pub dynamic_res_height: u32,
+        pub num_back_buffers: u32,
+        pub mvec_depth_width: u32,
+        pub mvec_depth_height: u32,
+        pub color_width: u32,
+        pub color_height: u32,
+        pub color_buffer_format: u32,
+        pub mvec_buffer_format: u32,
+        pub depth_buffer_format: u32,
+        pub hud_less_buffer_format: u32,
+        pub ui_buffer_format: u32,
+        pub on_error_callback: *const c_void,
+        pub reserved_15: u8,
+        pub queue_parallelism_mode: u32,
+        pub enable_user_interface_recomposition: u8,
+        pub dynamic_target_frame_rate: f32,
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    impl DlssgOptions {
+        /// The header's defaults, with `mode` and `frames` generated per
+        /// frame drawn (1 for 2x).
+        pub fn new(mode: u32, frames: u32, flags: u32) -> Self {
+            Self {
+                base: base(DLSSG_OPTIONS),
+                mode,
+                num_frames_to_generate: frames,
+                flags,
+                dynamic_res_width: 0,
+                dynamic_res_height: 0,
+                num_back_buffers: 0,
+                mvec_depth_width: 0,
+                mvec_depth_height: 0,
+                color_width: 0,
+                color_height: 0,
+                color_buffer_format: 0,
+                mvec_buffer_format: 0,
+                depth_buffer_format: 0,
+                hud_less_buffer_format: 0,
+                ui_buffer_format: 0,
+                on_error_callback: std::ptr::null(),
+                // `Boolean::eInvalid`, as the header leaves it
+                reserved_15: 2,
+                queue_parallelism_mode: 0,
+                enable_user_interface_recomposition: FALSE,
+                dynamic_target_frame_rate: 0.0,
+            }
+        }
+    }
+
+    /// `sl::DLSSGStatus` bits, for the log.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn dlssg_status(status: u32) -> String {
+        if status == 0 {
+            return String::from("ok");
+        }
+        let names = [
+            (1, "resolution too low"),
+            (2, "Reflex not detected"),
+            (4, "HDR format not supported"),
+            (8, "common constants invalid"),
+            (16, "back buffer index not asked"),
+        ];
+        let mut out: Vec<String> = names
+            .iter()
+            .filter(|(bit, _)| status & bit != 0)
+            .map(|(_, name)| String::from(*name))
+            .collect();
+        let rest = status & !31;
+        if rest != 0 {
+            out.push(format!("0x{rest:x}"));
+        }
+        out.join(", ")
+    }
+
+    /// `sl::DLSSGState` (sl_dlss_g.h, version 4)
+    #[repr(C)]
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub struct DlssgState {
+        pub base: Base,
+        pub estimated_vram_usage_in_bytes: u64,
+        pub status: u32,
+        pub min_width_or_height: u32,
+        pub num_frames_actually_presented: u32,
+        pub num_frames_to_generate_max: u32,
+        pub reserved_4: u8,
+        pub is_vsync_support_available: u8,
+        pub inputs_processing_completion_fence: *mut c_void,
+        pub last_present_inputs_processing_completion_fence_value: u64,
+        pub is_dynamic_mfg_supported: u8,
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    impl DlssgState {
+        pub fn new() -> Self {
+            Self {
+                base: base(DLSSG_STATE),
+                estimated_vram_usage_in_bytes: 0,
+                status: 0,
+                min_width_or_height: 0,
+                num_frames_actually_presented: 0,
+                num_frames_to_generate_max: 0,
+                reserved_4: 2,
+                is_vsync_support_available: FALSE,
+                inputs_processing_completion_fence: std::ptr::null_mut(),
+                last_present_inputs_processing_completion_fence_value: 0,
+                is_dynamic_mfg_supported: FALSE,
+            }
+        }
+    }
+
+    /// `sl::ReflexOptions` (sl_reflex.h, version 1)
+    #[repr(C)]
+    pub struct ReflexOptions {
+        pub base: Base,
+        pub mode: u32,
+        pub frame_limit_us: u32,
+        pub use_markers_to_optimize: bool,
+        pub virtual_key: u16,
+        pub id_thread: u32,
+    }
+
+    impl ReflexOptions {
+        /// `mode` an `sl::ReflexMode` ([`crate::DlssReflex::sl_mode`]),
+        /// without a frame limit
+        pub fn new(mode: u32) -> Self {
+            Self {
+                base: base(REFLEX_OPTIONS),
+                mode,
+                frame_limit_us: 0,
+                use_markers_to_optimize: false,
+                virtual_key: 0,
+                id_thread: 0,
+            }
+        }
+    }
+
+    /// `sl::PCLMarker`: the frame's stages, each told with its token.
+    pub mod pcl {
+        pub const SIMULATION_START: u32 = 0;
+        pub const SIMULATION_END: u32 = 1;
+        pub const RENDER_SUBMIT_START: u32 = 2;
+        pub const RENDER_SUBMIT_END: u32 = 3;
+        pub const PRESENT_START: u32 = 4;
+        pub const PRESENT_END: u32 = 5;
     }
 
     /// `sl::Preferences`
@@ -564,6 +784,19 @@ mod sl {
                 extent,
             }
         }
+
+        /// Valid until the present ([`VALID_UNTIL_PRESENT`]): Windows'
+        /// frame generation's inputs, the viewer's own copies. A tag valid
+        /// until the evaluate, or only now, of an input frame generation
+        /// has read at a present is copied by the library in the tag's
+        /// command buffer (Streamline 2.14.16,
+        /// `ResourceTaggingForFrame::setTag`), which needs the image to be
+        /// a copy source.
+        #[cfg_attr(not(windows), allow(dead_code))]
+        pub fn until_present(mut self) -> Self {
+            self.lifecycle = VALID_UNTIL_PRESENT;
+            self
+        }
     }
 
     /// `sl::float4x4`: four rows (row major, as the header says).
@@ -599,6 +832,12 @@ mod sl {
         pub motion_vectors_jittered: u8,
         pub min_relative_linear_depth_object_separation: f32,
     }
+
+    // SAFETY: `base.next` is always null: nothing is chained to the
+    // constants, so the struct is plain data
+    unsafe impl Send for Constants {}
+    // SAFETY: as above
+    unsafe impl Sync for Constants {}
 
     /// `sl::INVALID_FLOAT`: a value the viewer has no answer for.
     pub const INVALID_FLOAT: f32 = f32::MAX;
@@ -960,6 +1199,43 @@ mod sl {
         assert!(offset_of!(AdapterInfo, device_luid_size_in_bytes) == 40);
         assert!(offset_of!(AdapterInfo, vk_physical_device) == 48);
         assert!(size_of::<ViewportHandle>() == 40 && offset_of!(ViewportHandle, value) == 32);
+        // (sl_dlss_g.h and sl_reflex.h of 2.14.16, measured with clang)
+        assert!(size_of::<DlssgOptions>() == 120 && offset_of!(DlssgOptions, mode) == 32);
+        assert!(offset_of!(DlssgOptions, num_back_buffers) == 52 && offset_of!(DlssgOptions, mvec_depth_width) == 56);
+        assert!(offset_of!(DlssgOptions, color_buffer_format) == 72 && offset_of!(DlssgOptions, ui_buffer_format) == 88);
+        assert!(offset_of!(DlssgOptions, on_error_callback) == 96 && offset_of!(DlssgOptions, reserved_15) == 104);
+        assert!(offset_of!(DlssgOptions, queue_parallelism_mode) == 108);
+        assert!(offset_of!(DlssgOptions, enable_user_interface_recomposition) == 112);
+        assert!(offset_of!(DlssgOptions, dynamic_target_frame_rate) == 116);
+        assert!(size_of::<DlssgState>() == 88 && offset_of!(DlssgState, status) == 40);
+        assert!(offset_of!(DlssgState, num_frames_actually_presented) == 48);
+        assert!(offset_of!(DlssgState, num_frames_to_generate_max) == 52 && offset_of!(DlssgState, reserved_4) == 56);
+        assert!(offset_of!(DlssgState, inputs_processing_completion_fence) == 64);
+        assert!(offset_of!(DlssgState, is_dynamic_mfg_supported) == 80);
+        assert!(size_of::<ReflexOptions>() == 48 && offset_of!(ReflexOptions, use_markers_to_optimize) == 40);
+        assert!(offset_of!(ReflexOptions, virtual_key) == 42 && offset_of!(ReflexOptions, id_thread) == 44);
+        // sl-ngx's presenter (include/sl_ngx/present.h), Linux only
+        #[cfg(target_os = "linux")]
+        {
+            use present::{Desc, Frame, Image, Stats};
+            assert!(size_of::<Desc>() == 48 && align_of::<Desc>() == 8);
+            assert!(offset_of!(Desc, surface) == 8 && offset_of!(Desc, queue_family) == 16);
+            assert!(offset_of!(Desc, device_bits) == 24 && offset_of!(Desc, width) == 28);
+            assert!(offset_of!(Desc, format) == 36 && offset_of!(Desc, color_space) == 40);
+            assert!(offset_of!(Desc, min_image_count) == 44);
+            assert!(size_of::<Image>() == 24 && offset_of!(Image, layout) == 8 && offset_of!(Image, height) == 16);
+            assert!(size_of::<Frame>() == 88 && offset_of!(Frame, frame) == 4 && offset_of!(Frame, generated) == 8);
+            assert!(offset_of!(Frame, real) == 32 && offset_of!(Frame, ready) == 56);
+            assert!(offset_of!(Frame, ready_value) == 64 && offset_of!(Frame, released) == 72);
+            assert!(offset_of!(Frame, released_value) == 80);
+            assert!(size_of::<Stats>() == 104 && offset_of!(Stats, frames_accepted) == 8);
+            assert!(offset_of!(Stats, present_timing) == 56 && offset_of!(Stats, swapchains_made) == 68);
+            assert!(offset_of!(Stats, copy_gpu_ms) == 80 && offset_of!(Stats, last_error) == 92);
+            assert!(offset_of!(Stats, device_lost) == 96);
+        }
+        assert!(size_of::<ReflexOptions>() == 48 && offset_of!(ReflexOptions, mode) == 32);
+        assert!(offset_of!(ReflexOptions, frame_limit_us) == 36 && offset_of!(ReflexOptions, use_markers_to_optimize) == 40);
+        assert!(offset_of!(ReflexOptions, virtual_key) == 42 && offset_of!(ReflexOptions, id_thread) == 44);
     };
 
     /// `wchar_t`: one UTF-32 unit on Linux, one UTF-16 unit on Windows.
@@ -1001,6 +1277,9 @@ mod sl {
         /// that the library sees them made and their swapchains
         #[cfg(windows)]
         pub get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+        /// Linux: sl-ngx's presenter, when this sl-ngx has it
+        #[cfg(target_os = "linux")]
+        pub presenter: Option<present::Fns>,
         /// the library's own module, kept open for the process
         #[allow(dead_code)]
         pub handle: *mut c_void,
@@ -1021,6 +1300,136 @@ mod sl {
     pub struct Dlssd {
         pub optimal_settings: unsafe extern "C" fn(*const DlssdOptions, *mut DlssOptimalSettings) -> i32,
         pub set_options: unsafe extern "C" fn(*const ViewportHandle, *const DlssdOptions) -> i32,
+    }
+
+    /// Windows' frame generation, from `slGetFeatureFunction`
+    /// (sl_dlss_g.h); the Reflex and PCL it runs with are [`Latency`].
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub struct Dlssg {
+        pub set_options: unsafe extern "C" fn(*const ViewportHandle, *const DlssgOptions) -> i32,
+        pub get_state: unsafe extern "C" fn(*const ViewportHandle, *mut DlssgState, *const DlssgOptions) -> i32,
+    }
+
+    /// Reflex's and PCL's functions alone, from `slGetFeatureFunction`
+    /// (sl_reflex.h, sl_pcl.h; a `const FrameToken&` is the token's
+    /// address, as for `slSetConstants`):
+    /// Linux's sl-ngx has no `slDLSSG*` (its frame generation is evaluated,
+    /// and shown by its presenter, [`present`]), and Windows' Streamline
+    /// may have loaded Reflex without frame generation.
+    pub struct Latency {
+        pub reflex_set_options: unsafe extern "C" fn(*const ReflexOptions) -> i32,
+        pub reflex_sleep: unsafe extern "C" fn(FrameToken) -> i32,
+        pub pcl_set_marker: unsafe extern "C" fn(u32, FrameToken) -> i32,
+    }
+
+    /// sl-ngx's presenter (`include/sl_ngx/present.h`, MIT, sl-ngx's
+    /// own, not Streamline's): frame generation shown without swapchain
+    /// hooks. The application hands it a surface it does not present to,
+    /// and once per rendered frame the generated frame and the rendered
+    /// one; a thread of the presenter, on a queue of its own, copies and
+    /// presents both, half a frame apart, with VK_NV_low_latency2 on its
+    /// swapchain so that Reflex works. Found by name ([`Lib::presenter`]):
+    /// an sl-ngx without it presents the prototype's way (dlss_fg.rs).
+    #[cfg(target_os = "linux")]
+    pub mod present {
+        use ash::vk;
+        use std::ffi::c_void;
+
+        /// `SLNGX_PRESENTER_VERSION`
+        pub const VERSION: u32 = 1;
+
+        /// `SlngxPresenterDesc`
+        #[repr(C)]
+        pub struct Desc {
+            pub version: u32,
+            pub surface: vk::SurfaceKHR,
+            pub queue_family: u32,
+            pub queue_index: u32,
+            pub device_bits: u32,
+            pub width: u32,
+            pub height: u32,
+            pub format: vk::Format,
+            pub color_space: vk::ColorSpaceKHR,
+            pub min_image_count: u32,
+        }
+
+        /// `SlngxPresentImage`
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        pub struct Image {
+            pub image: vk::Image,
+            pub layout: vk::ImageLayout,
+            pub width: u32,
+            pub height: u32,
+        }
+
+        /// `SlngxPresentFrame`
+        #[repr(C)]
+        pub struct Frame {
+            pub version: u32,
+            pub frame: u32,
+            pub generated: Image,
+            pub real: Image,
+            pub ready: vk::Semaphore,
+            pub ready_value: u64,
+            pub released: vk::Semaphore,
+            pub released_value: u64,
+        }
+
+        /// `SlngxPresenterStats`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct Stats {
+            pub version: u32,
+            pub frames_accepted: u64,
+            pub frames_skipped: u64,
+            pub generated_presented: u64,
+            pub real_presented: u64,
+            pub generated_shown: u64,
+            pub real_shown: u64,
+            pub present_timing: u32,
+            pub low_latency: u32,
+            pub latency_reports: u32,
+            pub swapchains_made: u32,
+            pub width: u32,
+            pub height: u32,
+            pub copy_gpu_ms: f32,
+            pub interval_ms: f32,
+            pub present_half_ms: f32,
+            pub last_error: i32,
+            pub device_lost: u32,
+        }
+
+        /// The presenter's functions (`PFN_slngx*`).
+        pub struct Fns {
+            pub create: unsafe extern "C" fn(*const Desc, *mut *mut c_void) -> vk::Result,
+            pub present: unsafe extern "C" fn(*mut c_void, *const Frame, u64) -> vk::Result,
+            pub resize: unsafe extern "C" fn(*mut c_void, u32, u32),
+            pub pause: unsafe extern "C" fn(*mut c_void) -> vk::Result,
+            pub resume: unsafe extern "C" fn(*mut c_void),
+            pub destroy: unsafe extern "C" fn(*mut c_void),
+            pub get_stats: unsafe extern "C" fn(*mut c_void, *mut Stats) -> vk::Result,
+            /// The pace before the input (`slngxPresenterPace`) and its
+            /// numbers; None from an sl-ngx built before them.
+            pub pace: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> vk::Result>,
+            pub get_pace: Option<unsafe extern "C" fn(*mut c_void, *mut PaceStats) -> vk::Result>,
+        }
+
+        /// `SLNGX_PACE_VERSION`
+        pub const PACE_VERSION: u32 = 1;
+
+        /// `SlngxPresenterPaceStats`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct PaceStats {
+            pub version: u32,
+            pub pacing: u32,
+            pub queued_ms: f32,
+            pub idle_ms: f32,
+            pub ready_wait_ms: f32,
+            pub paced_frames: u64,
+            pub pace_timeouts: u64,
+        }
     }
 
     /// The library the user put in the folder: sl-ngx built on their
@@ -1123,6 +1532,14 @@ mod sl {
         // the handle and every address taken from it live for the process
         LIB.get_or_init(|| unsafe {
             let dir = std::path::absolute(dir).unwrap_or_else(|_| std::path::PathBuf::from(dir));
+            // Linux: this viewer's sl-ngx by its commit, else the one the
+            // install left (older: what it lacks falls back, `Lib`'s
+            // optional parts)
+            #[cfg(target_os = "linux")]
+            let path = Some(dir.join(super::versioned_shim()))
+                .filter(|p| p.is_file())
+                .unwrap_or_else(|| dir.join(SHIM));
+            #[cfg(not(target_os = "linux"))]
             let path = dir.join(SHIM);
             let handle = match open(&path) {
                 Ok(handle) => handle,
@@ -1162,6 +1579,33 @@ mod sl {
                 free: sym(handle, c"slFreeResources")?,
                 #[cfg(windows)]
                 get_instance_proc_addr: sym(handle, c"vkGetInstanceProcAddr")?,
+                // SAFETY: the types present.h gives these names
+                #[cfg(target_os = "linux")]
+                presenter: (|| {
+                    let fns = present::Fns {
+                        create: as_fn(symbol(handle, c"slngxPresenterCreate"))?,
+                        present: as_fn(symbol(handle, c"slngxPresent"))?,
+                        resize: as_fn(symbol(handle, c"slngxPresenterResize"))?,
+                        pause: as_fn(symbol(handle, c"slngxPresenterPause"))?,
+                        resume: as_fn(symbol(handle, c"slngxPresenterResume"))?,
+                        destroy: as_fn(symbol(handle, c"slngxPresenterDestroy"))?,
+                        get_stats: as_fn(symbol(handle, c"slngxPresenterGetStats"))?,
+                        pace: as_fn(symbol(handle, c"slngxPresenterPace")),
+                        get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
+                    };
+                    if fns.pace.is_none() {
+                        log::info!(
+                            "DLSS: this {SHIM} has no pace: frames read their input a presenter period early (rebuild it with {SETUP})"
+                        );
+                    }
+                    Some(fns)
+                })()
+                .or_else(|| {
+                    log::info!(
+                        "DLSS: this {SHIM} has no presenter: frame generation presents the prototype's way (rebuild it with {SETUP})"
+                    );
+                    None
+                }),
                 dir,
                 handle,
             })
@@ -1197,6 +1641,38 @@ mod sl {
                 Ok(Dlssd {
                     optimal_settings: self.function(FEATURE_DLSS_RR, c"slDLSSDGetOptimalSettings")?,
                     set_options: self.function(FEATURE_DLSS_RR, c"slDLSSDSetOptions")?,
+                })
+            }
+        }
+
+        /// Windows' frame generation functions, as [`Lib::dlss`].
+        ///
+        /// # Safety
+        /// As [`Lib::dlss`].
+        #[cfg_attr(not(windows), allow(dead_code))]
+        pub unsafe fn dlssg(&self) -> Result<Dlssg, String> {
+            // SAFETY: the types sl_dlss_g.h gives these names; the
+            // caller's contract
+            unsafe {
+                Ok(Dlssg {
+                    set_options: self.function(FEATURE_DLSS_G, c"slDLSSGSetOptions")?,
+                    get_state: self.function(FEATURE_DLSS_G, c"slDLSSGGetState")?,
+                })
+            }
+        }
+
+        /// Reflex's and PCL's functions, as [`Lib::dlss`].
+        ///
+        /// # Safety
+        /// As [`Lib::dlss`].
+        pub unsafe fn latency(&self) -> Result<Latency, String> {
+            // SAFETY: the types sl_reflex.h and sl_pcl.h give these
+            // names; the caller's contract
+            unsafe {
+                Ok(Latency {
+                    reflex_set_options: self.function(FEATURE_REFLEX, c"slReflexSetOptions")?,
+                    reflex_sleep: self.function(FEATURE_REFLEX, c"slReflexSleep")?,
+                    pcl_set_marker: self.function(FEATURE_PCL, c"slPCLSetMarker")?,
                 })
             }
         }
@@ -1240,7 +1716,7 @@ mod imp {
     use ash::vk;
     use std::ffi::{CStr, CString};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
     use wgpu::hal::api::Vulkan;
 
     /// Streamline application id of this local build (any fixed UUID).
@@ -1404,6 +1880,13 @@ mod imp {
         /// without the lock, so a renderer stuck in a Streamline call or
         /// left behind still has it; nothing more runs on a lost device
         lost: DeviceLost,
+        /// Linux: sl-ngx's presenter running on this start ([`Presenter`]),
+        /// and how many pauses hold it ([`pause_presenter`]). slShutdown,
+        /// and slSetVulkanInfo with another device, end it under the lock.
+        #[cfg(target_os = "linux")]
+        presenter: Option<usize>,
+        #[cfg(target_os = "linux")]
+        presenter_pauses: u32,
     }
 
     /// The lock, also after a panic under it (the state is plain values).
@@ -1433,6 +1916,252 @@ mod imp {
         forced().unwrap_or(setting)
     }
 
+    /// DLSS frame generation is asked for: the setting
+    /// (`RenderSettings::dlss_fg`), unless `AURORA_DLSS_FG` says otherwise.
+    /// Linux's sl-ngx (a prototype) and Windows' Streamline.
+    pub(crate) fn fg_wanted(setting: bool) -> bool {
+        cfg!(any(target_os = "linux", windows)) && fg_forced().unwrap_or(setting)
+    }
+
+    /// Windows: frame generation is wanted at the next `slInit` (the
+    /// setting as the renderer is made, [`set_fg_at_start`]). Streamline
+    /// loads its plugin then or not at all, and while it is loaded every
+    /// window's swapchain goes through its proxy, which costs a copy and a
+    /// queue even with frame generation off (DLSS-G guide §18).
+    #[cfg(windows)]
+    static FG_AT_START: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: the `slInit` in effect loaded frame generation
+    /// ([`FG_AT_START`] then).
+    #[cfg(windows)]
+    static FG_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// The frame generation setting as the renderer is made: on Windows,
+    /// whether Streamline loads frame generation at its start.
+    pub(crate) fn set_fg_at_start(setting: bool) {
+        #[cfg(windows)]
+        FG_AT_START.store(fg_wanted(setting), Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = setting;
+    }
+
+    /// The setting `setting` asks for what only a restart gives: on
+    /// Windows, frame generation loaded or let go (Streamline loads it at
+    /// its start).
+    pub(crate) fn fg_restart(setting: bool) -> bool {
+        #[cfg(windows)]
+        {
+            INITED.load(Ordering::Relaxed) && fg_wanted(setting) != FG_LOADED.load(Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = setting;
+            false
+        }
+    }
+
+    /// Windows: frames generated per frame drawn, `AURORA_DLSS_FG_FRAMES`
+    /// for a test (1 for 2x, 3 for 4x; the GPU's most at most), else 1.
+    #[cfg(windows)]
+    fn fg_frames() -> u32 {
+        static N: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+        *N.get_or_init(|| {
+            std::env::var("AURORA_DLSS_FG_FRAMES")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|n| *n >= 1)
+                .unwrap_or(1)
+        })
+    }
+
+    /// `AURORA_DLSS_FG` for a test: `1` turns frame generation on whatever
+    /// the setting, `0` or `off` keeps it out; unset or empty, None.
+    fn fg_forced() -> Option<bool> {
+        static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let v = std::env::var("AURORA_DLSS_FG").ok()?;
+            let v = v.trim();
+            (!v.is_empty()).then_some(!matches!(v, "0" | "off"))
+        })
+    }
+
+    /// `AURORA_DLSS_REFLEX` for a test: `0`/`off`, `1`/`on` or `2`/`boost`
+    /// whatever the setting ([`crate::DlssReflex::parse`]); unset, empty or
+    /// anything else, None.
+    fn reflex_forced() -> Option<crate::DlssReflex> {
+        static MODE: std::sync::OnceLock<Option<crate::DlssReflex>> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| crate::DlssReflex::parse(&std::env::var("AURORA_DLSS_REFLEX").ok()?))
+    }
+
+    /// The Reflex mode chosen (`RenderSettings::dlss_reflex`), unless
+    /// `AURORA_DLSS_REFLEX` says otherwise; before frame generation's own
+    /// need ([`crate::DlssReflex::with_fg`]).
+    pub(crate) fn reflex_wanted(setting: crate::DlssReflex) -> crate::DlssReflex {
+        reflex_forced().unwrap_or(setting)
+    }
+
+    /// The Reflex mode the renderer asks for (an `sl::ReflexMode`,
+    /// [`set_reflex`]), given to Streamline at the next frame's start that
+    /// runs Reflex's sleep ([`apply_reflex`]).
+    static REFLEX_WANTED: AtomicU32 = AtomicU32::new(0);
+    /// The mode the start in effect last took (`slReflexSetOptions`);
+    /// [`REFLEX_NONE`] after `slInit`. A refused mode leaves it as it was
+    /// (Streamline still runs that one) and is asked again at the next
+    /// frame.
+    static REFLEX_APPLIED: AtomicU32 = AtomicU32::new(REFLEX_NONE);
+    const REFLEX_NONE: u32 = u32::MAX;
+
+    /// The Reflex mode for the window's next frames: the setting's, raised
+    /// to On while frame generation runs (renderer.rs, each frame).
+    pub(crate) fn set_reflex(mode: crate::DlssReflex) {
+        REFLEX_WANTED.store(mode.sl_mode(), Ordering::Relaxed);
+    }
+
+    /// The mode the renderer asks for, given to Streamline when the start
+    /// in effect has another ([`REFLEX_APPLIED`]), at least `floor`. Under
+    /// the lock, after `slInit`, with Reflex loaded (Windows: [`REFLEX_LOADED`];
+    /// sl-ngx always has it, and applies it to its presenter's swapchain).
+    /// Err with the call's error, the mode then given again next time.
+    fn apply_reflex(lib: &sl::Lib, floor: crate::DlssReflex) -> Result<(), String> {
+        set_reflex_mode(lib, REFLEX_WANTED.load(Ordering::Relaxed).max(floor.sl_mode()))
+    }
+
+    /// `slReflexSetOptions` with `mode` (an `sl::ReflexMode`), unless the
+    /// start in effect has it already ([`REFLEX_APPLIED`]). Under the lock,
+    /// after `slInit`, with Reflex loaded.
+    fn set_reflex_mode(lib: &sl::Lib, mode: u32) -> Result<(), String> {
+        if REFLEX_APPLIED.load(Ordering::Relaxed) == mode {
+            return Ok(());
+        }
+        let options = sl::ReflexOptions::new(mode);
+        // SAFETY: under the lock, after slInit (the caller's); `options`
+        // lives through the call
+        let r = unsafe { lib.latency().and_then(|f| sl::check((f.reflex_set_options)(&options))) };
+        match r {
+            Ok(()) => {
+                REFLEX_APPLIED.store(mode, Ordering::Relaxed);
+                log::info!("DLSS: Reflex {}", ["off", "on", "on + boost"].get(mode as usize).unwrap_or(&"?"));
+                Ok(())
+            }
+            // (the mode Streamline last took stays recorded: it still runs
+            // it, and `reflex_rest` asks it off once DLSS goes, Boost's
+            // clocks included; the refused one is asked again next frame)
+            Err(e) => Err(format!("slReflexSetOptions: {e}")),
+        }
+    }
+
+    /// Windows: Reflex is wanted at the next `slInit` (the setting as the
+    /// renderer is made, [`set_reflex_at_start`]): Streamline loads its
+    /// plugin, with PCL's, then or not at all. Frame generation loads them
+    /// too ([`FG_AT_START`]).
+    #[cfg(windows)]
+    static REFLEX_AT_START: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: the `slInit` in effect loaded Reflex and PCL.
+    #[cfg(windows)]
+    static REFLEX_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: Streamline, started on this device with Reflex loaded,
+    /// said it is supported there (`slIsFeatureSupported` for Reflex and
+    /// PCL). Asked at each start, forgotten with the device.
+    #[cfg(windows)]
+    static REFLEX_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+    /// The Reflex setting as the renderer is made: on Windows, whether
+    /// Streamline loads Reflex at its start.
+    pub(crate) fn set_reflex_at_start(setting: crate::DlssReflex) {
+        #[cfg(windows)]
+        REFLEX_AT_START.store(reflex_wanted(setting) != crate::DlssReflex::Off, Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = setting;
+    }
+
+    /// The Reflex setting `setting` asks for what only a restart gives: on
+    /// Windows, Reflex on while the start in effect did not load it. Off
+    /// needs none (Reflex stays loaded, asked off).
+    pub(crate) fn reflex_restart(setting: crate::DlssReflex) -> bool {
+        #[cfg(windows)]
+        {
+            INITED.load(Ordering::Relaxed) && reflex_wanted(setting) != crate::DlssReflex::Off && !REFLEX_LOADED.load(Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = setting;
+            false
+        }
+    }
+
+    /// Windows: Reflex asked off while the window's renderer has no DLSS
+    /// drawing (another anti-aliasing chosen, or FSR standing in) and
+    /// frame generation is not wanted, once:
+    /// Streamline stays started with the mode last given, and On + Boost
+    /// kept the card's clocks up with no frame of DLSS's to pace. The next
+    /// frame DLSS draws gives the mode again ([`apply_reflex`]). The main
+    /// thread sleeps no more meanwhile ([`win_reflex_sleep`]): no frame
+    /// start names its tokens, until [`Dlss::fg_begin`] leaves them again.
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(device: &wgpu::Device, lost: &DeviceLost) {
+        lock(&WIN_SLEEP).fns = None;
+        let applied = REFLEX_APPLIED.load(Ordering::Relaxed);
+        if applied == REFLEX_NONE || applied == crate::DlssReflex::Off.sl_mode() || !REFLEX_LOADED.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(lib) = sl::loaded() else {
+            return;
+        };
+        match with_started(lib, device, lost, false, |_| set_reflex_mode(lib, crate::DlssReflex::Off.sl_mode())) {
+            // (said once: not asked again each frame)
+            Some(Err(e)) => {
+                log::warn!("DLSS: Reflex off without DLSS drawing: {e}");
+                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
+            }
+            // (Streamline not started on this device: nothing of it to ask
+            // off, and the lock not taken again each frame; its next start
+            // gives the mode afresh)
+            None => REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed),
+            Some(Ok(())) => {}
+        }
+    }
+
+    /// Reflex can run on the device DLSS started on. Windows: Streamline
+    /// loaded it and said it is supported there. Linux: the device has
+    /// `VK_NV_low_latency2` for sl-ngx's presenter, the only swapchain it
+    /// runs on (frame generation's).
+    pub(crate) fn reflex_ready() -> bool {
+        #[cfg(windows)]
+        {
+            REFLEX_SUPPORTED.load(Ordering::Relaxed)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            presenter_device().is_some_and(|bits| bits & PRESENTER_LOW_LATENCY2 != 0)
+        }
+    }
+
+    /// Streamline, started on this device, said frame generation is
+    /// supported there (`slIsFeatureSupported`; an sl-ngx without it says
+    /// no). Asked at each start, forgotten with the device.
+    static FG_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+    /// DLSS frame generation can draw on the device DLSS started on: what
+    /// Preferences shows, and what the renderer waits for.
+    pub(crate) fn fg_ready() -> bool {
+        FG_SUPPORTED.load(Ordering::Relaxed)
+    }
+
+    /// Streamline's answer when it said no to frame generation on this
+    /// device (an `sl::Result`; OK when it said yes or was not asked):
+    /// `ERROR_REFLEX_API` for Reflex refused on Windows. Asked and forgotten
+    /// with [`FG_SUPPORTED`].
+    static FG_REFUSED: AtomicI32 = AtomicI32::new(sl::OK);
+
+    /// Why frame generation cannot run on the device DLSS started on, when
+    /// Streamline said why; None while it can, or before it was asked.
+    pub(crate) fn fg_unavailable() -> Option<crate::DlssFgUnavailable> {
+        let r = FG_REFUSED.load(Ordering::Relaxed);
+        (r != sl::OK && !fg_ready()).then(|| super::unavailable_of(r, sl::result_name(r)))
+    }
+
     /// `AURORA_DLSS_RR` for a test: `1` turns Ray Reconstruction on
     /// whatever the setting, `0` or `off` keeps it out, the device's
     /// extensions too; unset or empty, None.
@@ -1447,6 +2176,29 @@ mod imp {
 
     /// The device was opened with Ray Reconstruction's extensions too.
     static RR_DEVICE: AtomicBool = AtomicBool::new(false);
+
+    /// Linux: the device was opened with a second queue in family 0, for
+    /// sl-ngx's presenter of frame generation ([`PRESENTER_QUEUE`]), with
+    /// what was enabled for it (`SlngxPresenterDeviceBits`) below that bit;
+    /// 0 when it opened without the queue. Set once the device is open.
+    #[cfg(target_os = "linux")]
+    static PRESENTER_DEVICE: AtomicU32 = AtomicU32::new(0);
+    /// [`PRESENTER_DEVICE`]: the queue is there.
+    #[cfg(target_os = "linux")]
+    const PRESENTER_QUEUE: u32 = 1 << 31;
+    /// `SLNGX_DEVICE_LOW_LATENCY2` (sl_ngx/present.h): VK_NV_low_latency2
+    /// and VK_KHR_present_id, with `presentId`, so that Reflex works on the
+    /// presenter's swapchain.
+    #[cfg(target_os = "linux")]
+    const PRESENTER_LOW_LATENCY2: u32 = 1 << 0;
+
+    /// Linux: what the device opened with for sl-ngx's presenter: None
+    /// without its queue, else the `SlngxPresenterDeviceBits` enabled.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn presenter_device() -> Option<u32> {
+        let bits = PRESENTER_DEVICE.load(Ordering::Relaxed);
+        (bits & PRESENTER_QUEUE != 0 && opened().is_some()).then_some(bits & !PRESENTER_QUEUE)
+    }
     /// Streamline, started on this device, said whether Ray Reconstruction
     /// is supported there ([`RR_UNAVAILABLE`]): until then the renderer
     /// draws no guides ([`rr_ready_on`], [`rr_probe`]).
@@ -1575,9 +2327,17 @@ mod imp {
         // (VR's reason only with the files there: without, setting them up
         // is what Preferences says)
         let files = || folder().is_some_and(|dir| std::path::Path::new(dir).join(sl::SHIM).is_file());
+        // (Windows: a start left on a lost device keeps DLSS off until the
+        // viewer restarts, `fresh`, though the next device opens with the
+        // extensions: Busy's note says so, where Ready showed FSR's rows
+        // with no word why)
+        #[cfg(windows)]
+        let busy = BUSY.load(Ordering::Relaxed) || GIVEN_UP.load(Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let busy = BUSY.load(Ordering::Relaxed);
         // (BUSY first: a VR headset's device opened without Streamline for that
         // reason is not the headset's doing)
-        if BUSY.load(Ordering::Relaxed) && forced() != Some(false) && files() {
+        if busy && forced() != Some(false) && files() {
             S::Busy
         } else if XR.load(Ordering::Relaxed) && forced() != Some(false) && files() {
             S::Vr
@@ -1625,6 +2385,133 @@ mod imp {
 
     /// The folder with the DLSS library the user downloaded, when the file
     /// is there.
+    /// Linux: sl-ngx brought up to this viewer's commit at start
+    /// ([`super::SL_NGX_COMMIT`]): when the DLSS folder has no
+    /// `libsl_ngx.<commit>.so`, the setup script beside the viewer runs
+    /// with `--update`, off the main thread. It asks nothing, and installs
+    /// nothing when NVIDIA's licence changed since the install; the
+    /// library it builds is loaded from the next start, the one there
+    /// until then. Its output is `update.log` in the folder.
+    #[cfg(target_os = "linux")]
+    pub(crate) mod update {
+        use std::sync::Mutex;
+
+        /// What the update did, for Preferences.
+        #[derive(Clone, Debug, PartialEq)]
+        pub(crate) enum State {
+            /// not looked at (no DLSS folder)
+            Unknown,
+            /// the folder has this viewer's sl-ngx
+            Current,
+            Running,
+            /// built: loaded from the next start (the script's last line)
+            Done(String),
+            /// NVIDIA's licence changed: the user runs the script
+            Licence,
+            /// the script's last line, or why it did not run
+            Failed(String),
+        }
+
+        static STATE: Mutex<State> = Mutex::new(State::Unknown);
+
+        pub(crate) fn state() -> State {
+            STATE.lock().map(|s| s.clone()).unwrap_or(State::Unknown)
+        }
+
+        fn set(state: State) {
+            if let Ok(mut s) = STATE.lock() {
+                *s = state;
+            }
+        }
+
+        /// The setup script: beside the viewer, as a release ships it or
+        /// as a package names it, or in the source checkout of a build.
+        fn script() -> Option<std::path::PathBuf> {
+            let exe = std::env::current_exe().ok()?;
+            let here = exe.parent()?;
+            [
+                here.join(crate::DLSS_SETUP),
+                here.join("aurora-viewer-dlss-setup"),
+                here.join("../../scripts").join(crate::DLSS_SETUP),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+        }
+
+        pub(super) fn begin(dir: &str) {
+            let dir = std::path::PathBuf::from(dir);
+            if dir.join(super::super::versioned_shim()).is_file() {
+                set(State::Current);
+                return;
+            }
+            let Some(script) = script() else {
+                log::warn!(
+                    "DLSS: {} has no sl-ngx {} and {} is not beside the viewer: run it with --update",
+                    dir.display(),
+                    &super::super::SL_NGX_COMMIT[..12],
+                    crate::DLSS_SETUP
+                );
+                set(State::Failed(format!("{} not found beside the viewer", crate::DLSS_SETUP)));
+                return;
+            };
+            set(State::Running);
+            let spawned = std::thread::Builder::new().name("dlss-update".into()).spawn(move || {
+                log::info!(
+                    "DLSS: building sl-ngx {} for this viewer ({} --update; its output: {})",
+                    &super::super::SL_NGX_COMMIT[..12],
+                    script.display(),
+                    dir.join("update.log").display()
+                );
+                // (the script writes update.log itself, once it holds the
+                // folder's lock: a second viewer's run, which finds it held,
+                // exits 4 without touching the log of the run under way)
+                let log_path = dir.join("update.log");
+                let started = std::time::SystemTime::now();
+                let run = std::process::Command::new("bash")
+                    .arg(&script)
+                    .arg("--update")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                // its last line, when this run wrote it
+                let last = std::fs::metadata(&log_path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .filter(|modified| *modified >= started)
+                    .and_then(|_| std::fs::read_to_string(&log_path).ok())
+                    .and_then(|text| text.lines().rev().find(|l| !l.trim().is_empty()).map(str::to_owned));
+                let state = match run {
+                    Ok(status) if status.success() => State::Done(last.unwrap_or_default()),
+                    Ok(status) if status.code() == Some(3) => State::Licence,
+                    // another viewer's update holds the folder: it builds
+                    // the same sl-ngx, loaded from the next start
+                    Ok(status) if status.code() == Some(4) => {
+                        log::info!("DLSS: another viewer is updating sl-ngx in {}", dir.display());
+                        set(State::Running);
+                        return;
+                    }
+                    Ok(status) => State::Failed(last.unwrap_or_else(|| format!("{} --update: {status}", crate::DLSS_SETUP))),
+                    Err(e) => State::Failed(format!("bash {}: {e}", script.display())),
+                };
+                match &state {
+                    State::Done(line) => log::info!("DLSS: {line}"),
+                    State::Licence => {
+                        log::warn!(
+                            "DLSS: NVIDIA's licence changed since the install: sl-ngx not updated; run {} to read it",
+                            crate::DLSS_SETUP
+                        )
+                    }
+                    other => log::error!("DLSS: sl-ngx was not updated: {other:?}"),
+                }
+                set(state);
+            });
+            if let Err(e) = spawned {
+                set(State::Failed(format!("no thread: {e}")));
+            }
+        }
+    }
+
     fn folder() -> Option<&'static str> {
         static DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         DIR.get_or_init(|| {
@@ -1643,11 +2530,16 @@ mod imp {
             match found {
                 Some(file) => {
                     log::info!("DLSS: the user's library is {}", file.display());
+                    #[cfg(target_os = "linux")]
+                    update::begin(&dir);
                     Some(dir)
                 }
                 None => {
                     // the usual case: DLSS was never set up (docs/DLSS.md)
-                    log::info!("DLSS: no {SNIPPET}* in {dir} ({} puts it there): not offered", sl::SETUP);
+                    log::info!(
+                        "DLSS: no {SNIPPET}* in {dir} (Install NVIDIA DLSS in Preferences, or {}, puts it there): not offered",
+                        sl::SETUP
+                    );
                     None
                 }
             }
@@ -1734,7 +2626,27 @@ mod imp {
         // Ray Reconstruction's plugin too: Streamline loads what it finds
         // (on Windows `sl.dlss_d.dll`, which the user may not have copied),
         // and says per feature whether it runs ([`start`])
-        let features = [sl::FEATURE_DLSS, sl::FEATURE_DLSS_RR];
+        // Windows: Reflex's and PCL's when Reflex is wanted at the start
+        // ([`REFLEX_AT_START`]), and frame generation's, which needs them,
+        // only when it is wanted then ([`FG_AT_START`])
+        let all = [
+            sl::FEATURE_DLSS,
+            sl::FEATURE_DLSS_RR,
+            sl::FEATURE_REFLEX,
+            sl::FEATURE_PCL,
+            sl::FEATURE_DLSS_G,
+        ];
+        #[cfg(windows)]
+        let (fg, reflex) = {
+            let fg = FG_AT_START.load(Ordering::Relaxed);
+            let reflex = fg || REFLEX_AT_START.load(Ordering::Relaxed);
+            FG_LOADED.store(fg, Ordering::Relaxed);
+            REFLEX_LOADED.store(reflex, Ordering::Relaxed);
+            (fg, reflex)
+        };
+        #[cfg(not(windows))]
+        let (fg, reflex) = (false, false);
+        let features = &all[..super::features_loaded(fg, reflex)];
         let mut p = sl::Preferences::new();
         p.paths_to_plugins = dirs.as_ptr();
         p.num_paths_to_plugins = 1;
@@ -1757,12 +2669,19 @@ mod imp {
         // the call, and the library copies what it keeps
         sl::check(unsafe { (lib.init)(&p, sl::SDK_VERSION) }).map_err(|e| format!("slInit: {e}"))?;
         INITED.store(true, Ordering::Relaxed);
+        REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
         Ok(())
     }
 
     /// `slShutdown`, when `slInit` is in effect: the next call that needs
     /// the library initialises it again ([`ensure_init`]). Under the lock.
     fn shut_down(lib: &sl::Lib) {
+        // Windows: not under a sleep of the main thread's
+        #[cfg(windows)]
+        if INITED.load(Ordering::Relaxed) && !win_sleep_stop() {
+            log::error!("DLSS: Reflex's sleep has not returned after {END_WAIT:?}: Streamline is left started");
+            return;
+        }
         if INITED.swap(false, Ordering::Relaxed) {
             // SAFETY: as sl.h declares it, under the lock
             if let Err(e) = sl::check(unsafe { (lib.shutdown)() }) {
@@ -1919,6 +2838,58 @@ mod imp {
         Some(extra)
     }
 
+    /// Linux: what the device opens with for sl-ngx's presenter of frame
+    /// generation (sl_ngx/present.h), beyond `wanted`: a second queue in
+    /// family 0, the one wgpu takes its queue from, and with it, where
+    /// the library names them and the device has them with `presentId`,
+    /// VK_KHR_present_id and VK_NV_low_latency2 (Reflex on the presenter's
+    /// swapchain): those extensions and whether they are there. None,
+    /// with the reason in the log, without the second queue: frame
+    /// generation then presents the prototype's way (dlss_fg.rs). The
+    /// library's other presenter extensions (present_id2, present_wait2,
+    /// present_timing) want feature structures this ash does not have:
+    /// the presenter runs without them, its shown counts unmeasured.
+    /// Nor is VK_KHR_swapchain_maintenance1 asked for: it needs the
+    /// instance's surface_maintenance1, which wgpu does not enable, so
+    /// the presenter lets an old swapchain go once its queue is idle.
+    /// After [`device_extensions`] (which named the adapter), under the
+    /// lock.
+    #[cfg(target_os = "linux")]
+    fn presenter_device_extensions(
+        lib: &sl::Lib,
+        adapter: &wgpu::hal::vulkan::Adapter,
+        wanted: &[&'static CStr],
+    ) -> Option<(Vec<&'static CStr>, bool)> {
+        let instance = adapter.shared_instance().raw_instance();
+        let physical = adapter.raw_physical_device();
+        // SAFETY: a query of the adapter's live physical device
+        let families = unsafe { instance.get_physical_device_queue_family_properties(physical) };
+        let count = families.first().map_or(0, |f| f.queue_count);
+        if count < 2 {
+            log::info!(
+                "DLSS: frame generation presents the prototype's way: queue family 0 has {count} queue(s), the presenter wants a second"
+            );
+            return None;
+        }
+        let names = [vk::KHR_PRESENT_ID_NAME, vk::NV_LOW_LATENCY2_NAME];
+        let listed = requirements(lib, sl::FEATURE_DLSS_G).map(|(_, device)| device).unwrap_or_default();
+        let caps = adapter.physical_device_capabilities();
+        let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default();
+        let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut present_id);
+        // SAFETY: as above; `features` and its chain live through the call
+        unsafe { instance.get_physical_device_features2(physical, &mut features) };
+        let low_latency = present_id.present_id == vk::TRUE && names.iter().all(|n| listed.contains(n) && caps.supports_extension(n));
+        if !low_latency {
+            log::info!("DLSS: frame generation's presenter without Reflex: no VK_NV_low_latency2 with VK_KHR_present_id here");
+        }
+        let extra = if low_latency {
+            names.into_iter().filter(|n| !wanted.contains(n)).collect()
+        } else {
+            Vec::new()
+        };
+        Some((extra, low_latency))
+    }
+
     /// The library's instance extensions, for the instance OpenXR makes
     /// for a VR headset (xr_device.rs): None when DLSS is not set up or
     /// the query failed (the log says why), and the instance is made as
@@ -2012,6 +2983,10 @@ mod imp {
         RR_KNOWN.store(false, Ordering::Relaxed);
         RR_UNAVAILABLE.store(false, Ordering::Relaxed);
         RR_REFUSED.store(false, Ordering::Relaxed);
+        FG_SUPPORTED.store(false, Ordering::Relaxed);
+        FG_REFUSED.store(sl::OK, Ordering::Relaxed);
+        #[cfg(windows)]
+        REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
         SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         REFUSAL.store(false, Ordering::Relaxed);
@@ -2454,6 +3429,9 @@ mod imp {
         desc: &wgpu::DeviceDescriptor,
         limits: wgpu::Limits,
     ) -> Option<(wgpu::Device, wgpu::Queue)> {
+        // (what the last device had for the presenter is not this one's)
+        #[cfg(target_os = "linux")]
+        PRESENTER_DEVICE.store(0, Ordering::Relaxed);
         if !opening_device(false) || !INSTANCE.load(Ordering::Relaxed) {
             return None;
         }
@@ -2470,13 +3448,30 @@ mod imp {
         // has them all (it is switched on and off with the device open).
         // Whether they were added is known for sure only once it is open,
         // so RR_DEVICE is set there.
-        let open = |with_rr: bool| {
+        // `with_fg` (Linux): sl-ngx's presenter's queue and extensions too
+        // ([`presenter_device_extensions`]); `fg` comes back with what was
+        // added for it ([`PRESENTER_DEVICE`]).
+        let open = |with_rr: bool, with_fg: bool| {
             let mut added = Err(String::from("the device was opened without asking"));
             let mut rr = false;
+            #[cfg(target_os = "linux")]
+            let mut fg = 0u32;
+            #[cfg(not(target_os = "linux"))]
+            let fg = 0u32;
+            // (the presenter's two queues share family 0, as wgpu's does)
+            #[cfg(target_os = "linux")]
+            static PRIORITIES: [f32; 2] = [1.0, 1.0];
+            #[cfg(target_os = "linux")]
+            let mut present_id = vk::PhysicalDevicePresentIdFeaturesKHR::default().present_id(true);
+            #[cfg(target_os = "linux")]
+            let present_id = &mut present_id;
+            #[cfg(not(target_os = "linux"))]
+            let _ = with_fg;
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
-            // device, and only adds extensions the device supports
+            // device, and only adds extensions, queues and features the
+            // device supports, the feature structure outliving the call
             let opened = unsafe {
                 raw_adapter.open_with_callback(
                     desc.required_features,
@@ -2488,6 +3483,20 @@ mod imp {
                                 wanted.extend(extra);
                                 rr = true;
                             }
+                            #[cfg(target_os = "linux")]
+                            if with_fg
+                                && let Some((extra, low_latency)) = presenter_device_extensions(lib, &raw_adapter, &wanted)
+                                && let Some(family) = args.queue_create_infos.first_mut()
+                            {
+                                *family = family.queue_priorities(&PRIORITIES);
+                                wanted.extend(extra);
+                                fg = PRESENTER_QUEUE;
+                                if low_latency {
+                                    let info = std::mem::take(args.create_info);
+                                    *args.create_info = info.push_next(present_id);
+                                    fg |= PRESENTER_LOW_LATENCY2;
+                                }
+                            }
                             for name in wanted {
                                 if !args.extensions.contains(&name) {
                                     args.extensions.push(name);
@@ -2497,16 +3506,26 @@ mod imp {
                     })),
                 )
             };
-            (opened, added, rr)
+            (opened, added, rr, fg)
         };
         // (an instance without Ray Reconstruction's extensions opens its
         // devices for super resolution alone: `RR_INSTANCE`)
-        let (mut opened, mut added, mut rr) = open(rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed));
+        let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
+        let with_fg = cfg!(target_os = "linux");
+        let (mut opened, mut added, mut rr, mut fg) = open(with_rr, with_fg);
+        // refused with the presenter's queue and extensions: without them,
+        // and frame generation presents the prototype's way
+        if fg != 0
+            && let Err(e) = &opened
+        {
+            log::error!("DLSS: device with frame generation's presenter queue failed: {e}: opening it without");
+            (opened, added, rr, fg) = open(with_rr, false);
+        }
         // refused with Ray Reconstruction's extensions: super resolution's
         // alone before the usual way, so DLSS is not lost for it
         if rr && let Err(e) = &opened {
             log::error!("DLSS: device with Ray Reconstruction's extensions failed: {e}: opening it with super resolution's alone");
-            (opened, added, rr) = open(false);
+            (opened, added, rr, fg) = open(false, false);
         }
         drop(held);
         let opened = match (opened, added) {
@@ -2537,10 +3556,19 @@ mod imp {
                 held_attached(&pair.0);
                 *self::opened() = Some((adapter.clone(), pair.0.clone()));
                 RR_DEVICE.store(rr, Ordering::Relaxed);
+                #[cfg(target_os = "linux")]
+                PRESENTER_DEVICE.store(fg, Ordering::Relaxed);
+                #[cfg(not(target_os = "linux"))]
+                let _ = fg;
                 log::info!(
-                    "DLSS: device opened with the DLSS extensions on {}{}",
+                    "DLSS: device opened with the DLSS extensions on {}{}{}",
                     adapter.get_info().name,
-                    if rr { ", Ray Reconstruction's included" } else { "" }
+                    if rr { ", Ray Reconstruction's included" } else { "" },
+                    match fg {
+                        0 => "",
+                        f if f & 1 != 0 => ", with frame generation's presenter queue and Reflex",
+                        _ => ", with frame generation's presenter queue",
+                    }
                 );
                 Some(pair)
             }
@@ -2588,6 +3616,67 @@ mod imp {
         // SAFETY: as sl.h declares it; `adapter` lives through the call
         let r = unsafe { (lib.is_feature_supported)(sl::FEATURE_DLSS, &adapter) };
         if r == sl::OK {
+            // Windows: Reflex and PCL, when Streamline loaded them
+            // ([`REFLEX_AT_START`]); the mode is given at the next frame
+            // ([`apply_reflex`]), and at once for frame generation below
+            #[cfg(windows)]
+            if REFLEX_LOADED.load(Ordering::Relaxed) {
+                // SAFETY: as below
+                let (reflex, pcl) = unsafe {
+                    (
+                        (lib.is_feature_supported)(sl::FEATURE_REFLEX, &adapter),
+                        (lib.is_feature_supported)(sl::FEATURE_PCL, &adapter),
+                    )
+                };
+                let ok = reflex == sl::OK && pcl == sl::OK;
+                REFLEX_SUPPORTED.store(ok, Ordering::Relaxed);
+                if ok {
+                    log::info!("DLSS: Reflex supported here");
+                } else {
+                    log::info!(
+                        "DLSS: no Reflex here (Reflex {}, PCL {})",
+                        sl::result_name(reflex),
+                        sl::result_name(pcl)
+                    );
+                }
+            }
+            // frame generation: Linux's sl-ngx, and Windows' Streamline
+            // when it loaded the plugin ([`FG_AT_START`])
+            #[cfg(windows)]
+            let asked = FG_LOADED.load(Ordering::Relaxed);
+            #[cfg(not(windows))]
+            let asked = true;
+            if asked {
+                // SAFETY: as above
+                let fg = unsafe { (lib.is_feature_supported)(sl::FEATURE_DLSS_G, &adapter) };
+                #[allow(unused_mut)] // Windows: Reflex too
+                let mut ok = fg == sl::OK;
+                #[allow(unused_mut)] // Windows: Reflex too
+                let mut refused = fg;
+                if !ok {
+                    log::info!("DLSS: no frame generation here ({})", sl::result_name(fg));
+                }
+                // Windows: Reflex at least on, which frame generation
+                // needs (the next frame gives the mode chosen)
+                #[cfg(windows)]
+                if ok {
+                    let reflex = if REFLEX_SUPPORTED.load(Ordering::Relaxed) {
+                        apply_reflex(lib, crate::DlssReflex::On)
+                    } else {
+                        Err(String::from("Reflex is not supported here"))
+                    };
+                    if let Err(e) = reflex {
+                        log::error!("DLSS: no frame generation here: {e}");
+                        ok = false;
+                        refused = sl::ERROR_REFLEX_API;
+                    }
+                }
+                FG_SUPPORTED.store(ok, Ordering::Relaxed);
+                FG_REFUSED.store(refused, Ordering::Relaxed);
+                if ok {
+                    log::info!("DLSS: frame generation supported here");
+                }
+            }
             if RR_DEVICE.load(Ordering::Relaxed) {
                 // (Streamline's answer alone: a refusal of the feature on
                 // this device, RR_REFUSED, stays through a new start)
@@ -2795,6 +3884,10 @@ mod imp {
                         start: STARTS.fetch_add(1, Ordering::Relaxed) + 1,
                         viewports: Vec::new(),
                         lost: lost.clone(),
+                        #[cfg(target_os = "linux")]
+                        presenter: None,
+                        #[cfg(target_os = "linux")]
+                        presenter_pauses: 0,
                     });
                 }
                 Err(e) => {
@@ -2806,6 +3899,855 @@ mod imp {
             }
         }
         held.as_mut().map(f)
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Linux: Reflex's sleep for the main thread ([`reflex_sleep`]): the
+    /// function sl-ngx gave and the last token of its presenter, left by
+    /// [`Presenter::begin`] while the presenter runs Reflex, None
+    /// otherwise.
+    #[cfg(target_os = "linux")]
+    static SLEEP: Mutex<Option<(unsafe extern "C" fn(sl::FrameToken) -> i32, usize)>> = Mutex::new(None);
+
+    /// Linux: what failed in the main thread's sleep, for the presenter's
+    /// next frame, where Reflex then stops ([`Presenter::begin`]).
+    #[cfg(target_os = "linux")]
+    static SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Linux: the resumes owed by pause guards that went without
+    /// Streamline's lock ([`PresenterPause`]'s drop): settled by the next
+    /// holder of the lock ([`settle_resumes`], [`pause_presenter`]), so a
+    /// busy lock never leaves the presenter paused for good.
+    #[cfg(target_os = "linux")]
+    static RESUMES_OWED: AtomicU32 = AtomicU32::new(0);
+
+    /// Linux: the owed resumes ([`RESUMES_OWED`]) taken off the pauses of
+    /// `st`'s presenter, under the lock; resumed when they were its last.
+    #[cfg(target_os = "linux")]
+    fn settle_resumes(lib: &sl::Lib, st: &mut Started) {
+        let owed = RESUMES_OWED.swap(0, Ordering::Relaxed);
+        if owed == 0 || st.presenter_pauses == 0 {
+            return;
+        }
+        st.presenter_pauses = st.presenter_pauses.saturating_sub(owed);
+        if st.presenter_pauses == 0
+            && let (Some(fns), Some(raw)) = (lib.presenter.as_ref(), st.presenter)
+        {
+            // SAFETY: under the lock (the caller holds it), the presenter
+            // live on this start
+            unsafe { (fns.resume)(raw as *mut std::ffi::c_void) };
+        }
+    }
+
+    /// Linux, sl-ngx's presenter with Reflex (frame generation, or Reflex
+    /// alone): Reflex's sleep, on the main thread once a frame is handed over and before the
+    /// next one reads its input, Reflex's place for it (the simulation's
+    /// start; on the render thread it came after the input was read, and
+    /// added to its latency). False when the presenter runs no Reflex.
+    ///
+    /// Outside Streamline's lock, the one call of the presenter's made
+    /// there: slReflexSleep is thread safe (sl_reflex.h), sl-ngx waits
+    /// outside its own locks, and the presenter's destruction waits for a
+    /// sleep under way (at most 200 ms where the driver never signals), so
+    /// the render thread's calls for the frame before do not queue behind
+    /// the sleep.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reflex_sleep() -> bool {
+        let Some((sleep, token)) = *lock(&SLEEP) else {
+            return false;
+        };
+        // SAFETY: the function sl-ngx gave for slReflexSleep, from the
+        // library that is never closed (`sl::lib`); the token one it
+        // issued, kept in its ring for some frames (its sleep reads none:
+        // it is the swapchain's)
+        if let Err(e) = sl::check(unsafe { sleep(token as sl::FrameToken) }) {
+            *lock(&SLEEP) = None;
+            *lock(&SLEEP_FAILED) = Some(format!("slReflexSleep: {e}"));
+        }
+        true
+    }
+
+    /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
+    /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
+    /// while frame generation or Reflex alone runs, and the main thread's
+    /// calls under way, which [`shut_down`] waits for before slShutdown.
+    #[cfg(windows)]
+    struct WinSleep {
+        fns: Option<(
+            unsafe extern "C" fn(*mut sl::FrameToken, *const u32) -> i32,
+            unsafe extern "C" fn(sl::FrameToken) -> i32,
+        )>,
+        busy: u32,
+    }
+
+    #[cfg(windows)]
+    static WIN_SLEEP: Mutex<WinSleep> = Mutex::new(WinSleep { fns: None, busy: 0 });
+    #[cfg(windows)]
+    static WIN_SLEEP_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// Windows: what failed in the main thread's sleep, for the next
+    /// [`Dlss::fg_begin`], where frame generation then reports it.
+    #[cfg(windows)]
+    static WIN_SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
+
+    /// Windows, Streamline's frame generation or Reflex alone: Reflex's
+    /// sleep, on the main thread before the frame `frame` (its packet's
+    /// index) reads its input, Reflex's place for it (the simulation's
+    /// start); on the render thread, at the frame's start, it came after
+    /// the input was read and added to its latency. The token is asked
+    /// with `frame` as its value, as [`Dlss::fg_begin`] asks it again for
+    /// the markers: both name one frame. False when neither runs.
+    ///
+    /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
+    /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
+    /// under way, so the render thread's calls for the frame before do not
+    /// queue behind the sleep.
+    #[cfg(windows)]
+    pub(crate) fn win_reflex_sleep(frame: u32) -> bool {
+        let (token_of, sleep) = {
+            let mut held = lock(&WIN_SLEEP);
+            let Some(fns) = held.fns else {
+                return false;
+            };
+            held.busy += 1;
+            fns
+        };
+        let mut token: sl::FrameToken = std::ptr::null_mut();
+        // SAFETY: the functions Streamline gave, while slInit is in effect
+        // (`shut_down` waits for `busy`); `token` and `frame` live through
+        // the calls, the token is the library's own
+        let r = sl::check(unsafe { token_of(&mut token, &frame) })
+            .map_err(|e| format!("slGetNewFrameToken: {e}"))
+            .and_then(|()| sl::check(unsafe { sleep(token) }).map_err(|e| format!("slReflexSleep: {e}")));
+        let mut held = lock(&WIN_SLEEP);
+        held.busy -= 1;
+        if let Err(e) = r {
+            held.fns = None;
+            *lock(&WIN_SLEEP_FAILED) = Some(e);
+        }
+        drop(held);
+        WIN_SLEEP_DONE.notify_all();
+        true
+    }
+
+    /// Windows: the main thread sleeps no more, once a sleep under way has
+    /// returned (within [`END_WAIT`]); false when one has not.
+    #[cfg(windows)]
+    fn win_sleep_stop() -> bool {
+        let mut held = lock(&WIN_SLEEP);
+        held.fns = None;
+        WIN_SLEEP_DONE
+            .wait_timeout_while(held, END_WAIT, |h| h.busy > 0)
+            .is_ok_and(|(h, _)| h.busy == 0)
+    }
+
+    /// Linux: the presenter's pace for the main thread ([`present_pace`]):
+    /// the function sl-ngx gave and its presenter, left by
+    /// [`Presenter::begin`] while the presenter runs, None otherwise and
+    /// with AURORA_FG_PACING=0.
+    #[cfg(target_os = "linux")]
+    static PACE: Mutex<Option<(unsafe extern "C" fn(*mut std::ffi::c_void, u32, u64) -> vk::Result, usize)>> = Mutex::new(None);
+
+    /// The longest the main thread waits on the presenter's pace; sl-ngx
+    /// holds it to 2.5 of its frame intervals.
+    #[cfg(target_os = "linux")]
+    const PACE_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+    /// AURORA_FG_PACING=0: no pace before the input (for an A/B).
+    #[cfg(target_os = "linux")]
+    fn fg_pacing() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = std::env::var("AURORA_FG_PACING").map_or(true, |v| v.trim() != "0");
+            if !on {
+                log::info!("DLSS frame generation: AURORA_FG_PACING=0: no pace before the input");
+            }
+            on
+        })
+    }
+
+    /// Linux, sl-ngx's presenter (frame generation, or Reflex alone): its pace,
+    /// on the main thread before the frame `frame` reads its input. When
+    /// the viewer renders faster than the presenter shows, each hand-over
+    /// waited for the presenter to take the frame before it, after the
+    /// input was read: about one presenter period of latency. Here the
+    /// wait comes first, until the presenter has taken `frame - 1`, and
+    /// the hand-over finds its queue empty.
+    ///
+    /// sl-ngx decides when: only while frames queue and it neither idles
+    /// nor waits on the GPU (a GPU-bound or slower viewer waits here at
+    /// most in short turns while frames still queue), at most [`PACE_WAIT`], and its pause, a lost device and its
+    /// destruction release the wait (its gSleepers, as for Reflex's sleep;
+    /// a presenter it no longer has answers at once). False when there is
+    /// no pace to call.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn present_pace(frame: u32) -> bool {
+        let Some((pace, raw)) = *lock(&PACE) else {
+            return false;
+        };
+        // SAFETY: the function sl-ngx gave for slngxPresenterPace, from the
+        // library that is never closed (`sl::lib`); sl-ngx compares the
+        // handle with its live presenter before using it
+        let r = unsafe { pace(raw as *mut std::ffi::c_void, frame, PACE_WAIT.as_nanos() as u64) };
+        if r != vk::Result::SUCCESS && r != vk::Result::TIMEOUT {
+            // (a presenter gone or failed: the next one publishes again)
+            let mut held = lock(&PACE);
+            if held.is_some_and(|(_, r)| r == raw) {
+                *held = None;
+            }
+        }
+        true
+    }
+
+    /// Linux: sl-ngx's presenter of frame generation on the window's
+    /// surface (`sl::present`), with the two timelines its frames are
+    /// handed over by: `ready`, signalled on the viewer's queue once a
+    /// frame's images are written, and `released`, signalled by the
+    /// presenter once it has read them. Every call but Reflex's sleep
+    /// ([`reflex_sleep`]) is made under Streamline's lock, for the start
+    /// it was made on: slShutdown, and
+    /// slSetVulkanInfo with another device, end the presenter under that
+    /// lock, after which its handle is never called again ([`Presenter::call`]).
+    #[cfg(target_os = "linux")]
+    pub(crate) struct Presenter {
+        raw: usize,
+        lib: &'static sl::Lib,
+        device: wgpu::Device,
+        lost: DeviceLost,
+        start: u64,
+        vk: ash::Device,
+        ready: vk::Semaphore,
+        released: vk::Semaphore,
+        /// the last value given to `ready` (and `released`)
+        value: u64,
+        /// the value of the last frame the presenter took: `released`
+        /// reaches it once it has read every frame handed over
+        taken: u64,
+        /// Reflex in low-latency mode on the presenter's swapchain
+        reflex: bool,
+        /// Reflex was wanted (the device has `VK_NV_low_latency2`): off
+        /// with this, one of its calls failed
+        reflex_wanted: bool,
+        /// destroyed, its timelines with it ([`Presenter::end`])
+        ended: bool,
+        /// an end refused (Streamline's lock not had): said once, tried
+        /// again by the next `end`
+        end_refused: bool,
+        /// this frame's token, from [`Presenter::begin`], and its value
+        token: Option<(usize, u32)>,
+        /// a Reflex or PCL call failed: said once, then they stop
+        latency_failed: bool,
+        /// the mode was refused (`slReflexSetOptions`): said once, asked
+        /// again each frame; the sleep and the markers go on, as on
+        /// Windows (`fg_win.reflex_refused`)
+        mode_refused: bool,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Presenter {
+        /// The presenter on `surface`, which no swapchain uses (renderer.rs
+        /// drops the window's configured surface and makes it afresh), at
+        /// `config`'s size and format. Err with the reason: frame
+        /// generation then presents the prototype's way.
+        pub(crate) fn new(
+            device: &wgpu::Device,
+            lost: &DeviceLost,
+            surface: &wgpu::Surface<'_>,
+            config: &wgpu::SurfaceConfiguration,
+        ) -> Result<Self, crate::dlss_fg::FgRefusal> {
+            use crate::dlss_fg::FgRefusal;
+            let lib = sl::loaded().ok_or_else(|| FgRefusal::Failed(String::from("no sl-ngx")))?;
+            let fns = lib.presenter.as_ref().ok_or(FgRefusal::OldSlNgx)?;
+            let bits = presenter_device().ok_or(FgRefusal::NoQueue)?;
+            Self::make(device, lost, surface, config, lib, fns, bits).map_err(FgRefusal::Failed)
+        }
+
+        fn make(
+            device: &wgpu::Device,
+            lost: &DeviceLost,
+            surface: &wgpu::Surface<'_>,
+            config: &wgpu::SurfaceConfiguration,
+            lib: &'static sl::Lib,
+            fns: &'static sl::present::Fns,
+            bits: u32,
+        ) -> Result<Self, String> {
+            let format = match config.format {
+                wgpu::TextureFormat::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
+                wgpu::TextureFormat::Bgra8UnormSrgb => vk::Format::B8G8R8A8_SRGB,
+                wgpu::TextureFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
+                wgpu::TextureFormat::Rgba8UnormSrgb => vk::Format::R8G8B8A8_SRGB,
+                other => return Err(format!("the window's format {other:?} is not one the presenter is given")),
+            };
+            // SAFETY: only the handle is read, while `surface` lives (the
+            // renderer destroys the presenter before it lets the surface go)
+            let raw_surface = unsafe { surface.as_hal::<Vulkan>() }
+                .and_then(|s| unsafe { s.raw_native_handle() })
+                .ok_or("not a Vulkan surface")?;
+            // SAFETY: the device's handle, cloned: it lives as long as
+            // `device`, which this holds
+            let vk_device = unsafe { device.as_hal::<Vulkan>() }
+                .map(|hal| hal.raw_device().clone())
+                .ok_or("not a Vulkan device")?;
+            let timeline = || {
+                let mut kind = vk::SemaphoreTypeCreateInfo::default()
+                    .semaphore_type(vk::SemaphoreType::TIMELINE)
+                    .initial_value(0);
+                let info = vk::SemaphoreCreateInfo::default().push_next(&mut kind);
+                // SAFETY: a plain timeline semaphore on the live device
+                unsafe { vk_device.create_semaphore(&info, None) }.map_err(|e| format!("a timeline semaphore: {e}"))
+            };
+            let ready = timeline()?;
+            let released = match timeline() {
+                Ok(s) => s,
+                Err(e) => {
+                    // SAFETY: just made, never used
+                    unsafe { vk_device.destroy_semaphore(ready, None) };
+                    return Err(e);
+                }
+            };
+            let desc = sl::present::Desc {
+                version: sl::present::VERSION,
+                surface: raw_surface,
+                queue_family: 0,
+                queue_index: 1,
+                device_bits: bits,
+                width: config.width,
+                height: config.height,
+                format,
+                color_space: vk::ColorSpaceKHR::SRGB_NONLINEAR,
+                min_image_count: 0,
+            };
+            let reflex_wanted = bits & PRESENTER_LOW_LATENCY2 != 0;
+            // SAFETY: under the lock, on the start running on this device;
+            // `desc` lives through the call; the surface has no swapchain,
+            // the queue (family 0, index 1) is used by nothing else, the
+            // device was opened with what `bits` says
+            let made = with_started(lib, device, lost, false, |st| unsafe {
+                let mut raw = std::ptr::null_mut();
+                let r = (fns.create)(&desc, &mut raw);
+                if r != vk::Result::SUCCESS || raw.is_null() {
+                    return Err(format!("slngxPresenterCreate: {r}"));
+                }
+                st.presenter = Some(raw as usize);
+                st.presenter_pauses = 0;
+                RESUMES_OWED.store(0, Ordering::Relaxed);
+                // Reflex as the setting asks, at least On (frame generation
+                // runs; NVIDIA requires it), without a frame limit: the
+                // presenter's Fifo already holds the rendered frames to half
+                // the refresh rate. sl-ngx gives the mode to this
+                // presenter's swapchain now and whenever it changes
+                // (presenter.cpp `applySleepMode`): given again here
+                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
+                // (a mode refused leaves Reflex's sleep and markers to go
+                // on, the mode asked again each frame: `begin`)
+                let reflex = reflex_wanted && lib.latency().is_ok();
+                let mode_refused = reflex
+                    && apply_reflex(lib, crate::DlssReflex::On)
+                        .map_err(|e| log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again"))
+                        .is_err();
+                Ok((raw as usize, st.start, reflex, mode_refused))
+            });
+            let (raw, start, reflex, mode_refused) = match made {
+                Some(Ok(made)) => made,
+                other => {
+                    // SAFETY: never handed to the presenter
+                    unsafe {
+                        vk_device.destroy_semaphore(ready, None);
+                        vk_device.destroy_semaphore(released, None);
+                    }
+                    return Err(match other {
+                        Some(Err(e)) => e,
+                        _ => String::from("DLSS is not started on this device"),
+                    });
+                }
+            };
+            log::info!(
+                "DLSS frame generation: sl-ngx's presenter runs at {}x{}, {:?}{}",
+                config.width,
+                config.height,
+                format,
+                if reflex {
+                    ", Reflex in low-latency mode"
+                } else {
+                    ", without Reflex"
+                }
+            );
+            Ok(Self {
+                raw,
+                lib,
+                device: device.clone(),
+                lost: lost.clone(),
+                start,
+                vk: vk_device,
+                ready,
+                released,
+                value: 0,
+                taken: 0,
+                reflex,
+                reflex_wanted,
+                ended: false,
+                end_refused: false,
+                token: None,
+                latency_failed: false,
+                mode_refused,
+            })
+        }
+
+        /// `f` with the presenter's functions and handle, under the lock,
+        /// while the start it was made on runs with it: None once that
+        /// start ended it (slShutdown, another device), or the device is
+        /// lost.
+        fn call<T>(&self, f: impl FnOnce(&sl::present::Fns, *mut std::ffi::c_void) -> T) -> Option<T> {
+            let fns = self.lib.presenter.as_ref()?;
+            with_started(self.lib, &self.device, &self.lost, false, |st| {
+                (st.start == self.start && st.presenter == Some(self.raw)).then(|| f(fns, self.raw as *mut std::ffi::c_void))
+            })
+            .flatten()
+        }
+
+        /// Reflex in low-latency mode on the presenter's swapchain.
+        pub(crate) fn reflex(&self) -> bool {
+            self.reflex && !self.latency_failed
+        }
+
+        /// Reflex is off because one of its calls failed (the log says
+        /// which), not for want of the driver's support.
+        pub(crate) fn reflex_failed(&self) -> bool {
+            self.latency_failed || (self.reflex_wanted && !self.reflex)
+        }
+
+        /// The frame's start on the render thread: its token, with `index`
+        /// as its value, and the PCL markers up to the submit's start. The
+        /// token is the frame's for DLSS too ([`Presenter::token`]).
+        ///
+        /// Reflex's sleep is not here: this frame's input was read on the
+        /// main thread before the frame was handed over, so a sleep here
+        /// added to its latency instead of taking from it. Reflex's
+        /// function and the token are left for the main thread, which
+        /// sleeps before it reads the next frame's input
+        /// ([`reflex_sleep`]); a sleep that failed there stops Reflex here.
+        pub(crate) fn begin(&mut self, index: u64) {
+            self.token = None;
+            if let Some(e) = lock(&SLEEP_FAILED).take() {
+                self.latency_error(&e);
+            }
+            let lib = self.lib;
+            let frame = index as u32;
+            let reflex = self.reflex();
+            // SAFETY: under the lock, after slInit, on this presenter's
+            // start; the token is the library's own, kept by it for some
+            // frames
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                // (a pause guard that went without the lock resumes it here)
+                if st.presenter == Some(self.raw) {
+                    settle_resumes(lib, st);
+                }
+                // (the mode apart: one refused leaves the frame's token,
+                // markers and the main thread's sleep to go on, as on
+                // Windows, `Dlss::fg_begin`)
+                let mode = reflex.then(|| apply_reflex(lib, crate::DlssReflex::On));
+                Some((
+                    mode,
+                    (|| {
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        let mut sleep = None;
+                        if reflex {
+                            let f = lib.latency()?;
+                            for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                                sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                            }
+                            sleep = Some(f.reflex_sleep);
+                        }
+                        Ok::<_, String>((token as usize, sleep))
+                    })(),
+                ))
+            })
+            .flatten();
+            match r.as_ref().and_then(|(mode, _)| mode.as_ref()) {
+                Some(Err(e)) if !self.mode_refused => {
+                    self.mode_refused = true;
+                    log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.mode_refused = false,
+            }
+            let r = r.map(|(_, r)| r);
+            // (the pace, for the main thread, while this presenter takes
+            // frames on its start)
+            *lock(&PACE) = self
+                .lib
+                .presenter
+                .as_ref()
+                .and_then(|fns| fns.pace)
+                .filter(|_| fg_pacing() && !self.ended && matches!(r, Some(Ok(_))))
+                .map(|f| (f, self.raw));
+            let mut left = lock(&SLEEP);
+            *left = None;
+            match r {
+                Some(Ok((token, sleep))) => {
+                    self.token = Some((token, frame));
+                    *left = sleep.map(|f| (f, token));
+                }
+                Some(Err(e)) => {
+                    drop(left);
+                    self.latency_error(&e);
+                }
+                None => {}
+            }
+        }
+
+        /// This frame's token, for DLSS's evaluate: the one Reflex's
+        /// markers and the presenter's frame name.
+        pub(crate) fn token(&self) -> Option<usize> {
+            self.token.map(|(t, _)| t)
+        }
+
+        fn latency_error(&mut self, e: &str) {
+            if !self.latency_failed {
+                self.latency_failed = true;
+                log::error!("DLSS frame generation: Reflex stops: {e}");
+            }
+        }
+
+        /// A PCL marker for this frame's token.
+        fn mark(&mut self, marker: u32) {
+            let Some((token, _)) = self.token.filter(|_| self.reflex()) else {
+                return;
+            };
+            let lib = self.lib;
+            // SAFETY: as in `begin`
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                (st.start == self.start).then(|| {
+                    lib.latency().and_then(|f| {
+                        sl::check((f.pcl_set_marker)(marker, token as sl::FrameToken)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))
+                    })
+                })
+            })
+            .flatten();
+            if let Some(Err(e)) = r {
+                self.latency_error(&e);
+            }
+        }
+
+        /// Waits until the presenter has read the frame handed over with
+        /// `value` (its images may be written again), at most 1 s. False
+        /// past that, or on a lost device.
+        pub(crate) fn wait_released(&self, value: u64) -> bool {
+            let semaphores = [self.released];
+            let values = [value];
+            let info = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
+            // SAFETY: the timeline lives as long as `self`
+            unsafe { self.vk.wait_semaphores(&info, 1_000_000_000) }.is_ok()
+        }
+
+        /// Waits until the presenter has read every frame it took, at most
+        /// 1 s: with [`Presenter::pause`] held, before images handed over
+        /// are let go. A pause returns once nothing is queued, which an
+        /// sl-ngx before its fix of the review said before the last copy
+        /// was done; `released` is the presenter's own word that it was.
+        /// False past that, or on a lost device.
+        pub(crate) fn settle(&self) -> bool {
+            self.taken == 0 || self.wait_released(self.taken)
+        }
+
+        /// Hands this frame over, once its commands are submitted:
+        /// `generated` (none: the rendered frame alone) and `real`, both
+        /// left by the frame in the transfer source layout. `ready` is
+        /// signalled after everything submitted so far. Ok(Some(value)):
+        /// taken, the images are the presenter's until `released` reaches
+        /// `value` ([`Presenter::wait_released`]); Ok(None): not taken
+        /// (the presenter was paused, or still had a frame waiting after
+        /// `wait`), the images stay the viewer's. Err: the presenter is
+        /// gone or failed, frame generation stops presenting through it.
+        pub(crate) fn hand_over(
+            &mut self,
+            queue: &wgpu::Queue,
+            generated: Option<(&wgpu::Texture, (u32, u32))>,
+            real: (&wgpu::Texture, (u32, u32)),
+            wait: std::time::Duration,
+        ) -> Result<Option<u64>, String> {
+            self.mark(sl::pcl::RENDER_SUBMIT_END);
+            let image = |texture: &wgpu::Texture, (width, height): (u32, u32)| {
+                // SAFETY: only the handle is read, while the texture lives
+                // (the caller keeps it until the frame is released)
+                unsafe { texture.as_hal::<Vulkan>() }.map(|t| sl::present::Image {
+                    image: unsafe { t.raw_handle() },
+                    layout: vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    width,
+                    height,
+                })
+            };
+            let none = sl::present::Image {
+                image: vk::Image::null(),
+                layout: vk::ImageLayout::UNDEFINED,
+                width: 0,
+                height: 0,
+            };
+            let real = image(real.0, real.1).ok_or("not a Vulkan texture")?;
+            let generated = match generated {
+                Some((texture, size)) => image(texture, size).ok_or("not a Vulkan texture")?,
+                None => none,
+            };
+            self.value += 1;
+            let value = self.value;
+            // `ready` signalled by the next submission, which comes after
+            // the frame's: an empty one, made now (another thread's
+            // submission taking it first is later than the frame's too)
+            // SAFETY: the timeline lives as long as `self`, and is waited
+            // for in `Drop` before it goes
+            match unsafe { queue.as_hal::<Vulkan>() } {
+                Some(hal) => hal.add_signal_semaphore(self.ready, Some(value)),
+                None => return Err(String::from("not a Vulkan queue")),
+            }
+            queue.submit(std::iter::empty());
+            let frame = sl::present::Frame {
+                version: sl::present::VERSION,
+                frame: self.token.map_or(0, |(_, f)| f),
+                generated,
+                real,
+                ready: self.ready,
+                ready_value: value,
+                released: self.released,
+                released_value: value,
+            };
+            self.mark(sl::pcl::PRESENT_START);
+            let wait_ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
+            // SAFETY: under the lock, the presenter live on its start;
+            // `frame` lives through the call, its images and timelines as
+            // its contract asks (the caller's and `self`'s)
+            let r = self.call(|fns, raw| unsafe { (fns.present)(raw, &frame, wait_ns) });
+            self.mark(sl::pcl::PRESENT_END);
+            self.token = None;
+            match r {
+                Some(vk::Result::SUCCESS) => {
+                    self.taken = value;
+                    Ok(Some(value))
+                }
+                Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
+                Some(r) => Err(format!("slngxPresent: {r}")),
+                None => Err(String::from("the presenter was ended (Streamline shut down, or the device lost)")),
+            }
+        }
+
+        /// The swapchain's size from the next frame on.
+        pub(crate) fn resize(&self, width: u32, height: u32) {
+            // SAFETY: under the lock, the presenter live on its start
+            self.call(|fns, raw| unsafe { (fns.resize)(raw, width, height) });
+        }
+
+        /// Every frame handed over released, and nothing submitted by the
+        /// presenter until the guard goes: before images handed over are
+        /// let go ([`pause_presenter`] does the same for the device).
+        pub(crate) fn pause(&self) -> PresenterPause {
+            pause_presenter()
+        }
+
+        /// The presenter's own numbers, for the log.
+        pub(crate) fn stats_line(&self) -> Option<String> {
+            let st = self.stats()?;
+            Some(format!(
+                "the presenter took {}, skipped {}, presented {} generated and {} real, {} swapchains at {}x{}, copies {:.2} ms \
+                 on the GPU, {:.1} ms between frames, {:.1} ms between the two presents, low latency {}, last error {}",
+                st.frames_accepted,
+                st.frames_skipped,
+                st.generated_presented,
+                st.real_presented,
+                st.swapchains_made,
+                st.width,
+                st.height,
+                st.copy_gpu_ms,
+                st.interval_ms,
+                st.present_half_ms,
+                st.low_latency != 0,
+                st.last_error
+            ))
+        }
+
+        /// The presenter's numbers, None once it is gone.
+        pub(crate) fn stats(&self) -> Option<sl::present::Stats> {
+            let mut stats = sl::present::Stats {
+                version: sl::present::VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `stats` lives through the call
+            let r = self.call(|fns, raw| unsafe { (fns.get_stats)(raw, &mut stats) })?;
+            (r == vk::Result::SUCCESS).then_some(stats)
+        }
+
+        /// The pace's numbers ([`present_pace`]), None without it or once
+        /// the presenter is gone.
+        pub(crate) fn pace_stats(&self) -> Option<sl::present::PaceStats> {
+            let mut stats = sl::present::PaceStats {
+                version: sl::present::PACE_VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `stats` lives through the call
+            let r = self.call(|fns, raw| fns.get_pace.map(|f| unsafe { f(raw, &mut stats) }))??;
+            (r == vk::Result::SUCCESS).then_some(stats)
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Presenter {
+        /// The presenter destroyed (its swapchain, before the renderer
+        /// lets the surface go), also on a lost device; then the
+        /// timelines, once the viewer's queue is through the last signal
+        /// of `ready`. False when Streamline's lock could not be had: the
+        /// presenter is left running, to the start's end, and with it its
+        /// timelines and every image it took, which the caller must then
+        /// leave too (and the window's surface may stay its swapchain's),
+        /// until an `end` that has it.
+        pub(crate) fn end(&mut self) -> bool {
+            if std::mem::replace(&mut self.ended, true) {
+                return true;
+            }
+            // (the main thread sleeps no more for this presenter; a sleep
+            // under way is waited for by its destruction, sl-ngx's gSleepers)
+            *lock(&SLEEP) = None;
+            *lock(&PACE) = None;
+            // (a sleep's failure is this presenter's: the next one's Reflex
+            // starts afresh)
+            *lock(&SLEEP_FAILED) = None;
+            if let Some(mut held) = super::lock_within(&STARTED, END_WAIT) {
+                if let Some(st) = held.as_mut().filter(|st| st.start == self.start && st.presenter == Some(self.raw)) {
+                    st.presenter = None;
+                    st.presenter_pauses = 0;
+                    RESUMES_OWED.store(0, Ordering::Relaxed);
+                    if let Some(fns) = self.lib.presenter.as_ref() {
+                        // SAFETY: under the lock, the presenter live on
+                        // its start, taken out of it above
+                        unsafe { (fns.destroy)(self.raw as *mut std::ffi::c_void) };
+                    }
+                }
+            } else {
+                if !std::mem::replace(&mut self.end_refused, true) {
+                    log::error!(
+                        "DLSS frame generation: Streamline still busy: the presenter, its timelines and images are left to it until it is had"
+                    );
+                }
+                self.ended = false;
+                return false;
+            }
+            let semaphores = [self.ready];
+            let values = [self.value];
+            let info = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
+            // SAFETY: the timelines are this presenter's own; destroyed
+            // only once no signal of theirs is pending (the presenter is
+            // gone, the viewer's last `ready` reached)
+            unsafe {
+                if self.lost.get() || self.vk.wait_semaphores(&info, END_WAIT.as_nanos() as u64).is_err() {
+                    log::warn!("DLSS frame generation: the presenter's timelines are left (the device did not finish)");
+                    return true;
+                }
+                self.vk.destroy_semaphore(self.ready, None);
+                self.vk.destroy_semaphore(self.released, None);
+            }
+            log::info!("DLSS frame generation: sl-ngx's presenter stopped");
+            true
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Presenter {
+        fn drop(&mut self) {
+            self.end();
+        }
+    }
+
+    /// Linux: sl-ngx's presenter held paused ([`pause_presenter`]),
+    /// resumed when this goes. The second field: what refused the pause
+    /// (the presenter then stopped on it, and the frames it had not taken
+    /// are never released).
+    #[cfg(target_os = "linux")]
+    pub(crate) struct PresenterPause(Option<(u64, usize)>, Option<vk::Result>);
+
+    #[cfg(target_os = "linux")]
+    impl PresenterPause {
+        /// The pause refused: the presenter stopped, what it had not taken
+        /// is never released.
+        pub(crate) fn refused(&self) -> Option<vk::Result> {
+            self.1
+        }
+    }
+
+    /// Linux: sl-ngx's presenter, if one runs, paused until the guard
+    /// goes: its queue idle and every frame handed over released, nothing
+    /// submitted meanwhile. Around anything that waits for the whole
+    /// device (a wgpu surface configured or let go: vkDeviceWaitIdle,
+    /// which no other queue may be used beside) and before images handed
+    /// over are let go.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pause_presenter() -> PresenterPause {
+        let Some(lib) = sl::loaded() else {
+            return PresenterPause(None, None);
+        };
+        let Some(fns) = lib.presenter.as_ref() else {
+            return PresenterPause(None, None);
+        };
+        let Some(mut held) = super::lock_within(&STARTED, END_WAIT) else {
+            log::warn!("DLSS frame generation: Streamline busy: the presenter is not paused around this wait");
+            return PresenterPause(None, None);
+        };
+        let Some(st) = held.as_mut() else {
+            return PresenterPause(None, None);
+        };
+        let Some(raw) = st.presenter else {
+            return PresenterPause(None, None);
+        };
+        let mut refused = None;
+        // (owed resumes never ran: the presenter is still paused while
+        // they are settled, and this pause keeps it so)
+        let paused = st.presenter_pauses > 0;
+        st.presenter_pauses = st.presenter_pauses.saturating_sub(RESUMES_OWED.swap(0, Ordering::Relaxed));
+        if !paused {
+            // SAFETY: under the lock, the presenter live on this start
+            let r = unsafe { (fns.pause)(raw as *mut std::ffi::c_void) };
+            if r != vk::Result::SUCCESS {
+                log::warn!("DLSS frame generation: slngxPresenterPause: {r}: the presenter stopped");
+                refused = Some(r);
+            }
+        }
+        st.presenter_pauses += 1;
+        PresenterPause(Some((st.start, raw)), refused)
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for PresenterPause {
+        fn drop(&mut self) {
+            let Some((start, raw)) = self.0 else {
+                return;
+            };
+            let Some(lib) = sl::loaded() else {
+                return;
+            };
+            let Some(mut held) = super::lock_within(&STARTED, END_WAIT) else {
+                // (Streamline's lock not had: the resume is owed to the
+                // next holder, `settle_resumes`)
+                RESUMES_OWED.fetch_add(1, Ordering::Relaxed);
+                return;
+            };
+            let Some(st) = held.as_mut().filter(|st| st.start == start && st.presenter == Some(raw)) else {
+                return;
+            };
+            let paused = st.presenter_pauses > 0;
+            st.presenter_pauses = st.presenter_pauses.saturating_sub(1 + RESUMES_OWED.swap(0, Ordering::Relaxed));
+            if paused
+                && st.presenter_pauses == 0
+                && let Some(fns) = lib.presenter.as_ref()
+            {
+                // SAFETY: under the lock, the presenter live on this start
+                unsafe { (fns.resume)(raw as *mut std::ffi::c_void) };
+            }
+        }
     }
 
     /// Frees `viewport`'s feature, when the start that made it is still
@@ -2825,6 +4767,15 @@ mod imp {
         };
         let (_, feature) = st.viewports.swap_remove(at);
         let handle = sl::ViewportHandle::new(viewport);
+        // frame generation's feature on the viewport, if it made one (none
+        // is freed as it should: sl-ngx frees what it has): the frames
+        // that used it are done (`retire`)
+        if fg_ready() {
+            // SAFETY: as below
+            if let Err(e) = sl::check(unsafe { (lib.free)(sl::FEATURE_DLSS_G, &handle) }) {
+                log::error!("DLSS: freeing frame generation: {e}");
+            }
+        }
         // SAFETY: a viewport the running start made and has not freed (it
         // was still in its list), under the lock
         if let Err(e) = sl::check(unsafe { (lib.free)(feature, &handle) }) {
@@ -3287,6 +5238,83 @@ mod imp {
         lost: DeviceLost,
         /// the feature is Ray Reconstruction's, with its guides
         rr: Option<Rr>,
+        /// this frame's token and constants, taken by frame generation
+        /// ([`Dlss::generate`])
+        fg_frame: Option<(usize, sl::Constants)>,
+        /// Windows' frame generation, made at the present ([`Dlss::fg_begin`])
+        #[cfg(windows)]
+        fg_win: FgWin,
+        /// Linux: this frame's token from sl-ngx's presenter
+        /// ([`Presenter::begin`]), the one Reflex's markers name
+        #[cfg(target_os = "linux")]
+        frame_token: Option<usize>,
+    }
+
+    /// Windows' frame generation, for the main window's DLSS: this
+    /// frame's token from [`Dlss::fg_begin`] to the present's end marker,
+    /// and what the log says of it.
+    #[cfg(windows)]
+    #[derive(Default)]
+    struct FgWin {
+        /// the frame's token (its address), while the frame runs
+        token: Option<usize>,
+        /// the options asked for the frame's present: frames generated
+        /// per frame drawn, 0 for off
+        asked: u32,
+        /// a Reflex mode Streamline refused, logged once (the sleep and
+        /// the markers go on without it)
+        reflex_refused: bool,
+        /// presents with frame generation asked, and the state's last
+        /// status, for the log
+        presents: u64,
+        status: Option<u32>,
+        /// frames presented and frames drawn, running totals while it is
+        /// asked on: each present's state adds the frames presented since
+        /// the last read (`numFramesActuallyPresented`), for Preferences
+        /// to count over a second ([`Dlss::fg_totals`])
+        presented_total: u64,
+        drawn_total: u64,
+        /// frames the GPU can generate per frame drawn
+        /// (`numFramesToGenerateMax`) and the smallest side the window
+        /// may have (`minWidthOrHeight`), read before the first ask
+        /// (`state_read`)
+        max: u32,
+        min: u32,
+        state_read: bool,
+        /// the depth and the motion this frame's DLSS read, copied as it
+        /// read them ([`Dlss::fg_copy_inputs`]): frame generation reads
+        /// them at the present, after later passes have changed the
+        /// originals' layouts
+        inputs: Option<[wgpu::TextureView; 2]>,
+        /// those copies could not be had (the video memory refused them,
+        /// or the originals cannot be copied): off for this DLSS
+        inputs_held: Option<crate::dlss_fg::FgHeld>,
+        /// the last present was asked off as the window is smaller than
+        /// the smallest side frame generation takes (`min`)
+        small: bool,
+        /// the window's size at the last present asked on, and the size a
+        /// status other than OK was read at: off there, tried once more
+        /// after a moment, then off until the window takes another size
+        /// (DLSS-G guide §14.3: on in an invalid state, it paints the frame
+        /// pink)
+        size: Option<(u32, u32)>,
+        bad: Option<(u32, u32)>,
+        /// presents in a row read with a status other than OK
+        bad_run: u32,
+        /// when `bad` was set, and whether that size was already tried
+        /// again once ([`super::fg_retry_due`]); `ok_run` presents in a
+        /// row read OK since, which give the try back
+        bad_since: Option<std::time::Instant>,
+        retried: bool,
+        ok_run: u32,
+        /// asked on once for this viewport: asked off, without its memory
+        /// kept, as the feature goes ([`Dlss::retire`])
+        used: bool,
+        /// this viewport left Streamline's functions for the main thread's
+        /// sleep ([`win_reflex_sleep`]): taken back as the feature goes
+        slept: bool,
+        /// a failure was logged (one line, not one a frame)
+        failed: bool,
     }
 
     /// `view` as the library takes it, in the layout wgpu-hal leaves it
@@ -3552,7 +5580,17 @@ mod imp {
             let drawn_and_read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let ((motion, safe, output), refused) = crate::gpu_alloc::scoped(device, || {
                 (
-                    texture("DLSS motion vectors", render, MOTION_FORMAT, drawn_and_read),
+                    // (Windows: copied for frame generation, `fg_copy_inputs`)
+                    texture(
+                        "DLSS motion vectors",
+                        render,
+                        MOTION_FORMAT,
+                        if cfg!(windows) {
+                            drawn_and_read | wgpu::TextureUsages::COPY_SRC
+                        } else {
+                            drawn_and_read
+                        },
+                    ),
                     texture("DLSS colour", render, OUTPUT_FORMAT, drawn_and_read),
                     texture(
                         "DLSS output",
@@ -3804,6 +5842,11 @@ mod imp {
                 snapshot,
                 lost: lost.clone(),
                 rr,
+                fg_frame: None,
+                #[cfg(windows)]
+                fg_win: FgWin::default(),
+                #[cfg(target_os = "linux")]
+                frame_token: None,
             })
         }
 
@@ -4016,9 +6059,13 @@ mod imp {
                 pass.set_bind_group(0, &rr.group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            self.fg_frame = None;
+            #[cfg(windows)]
+            self.fg_copy_inputs(encoder);
             let commands = self.evaluate(encoder, f);
             match commands {
-                Ok(commands) => {
+                Ok((commands, token, constants)) => {
+                    self.fg_frame = Some((token, constants));
                     // drawing: what Preferences shows is no failure (one of
                     // a DLSS before this, or of a snapshot's, is over)
                     working(self.report);
@@ -4067,6 +6114,12 @@ mod imp {
                     match create(self.lib, &self.device, &self.lost, &self.queue, &self.shape, self.report) {
                         Some(made) => {
                             (self.viewport, self.start, self.made, self.reset) = (made.viewport, made.start, true, true);
+                            // (a new viewport: frame generation off on the
+                            // old one, `retire`, and not yet asked here)
+                            #[cfg(windows)]
+                            {
+                                (self.fg_win.asked, self.fg_win.used, self.fg_win.bad) = (0, false, None);
+                            }
                         }
                         None => self.failed = true,
                     }
@@ -4107,7 +6160,7 @@ mod imp {
             self.shape.render
         }
 
-        fn evaluate(&self, encoder: &mut wgpu::CommandEncoder, f: &Frame) -> Result<wgpu::CommandBuffer, String> {
+        fn evaluate(&self, encoder: &mut wgpu::CommandEncoder, f: &Frame) -> Result<(wgpu::CommandBuffer, usize, sl::Constants), String> {
             if fails(EVALUATES.fetch_add(1, Ordering::Relaxed) + 1) {
                 return Err(String::from("AURORA_DLSS_FAIL"));
             }
@@ -4193,6 +6246,7 @@ mod imp {
             });
             let handle = sl::ViewportHandle::new(self.viewport);
             let lib = self.lib;
+            let mut frame: sl::FrameToken = std::ptr::null_mut();
             // SAFETY: under the lock, only when the start running is the
             // one that made this feature (so its viewport is live); every
             // struct and the resources the tags point at are locals that
@@ -4205,17 +6259,46 @@ mod imp {
                 }
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
-                    let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, std::ptr::null())).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                    // Windows' frame generation: the frame's own token,
+                    // which its present markers name ([`Dlss::fg_begin`])
+                    #[cfg(windows)]
+                    let given = self.fg_win.token;
+                    // Linux: sl-ngx's presenter's, for the same reason
+                    // ([`Dlss::set_frame_token`])
+                    #[cfg(target_os = "linux")]
+                    let given = self.frame_token;
+                    #[cfg(not(any(windows, target_os = "linux")))]
+                    let given: Option<usize> = None;
+                    let token = match given {
+                        Some(token) => token as sl::FrameToken,
+                        None => {
+                            let mut token: sl::FrameToken = std::ptr::null_mut();
+                            sl::check((lib.new_frame_token)(&mut token, std::ptr::null()))
+                                .map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                            token
+                        }
+                    };
+                    frame = token;
                     sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| format!("slSetConstants: {e}"))?;
                     if let Some(options) = &rr_options {
                         let dlssd = lib.dlssd()?;
                         sl::check((dlssd.set_options)(&handle, options)).map_err(|e| format!("slDLSSDSetOptions: {e}"))?;
                     }
+                    // (with Windows' frame generation loaded, valid until
+                    // the present: the library would copy them otherwise
+                    // once frame generation has read them at a present;
+                    // its own are the copies `fg_present` tags after)
+                    let fg_copy = |tag: sl::ResourceTag| {
+                        if cfg!(windows) && given.is_some() {
+                            tag.until_present()
+                        } else {
+                            tag
+                        }
+                    };
                     let mut tags = vec![
                         sl::ResourceTag::new(&mut color, sl::buffer::SCALING_INPUT_COLOR, extent(render)),
-                        sl::ResourceTag::new(&mut depth, sl::buffer::DEPTH, extent(render)),
-                        sl::ResourceTag::new(&mut motion, sl::buffer::MOTION_VECTORS, extent(render)),
+                        fg_copy(sl::ResourceTag::new(&mut depth, sl::buffer::DEPTH, extent(render))),
+                        fg_copy(sl::ResourceTag::new(&mut motion, sl::buffer::MOTION_VECTORS, extent(render))),
                         sl::ResourceTag::new(&mut output, sl::buffer::SCALING_OUTPUT_COLOR, extent(display)),
                     ];
                     if let Some((diffuse, specular, normals)) = &mut guides {
@@ -4235,7 +6318,643 @@ mod imp {
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
             r?;
-            Ok(own.finish())
+            Ok((own.finish(), frame as usize, constants))
+        }
+
+        /// Windows' frame generation, at the frame's start (renderer.rs,
+        /// before the window image is acquired): the frame's token, with
+        /// `index` (its packet's) as its value, and the PCL markers up to
+        /// the submit's start.
+        /// Linux: this frame's token from sl-ngx's presenter
+        /// ([`Presenter::token`]), for `evaluate`, or None without one.
+        #[cfg(target_os = "linux")]
+        pub fn set_frame_token(&mut self, token: Option<usize>) {
+            self.frame_token = token;
+        }
+
+        /// Every frame while Streamline has Reflex running ([`reflex_ready`]:
+        /// the Reflex setting at the start, or frame generation, on or off):
+        /// the Reflex mode asked for when it changed ([`apply_reflex`]), the
+        /// token and the markers whatever the mode (Reflex guide §4: called
+        /// even with Reflex off); the markers name the frame each present
+        /// shows, and `evaluate` uses the token.
+        ///
+        /// Reflex's sleep is not here: this frame's input was read on the
+        /// main thread before the frame was handed over, so a sleep here
+        /// added to its latency. Streamline's functions are left for the
+        /// main thread, which sleeps before it reads the next frame's
+        /// input ([`win_reflex_sleep`]); a sleep that failed there is
+        /// reported here.
+        #[cfg(windows)]
+        pub fn fg_begin(&mut self, index: u64) {
+            self.fg_win.token = None;
+            if let Some(e) = lock(&WIN_SLEEP_FAILED).take() {
+                self.fg_failed(&e);
+            }
+            if !reflex_ready() || !self.on() || self.lost.get() {
+                lock(&WIN_SLEEP).fns = None;
+                return;
+            }
+            let lib = self.lib;
+            let frame = index as u32;
+            // SAFETY: under the lock, for the start that made the viewport;
+            // the token is the library's own, kept by it for some frames
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                // (at least On while frame generation was last asked on,
+                // until its present asks it off: DLSS-G guide, Reflex on
+                // whenever it runs; a mode refused leaves the frame's
+                // token, markers and the main thread's sleep to go on)
+                let floor = if self.fg_win.asked != 0 {
+                    crate::DlssReflex::On
+                } else {
+                    crate::DlssReflex::Off
+                };
+                let reflex = apply_reflex(lib, floor);
+                Some((
+                    reflex,
+                    (|| {
+                        let f = lib.latency()?;
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                            sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                        }
+                        Ok::<_, String>((token as usize, f.reflex_sleep))
+                    })(),
+                ))
+            })
+            .flatten();
+            match r.as_ref().map(|(reflex, _)| reflex) {
+                Some(Err(e)) if !self.fg_win.reflex_refused => {
+                    self.fg_win.reflex_refused = true;
+                    log::error!("DLSS: {e}");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.fg_win.reflex_refused = false,
+            }
+            let mut left = lock(&WIN_SLEEP);
+            left.fns = None;
+            match r.map(|(_, r)| r) {
+                Some(Ok((token, sleep))) => {
+                    self.fg_win.token = Some(token);
+                    left.fns = Some((lib.new_frame_token, sleep));
+                    self.fg_win.slept = true;
+                }
+                Some(Err(e)) => {
+                    drop(left);
+                    self.fg_failed(&e);
+                }
+                None => {}
+            }
+        }
+
+        /// Windows' frame generation, before DLSS's evaluate: the depth and
+        /// the motion it reads, copied into frame generation's own
+        /// textures, which `fg_present` tags valid until the present.
+        /// While Streamline has frame generation loaded (a token from
+        /// [`Dlss::fg_begin`]); the copies are made the first time, at the
+        /// originals' size and format, and refused, frame generation stays
+        /// off for this DLSS.
+        #[cfg(windows)]
+        fn fg_copy_inputs(&mut self, encoder: &mut wgpu::CommandEncoder) {
+            // (a token without frame generation loaded is Reflex's alone)
+            if self.fg_win.token.is_none() || !fg_ready() || self.fg_win.inputs_held.is_some() {
+                return;
+            }
+            let (depth, motion) = (self.depth.texture(), self.motion.texture());
+            let fits =
+                |copy: &wgpu::TextureView, of: &wgpu::Texture| copy.texture().size() == of.size() && copy.texture().format() == of.format();
+            if !self.fg_win.inputs.as_ref().is_some_and(|[d, m]| fits(d, depth) && fits(m, motion)) {
+                // (the last present may still have Streamline read them)
+                if let Some(old) = self.fg_win.inputs.take() {
+                    super::after_streamline(&self.queue, old);
+                }
+                if !(depth.usage() & motion.usage()).contains(wgpu::TextureUsages::COPY_SRC) {
+                    self.fg_win.inputs_held = Some(crate::dlss_fg::FgHeld::NoCopy);
+                    self.fg_failed("the depth or the motion DLSS reads cannot be copied");
+                    return;
+                }
+                let device = &self.device;
+                let copy = |of: &wgpu::Texture, label| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size: of.size(),
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: of.format(),
+                            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                let (made, refused) = crate::gpu_alloc::scoped(device, || [copy(depth, "DLSS FG depth"), copy(motion, "DLSS FG motion")]);
+                if refused {
+                    self.fg_win.inputs_held = Some(crate::dlss_fg::FgHeld::Memory);
+                    log::warn!("DLSS frame generation: the video memory refused its copies of the depth and the motion: off");
+                    return;
+                }
+                self.fg_win.inputs = Some(made);
+            }
+            if let Some([d, m]) = &self.fg_win.inputs {
+                encoder.copy_texture_to_texture(depth.as_image_copy(), d.texture().as_image_copy(), depth.size());
+                encoder.copy_texture_to_texture(motion.as_image_copy(), m.texture().as_image_copy(), motion.size());
+            }
+        }
+
+        /// Windows' frame generation, before the frame's last submit: the
+        /// window's image before the interface (`hudless`, at the window's
+        /// size, in its format), the interface alone (`ui`, the same, as
+        /// dlss_fg.rs `Interface` draws it; None with `AURORA_DLSS_FG_UI=0`)
+        /// and the copies of the depth and the motion
+        /// ([`Dlss::fg_copy_inputs`]) tagged with the frame's token, and
+        /// frame generation asked on for the present, [`fg_frames`]
+        /// generated per frame drawn (1 for 2x, at most what the GPU says),
+        /// the interface recomposed over them when `ui` is given (guide
+        /// §6.6: the scene and the interface interpolated apart, so the
+        /// interface does not move with the scene). Off with `hudless` None (the setting off, a modal's blur, a
+        /// resize to come), for a frame DLSS did not draw, for a window
+        /// under the smallest size it takes, and at a size its status was
+        /// not OK at; `keep` keeps the feature's memory through an off of a
+        /// moment. The commands go after the encoder's; None when there
+        /// are none to run.
+        #[cfg(windows)]
+        pub fn fg_present(
+            &mut self,
+            encoder: &mut wgpu::CommandEncoder,
+            hudless: Option<&wgpu::TextureView>,
+            ui: Option<&wgpu::TextureView>,
+            keep: bool,
+        ) -> Option<wgpu::CommandBuffer> {
+            let token = self.fg_win.token.filter(|_| fg_ready())?;
+            // a frame DLSS drew, its inputs copied: `evaluate` set its
+            // constants with the token
+            let drew = self.fg_win.inputs.is_some() && self.fg_frame.as_ref().is_some_and(|(t, _)| *t == token);
+            let hudless = hudless.filter(|_| drew);
+            let size = hudless.map(|view| {
+                let size = view.texture().size();
+                (size.width, size.height)
+            });
+            // the GPU's most frames and the smallest size, read before the
+            // first ask: more frames than the GPU makes are refused (DLSS-G
+            // guide §6.2), a smaller window must have it off (§17)
+            if size.is_some() && !self.fg_win.state_read {
+                self.fg_win.state_read = true;
+                if let Some(state) = self.fg_state() {
+                    (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+                    log::info!(
+                        "DLSS frame generation: up to {}x here, windows from {} pixels a side",
+                        state.num_frames_to_generate_max + 1,
+                        state.min_width_or_height
+                    );
+                }
+            }
+            if let (Some(bad), Some(size)) = (self.fg_win.bad, size)
+                && bad != size
+            {
+                (self.fg_win.bad, self.fg_win.retried) = (None, false);
+            }
+            // (a status of a moment, such as a present Streamline could not
+            // make as the window started, must not keep it off at that size
+            // until the window is resized: tried once more)
+            if self.fg_win.bad.is_some() && super::fg_retry_due(self.fg_win.bad_since, self.fg_win.retried, std::time::Instant::now()) {
+                (self.fg_win.bad, self.fg_win.retried) = (None, true);
+                log::info!("DLSS frame generation: tried again at this window size");
+            }
+            let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
+            self.fg_win.small = small;
+            let hudless = hudless.filter(|_| !small && self.fg_win.bad.is_none());
+            let mut tagged = match (hudless, &self.fg_win.inputs) {
+                (Some(hudless), Some([depth, motion])) => (|| {
+                    Some([
+                        resource(hudless, &self.adapter, false)?,
+                        resource(depth, &self.adapter, false)?,
+                        resource(motion, &self.adapter, false)?,
+                    ])
+                })(),
+                _ => None,
+            };
+            // the interface alone, with the rest only
+            let ui = ui.filter(|_| tagged.is_some());
+            let mut ui_tagged = ui.and_then(|ui| resource(ui, &self.adapter, false));
+            if tagged.is_some()
+                && let (Some(hudless), Some([depth, motion])) = (hudless, &self.fg_win.inputs)
+            {
+                fn read(view: &wgpu::TextureView) -> wgpu::TextureTransition<&wgpu::Texture> {
+                    wgpu::TextureTransition {
+                        texture: view.texture(),
+                        selector: None,
+                        state: wgpu::TextureUses::RESOURCE,
+                    }
+                }
+                encoder.transition_resources(
+                    std::iter::empty(),
+                    [read(hudless), read(depth), read(motion)]
+                        .into_iter()
+                        .chain(ui.filter(|_| ui_tagged.is_some()).map(read)),
+                );
+            }
+            let on = tagged.is_some();
+            let frames = match self.fg_win.max {
+                0 => 1,
+                max => fg_frames().min(max),
+            };
+            let apart = on && ui_tagged.is_some();
+            let mut options = sl::DlssgOptions::new(
+                if on { sl::dlssg_mode::ON } else { sl::dlssg_mode::OFF },
+                frames,
+                if on || keep { sl::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 },
+            );
+            if apart {
+                options.enable_user_interface_recomposition = sl::TRUE;
+            }
+            let extent = |(width, height): (u32, u32)| sl::Extent {
+                top: 0,
+                left: 0,
+                width,
+                height,
+            };
+            let (display, render) = (size.map(extent), extent(self.render()));
+            let mut own = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS frame generation inputs"),
+            });
+            let handle = sl::ViewportHandle::new(self.viewport);
+            let lib = self.lib;
+            // SAFETY: as in `evaluate`: under the lock, for the start that
+            // made the viewport; the token is this frame's ([`fg_begin`]);
+            // the structs are locals that outlive the calls; the images are
+            // valid until the present (frame generation's own, written by
+            // nothing until the next frame's copies, which go after the
+            // present), and the Dlss keeps them until its last present
+            // (`retire`), the renderer the window's two (dlss_fg.rs
+            // `Interface`, through `after_streamline`); no copy is asked,
+            // so `own` stays empty
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
+                    let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
+                    let f = lib.dlssg()?;
+                    if let (Some([hudless, depth, motion]), Some(display)) = (&mut tagged, display) {
+                        let mut tags = vec![
+                            sl::ResourceTag::new(hudless, sl::buffer::HUDLESS_COLOR, display).until_present(),
+                            sl::ResourceTag::new(depth, sl::buffer::DEPTH, render).until_present(),
+                            sl::ResourceTag::new(motion, sl::buffer::MOTION_VECTORS, render).until_present(),
+                        ];
+                        if let Some(ui) = &mut ui_tagged {
+                            tags.push(sl::ResourceTag::new(ui, sl::buffer::UI_COLOR_AND_ALPHA, display).until_present());
+                        }
+                        sl::check((lib.set_tag_for_frame)(
+                            token as sl::FrameToken,
+                            &handle,
+                            tags.as_ptr(),
+                            tags.len() as u32,
+                            cmd,
+                        ))
+                        .map_err(|e| format!("slSetTagForFrame (frame generation): {e}"))?;
+                    }
+                    sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))
+                }))
+            })
+            .flatten();
+            match r {
+                Some(Ok(())) => {
+                    if on && self.fg_win.asked == 0 {
+                        log::info!(
+                            "DLSS frame generation: on, {} frame(s) generated per frame drawn, {}",
+                            frames,
+                            if apart {
+                                "the interface tagged apart and recomposed"
+                            } else if ui.is_some() {
+                                "the interface in the scene (its image could not be tagged)"
+                            } else {
+                                "the interface in the scene (AURORA_DLSS_FG_UI=0)"
+                            }
+                        );
+                    } else if !on && self.fg_win.asked != 0 {
+                        log::info!("DLSS frame generation: off for now");
+                    }
+                    self.fg_win.asked = if on { frames } else { 0 };
+                    self.fg_win.used |= on;
+                    if on {
+                        self.fg_win.size = size;
+                    }
+                    Some(own.finish())
+                }
+                Some(Err(e)) => {
+                    self.fg_failed(&e);
+                    None
+                }
+                None => None,
+            }
+        }
+
+        /// Windows' frame generation asked off now, its memory kept: before
+        /// the swapchain is made again outside a present asked off (an
+        /// image the window could not give, a hold that did not end), and
+        /// for a present that is not the frame's own (DLSS-G guide §17).
+        #[cfg(windows)]
+        pub fn fg_off(&mut self) {
+            if self.fg_win.asked == 0 {
+                return;
+            }
+            match self.fg_set_off(true) {
+                Ok(()) => {
+                    self.fg_win.asked = 0;
+                    log::info!("DLSS frame generation: off for now");
+                }
+                Err(e) => self.fg_failed(&e),
+            }
+        }
+
+        /// Windows' frame generation asked off for the viewport, its memory
+        /// kept (`keep`) or let go at the next present.
+        #[cfg(windows)]
+        fn fg_set_off(&self, keep: bool) -> Result<(), String> {
+            let options = sl::DlssgOptions::new(sl::dlssg_mode::OFF, 1, if keep { sl::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 });
+            let handle = sl::ViewportHandle::new(self.viewport);
+            let lib = self.lib;
+            // SAFETY: as in `fg_begin`; `options` lives through the call
+            with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                Some(
+                    lib.dlssg()
+                        .and_then(|f| sl::check((f.set_options)(&handle, &options)).map_err(|e| format!("slDLSSGSetOptions: {e}"))),
+                )
+            })
+            .flatten()
+            .unwrap_or(Ok(()))
+        }
+
+        /// Windows' frame generation's state for the viewport (no options
+        /// passed: no VRAM estimate, the cheap call); None when it cannot
+        /// be read.
+        #[cfg(windows)]
+        fn fg_state(&mut self) -> Option<sl::DlssgState> {
+            let handle = sl::ViewportHandle::new(self.viewport);
+            let lib = self.lib;
+            let mut state = sl::DlssgState::new();
+            // SAFETY: as in `fg_begin`; `state` lives through the call
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                Some(lib.dlssg().and_then(|f| {
+                    sl::check((f.get_state)(&handle, &mut state, std::ptr::null())).map_err(|e| format!("slDLSSGGetState: {e}"))
+                }))
+            })
+            .flatten();
+            match r {
+                Some(Ok(())) => Some(state),
+                Some(Err(e)) => {
+                    self.fg_failed(&e);
+                    None
+                }
+                None => None,
+            }
+        }
+
+        /// Windows' frame generation for Preferences: Streamline's status
+        /// when it turned it off at this window size, or why the viewer
+        /// asks it off (its copies not had, a window too small).
+        #[cfg(windows)]
+        pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
+            use crate::dlss_fg::{FgHeld, FgShown};
+            let refused = self.fg_win.bad.filter(|b| Some(*b) == self.fg_win.size).and(self.fg_win.status);
+            if let Some(status) = refused {
+                return FgShown::Streamline(Some(sl::dlssg_status(status)));
+            }
+            if let Some(held) = &self.fg_win.inputs_held {
+                return FgShown::StreamlineHeld(held.clone());
+            }
+            if self.fg_win.small {
+                return FgShown::StreamlineHeld(FgHeld::Small(self.fg_win.min));
+            }
+            FgShown::Streamline(None)
+        }
+
+        /// Windows' frame generation's running totals of frames presented
+        /// and of frames drawn, while it was asked on.
+        #[cfg(windows)]
+        pub fn fg_totals(&self) -> (u64, u64) {
+            (self.fg_win.presented_total, self.fg_win.drawn_total)
+        }
+
+        /// Windows' frame generation: the frame's commands are submitted
+        /// (its PCL marker).
+        #[cfg(windows)]
+        pub fn fg_submitted(&mut self) {
+            self.fg_mark(sl::pcl::RENDER_SUBMIT_END);
+        }
+
+        /// Windows' frame generation: the window's image is about to be
+        /// presented (its PCL marker).
+        #[cfg(windows)]
+        pub fn fg_presenting(&mut self) {
+            self.fg_mark(sl::pcl::PRESENT_START);
+        }
+
+        /// Windows' frame generation was asked on for the last present: a
+        /// swapchain made again now would be made under it, which the
+        /// DLSS-G guide (§17) says to avoid (off for a present first).
+        #[cfg(windows)]
+        pub fn fg_asked(&self) -> bool {
+            self.fg_win.asked != 0
+        }
+
+        /// Windows' frame generation: the PCL marker `marker` (a stage of
+        /// the submit or the present, `sl::pcl`) for the frame's token.
+        #[cfg(windows)]
+        fn fg_mark(&mut self, marker: u32) {
+            let Some(token) = self.fg_win.token else {
+                return;
+            };
+            let lib = self.lib;
+            // SAFETY: as in `fg_begin`
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                Some(lib.latency().and_then(|f| {
+                    sl::check((f.pcl_set_marker)(marker, token as sl::FrameToken)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))
+                }))
+            })
+            .flatten();
+            if let Some(Err(e)) = r {
+                self.fg_failed(&e);
+            }
+        }
+
+        /// Windows' frame generation, once the window's image is presented:
+        /// the present's end marker, and the frame's token let go. With
+        /// frame generation asked, its state, logged at the first present,
+        /// each 600th and when its status changes; a status other than OK
+        /// asks it off at this window size (`bad`).
+        #[cfg(windows)]
+        pub fn fg_end(&mut self) {
+            self.fg_mark(sl::pcl::PRESENT_END);
+            self.fg_win.token = None;
+            if self.fg_win.asked == 0 {
+                return;
+            }
+            self.fg_win.presents += 1;
+            let Some(state) = self.fg_state() else {
+                return;
+            };
+            (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
+            self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
+            self.fg_win.drawn_total += 1;
+            let n = self.fg_win.presents;
+            if n == 1 || n.is_multiple_of(600) || self.fg_win.status != Some(state.status) {
+                let level = if state.status == 0 { log::Level::Info } else { log::Level::Warn };
+                log::log!(
+                    level,
+                    "DLSS frame generation: {n} presents, status {}; {} frame(s) presented per frame drawn, up to {}x here (minimum size {})",
+                    sl::dlssg_status(state.status),
+                    state.num_frames_actually_presented,
+                    state.num_frames_to_generate_max + 1,
+                    state.min_width_or_height,
+                );
+            }
+            self.fg_win.status = Some(state.status);
+            // (DLSS-G guide §14.3: "If not, disable DLSS-G"; three presents
+            // in a row, so one of a moment, as Reflex starts, does not keep
+            // it off). Asked off by the next frame's `fg_present`, not here:
+            // options set again after the present fall on the frame already
+            // presented (Streamline: "Repeated slDLSSGSetOptions() call")
+            (self.fg_win.bad_run, self.fg_win.ok_run) = if state.status == 0 {
+                (0, self.fg_win.ok_run.saturating_add(1))
+            } else {
+                (self.fg_win.bad_run + 1, 0)
+            };
+            if self.fg_win.ok_run >= super::FG_OK_RUN {
+                self.fg_win.retried = false;
+            }
+            if self.fg_win.bad_run >= 3 {
+                if self.fg_win.retried {
+                    log::warn!("DLSS frame generation: off at this window size, on again at another");
+                } else {
+                    log::warn!(
+                        "DLSS frame generation: off at this window size, tried again in {} s or at another size",
+                        super::FG_RETRY.as_secs()
+                    );
+                }
+                (self.fg_win.bad, self.fg_win.bad_run) = (self.fg_win.size, 0);
+                self.fg_win.bad_since = Some(std::time::Instant::now());
+            }
+        }
+
+        /// Windows' frame generation failed: one line in the log a DLSS.
+        #[cfg(windows)]
+        fn fg_failed(&mut self, e: &str) {
+            if !self.fg_win.failed {
+                self.fg_win.failed = true;
+                log::error!("DLSS frame generation: {e}");
+            }
+        }
+
+        /// Frame generation (prototype, `RenderSettings::dlss_fg`, Linux's sl-ngx
+        /// only): the frame halfway between the last frame and this one,
+        /// without the interface, written to `out`. `hudless` is this frame
+        /// before the interface was drawn; depth and motion are the ones
+        /// this frame's DLSS evaluate tagged. Both images at the display
+        /// size, in one format. The frame as shown is not handed to NGX: its
+        /// interface, taken from where the two differ, smeared the dock
+        /// and chat bar at some window sizes (1226x2055, not 1226x2050), so
+        /// the caller lays the real frame's interface over `out`
+        /// (`dlss_fg::FrameGen::present_into`). `reset` starts the history
+        /// afresh (a frame went by without generation). The commands go
+        /// after the encoder's; the flag says whether `out` holds a
+        /// generated frame (not after a reset: there is no frame before).
+        pub fn generate(
+            &mut self,
+            encoder: &mut wgpu::CommandEncoder,
+            hudless: &wgpu::TextureView,
+            out: &wgpu::TextureView,
+            reset: bool,
+        ) -> Result<(wgpu::CommandBuffer, bool), String> {
+            let (token, mut constants) = self.fg_frame.take().ok_or("no DLSS evaluate this frame")?;
+            if !self.on() || self.lost.get() {
+                return Err(String::from("DLSS is off"));
+            }
+            let lost = "a texture is not Vulkan's";
+            let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
+            let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
+            let read = |view: &wgpu::TextureView| -> wgpu::TextureTransition<wgpu::Texture> {
+                wgpu::TextureTransition {
+                    texture: view.texture().clone(),
+                    selector: None,
+                    state: wgpu::TextureUses::RESOURCE,
+                }
+            };
+            let transitions = [
+                read(hudless),
+                read(&self.depth),
+                read(&self.motion),
+                wgpu::TextureTransition {
+                    texture: out.texture().clone(),
+                    selector: None,
+                    state: wgpu::TextureUses::STORAGE_READ_WRITE,
+                },
+            ];
+            encoder.transition_resources(
+                std::iter::empty(),
+                transitions.iter().map(|t| wgpu::TextureTransition {
+                    texture: &t.texture,
+                    selector: None,
+                    state: t.state,
+                }),
+            );
+            let mut own = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS frame generation"),
+            });
+            let reset = reset || constants.reset == sl::TRUE;
+            constants.reset = sl::boolean(reset);
+            let size = hudless.texture().size();
+            let extent = sl::Extent {
+                top: 0,
+                left: 0,
+                width: size.width,
+                height: size.height,
+            };
+            let handle = sl::ViewportHandle::new(self.viewport);
+            let lib = self.lib;
+            // SAFETY: as in `evaluate`: under the lock, for the start that
+            // made the viewport; the token is this frame's, from
+            // `evaluate`, whose frame record the library keeps for some
+            // frames; the structs are locals that outlive the calls
+            let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
+                if st.start != self.start {
+                    return None;
+                }
+                Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
+                    let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
+                    let token = token as sl::FrameToken;
+                    sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| format!("slSetConstants: {e}"))?;
+                    let tags = [
+                        sl::ResourceTag::new(&mut hudless_r, sl::buffer::HUDLESS_COLOR, extent),
+                        sl::ResourceTag::new(&mut out_r, sl::buffer::SCALING_OUTPUT_COLOR, extent),
+                    ];
+                    let inputs = [
+                        (&raw const handle).cast::<sl::Base>(),
+                        (&raw const tags[0]).cast::<sl::Base>(),
+                        (&raw const tags[1]).cast::<sl::Base>(),
+                    ];
+                    sl::check((lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd))
+                        .map_err(|e| format!("slEvaluateFeature (frame generation): {e}"))
+                }))
+            })
+            .flatten()
+            .ok_or("DLSS is no longer started for this feature")?;
+            r?;
+            Ok((own.finish(), !reset))
         }
 
         /// Gives the feature back to Streamline once the frames submitted with it
@@ -4249,13 +6968,35 @@ mod imp {
             if !self.made {
                 return;
             }
+            // Windows' frame generation asked off, without its memory kept,
+            // before its feature is freed (DLSS-G guide §6.4: off, then
+            // `slFreeResources`): the frames after this one have no DLSS
+            // to ask it off
+            #[cfg(windows)]
+            if self.fg_win.used
+                && let Err(e) = self.fg_set_off(false)
+            {
+                log::error!("DLSS frame generation: off as the feature goes: {e}");
+            }
+            // (and the main thread sleeps no more for it: with DLSS off, or
+            // the renderer gone, no `fg_begin` would take its functions
+            // back; a sleep under way is waited for by `shut_down`)
+            #[cfg(windows)]
+            if self.fg_win.slept {
+                lock(&WIN_SLEEP).fns = None;
+            }
             let (lib, lost, start, viewport) = (self.lib, self.lost.clone(), self.start, self.viewport);
             // (the guides too: the feature reads them until its last
-            // evaluate has run)
+            // evaluate has run; and frame generation's copies, until its
+            // last present)
             let guides = self
                 .rr
                 .as_ref()
                 .map(|rr| (rr.diffuse.clone(), rr.specular.clone(), rr.normals.clone()));
+            #[cfg(windows)]
+            let fg_inputs = self.fg_win.inputs.clone();
+            #[cfg(not(windows))]
+            let fg_inputs: Option<()> = None;
             let held = (
                 self.color.clone(),
                 self.safe.clone(),
@@ -4263,8 +7004,15 @@ mod imp {
                 self.motion.clone(),
                 self.output.clone(),
                 guides,
+                fg_inputs,
             );
             let begun = std::time::Instant::now();
+            // (frame generation's copies: an empty submission first, which
+            // is behind the last present's work, `after_streamline`)
+            #[cfg(windows)]
+            if self.fg_win.used {
+                self.queue.submit(std::iter::empty());
+            }
             self.queue.on_submitted_work_done(move || {
                 release(lib, &lost, start, viewport);
                 drop(held);
@@ -4318,6 +7066,43 @@ mod imp {
 #[cfg(not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))))]
 mod imp {
     use super::{Frame, Inputs};
+
+    pub(crate) fn fg_wanted(_: bool) -> bool {
+        false
+    }
+
+    pub(crate) fn fg_ready() -> bool {
+        false
+    }
+
+    pub(crate) fn fg_unavailable() -> Option<crate::DlssFgUnavailable> {
+        None
+    }
+
+    pub(crate) fn set_fg_at_start(_: bool) {}
+
+    pub(crate) fn fg_restart(_: bool) -> bool {
+        false
+    }
+
+    pub(crate) fn reflex_wanted(_: crate::DlssReflex) -> crate::DlssReflex {
+        crate::DlssReflex::Off
+    }
+
+    pub(crate) fn set_reflex(_: crate::DlssReflex) {}
+
+    pub(crate) fn set_reflex_at_start(_: crate::DlssReflex) {}
+
+    pub(crate) fn reflex_restart(_: crate::DlssReflex) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(_: &wgpu::Device, _: &crate::device_lost::DeviceLost) {}
+
+    pub(crate) fn reflex_ready() -> bool {
+        false
+    }
 
     pub(crate) fn wanted(_: bool) -> bool {
         false
@@ -4498,18 +7283,170 @@ mod imp {
         pub fn encode_alpha(&self, _: &mut wgpu::CommandEncoder) {
             match self.0 {}
         }
+
+        pub fn generate(
+            &mut self,
+            _: &mut wgpu::CommandEncoder,
+            _: &wgpu::TextureView,
+            _: &wgpu::TextureView,
+            _: bool,
+        ) -> Result<(wgpu::CommandBuffer, bool), String> {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_begin(&mut self, _: u64) {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_present(
+            &mut self,
+            _: &mut wgpu::CommandEncoder,
+            _: Option<&wgpu::TextureView>,
+            _: Option<&wgpu::TextureView>,
+            _: bool,
+        ) -> Option<wgpu::CommandBuffer> {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_submitted(&mut self) {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_presenting(&mut self) {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_asked(&self) -> bool {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_off(&mut self) {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_end(&mut self) {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
+        pub fn fg_totals(&self) -> (u64, u64) {
+            match self.0 {}
+        }
     }
 }
 
-pub(crate) use imp::{
-    Dlss, closing, folder_named, instance, left_behind, optimal_size, refused_here, refused_memory, request_device, resizing, retry,
-    retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, snapshot_rr_refused,
-    snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
-};
+/// Windows: `held` (frame generation's images) let go once Streamline is
+/// through with them. It reads them at the present, on its own queue,
+/// which wgpu does not track; its queue parallelism mode 0
+/// (eBlockPresentingClientQueue, `DlssgOptions`) holds the presenting
+/// queue, the viewer's only one, until that work ends. So an empty
+/// submission made now, after the present that last named them, finishes
+/// after it, and they go then, where the device is polled. Called only
+/// after that present.
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, xr_entry};
+pub(crate) fn after_streamline<T: Send + 'static>(queue: &wgpu::Queue, held: T) {
+    queue.submit(std::iter::empty());
+    queue.on_submitted_work_done(move || drop(held));
+}
+
+/// Windows' frame generation, turned off at a window size by statuses other
+/// than OK: tried once more at that size after this long, so a status of a
+/// moment (a present Streamline could not make as the window started) does
+/// not keep it off until the window is resized.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+const FG_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Presents in a row read OK after which a size that fails again is given
+/// its one try again ([`FG_RETRY`]) anew: about ten seconds of frames.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+const FG_OK_RUN: u32 = 600;
+
+/// Whether a size frame generation was turned off at (`since`) is tried
+/// again `now`: once, [`FG_RETRY`] later. A size that fails after that try
+/// stays off until the window takes another (DLSS-G guide §14.3: on in an
+/// invalid state, it paints the frame pink).
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' frame generation only"))]
+fn fg_retry_due(since: Option<std::time::Instant>, retried: bool, now: std::time::Instant) -> bool {
+    !retried && since.is_some_and(|since| now.saturating_duration_since(since) >= FG_RETRY)
+}
+
+/// How many of `slInit`'s features (DLSS, Ray Reconstruction, Reflex,
+/// PCL, frame generation, in that order) Windows' Streamline loads: frame
+/// generation (`fg`) with the Reflex and PCL it needs, Reflex and PCL alone
+/// for the Reflex setting (`reflex`), else DLSS and Ray Reconstruction.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn features_loaded(fg: bool, reflex: bool) -> usize {
+    if fg {
+        5
+    } else if reflex {
+        4
+    } else {
+        2
+    }
+}
+
+#[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+pub(crate) use imp::win_reflex_sleep;
+pub(crate) use imp::{
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, reflex_ready,
+    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
+    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start,
+    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+};
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
+#[cfg(windows)]
+pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
+
+/// What Preferences says of Streamline's no to frame generation, `code`
+/// (an `sl::Result`, `name` its name): the reasons the user can act on
+/// (Windows' GPU scheduling or version, the driver, the DLSS folder), the
+/// card, or the answer itself (DLSS-G guide, *Checking DLSS-G's support*).
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
+    use crate::DlssFgUnavailable as U;
+    match code {
+        2 => U::DriverOutOfDate,    // eErrorDriverOutOfDate
+        3 => U::WindowsOutOfDate,   // eErrorOSOutOfDate
+        4 => U::GpuSchedulingOff,   // eErrorOSDisabledHWS
+        7 | 32 => U::Card,          // eErrorAdapterNotSupported, eErrorFeatureNotSupported
+        31 | 34 => U::FilesMissing, // eErrorFeatureMissing, eErrorFeatureFailedToLoad
+        _ => U::Other(name),
+    }
+}
+
+/// The sl-ngx commit this viewer speaks to (Linux): `SL_NGX_COMMIT` in
+/// scripts/dlss-setup.sh, which a test keeps the same. Its library is
+/// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
+/// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
+#[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
+pub(crate) const SL_NGX_COMMIT: &str = "9d4aa47441b81b8e07059cc18ab71071345ff0a2";
+
+/// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
+#[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
+fn versioned_shim() -> String {
+    format!("libsl_ngx.{}.so", &SL_NGX_COMMIT[..12])
+}
 
 /// The world's size under DLSS: the display size divided by the mode's
 /// ratio, rounded up. Streamline's smallest accepted size is the display size over
@@ -4524,7 +7461,56 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answers, lock_within, refused, render_size};
+    use super::{Answers, FG_RETRY, SL_NGX_COMMIT, features_loaded, fg_retry_due, lock_within, refused, render_size, unavailable_of};
+    use crate::DlssFgUnavailable as U;
+
+    /// Windows' Streamline loads Reflex and PCL for the Reflex setting
+    /// alone, and with frame generation whatever it says (frame generation
+    /// needs them); neither, DLSS and Ray Reconstruction only.
+    #[test]
+    fn reflex_loads_without_frame_generation_and_with_it_always() {
+        assert_eq!(features_loaded(false, false), 2);
+        assert_eq!(features_loaded(false, true), 4);
+        assert_eq!(features_loaded(true, false), 5);
+        assert_eq!(features_loaded(true, true), 5);
+    }
+
+    #[test]
+    fn streamlines_no_to_frame_generation_names_what_the_user_can_change() {
+        // the codes are sl::Result's (sl_result.h), in its order
+        assert_eq!(unavailable_of(4, "eErrorOSDisabledHWS"), U::GpuSchedulingOff);
+        assert_eq!(unavailable_of(3, "eErrorOSOutOfDate"), U::WindowsOutOfDate);
+        assert_eq!(unavailable_of(2, "eErrorDriverOutOfDate"), U::DriverOutOfDate);
+        assert_eq!(unavailable_of(31, "eErrorFeatureMissing"), U::FilesMissing);
+        assert_eq!(unavailable_of(34, "eErrorFeatureFailedToLoad"), U::FilesMissing);
+        assert_eq!(unavailable_of(7, "eErrorAdapterNotSupported"), U::Card);
+        assert_eq!(unavailable_of(32, "eErrorFeatureNotSupported"), U::Card);
+        // the rest are named as Streamline answered
+        assert_eq!(unavailable_of(14, "eErrorReflexAPI"), U::Other("eErrorReflexAPI"));
+    }
+
+    #[test]
+    fn a_size_frame_generation_turned_off_at_is_tried_once_more() {
+        let since = Instant::now();
+        // not before the wait, and only with a time it was turned off at
+        assert!(!fg_retry_due(Some(since), false, since));
+        assert!(!fg_retry_due(Some(since), false, since + FG_RETRY - Duration::from_millis(1)));
+        assert!(!fg_retry_due(None, false, since + FG_RETRY));
+        // once the wait is over
+        assert!(fg_retry_due(Some(since), false, since + FG_RETRY));
+        // never a second time: it stays off there until another size
+        assert!(!fg_retry_due(Some(since), true, since + FG_RETRY * 100));
+        // a clock read before the time set does not try it
+        assert!(!fg_retry_due(Some(since + FG_RETRY), false, since));
+    }
+
+    #[test]
+    fn the_viewer_and_the_setup_script_name_one_sl_ngx() {
+        // a viewer update brings its sl-ngx along only if the script
+        // builds the commit the viewer loads
+        let script = include_str!("../../../scripts/dlss-setup.sh");
+        assert!(script.contains(&format!("\nSL_NGX_COMMIT={SL_NGX_COMMIT}\n")));
+    }
     use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 

@@ -1,3 +1,69 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h,
+//   newview/llavatarrenderinfoaccountant.cpp,
+//   newview/llavatarrenderinfoaccountant.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, llmessage/llcircuit.cpp, llmessage/llcircuit.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h, newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h,
+//   newview/llfloatertos.cpp, newview/llfloatertos.h, newview/llhudeffect.cpp,
+//   newview/llhudeffect.h, newview/llhudeffectlookat.cpp,
+//   newview/llhudeffectlookat.h, newview/llhudeffectresetskeleton.cpp,
+//   newview/llhudeffectresetskeleton.h, newview/llhudeffecttrail.cpp,
+//   newview/llhudeffecttrail.h, newview/llhudobject.cpp,
+//   newview/llhudobject.h, newview/llimview.cpp, newview/llimview.h,
+//   newview/llinventorymodel.cpp, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, newview/lllogininstance.cpp,
+//   newview/lllogininstance.h, newview/llmarketplacefunctions.cpp,
+//   newview/llmarketplacefunctions.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h, newview/llregioninfomodel.cpp,
+//   newview/llregioninfomodel.h, newview/llremoteparcelrequest.cpp,
+//   newview/llremoteparcelrequest.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   llinventory/lltransactionflags.cpp, llinventory/lltransactionflags.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplayname.cpp, newview/llviewerdisplayname.h,
+//   newview/llviewergenericmessage.cpp, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h, newview/llviewerthrottle.cpp,
+//   newview/llviewerthrottle.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
+//   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
+//   llmessage/net.cpp
+//     Copyright (C) 2002-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session task: owns the UDP socket and all simulator circuits,
 //! drives login, capabilities, the event queue and agent updates.
 //!
@@ -809,10 +875,7 @@ impl Session<'_> {
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
-        let mut m = UseCircuitCode::default();
-        m.circuit_code.code = self.login.circuit_code;
-        m.circuit_code.session_id = self.session_id();
-        m.circuit_code.id = self.agent_id();
+        let m = self.use_circuit_code();
         if let Some(sim) = self.sims.get_mut(&addr) {
             let policy = if login { Resend::LOGIN_USE_CIRCUIT_CODE } else { Resend::DEFAULT };
             let seq = sim.circuit.send_reliable_with(&self.sock, &self.sh.stats, &m, policy);
@@ -822,6 +885,36 @@ impl Session<'_> {
         }
         transition::link(|| format!("UseCircuitCode sent to region {} ({addr})", transition::grid(handle)));
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
+    }
+
+    fn use_circuit_code(&self) -> UseCircuitCode {
+        let mut m = UseCircuitCode::default();
+        m.circuit_code.code = self.login.circuit_code;
+        m.circuit_code.session_id = self.session_id();
+        m.circuit_code.id = self.agent_id();
+        m
+    }
+
+    /// UseCircuitCode once more to a simulator whose circuit is already
+    /// open. process_enable_simulator (llworld.cpp) and
+    /// process_teleport_finish (llviewermessage.cpp) send it every time,
+    /// whether LLWorld::addRegion knew the region or not: a simulator hears
+    /// from the viewer each time it is announced (on the grid a region
+    /// repeats EnableSimulator for each neighbour about once a minute).
+    /// Nothing waits for this one's acknowledgement: the circuit is up.
+    fn use_circuit_again(&mut self, addr: SocketAddr, why: &str) {
+        let m = self.use_circuit_code();
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        sim.circuit.send_reliable_with(&self.sock, &self.sh.stats, &m, Resend::DEFAULT);
+        log::debug!("UseCircuitCode sent again to region {:x} ({why})", sim.handle);
+        transition::link(|| {
+            format!(
+                "UseCircuitCode sent again to region {} ({addr}): {why}",
+                transition::grid(sim.handle)
+            )
+        });
     }
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
@@ -4299,7 +4392,11 @@ impl Session<'_> {
                         };
                         format!("EnableSimulator region {} ({addr}){known}", transition::grid(handle))
                     });
-                    self.add_sim(addr, handle, size, false);
+                    if self.sims.contains_key(&addr) {
+                        self.use_circuit_again(addr, "EnableSimulator");
+                    } else {
+                        self.add_sim(addr, handle, size, false);
+                    }
                 }
             }
             "EstablishAgentCommunication" => {
@@ -4338,6 +4435,7 @@ impl Session<'_> {
                     info["SimPort"].as_i32() as u16,
                     info["SeedCapability"].as_str().to_owned(),
                     (region_side(info["RegionSizeX"].as_u32()), region_side(info["RegionSizeY"].as_u32())),
+                    true,
                 );
             }
             "CrossedRegion" => {
@@ -4353,6 +4451,7 @@ impl Session<'_> {
                     rd["SimPort"].as_i32() as u16,
                     rd["SeedCapability"].as_str().to_owned(),
                     (region_side(rd["RegionSizeX"].as_u32()), region_side(rd["RegionSizeY"].as_u32())),
+                    false,
                 );
             }
             "ParcelProperties" => {
@@ -4429,7 +4528,12 @@ impl Session<'_> {
         }
     }
 
-    fn switch_region(&mut self, handle: RegionHandle, ip: Option<Ipv4Addr>, port: u16, seed: String, size: (u32, u32)) {
+    /// The agent's region becomes this one. `teleport`: TeleportFinish, which
+    /// tells the destination about this viewer again even when its circuit
+    /// is open (process_teleport_finish: UseCircuitCode, then
+    /// CompleteAgentMovement); CrossedRegion sends CompleteAgentMovement
+    /// alone (process_crossed_region).
+    fn switch_region(&mut self, handle: RegionHandle, ip: Option<Ipv4Addr>, port: u16, seed: String, size: (u32, u32), teleport: bool) {
         let Some(ip) = ip else {
             log::warn!("region switch without IP");
             return;
@@ -4447,7 +4551,11 @@ impl Session<'_> {
             });
         }
         let previous = self.main.filter(|m| *m != addr);
-        self.add_sim(addr, handle, size, false);
+        if teleport && self.sims.contains_key(&addr) {
+            self.use_circuit_again(addr, "TeleportFinish");
+        } else {
+            self.add_sim(addr, handle, size, false);
+        }
         if let Some(sim) = self.sims.get_mut(&addr) {
             sim.handle = handle;
         }
@@ -7452,7 +7560,14 @@ mod event_queue_tests {
         assert_eq!(caps_events(&received), [(20, 2)]);
 
         // the crossing gives the same seed: its capabilities stay meanwhile
-        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), neighbour_addr.port(), seed.clone(), (256, 256));
+        session.switch_region(
+            20,
+            Some(Ipv4Addr::LOCALHOST),
+            neighbour_addr.port(),
+            seed.clone(),
+            (256, 256),
+            false,
+        );
         assert_eq!(session.main, Some(neighbour_addr));
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
@@ -7504,10 +7619,110 @@ mod event_queue_tests {
         session.on_caps(neighbour_addr, seed, Ok(caps));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
 
-        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), neighbour_addr.port(), seed.to_owned(), (256, 256));
+        session.switch_region(
+            20,
+            Some(Ipv4Addr::LOCALHOST),
+            neighbour_addr.port(),
+            seed.to_owned(),
+            (256, 256),
+            false,
+        );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
+    }
+
+    /// The names of the messages a simulator has received so far.
+    async fn messages_at(sim: &UdpSocket) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        let mut bytes = [0; 1500];
+        while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut bytes)).await {
+            let packet = parse_packet(&bytes[..size]).expect("packet");
+            if packet.id == UseCircuitCode::ID {
+                let m: UseCircuitCode = packet.decode().expect("UseCircuitCode");
+                assert!(packet.reliable());
+                assert_eq!(m.circuit_code.id, Uuid::from_u128(1));
+                assert_eq!(m.circuit_code.session_id, Uuid::from_u128(2));
+                names.push("UseCircuitCode");
+            } else if packet.id == CompleteAgentMovement::ID {
+                names.push("CompleteAgentMovement");
+            } else {
+                names.push("other");
+            }
+        }
+        names
+    }
+
+    fn region_change(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64) -> EqEvent {
+        let SocketAddr::V4(to) = to else {
+            panic!("an IPv4 simulator");
+        };
+        let handle_key = if message == "EnableSimulator" { "Handle" } else { "RegionHandle" };
+        let (ip_key, port_key) = if message == "EnableSimulator" {
+            ("IP", "Port")
+        } else {
+            ("SimIP", "SimPort")
+        };
+        EqEvent {
+            sim,
+            message: message.into(),
+            body: aurora_llsd::llsd_map! {
+                block => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    handle_key => Llsd::Binary(handle.to_be_bytes().to_vec()),
+                    ip_key => Llsd::Binary(to.ip().octets().to_vec()),
+                    port_key => i32::from(to.port()),
+                    "SeedCapability" => "http://127.0.0.1:9/seed",
+                    "TeleportFlags" => 0x2010
+                }])
+            },
+        }
+    }
+
+    /// process_teleport_finish sends UseCircuitCode to the destination
+    /// before CompleteAgentMovement even when LLWorld::addRegion already
+    /// knew the region, and process_enable_simulator sends it at every
+    /// EnableSimulator; process_crossed_region sends CompleteAgentMovement
+    /// alone.
+    #[tokio::test]
+    async fn an_open_circuit_gets_use_circuit_code_again_at_a_teleport_and_at_enable_simulator() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+        assert_eq!(session.main, Some(main_addr));
+
+        // a teleport to the neighbour: UseCircuitCode again, then
+        // CompleteAgentMovement at the next tick (nothing waits for an ack)
+        session.on_eq_event(region_change(main_addr, "TeleportFinish", "Info", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+        session.tick();
+        let got = messages_at(&neighbour).await;
+        assert_eq!(got.iter().filter(|n| **n == "UseCircuitCode").count(), 1, "{got:?}");
+        let ucc = got.iter().position(|n| *n == "UseCircuitCode").expect("UseCircuitCode");
+        let cam = got
+            .iter()
+            .position(|n| *n == "CompleteAgentMovement")
+            .expect("CompleteAgentMovement");
+        assert!(ucc < cam, "{got:?}");
+
+        // the destination announces the region left: it is told again
+        assert!(!messages_at(&main).await.contains(&"UseCircuitCode"));
+        session.on_eq_event(region_change(neighbour_addr, "EnableSimulator", "SimulatorInfo", main_addr, 10));
+        assert_eq!(messages_at(&main).await, ["UseCircuitCode"]);
+        assert_eq!(session.sims.len(), 2);
+
+        // walking back: CompleteAgentMovement alone
+        session.on_eq_event(region_change(neighbour_addr, "CrossedRegion", "RegionData", main_addr, 10));
+        assert_eq!(session.main, Some(main_addr));
+        session.tick();
+        let got = messages_at(&main).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        assert!(!got.contains(&"UseCircuitCode"), "{got:?}");
     }
 }
 

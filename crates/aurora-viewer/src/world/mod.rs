@@ -1,3 +1,117 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/alfloaterregiontracker.cpp
+//     Copyright (C) 2014, Alchemy Viewer Project
+//     originally LGPL 2.1 only
+//   newview/animationexplorer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentaccess.cpp,
+//   newview/llagentaccess.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llcallingcard.cpp, llui/llchat.h,
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llexperiencelog.cpp, newview/llexperiencelog.h,
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llfloaterbvhpreview.cpp, newview/llfloaterbvhpreview.h,
+//   newview/llfloaterhoverheight.cpp, newview/llfloaterhoverheight.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, newview/llfollowcam.cpp,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp,
+//   llmessage/llinstantmessage.h, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llnotificationscripthandler.cpp,
+//   newview/llnotificationtiphandler.cpp, newview/llpanelgroupcreate.cpp,
+//   newview/llpanelgroupcreate.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llrecentpeople.cpp,
+//   newview/llrecentpeople.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llslurl.cpp, newview/llslurl.h,
+//   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, newview/llteleporthistory.cpp,
+//   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
+//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
+//   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
+//   newview/llviewerchat.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/llworldmap.cpp
+//     Copyright (C) 2001-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h,
+//   newview/fskeywords.cpp, newview/fskeywords.h, newview/fslslbridge.cpp,
+//   newview/fslslbridge.h
+//     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsslurl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     originally LGPL 2.1 only
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/app_settings/growl_notifications.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/teleport_strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Viewer-side world model fed by network events.
 
 pub mod animation_log;
@@ -1603,7 +1717,7 @@ impl World {
         if Some(key.region) == self.main_region && !self.teleporting {
             return false;
         }
-        for _ in 0..16 {
+        for _ in 0..objects::MAX_PARENT_DEPTH {
             match self.objects.get(idx).and_then(|o| self.objects.parent_of(o)) {
                 Some(p) if p == own => return true,
                 Some(p) => idx = p,
@@ -1754,6 +1868,16 @@ impl World {
             self.crossing = true;
         }
         true
+    }
+
+    /// Whether the agent's position is a place in the main region. False
+    /// between a teleport's change of region (TeleportFinish) and its
+    /// arrival (AgentMovementComplete): `set_main_region` moves the agent
+    /// with the region on a border crossing only, so until the arrival
+    /// places it the position is still the one in the region left. What
+    /// turns it into a global position (voice) waits for the arrival.
+    pub fn agent_placed(&self) -> bool {
+        self.movement_complete || !self.teleporting
     }
 
     /// How far what is kept in main-region coordinates outside the world
@@ -8436,6 +8560,54 @@ mod motion_tests {
             look_at: Vec3::X,
         });
         assert!(!world.awaiting_own_animations(Instant::now()), "a teleport in the region");
+    }
+
+    /// Between a teleport's change of region and its arrival the agent's
+    /// position is still the one in the region left: not a place in the
+    /// main region. A walk into the next region moves the position with the
+    /// region, and a teleport inside the region changes no region.
+    #[test]
+    fn the_agent_is_not_placed_between_a_region_change_and_the_arrival_of_a_teleport() {
+        let (mut world, handle) = teleport_fixture();
+        let east = handle + (256_u64 << 32);
+        world.agent.position = Vec3::new(250.0, 128.0, 25.0);
+        assert!(world.agent_placed());
+        world.begin_teleport(true);
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        world.apply(NetEvent::TeleportFinished {
+            handle: east,
+            flying: false,
+        });
+        assert!(world.agent_placed(), "the region left is still the main one");
+        world.apply(NetEvent::MainRegionChanged { handle: east });
+        assert_eq!(world.main_region, Some(east));
+        assert_eq!(world.agent.position, Vec3::new(250.0, 128.0, 25.0), "the place in the region left");
+        assert!(!world.agent_placed());
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: east,
+            position: Vec3::new(6.0, 128.0, 25.0),
+            look_at: Vec3::X,
+        });
+        assert_eq!(world.agent.position, Vec3::new(6.0, 128.0, 25.0));
+        assert!(world.agent_placed());
+
+        // walking back west: the position follows the region at once
+        world.agent.position = Vec3::new(-0.5, 128.0, 25.0);
+        world.apply(NetEvent::MainRegionChanged { handle });
+        assert!(!world.movement_complete);
+        assert_eq!(world.agent.position, Vec3::new(255.5, 128.0, 25.0));
+        assert!(world.agent_placed());
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: Vec3::new(255.4, 128.0, 25.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.agent_placed());
+
+        // a teleport inside the region
+        world.begin_teleport(false);
+        world.apply(NetEvent::TeleportLocal { flying: false });
+        assert!(world.agent_placed());
     }
 
     #[test]

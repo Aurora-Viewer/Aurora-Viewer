@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
+//   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory actions: execute network mutations only after the UI returns.
 
 use super::*;

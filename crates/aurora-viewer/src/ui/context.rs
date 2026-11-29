@@ -1,3 +1,73 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//     Copyright (C) 2012 Katharine Berry
+//     originally LGPL 2.1 only
+//   newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llavatarlistitem.cpp,
+//   newview/llavatarlistitem.h, newview/llfloaterdisplayname.cpp,
+//   newview/llfloaterdisplayname.h, newview/llfloaterimcontainer.cpp,
+//   newview/llfloaterimcontainer.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llgrouplist.cpp, newview/llgrouplist.h,
+//   newview/llinspectavatar.cpp, newview/llinspectavatar.h,
+//   newview/llmutelist.cpp, newview/llmutelist.h, llui/llnotifications.cpp,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/llpanelpeoplemenus.cpp, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llweb.cpp, newview/llweb.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
+//   newview/fsscrolllistctrl.cpp
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
+//     Copyright (c) 2015 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
+//   newview/fsradarmenu.h, llui/fsregistrarutils.cpp, llui/fsregistrarutils.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/piemenu.cpp, newview/piemenu.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menus with Firestorm's entries and order: the world (land,
 //! objects, our attachments, other avatars, our avatar: menu_land.xml,
 //! menu_object.xml, menu_attachment_self.xml, menu_avatar_other.xml,

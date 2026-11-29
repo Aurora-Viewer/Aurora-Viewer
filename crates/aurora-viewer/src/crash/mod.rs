@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, llcrashlogger/llcrashlogger.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Crash recovery, independent of the viewer's event loop and GPU.
 //! Firestorm reference: llappviewer.cpp (errorCallback, marker files) and
 //! llcrashlogger.cpp (recovery on the next launch). Deliberate difference:
@@ -774,18 +785,52 @@ pub fn demo_thread_death() {
 /// `AURORA_DEMO_CRASH=freeze`, once the window shows: the main thread stops
 /// answering, the watchdog saves its stacks, then the process is ended
 /// from outside like Task Manager's End task (exit code 1).
+/// `freeze-answered`: the main thread stops answering for 8 s, answers again,
+/// and 3 s later the process ends with STATUS_APPLICATION_HANG, as Windows
+/// ends a window it took for hung (#5278).
 pub fn demo_freeze() {
-    if std::env::var_os("AURORA_DEMO").is_none() || std::env::var("AURORA_DEMO_CRASH").as_deref() != Ok("freeze") {
+    if std::env::var_os("AURORA_DEMO").is_none() {
         return;
     }
-    std::thread::sleep(std::time::Duration::from_secs(watchdog::HUNG_AFTER + 8));
+    match std::env::var("AURORA_DEMO_CRASH").as_deref() {
+        Ok("freeze") => {
+            std::thread::sleep(std::time::Duration::from_secs(watchdog::HUNG_AFTER + 8));
+            demo_end(1);
+        }
+        Ok("freeze-answered") => {
+            let frozen = std::time::Duration::from_secs(watchdog::HUNG_AFTER + 3);
+            let _ = std::thread::Builder::new().name("aurora-demo-end".into()).spawn(move || {
+                std::thread::sleep(frozen + std::time::Duration::from_secs(3));
+                demo_end(0xCFFF_FFFF);
+            });
+            std::thread::sleep(frozen);
+        }
+        _ => {}
+    }
+}
+
+/// Ends this process with that exit code, as another program would: 1 for
+/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// Unix, which keeps only the low byte).
+fn demo_end(code: u32) -> ! {
     #[cfg(windows)]
     // SAFETY: ends this process, as another program would.
     unsafe {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-        TerminateProcess(GetCurrentProcess(), 1);
+        TerminateProcess(GetCurrentProcess(), code);
     }
-    std::process::exit(1);
+    // No exit handlers either: run from a side thread while the main thread
+    // renders, the graphics driver's own crashed in a demo run on NVIDIA
+    // and left a SIGSEGV report in place of the shutdown being shown.
+    #[cfg(unix)]
+    // SAFETY: ends this process at once; nothing runs after it.
+    unsafe {
+        libc::_exit(code as i32);
+    }
+    #[allow(unreachable_code)]
+    {
+        std::process::exit(code as i32)
+    }
 }
 
 #[cfg(test)]

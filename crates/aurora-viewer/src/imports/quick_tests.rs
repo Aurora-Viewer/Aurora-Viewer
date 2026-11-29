@@ -103,7 +103,14 @@ fn paid_files_ask_their_price_once_and_go_up_alone() {
     let listed_id = listed.id;
     f.imports.entries.push(listed);
     let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Price { count: 2, cost: 20 }));
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Price {
+            count: 2,
+            cost: 20,
+            sound_pieces: None
+        })
+    );
     assert!(!f.imports.busy(), "nothing sent before the answer");
     assert!(!f.imports.window_open(Choice::Texture), "no list");
     f.answer(Answer::Upload(None));
@@ -230,7 +237,68 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
         mono: vec![0.0; 44100],
     }));
     f.pick(Choice::Sound, vec![Entry::new("bell.wav".into(), Ok(short), Default::default())]);
-    assert_eq!(f.ask(), Some(Ask::Price { count: 1, cost: 10 }));
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Price {
+            count: 1,
+            cost: 10,
+            sound_pieces: None
+        })
+    );
+}
+
+#[test]
+fn quick_sound_piece_count_appears_with_the_price_and_insufficient_balance() {
+    let mut f = fixture(10);
+    f.world.balance = Some(5);
+    let source = Source::Sound(Arc::new(Sound {
+        source_channels: 1,
+        source_bits: 16,
+        mono: vec![0.0; 13 * 44100],
+    }));
+    let mut entry = Entry::new("track.wav".into(), Ok(source.clone()), Default::default());
+    entry.sound.options.segment = Some(1.0);
+    f.imports
+        .entries
+        .push(Entry::new("listed.wav".into(), Ok(source), Default::default()));
+    f.pick(Choice::Sound, vec![entry]);
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Price {
+            count: 1,
+            cost: 130,
+            sound_pieces: Some(13)
+        })
+    );
+
+    let theme = crate::theme::Theme::default();
+    theme.apply(&f.ctx, 1.0);
+    let mut output = egui::FullOutput::default();
+    for _ in 0..3 {
+        output = f.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ui| {
+                super::super::ui::show(ui.ctx(), &theme.palette(), &mut f.imports, &mut f.prefs, &f.world, &f.inventory);
+            },
+        );
+        output.textures_delta.clear();
+    }
+    for label in [
+        aurora_i18n::tr!("import-quick-sounds", count = 1, cost = 130),
+        aurora_i18n::tr!("import-confirm-sound-pieces", count = 13),
+        aurora_i18n::tr!("import-insufficient-balance").to_owned(),
+    ] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)),
+            "missing label: {label}"
+        );
+    }
 }
 
 #[test]
@@ -238,7 +306,14 @@ fn a_balance_too_low_is_refused_before_anything_is_sent() {
     let mut f = fixture(10);
     f.world.balance = Some(5);
     f.pick(Choice::Texture, vec![texture("a.png", 16)]);
-    assert_eq!(f.ask(), Some(Ask::Price { count: 1, cost: 10 }));
+    assert_eq!(
+        f.ask(),
+        Some(Ask::Price {
+            count: 1,
+            cost: 10,
+            sound_pieces: None
+        })
+    );
     // the question's OK is greyed out; an answer all the same is refused
     f.answer(Answer::Upload(None));
     assert!(!f.imports.busy());
