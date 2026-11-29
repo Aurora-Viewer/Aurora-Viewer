@@ -8,6 +8,21 @@ template and fills it in on GitHub. "Copy trace" and "Open report folder",
 in the crash window, give the full technical details, to review before
 sharing them (the full trace may contain personal paths).
 
+## Fake fixes in the comments
+
+**The team never hands out a fix or a tool as a download.** A test build
+only ever comes from a
+[release page of the repository](https://github.com/Aurora-Viewer/Aurora-Viewer/releases),
+named on the issue by a team member (the "Member" badge beside their name).
+A comment that offers a file to download as a "fix" or a "diagnostic tool"
+(a zip on a file-sharing site, a chat attachment, a shortened link), above
+all from an account you do not know, is malware: do not open it, and ask on
+the issue when in doubt. If you ran it: delete it, run a full scan with
+your antivirus and change the passwords saved on that PC. The Issue lure
+guard workflow hides such comments when a new account writes them and warns
+the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
+catch everything.
+
 ## Crash reports
 
 After a crash, "Send a crash report" in the standalone window shows the
