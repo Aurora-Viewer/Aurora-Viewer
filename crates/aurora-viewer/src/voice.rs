@@ -286,7 +286,8 @@ impl Voice {
         let current = self.session.take().map(|(_, link)| link.session.close_for_exit());
         current.unwrap_or_default().with(self.closing.drain(..))
     }
-    /// A channel to join, None to keep the current call, or why to leave.
+    /// A channel to join, None to keep the current one as it is (a call, or
+    /// any channel until a teleport's arrival), or why to leave.
     fn wanted(v: &VoiceInputs, current: Option<&ChannelKey>) -> Wanted {
         if !v.enabled {
             return Err(aurora_i18n::tr!("common-voice-disabled").into());
@@ -321,6 +322,16 @@ impl Voice {
         if let Some(ChannelKey::Call(id)) = current
             && v.call.is_some_and(|call| call.id == *id)
         {
+            return Ok(None);
+        }
+        // Until a teleport's arrival the agent is still in the region left
+        // ([`held_place`]): its channel and its neighbours' stay as they
+        // are. LLVoiceWebRTCConnection::connectionStateMachine
+        // (VOICE_STATE_SESSION_UP) compares each connection's region with
+        // the agent's, which process_agent_movement_complete alone changes
+        // at a teleport: sendJoin, primary or not, leaves in the same pass
+        // of voiceConnectionCoro as the place arrived at, never before it.
+        if !v.placed && current.is_some() {
             return Ok(None);
         }
         let region = v.region.ok_or_else(String::new)?;
@@ -1266,6 +1277,51 @@ mod tests {
             Voice::connection(&v, Some(&estate(8))).err(),
             Some(aurora_i18n::tr!("voice-voice-disabled-on-this-parcel").to_owned())
         );
+    }
+
+    /// A teleport onto a neighbour, or far away: from TeleportFinish to the
+    /// arrival the region given is the new one, and the channels stay the
+    /// ones of the region left. The arrival then decides, as before.
+    #[test]
+    fn the_channels_stay_as_they_are_until_the_arrival_of_a_teleport() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let own = ChannelKey::Local {
+            region: 7,
+            parcel: Some(3),
+        };
+        let mut v = inputs(&http);
+        v.caps = Some(&caps);
+        v.region = Some(8);
+        v.placed = false;
+        for current in [estate(7), own] {
+            assert!(
+                matches!(Voice::connection(&v, Some(&current)), Ok(None)),
+                "no channel is changed before the arrival"
+            );
+        }
+        // even when nothing of the new region is known yet
+        v.caps = None;
+        v.region_flags = None;
+        assert!(matches!(Voice::connection(&v, Some(&estate(7))), Ok(None)));
+        // voice turned off meanwhile still leaves
+        v.enabled = false;
+        assert!(Voice::wanted(&v, Some(&estate(7))).is_err());
+        v.enabled = true;
+        // with no channel joined there is nothing to keep: the usual wait
+        v.caps = Some(&caps);
+        v.region_flags = Some(aurora_net::region_flags::ALLOW_VOICE);
+        assert_eq!(
+            Voice::connection(&v, None).err(),
+            Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned())
+        );
+        // the arrival: the region entered takes over
+        v.placed = true;
+        let (key, ..) = Voice::connection(&v, Some(&estate(7)))
+            .expect("region-wide voice goes on")
+            .expect("a channel");
+        assert_eq!(key, estate(8));
     }
 
     /// Before the parcel of a region entered is known, only a channel
