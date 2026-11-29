@@ -41,6 +41,10 @@ use uuid::Uuid;
 #[serde(default)]
 pub struct Settings {
     pub accounts: HashMap<Uuid, Account>,
+    /// The AO window without its preview column, for every account: a
+    /// choice about this window, like the column's width. `false` (shown)
+    /// by default.
+    pub preview_hidden: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

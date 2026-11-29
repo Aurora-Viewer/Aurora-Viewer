@@ -161,8 +161,12 @@ fn ao_choices_survive_settings_restart_reordering_groups_tracks_and_inactive_sta
         runtime.take_choices(Some(&set)).is_none(),
         "unchanged frames never queue another save"
     );
+    settings.ao.preview_hidden = true;
     let saved = serde_json::to_string(&settings).expect("settings");
     let restored: crate::settings::Settings = serde_json::from_str(&saved).expect("restart");
+    assert!(restored.ao.preview_hidden, "the hidden preview survives a restart");
+    let older: Settings = serde_json::from_str(r#"{"accounts":{}}"#).expect("a file without the choice");
+    assert!(!older.preview_hidden, "the preview is shown until it is hidden");
     let account = &restored.ao.accounts[&account_id];
     assert_eq!(account.animations[&standing_folder], group);
     assert_eq!(account.animations[&track_id], track_link);
