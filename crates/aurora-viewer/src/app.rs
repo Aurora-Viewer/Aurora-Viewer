@@ -8384,6 +8384,7 @@ impl App {
             stop_mic_when_muted: self.settings.audio.stop_mic_when_muted,
             avatar: (global(self.world.agent.position), self.world.agent.body_rotation()),
             listener: (global(self.camera.position), cam_rot),
+            placed: self.world.agent_placed(),
             call: self.world.calls.active.as_ref().and_then(|c| c.channel.as_ref()),
             regions: &regions,
             // the setting itself, not the circuits' refusal that a crossing
