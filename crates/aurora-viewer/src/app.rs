@@ -507,6 +507,15 @@ pub struct App {
     vr_restart_offer: bool,
     vr_restart: bool,
     restart_into_vr: bool,
+    /// sl-ngx's update for this viewer version finished (Linux,
+    /// `aurora_render::dlss_update`): its dialog was opened (once per run),
+    /// and what it says while it is open.
+    dlss_update_offered: bool,
+    dlss_update_dialog: Option<aurora_render::DlssUpdate>,
+    /// That dialog's Restart was pressed, or the DLSS installation's
+    /// (dlss_install): the exit under way starts the viewer again
+    /// (main.rs).
+    restart_after_exit: bool,
     /// The renderer was asked to set VR up at its start (`open_renderer`):
     /// otherwise the restart dialog explains that VR is set up only once
     /// used.
@@ -2075,6 +2084,9 @@ impl App {
             vr_restart_offer: false,
             vr_restart: false,
             restart_into_vr: false,
+            dlss_update_offered: false,
+            dlss_update_dialog: None,
+            restart_after_exit: false,
             vr_set_up: false,
             vr_runtime_gone: false,
             vr_at_start: crate::cli::get().vr,
@@ -7843,6 +7855,106 @@ impl App {
 
     pub fn requested_vr_restart(&self) -> Option<crate::camera::VrView> {
         self.restart_into_vr.then_some(self.vr_requested_mode)
+    }
+
+    /// A plain restart was asked (sl-ngx's update dialog, the DLSS
+    /// installation), done as the viewer ends (main.rs).
+    pub fn requested_restart(&self) -> bool {
+        self.restart_after_exit
+    }
+
+    /// sl-ngx's update dialog: opened once its update has finished (Linux,
+    /// aurora-render dlss.rs), drawn on every screen, the login's too, since
+    /// the update starts with the viewer. Restart quits through the usual
+    /// exit (the logout first, in the world) and starts the viewer again.
+    fn dlss_update_ui(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.dlss_update_offered {
+            let update = aurora_render::dlss_update();
+            if dlss_update_dialog(&update, aurora_render::dlss_wanted(self.settings.dlss)) {
+                self.dlss_update_offered = true;
+                self.dlss_update_dialog = Some(update);
+            } else if update == aurora_render::DlssUpdate::Running {
+                // the login screen draws only when something moves
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        let Some(update) = &self.dlss_update_dialog else {
+            return;
+        };
+        if self.exit_prompt.open || self.interface.ui_off {
+            return;
+        }
+        let Some(body) = ui::options::dlss_update_line(update) else {
+            self.dlss_update_dialog = None;
+            return;
+        };
+        let done = *update == aurora_render::DlssUpdate::Done;
+        let in_world = self.in_world();
+        let mut answer = None;
+        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).show(ctx, |ui| {
+            ui.set_max_width(430.0);
+            ui.heading(if done {
+                aurora_i18n::tr!("dlss-update-title")
+            } else {
+                aurora_i18n::tr!("dlss-update-failed-title")
+            });
+            ui.label(body);
+            if done && in_world {
+                ui.label(aurora_i18n::tr!("dlss-update-logout"));
+            }
+            ui.horizontal(|ui| {
+                let size = egui::vec2(0.0, 28.0);
+                if done {
+                    if ui::widgets::action_button(
+                        ui,
+                        p,
+                        "x",
+                        aurora_i18n::text("dlss-update-later"),
+                        ui::widgets::ActionKind::Flat,
+                        size,
+                    )
+                    .clicked()
+                    {
+                        answer = Some(false);
+                    }
+                    if ui::widgets::action_button(
+                        ui,
+                        p,
+                        "refresh",
+                        aurora_i18n::text("dlss-update-restart"),
+                        ui::widgets::ActionKind::Primary,
+                        size,
+                    )
+                    .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                } else if ui::widgets::action_button(
+                    ui,
+                    p,
+                    "check",
+                    aurora_i18n::text("common-ok"),
+                    ui::widgets::ActionKind::Primary,
+                    size,
+                )
+                .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.dlss_update_dialog = None;
+                self.restart_after_exit = true;
+                self.confirm_exit(ui::exit::Action::Quit);
+                // an editor that asked to save first stopped the exit: a
+                // later quit is not a restart
+                self.restart_after_exit = self.exit_prompt.quitting();
+            }
+            Some(false) => self.dlss_update_dialog = None,
+            None => {}
+        }
     }
 
     /// Just before the app is dropped at exit: leaves the world's objects,
@@ -19052,13 +19164,11 @@ impl App {
         }
         #[cfg(any(windows, target_os = "linux"))]
         if res.restart_for_dlss {
-            crate::dlss_install::request_restart();
+            self.restart_after_exit = true;
             self.confirm_exit(ui::exit::Action::Quit);
             // a quit turned down (unsaved work) leaves no restart for a
             // later quit
-            if !self.exit_prompt.quitting() {
-                crate::dlss_install::cancel_restart();
-            }
+            self.restart_after_exit = self.exit_prompt.quitting();
         }
         if res.open_chat_logs
             && let Some(dir) = self.world.chat_log.dir()
@@ -19265,6 +19375,7 @@ impl App {
                 &mut self.settings,
                 self.net.runtime(),
             );
+        self.dlss_update_ui(&ctx, &p);
         // mouselook begun or ended: the windows go or come back, and the
         // fields let the keyboard go (#2897)
         let mouselook = matches!(self.screen, Screen::World) && self.camera.mouselook();
@@ -27601,8 +27712,9 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
     }
 }
 
-/// Start this viewer again as the process ends (a restart asked from the
-/// DLSS installation, dlss_install): the same identity as `restart_with_vr`.
+/// Start this viewer again as the process ends (a restart asked from a
+/// dialog: the DLSS installation, dlss_install, or sl-ngx's update): the
+/// same identity as `restart_with_vr`.
 pub fn restart_plain() {
     let Some(mut command) = restart_command() else {
         log::warn!("restart: the viewer's path is unknown");
@@ -27634,6 +27746,14 @@ fn restart_command() -> Option<std::process::Command> {
     Some(command)
 }
 
+/// sl-ngx's update opens its dialog once it has finished, built or not,
+/// and only while DLSS is the anti-aliasing chosen: for another, a restart
+/// changes nothing, and Preferences still says it.
+fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> bool {
+    use aurora_render::DlssUpdate;
+    dlss_wanted && matches!(update, DlssUpdate::Done | DlssUpdate::Licence | DlssUpdate::Failed(_))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -27643,6 +27763,21 @@ mod tests {
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn sl_ngx_update_opens_its_dialog_once_finished_and_with_dlss_chosen() {
+        use aurora_render::DlssUpdate;
+        let dialog = super::dlss_update_dialog;
+        // finished: built (restart), or not (what to run)
+        for update in [DlssUpdate::Done, DlssUpdate::Licence, DlssUpdate::Failed("no g++".into())] {
+            assert!(dialog(&update, true), "{update:?} with DLSS chosen");
+            assert!(!dialog(&update, false), "{update:?}: no restart matters without DLSS");
+        }
+        // nothing to say yet, or nothing at all
+        for update in [DlssUpdate::None, DlssUpdate::Running] {
+            assert!(!dialog(&update, true), "{update:?}");
+        }
+    }
 
     #[test]
     fn the_poser_keeps_only_untaken_presses_on_our_own_body() {
