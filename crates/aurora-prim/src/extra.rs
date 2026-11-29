@@ -1,5 +1,5 @@
 //! Object "extra parameters" (`ExtraParams` blob), ported from
-//! `llprimitive/llprimitive.cpp` (`LL*Params::unpack`).
+//! `llprimitive/llprimitive.cpp` (`LL*Params::unpack`, originally LGPL 2.1).
 
 use crate::params::SculptParams;
 use glam::Vec3;

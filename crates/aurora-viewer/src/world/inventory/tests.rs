@@ -51,6 +51,105 @@ fn an_open_folder_whose_read_failed_waits_before_it_is_asked_again() {
 }
 
 #[test]
+fn shown_folder_retries_keep_the_background_owner_and_the_open_view_pause() {
+    let mut inv = fixture();
+    let root = inv.root;
+    let now = std::time::Instant::now();
+    inv.folders.get_mut(&root).expect("root").state = FetchState::Fetching;
+    inv.failed_at_time(&[root], now);
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.request_shown(root, now + SHOWN_RETRY / 2);
+    assert!(inv.queue.is_empty(), "no retry each frame before the pause");
+    inv.request_shown(root, now + SHOWN_RETRY);
+    inv.request_shown(root, now + SHOWN_RETRY);
+    assert_eq!(inv.queue, [(root, false)], "one read after the pause");
+    assert_eq!(inv.folders[&root].state, FetchState::Fetching);
+    inv.queue.clear();
+
+    inv.failed_at_time(&[root], now);
+    inv.retrying_folders.insert(root);
+    assert!(!inv.shown_needs_fetch(root, now + SHOWN_RETRY * 100));
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    inv.retry(root);
+    assert!(inv.queue.is_empty(), "neither open views nor clicks steal a background retry");
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.retrying_folders.remove(&root);
+    inv.too_big.insert(root);
+    assert!(!inv.shown_needs_fetch(root, now + SHOWN_RETRY * 100));
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    assert!(inv.queue.is_empty(), "an over-limit folder is not polled");
+
+    inv.too_big.remove(&root);
+    inv.request_shown(root, now + SHOWN_RETRY * 100);
+    assert_eq!(inv.queue, [(root, false)], "the view resumes once recovery releases ownership");
+}
+
+#[test]
+fn explicit_folder_open_retries_without_waiting_for_the_view_poll() {
+    let mut inv = fixture();
+    let root = inv.root;
+    inv.folders.get_mut(&root).expect("root").state = FetchState::Fetching;
+    inv.failed_at_time(&[root], std::time::Instant::now());
+    assert_eq!(inv.folders[&root].state, FetchState::Failed);
+    inv.request(root);
+    assert!(inv.queue.is_empty(), "ordinary automatic demand does not restart failures");
+    inv.retrying_folders.insert(root);
+    inv.open_folder(root);
+    inv.open_folder(root);
+    assert_eq!(inv.queue, [(root, false)], "an explicit open keeps main's immediate retry");
+    assert!(inv.retrying_folders.contains(&root), "the walker reconciles the interactive read");
+}
+
+#[test]
+fn only_an_accepted_snapshot_can_acknowledge_a_previously_unknown_item() {
+    let mut inv = fixture();
+    let root = inv.root;
+    let known = id(987_654);
+    let unknown = id(987_655);
+    inv.add_items(vec![InvItem {
+        id: known,
+        parent: root,
+        ..Default::default()
+    }]);
+    let version = inv.folders[&root].info.version;
+    let snapshot = |version| FolderContents {
+        folder_id: root,
+        owner_id: Uuid::nil(),
+        version,
+        folders: vec![],
+        items: [known, unknown]
+            .into_iter()
+            .map(|id| InvItem {
+                id,
+                parent: root,
+                ..Default::default()
+            })
+            .collect(),
+    };
+    let refetches = |inv: &Inventory| inv.queue.iter().filter(|(id, _)| *id == root).count();
+    assert_eq!(inv.apply_snapshots(vec![snapshot(version - 1)], true), vec![root]);
+    assert!(
+        inv.take_accepted_snapshot_items().is_empty(),
+        "a rejected snapshot acknowledges nothing"
+    );
+    assert!(inv.items.contains_key(&known));
+    assert_eq!(inv.folders[&root].state, FetchState::Fetching);
+    assert_eq!(refetches(&inv), 1, "the stale folder is read again");
+    // The refetch's answer carries the server's version, even below the
+    // local one (AISUpdate::parseCategory): taken, and not read again, or a
+    // folder whose local version ran ahead would be read forever.
+    assert!(inv.apply_snapshots(vec![snapshot(version - 1)], true).is_empty());
+    assert_eq!(inv.folders[&root].state, FetchState::Fetched);
+    assert_eq!(inv.folders[&root].info.version, version - 1);
+    assert_eq!(refetches(&inv), 1, "no second refetch");
+    assert_eq!(
+        inv.take_accepted_snapshot_items(),
+        vec![unknown],
+        "an accepted snapshot cannot cancel an explicit refresh"
+    );
+}
+
+#[test]
 fn multiple_inventory_favorites_keep_independent_flags_and_batch_originals() {
     let mut inv = fixture();
     let mut selected = vec![id(8000), id(8001)];
@@ -405,6 +504,76 @@ fn protected_folder_cannot_move_but_its_contents_can_move_in_and_out() {
 }
 
 #[test]
+fn moving_or_pasting_into_received_items_explains_the_folder_restriction() {
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(1));
+    let outside = id(8100);
+    let inbox = system(&inv, 50).expect("inbox");
+    let purchase = id(8_300_001);
+    let none = HashSet::new();
+    let message = aurora_i18n::tr!("received-inbox-destination-blocked");
+
+    for to in [inbox, purchase] {
+        assert_eq!(move_selection(&inv, &[outside], to, &none, &none).err().as_deref(), Some(message));
+        for (cut, links) in [(true, false), (false, false), (false, true)] {
+            assert_eq!(
+                paste(&inv, &[outside], to, cut, links, &none, &none).err().as_deref(),
+                Some(message)
+            );
+        }
+    }
+    assert!(move_selection(&inv, &[id(8_300_002)], inv.root, &none, &none).is_ok());
+}
+
+#[test]
+fn explicit_copy_paste_into_a_loaded_purchase_keeps_the_original() {
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(1));
+    let inbox = system(&inv, 50).expect("inbox");
+    let purchase = id(8_300_001);
+    let copyable = id(8100);
+    let original_parent = inv.items[&copyable].parent;
+    let change = copy_into_received_purchase(&inv, &[copyable], purchase).expect("clipboard copy");
+    assert_eq!(change.copies.len(), 1);
+    assert_eq!(change.copies[0].item, copyable);
+    assert_eq!(change.copies[0].parent, purchase);
+    assert_eq!(inv.items[&copyable].parent, original_parent);
+    assert!(change.operations.is_empty());
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable], inbox));
+    assert!(!received_purchase_copy_allowed(&inv, &[id(8109)], purchase));
+    assert!(!received_purchase_copy_allowed(&inv, &[id(8000)], purchase));
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable, id(8_300_002)], purchase));
+    inv.folders.get_mut(&purchase).unwrap().state = FetchState::Unknown;
+    assert!(!received_purchase_copy_allowed(&inv, &[copyable], purchase));
+}
+
+#[test]
+fn a_received_purchase_offer_reaches_acknowledgement_without_consuming_a_copyable_item() {
+    use super::outgoing::Effect;
+    use aurora_net::{InventoryOfferStatus, NetCommand};
+
+    let mut inv = fixture();
+    super::demo::seed_received(&mut inv, id(1));
+    let item = id(8_300_002);
+    let recipient = id(77);
+    let session = Some(id(78));
+    let bucket = offer_for_residents(&inv, item, &HashSet::new(), 1).expect("eligible item");
+    let NetCommand::OfferInventory {
+        to, receipt, ref bucket, ..
+    } = inv.begin_offer(session, recipient, item, bucket).unwrap()
+    else {
+        panic!("expected an outgoing offer");
+    };
+    assert_eq!(to, recipient);
+    assert_eq!(bucket.as_slice(), [&[6][..], item.as_bytes()].concat());
+    receipt.send(InventoryOfferStatus::Transmitted).unwrap();
+    assert!(inv.poll_offers(session).is_empty());
+    receipt.send(InventoryOfferStatus::Acknowledged).unwrap();
+    assert!(matches!(inv.poll_offers(session).as_slice(), [Effect::Sent { recipient: to, folder: false, .. }] if *to == recipient));
+    assert_eq!(inv.items[&item].parent, id(8_300_001));
+}
+
+#[test]
 fn a_folder_holding_a_locked_folder_goes_to_the_trash_with_it() {
     let inv = fixture();
     let (outer, locked) = (id(8000), id(8001));
@@ -680,6 +849,59 @@ fn offers_are_bounded_and_include_the_folder_as_the_first_tuple() {
         &offer(&inv, id(8100), &HashSet::new()).expect("copyable item")
     ));
     assert!(offer(&inv, id(8100), &HashSet::from([id(8100)])).is_err());
+}
+
+#[test]
+fn giving_uses_current_transfer_rights_and_reports_a_worn_object_separately() {
+    let mut inv = fixture();
+    let item = id(8100);
+    let object = inv.items.get_mut(&item).expect("demo object");
+    object.next_owner_mask &= !TRANSFER;
+    assert_ne!(object.owner_mask & TRANSFER, 0);
+    assert!(offer(&inv, item, &HashSet::new()).is_ok());
+    assert_eq!(offer(&inv, item, &HashSet::from([item])).unwrap_err(), OfferRefusal::Worn);
+    assert_eq!(offer(&inv, id(8113), &HashSet::new()).unwrap_err(), OfferRefusal::Link);
+    inv.items.get_mut(&item).expect("demo object").owner_mask &= !TRANSFER;
+    assert_eq!(offer(&inv, item, &HashSet::new()), Err(OfferRefusal::NoTransfer));
+}
+
+#[test]
+fn an_unworn_transferable_object_can_be_given_after_take_returns_it_to_received_items() {
+    let mut inv = fixture();
+    demo::seed_received(&mut inv, id(2));
+    let inbox = id(8_300_000);
+    let purchase = id(8_300_001);
+    let template = id(8_300_002);
+    let trash = system(&inv, 14).unwrap_or_default();
+    let folder = crate::build::take_folder(&inv, [purchase], trash).expect("Take returns to the purchase folder");
+    let mut taken = inv.items[&template].clone();
+    taken.id = id(8_300_004);
+    taken.parent = folder;
+    taken.next_owner_mask = COPY | MODIFY;
+    let item = taken.id;
+    inv.add_items(vec![taken]);
+
+    let unworn = HashSet::new();
+    assert!(!renameable(&inv, item));
+    assert!(!destination(&inv, purchase));
+    assert!(!mutable(&inv, item), "the receipt stays read-only for edits");
+    assert!(relocatable(&inv, item, &HashSet::new()), "the item can be moved out");
+    assert!(offer(&inv, inbox, &unworn).is_err(), "the system inbox is not offered");
+    assert!(offer(&inv, purchase, &unworn).is_ok(), "an eligible purchase folder can be offered");
+
+    let expected = offer_for_residents(&inv, item, &unworn, 1).expect("can give from the inbox");
+    assert_eq!(expected[0], 6);
+    assert_eq!(&expected[1..], item.as_bytes());
+    assert!(offer_for_residents(&inv, item, &HashSet::from([item]), 1).is_err());
+
+    let record = inv.items.get_mut(&item).expect("taken item");
+    record.owner_mask &= !TRANSFER;
+    assert!(offer_for_residents(&inv, item, &unworn, 1).is_err());
+    assert!(offer(&inv, purchase, &unworn).is_err(), "a folder cannot hide a no-transfer item");
+    let record = inv.items.get_mut(&item).expect("taken item");
+    record.owner_mask |= TRANSFER;
+    record.parent = inv.root;
+    assert_eq!(offer_for_residents(&inv, item, &unworn, 1).unwrap(), expected);
 }
 
 #[test]
@@ -1817,6 +2039,24 @@ fn an_answer_frees_only_its_own_kind_of_read() {
     assert!(again.is_empty());
 }
 
+#[test]
+fn a_coalesced_failure_releases_both_claims_and_spends_one_attempt() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let id = Uuid::from_u128(77);
+    let now = std::time::Instant::now();
+    for attachment in [false, true] {
+        world.inventory.claim_item_reads(&mut vec![id], attachment, now);
+    }
+    world.apply(aurora_net::NetEvent::InventoryItemsFailed {
+        items: vec![id],
+        attachment: false,
+        coalesced: true,
+    });
+    assert!(!world.inventory.item_reading(id, false, now));
+    assert!(!world.inventory.item_reading(id, true, now));
+    assert_eq!(world.inventory.item_failures[&id], 1);
+}
+
 /// The later chunks of a large item read are claimed for as long as the
 /// chunks before them can take: never asked again while still queued.
 #[test]
@@ -1837,7 +2077,7 @@ fn a_large_item_reads_later_chunks_keep_their_claim() {
 }
 
 /// An unreadable item is given up and read again a few rounds a session,
-/// then stays a broken link.
+/// then stays unreadable without being marked broken.
 #[test]
 fn an_unreadable_item_is_read_again_only_a_few_rounds() {
     let mut inv = Inventory::default();
@@ -1846,17 +2086,19 @@ fn an_unreadable_item_is_read_again_only_a_few_rounds() {
         for _ in 0..ITEM_FETCH_ATTEMPTS {
             inv.items_failed(&[busy]);
         }
-        assert!(inv.broken(&busy));
+        assert!(inv.read_exhausted(&busy));
+        assert!(!inv.broken(&busy));
         if round == ITEM_GIVE_UP_ROUNDS {
-            assert!(!inv.gave_up_at.contains_key(&busy), "the last round keeps it broken");
+            assert!(!inv.gave_up_at.contains_key(&busy), "the last round stays exhausted");
             break;
         }
         *inv.gave_up_at.get_mut(&busy).expect("given up") -= ITEM_GIVE_UP;
         inv.expire_given_up(std::time::Instant::now());
-        assert!(!inv.broken(&busy), "round {round}: read again");
+        assert!(!inv.read_exhausted(&busy), "round {round}: read again");
     }
     inv.expire_given_up(std::time::Instant::now() + ITEM_GIVE_UP * 2);
-    assert!(inv.broken(&busy));
+    assert!(inv.read_exhausted(&busy));
+    assert!(!inv.broken(&busy));
     assert_eq!(inv.unreadable_items(), 1);
 }
 

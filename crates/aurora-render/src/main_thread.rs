@@ -84,6 +84,11 @@ pub struct GpuInfo {
     /// Whether this device ray-traces (Preferences › Graphics › Ray
     /// tracing).
     pub ray_tracing: crate::RayTracingSupport,
+    /// Whether DLSS can draw (Preferences › Graphics › FSR).
+    pub dlss: crate::DlssSupport,
+    /// The folder DLSS looks in for the user's files; None without the
+    /// `dlss` feature.
+    pub dlss_folder: Option<String>,
 }
 
 impl GpuInfo {
@@ -366,7 +371,7 @@ pub struct Renderer {
     /// AURORA_DEMO_GPU_LOST: the frame the device is taken as lost at.
     demo_lost: Option<u64>,
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
-    /// the queue it goes on.
+    /// the queue it goes on, let go once it is submitted.
     demo_hang: Option<(u64, wgpu::Queue)>,
 }
 
@@ -424,9 +429,10 @@ impl Renderer {
         };
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
-        let mut instance = xr_graphics
-            .as_ref()
-            .map_or_else(|| wgpu::Instance::new(desc()), |g| g.instance.clone());
+        let mut instance = xr_graphics.as_ref().map_or_else(
+            || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
+            |g| g.instance.clone(),
+        );
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = xr; // no VR on the other systems
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -487,6 +493,8 @@ impl Renderer {
                 drop(instance);
                 xr_graphics = None;
                 instance = wgpu::Instance::new(desc());
+                // a device from the plain instance has no DLSS extensions
+                crate::dlss::forget_instance();
                 adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
                 if adapters.is_empty() {
                     log::warn!(
@@ -624,10 +632,14 @@ impl Renderer {
         // be made) wrote millions of lines a minute: once, then a count.
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let text = error_text(&e);
+            // (a frame rejected for a ray-tracing level never built: the
+            // levels are made again, rt_levels.rs)
+            crate::rt_levels::note_gpu_error(&text);
             let line = throttle
                 .lock()
                 .ok()
-                .and_then(|mut t| t.note(&format!("wgpu error: {}", error_text(&e)), std::time::Instant::now()));
+                .and_then(|mut t| t.note(&format!("wgpu error: {text}"), std::time::Instant::now()));
             if let Some(line) = line {
                 log::error!("{line}");
             }
@@ -673,6 +685,10 @@ impl Renderer {
             notice,
             vulkan: vulkan_limits(&adapter),
             ray_tracing,
+            // (of this device: one opened before it for DLSS says nothing of
+            // a VR headset's opened without the DLSS extensions)
+            dlss: crate::dlss::support_on(&device),
+            dlss_folder: crate::dlss::folder_named(),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -1319,6 +1335,13 @@ impl Renderer {
         self.last_stats.present_mode
     }
 
+    /// DLSS drew the last frame the backend finished, and in which mode:
+    /// None when FSR stood in for it (Help › About and the crash report
+    /// name the upscaler that drew, not the setting's FSR 3.1).
+    pub fn dlss_drawing(&self) -> Option<crate::DlssDrawing> {
+        self.last_stats.dlss_drawing
+    }
+
     /// Aurora Weather: snow lay on the ground in the last frame the backend
     /// finished. The app's footprints and snow work wait for it, or for snow
     /// falling.
@@ -1641,10 +1664,13 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
-        if let Some((frame, queue)) = &self.demo_hang
-            && *frame == self.frames
+        if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
+            && let Some((_, queue)) = self.demo_hang.take()
         {
-            crate::device_lost::demo_hang(&self.device, queue);
+            crate::device_lost::demo_hang(&self.device, &queue);
+            // the clone goes now: kept for the renderer's life it dropped
+            // after `host`, so wgpu's last `Queue::drop` ran outside the
+            // lost backend's guarded drop (render_thread.rs, #3915)
         }
         if self.demo_lost == Some(self.frames) && !self.lost.get() {
             self.lost.set_by("demo");
@@ -1751,7 +1777,11 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
-                    self.films_sent += 1;
+                    // (a sub-frame before a shutter's last is answered by
+                    // nothing: the last carries the frame)
+                    if film.shutter.is_none_or(|s| s.last()) {
+                        self.films_sent += 1;
+                    }
                     let spec = film.size.map(|(width, height)| crate::SnapshotSpec {
                         width,
                         height,
@@ -1760,7 +1790,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                     });
-                    Some(crate::packet::Capture::Film(film.tag, spec))
+                    Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },
@@ -2156,17 +2186,7 @@ impl Renderer {
     /// World ray under a pixel of the last frame: origin on the near plane,
     /// unit direction.
     pub fn cursor_ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let ndc = |z: f32| Vec4::new(x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, z, 1.0);
-        let un = |v: Vec4| {
-            let p = self.last_inv_vp * v;
-            (p.w.abs() > 1e-9).then(|| p.truncate() / p.w).filter(|v| v.is_finite())
-        };
-        // reverse-Z: 1 is the near plane, small values far away
-        let near = un(ndc(1.0))?;
-        let far = un(ndc(0.001))?;
-        let dir = (far - near).try_normalize()?;
-        Some((near, dir))
+        crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y)
     }
 
     /// Camera/axes of the submitted frame, matching particle_vs billboards.
@@ -2399,11 +2419,16 @@ fn open_device(
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
+        // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
+        // dlss.rs, as request_device does below)
         let graphics = xr
             .open(adapter, &descriptor(asked))
             .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
+    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone()) {
+        // (the instance carries the DLSS extensions, dlss.rs)
+        opened
     } else {
         request()?
     };

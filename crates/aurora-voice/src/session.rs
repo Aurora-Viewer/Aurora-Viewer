@@ -9,7 +9,7 @@
 //! `indra/llwebrtc/llwebrtc.cpp`. The microphone is encoded and sent by
 //! [`crate::transmit`].
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::Arc;
@@ -85,6 +85,9 @@ pub(crate) struct Shared {
     /// The viewer is quitting: the channel is left without its logout
     /// ([`crate::VoiceSession::close_for_exit`]).
     pub exiting: AtomicBool,
+    /// The connection is to the agent's own region
+    /// ([`crate::VoiceSession::set_primary`]).
+    pub primary: AtomicBool,
 }
 
 impl Shared {
@@ -97,6 +100,7 @@ impl Shared {
             tx: TxControl::new(),
             rx_gain: ReceiveGain::default(),
             exiting: AtomicBool::new(false),
+            primary: AtomicBool::new(true),
         }
     }
 
@@ -868,6 +872,8 @@ async fn session_loop(
     let mut disconnected_since: Option<Instant> = None;
     let mut data: Option<Arc<dyn DataChannel>> = None;
     let mut joined = false;
+    // the primary state the server was last told (sendJoin's `mPrimary`)
+    let mut sent_primary = !spatial;
     let mut tick = tokio::time::interval(UPDATE_PERIOD);
     let mut stats_tick = tokio::time::interval_at(tokio::time::Instant::now() + STATS_PERIOD, STATS_PERIOD);
     stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -912,7 +918,11 @@ async fn session_loop(
                 }
                 Some(Event::DataOpen(dc)) => {
                     // VOICE_STATE_WAIT_FOR_DATA_CHANNEL: join, then position.
-                    let _ = dc.send_text(&protocol::join_message(true)).await;
+                    // A spatial connection joins as non-primary (mPrimary is
+                    // set false in VOICE_STATE_SESSION_ESTABLISHED, at each
+                    // connection); the next update says if it is primary.
+                    sent_primary = !spatial;
+                    let _ = dc.send_text(&protocol::join_message(sent_primary)).await;
                     if spatial {
                         let msg = shared.spatial.lock().take_message(true);
                         if let Some(msg) = msg {
@@ -927,7 +937,11 @@ async fn session_loop(
                         Ok(updates) => {
                             let reply = {
                                 let prefs = shared.prefs.lock();
-                                shared.participants.lock().apply(&updates, &prefs, spatial, params.agent_id)
+                                let primary_region = shared.primary.load(Ordering::Relaxed);
+                                shared
+                                    .participants
+                                    .lock()
+                                    .apply(&updates, &prefs, spatial, primary_region, params.agent_id)
                             };
                             if let (Some(reply), Some(dc)) = (reply, &data) {
                                 let _ = dc.send_text(&reply).await;
@@ -943,6 +957,15 @@ async fn session_loop(
                         shared.set_status(VoiceStatus::Connected);
                     }
                     if spatial {
+                        // VOICE_STATE_SESSION_UP: the region we stand in
+                        // changed this connection's primary state: sendJoin
+                        let primary = shared.primary.load(Ordering::Relaxed);
+                        if primary != sent_primary
+                            && let Some(dc) = &data
+                        {
+                            let _ = dc.send_text(&protocol::join_message(primary)).await;
+                            sent_primary = primary;
+                        }
                         let msg = shared.spatial.lock().take_message(false);
                         if let (Some(msg), Some(dc)) = (msg, &data) {
                             let _ = dc.send_text(&msg).await;

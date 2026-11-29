@@ -674,6 +674,8 @@ pub struct DrawLists {
     pub water_ground: crate::WaterGround,
     /// Rain prototype: the terrain's heights around the camera.
     pub rain_ground: crate::RainGround,
+    /// Aurora Weather's fog: the ground it pools on.
+    pub fog_ground: FogGround,
     /// Sorted back to front, the first `blend_depth` apart (below).
     pub blend: Vec<DrawCmd>,
     /// The blended faces under the water while the camera is above it, back
@@ -910,6 +912,7 @@ impl DrawLists {
         self.water_contacts.clone_from(&src.water_contacts);
         self.water_ground.clone_from(&src.water_ground);
         self.rain_ground.clone_from(&src.rain_ground);
+        self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
         self.debug_red.clone_from(&src.debug_red);
@@ -970,6 +973,7 @@ impl DrawLists {
         self.water_contacts.clear();
         self.water_ground = Default::default();
         self.rain_ground = Default::default();
+        self.fog_ground = Default::default();
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
@@ -1415,6 +1419,113 @@ pub enum RayTracingSupport {
     Unsupported,
 }
 
+/// The model DLSS draws with (NVIDIA's render presets, Streamline's
+/// `sl::DLSSPreset`): NVIDIA's own choice per mode by
+/// default (K for DLAA, Quality and Balanced, M for Performance, L for
+/// Ultra Performance in SDK 310.6), which a driver update may change; a
+/// named one is pinned in every mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssModel {
+    #[default]
+    Default,
+    /// Preset K: the best image of the lighter models.
+    K,
+    /// Preset L: sharper and steadier, at a higher cost (RTX 40 and later).
+    L,
+    /// Preset M: close to L's image at nearer K's cost (RTX 40 and later).
+    M,
+}
+
+impl DlssModel {
+    /// Its `sl::DLSSPreset` value.
+    pub fn preset(self) -> u32 {
+        match self {
+            DlssModel::Default => 0,
+            DlssModel::K => 11,
+            DlssModel::L => 12,
+            DlssModel::M => 13,
+        }
+    }
+}
+
+/// The model DLSS Ray Reconstruction draws with (`RenderSettings::dlss_rr`;
+/// NVIDIA's `NVSDK_NGX_RayReconstruction_Hint_Render_Preset`
+/// in `nvsdk_ngx_defs_dlssd.h`): NVIDIA's own choice by default, F (RR 2)
+/// with driver 310.9.0 (DLSS's on-screen indicator); D
+/// and E are the first transformer models, E the one for a depth-of-field
+/// guide, which Aurora does not give it (its depth of field comes after the
+/// upscale). A, B and C were removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssRrModel {
+    #[default]
+    Default,
+    D,
+    E,
+    F,
+}
+
+impl DlssRrModel {
+    /// Its `NVSDK_NGX_RayReconstruction_Hint_Render_Preset` value.
+    pub fn preset(self) -> u32 {
+        match self {
+            DlssRrModel::Default => 0,
+            DlssRrModel::D => 4,
+            DlssRrModel::E => 5,
+            DlssRrModel::F => 6,
+        }
+    }
+}
+
+/// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
+/// DLSS is in builds with the `dlss` feature only, from files the user
+/// adds (`dlss.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssSupport {
+    /// The device was opened with the DLSS extensions: the setting applies at
+    /// once.
+    Ready,
+    /// `AURORA_DLSS=0` kept Streamline out for this run.
+    Off,
+    /// The user's files are there and the device was opened without Streamline
+    /// (not an NVIDIA card, or the driver refused it): the log says why.
+    NoDevice,
+    /// The user's files are not in the folder (`GpuInfo::dlss_folder`).
+    NoFiles,
+    /// The device was opened for DLSS, but Streamline would not start, make DLSS
+    /// or evaluate it: FSR draws, and the log says why. Changes while the
+    /// viewer runs ([`crate::dlss_support`]); Preferences' button tries
+    /// again ([`crate::dlss_retry`]).
+    Failed,
+    /// The user's files are there, but the VR headset's device was opened
+    /// without the DLSS extensions (Streamline's query failed for it): FSR draws
+    /// while the headset owns the device, and the log says why.
+    Vr,
+    /// The user's files are there, but the device was opened after a
+    /// device loss without Streamline: Streamline was still busy on the lost device, in
+    /// a call that had not returned, and is not called beside it; or a
+    /// render thread was left behind in a GPU call, its DLSS kept (for the
+    /// rest of the run). FSR draws until the viewer restarts (or, after a
+    /// loss, another device opens).
+    Busy,
+    /// A build without the `dlss` feature.
+    #[default]
+    NotBuilt,
+}
+
+/// What drew a frame in FSR's place ([`RenderStats::dlss_drawing`]): the
+/// setting still says FSR 3.1 (DLSS is a choice inside it, and FSR draws
+/// whenever DLSS cannot), so the reports name what drew instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssDrawing {
+    /// DLSS super resolution, from a smaller render size.
+    Dlss,
+    /// DLAA: DLSS at the display size (render scale 100 %).
+    Dlaa,
+    /// DLSS Ray Reconstruction, at any render size: it also denoises the
+    /// traced lighting.
+    Rr,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
     /// Requested per-eye XR size, bounded by runtime limits.
@@ -1427,6 +1538,17 @@ pub struct RenderSettings {
     pub aa: AntiAliasing,
     /// With FSR: RCAS's strength (0..1), none without RCAS.
     pub fsr_sharpness: Option<f32>,
+    /// With FSR: NVIDIA DLSS draws the upscaled frame in FSR's place, when
+    /// the device was opened for it (`DlssSupport::Ready`).
+    pub dlss: bool,
+    /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
+    /// the renderer's place, from guides the scene pass draws
+    /// ([`Self::rr_guides`]).
+    pub dlss_rr: bool,
+    /// The model DLSS draws with.
+    pub dlss_model: DlssModel,
+    /// The model Ray Reconstruction draws with, when it draws.
+    pub dlss_rr_model: DlssRrModel,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -1491,9 +1613,24 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
-    /// The frame draws the G-buffer (normal, roughness, metallic).
+    /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
+    /// or the rain; the renderer draws it for Ray Reconstruction's guides
+    /// too (renderer.rs, `rr_wanted`).
     pub fn gbuffer(&self) -> bool {
         self.ssr || self.rain_surfaces
+    }
+
+    /// DLSS Ray Reconstruction is asked for (`dlss_rr`, unless
+    /// `AURORA_DLSS_RR` says otherwise): DLSS draws the FSR frames on a
+    /// device opened with Ray Reconstruction's extensions. The renderer
+    /// draws its guides, the G-buffer with a base colour beside it, when Streamline
+    /// has not refused it and something is traced (renderer.rs,
+    /// `rr_wanted`); super resolution draws otherwise.
+    pub fn rr_guides(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::rr_wanted(self.dlss_rr)
+            && crate::dlss::rr_device()
     }
 }
 
@@ -1509,6 +1646,10 @@ impl Default for RenderSettings {
             // for, not the viewer's default (SMAA, in its own settings)
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
+            dlss: false,
+            dlss_rr: false,
+            dlss_model: DlssModel::Default,
+            dlss_rr_model: DlssRrModel::Default,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -1823,6 +1964,64 @@ impl Default for RainLook {
     }
 }
 
+/// How Aurora Weather's fog is drawn (fog.rs): its cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FogTier {
+    /// Height fog worked out on each surface, no volume: nearly free.
+    Height,
+    /// The froxel volume, lit by the sun (its shadows: god rays) and the sky.
+    Volumetric,
+    /// The volume lit by the local lights too (neon through fog).
+    #[default]
+    VolumetricLights,
+}
+
+/// Aurora Weather's fog for a frame (fog.rs). `FrameParams::fog` None: no
+/// fog, nothing allocated nor run, the image of before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogLook {
+    pub tier: FogTier,
+    /// The weather's quality (0 low, 1 medium, 2 high): the volume's
+    /// resolution and reach.
+    pub quality: u32,
+    /// How thick, 0..1 (the slider; fog.rs `base_extinction`).
+    pub density: f32,
+    /// The region's sky haze scales it: a hazy sky, a thicker fog.
+    pub from_sky: bool,
+    /// How fast it thins with height above the ground it pools on (m: the
+    /// height over which it falls to a third).
+    pub height: f32,
+    /// Its own colour (linear RGB, the light it scatters); None: white, the
+    /// sky's light alone colours it as it does the haze.
+    pub color: Option<[f32; 3]>,
+    /// The scattering's lean toward the light (Henyey-Greenstein g, 0
+    /// even to 0.9 a tight glow around each light).
+    pub anisotropy: f32,
+    /// How far the wind has carried it (m, world x and y).
+    pub drift: [f32; 2],
+    /// Seconds of the UTC day: the noise's slow change, the same for every
+    /// viewer at the same moment.
+    pub clock: f32,
+    /// The south-west corner of the camera's region on the grid (m): the
+    /// noise is anchored to the grid, the same wisps at the same place.
+    pub region_origin: [f64; 2],
+}
+
+/// Aurora Weather's fog: the ground it pools on, in a square around the
+/// camera (`FOG_GROUND_SIZE` cells a side, row by row from `origin`). Per
+/// cell: x the terrain (or the water above it), y that ground smoothed over
+/// tens of metres, the level the fog fills up to. Empty: none (the camera's
+/// ground level everywhere).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FogGround {
+    pub origin: [f32; 2],
+    pub extent: f32,
+    pub heights: std::sync::Arc<[[f32; 2]]>,
+}
+
+/// Cells a side of [`FogGround`].
+pub const FOG_GROUND_SIZE: u32 = 256;
+
 /// A photo drawn in tiles reads GTAO's depth of the whole photo beyond
 /// each tile: a tile drawn alone has no scene past its guard band, and near
 /// the camera GTAO's radius (0.73 m) spans thousands of pixels, so its
@@ -1898,6 +2097,11 @@ pub struct FrameParams {
     pub photo_scale: f32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
+    /// A photo is being drawn in parts (the viewer's photo job, from its
+    /// first part asked to its last taken), the frames between its parts
+    /// included: the renderer keeps the pipelines and the captures'
+    /// Ray Reconstruction state it began with until it is over.
+    pub photo_job: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -1932,6 +2136,9 @@ pub struct FrameParams {
     /// Aurora's bloom (bloom.rs): the share of the light over the
     /// threshold spread around the bright parts, 0 = off.
     pub bloom: f32,
+    /// Aurora's sun and moon shafts (sun_shafts.rs): their strength, 0 =
+    /// off (`AURORA_SUN_RAYS` overrides it).
+    pub sun_rays: f32,
     pub water_height: f32,
     pub shadows: bool,
     /// Distance covered by the shadow cascades.
@@ -1968,6 +2175,8 @@ pub struct FrameParams {
     pub debug: DebugRender,
     /// Depth of field (RenderDepthOfField); None: off, at no cost.
     pub dof: Option<DepthOfField>,
+    /// Motion blur (motion_blur.rs, Aurora's own); None: off, at no cost.
+    pub motion_blur: Option<MotionBlur>,
     /// A cut-out photo (cutout.rs): no sky, terrain or water, no glow, and
     /// what is drawn keeps its coverage, in the snapshot's alpha or over a
     /// checkerboard on the live view.
@@ -2009,6 +2218,8 @@ pub struct FrameParams {
     /// Volumetric clouds in the place of the Legacy Viewer's flat layer
     /// (clouds.rs); None: the Legacy layer, with nothing else running.
     pub clouds: Option<CloudsFrame>,
+    /// Aurora Weather's fog (fog.rs); None: none, at no cost.
+    pub fog: Option<FogLook>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -2062,6 +2273,20 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+}
+
+/// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
+/// Aurora's own: the Legacy Viewer draws none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    /// How much of each pixel's motion since the last frame the blur
+    /// spreads: the shutter's open time over the frame's time (0.5: a
+    /// 180° shutter).
+    pub scale: f32,
+    /// The longest streak, as a share of the image's height.
+    pub max_share: f32,
+    /// Samples of the gather along the motion.
+    pub samples: u32,
 }
 
 /// Views shown instead of the image, and checks painted over it
@@ -2186,6 +2411,11 @@ pub struct RenderStats {
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
+    /// DLSS drew this frame (a skipped frame: the last one that reached
+    /// the upscale), and in which mode; None when FSR or another
+    /// anti-aliasing did (the setting alone cannot tell: FSR stands in
+    /// for a DLSS that failed or is still being made).
+    pub dlss_drawing: Option<DlssDrawing>,
     pub draws: u32,
     pub shadow_draws: u32,
     pub shadow: ShadowStats,
@@ -2270,8 +2500,9 @@ pub struct RenderStats {
     pub gpu_effects: Option<[f32; 4]>,
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
-    /// lying), the drops and flakes with the distant layers.
-    pub gpu_weather: Option<[f32; 4]>,
+    /// lying), the drops and flakes with the distant layers, the fog's
+    /// volume.
+    pub gpu_weather: Option<[f32; 5]>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
@@ -2366,7 +2597,8 @@ pub enum GpuElement {
     /// Blended faces and particles.
     Transparent,
     /// Aurora Weather: the shelter map, the memories, the wet ground and
-    /// the snow lying, the drops and flakes (`RenderStats::gpu_weather`).
+    /// the snow lying, the drops and flakes, the fog's volume
+    /// (`RenderStats::gpu_weather`).
     Weather,
     /// Glow, TAA, tone mapping, SMAA.
     Post,

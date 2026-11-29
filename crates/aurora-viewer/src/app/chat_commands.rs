@@ -1,6 +1,8 @@
 //! Running the chat bar commands (see [`crate::cmdline`]): what each branch
-//! of Firestorm's cmd_line_chat does (indra/newview/chatbar_as_cmdline.cpp),
-//! with Aurora's world, camera and network.
+//! of Firestorm's cmd_line_chat does (indra/newview/chatbar_as_cmdline.cpp,
+//! originally BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice
+//! is at the top of `cmdline/mod.rs` and in NOTICE.md), with Aurora's world,
+//! camera and network.
 
 use std::time::Instant;
 
@@ -66,6 +68,26 @@ fn hover_height_command(
     height.preview(amount.apply(height.value()));
     height.commit();
     changed
+}
+
+/// `fps n`, `fps +n` / `fps -n`, `fps 0`: Aurora's own command, the Legacy
+/// Viewer has none for the frame rate limit. A value sets the limit of
+/// Preferences › Graphics, within its slider's range, and turns it on; a
+/// step moves the saved limit, even when it was off; `0` turns it off and
+/// keeps the value. Returns the limit now in force, `None` without one.
+fn frame_limit_command(cap: &mut bool, limit: &mut u32, wanted: cmdline::FrameLimit) -> Option<u32> {
+    use crate::settings::{FPS_LIMIT_MAX, FPS_LIMIT_MIN};
+    let value = match wanted {
+        cmdline::FrameLimit::Off => {
+            *cap = false;
+            return None;
+        }
+        cmdline::FrameLimit::Set(value) => value,
+        cmdline::FrameLimit::Step(step) => limit.saturating_add_signed(step),
+    };
+    *limit = value.clamp(FPS_LIMIT_MIN, FPS_LIMIT_MAX);
+    *cap = true;
+    Some(*limit)
 }
 
 impl App {
@@ -163,6 +185,19 @@ impl App {
                     "app-chat-commands-draw-distance-set-to-m",
                     value0 = format!("{:.0}", self.settings.draw_distance)
                 ));
+            }
+            Command::FrameLimit(wanted) => {
+                let s = &mut self.settings;
+                let report: String = match frame_limit_command(&mut s.fps_cap, &mut s.fps_limit, wanted) {
+                    Some(limit) => aurora_i18n::tr!("app-chat-commands-frame-rate-limit-set", limit = limit),
+                    None => aurora_i18n::tr!("app-chat-commands-frame-rate-limit-off").into(),
+                };
+                // saved like the switch of the graphics menu (BarAction::FpsCap)
+                self.settings.save();
+                // Aurora's own command sends nothing to the grid: its report
+                // stays in the local chat, never whispered on the announce
+                // channel of the ported commands (report_command).
+                self.world.system_message(report);
             }
             Command::Bandwidth(kbps) => {
                 self.settings.bandwidth_kbps = kbps;
@@ -524,6 +559,33 @@ mod tests {
         hover_height_command(&mut height, &mut automatic, &mut offset, step(0.3));
         assert!((height.value() - 0.3).abs() < 1e-6);
         assert!((height.effective() - 0.3).abs() < 1e-6);
+    }
+
+    /// `fps` sets, moves or removes the frame rate limit, within the range
+    /// of the Preferences slider.
+    #[test]
+    fn fps_command_sets_the_frame_rate_limit() {
+        use crate::settings::{FPS_LIMIT_MAX, FPS_LIMIT_MIN};
+        use cmdline::FrameLimit::{Off, Set, Step};
+        let (mut cap, mut limit) = (false, 60);
+        let mut run = |cap: &mut bool, wanted| (frame_limit_command(cap, &mut limit, wanted), *cap);
+        assert_eq!(run(&mut cap, Set(120)), (Some(120), true));
+        assert_eq!(run(&mut cap, Step(-30)), (Some(90), true));
+        assert_eq!(run(&mut cap, Step(15)), (Some(105), true));
+        // off keeps the value, and a step turns the limit back on from it
+        assert_eq!(run(&mut cap, Off), (None, false));
+        assert_eq!(run(&mut cap, Step(0)), (Some(105), true));
+        // the slider's range
+        assert_eq!(run(&mut cap, Set(5)), (Some(FPS_LIMIT_MIN), true));
+        assert_eq!(run(&mut cap, Step(-1000)), (Some(FPS_LIMIT_MIN), true));
+        assert_eq!(run(&mut cap, Set(100_000)), (Some(FPS_LIMIT_MAX), true));
+        assert_eq!(run(&mut cap, Step(i32::MAX)), (Some(FPS_LIMIT_MAX), true));
+        // the settings file keeps the top of the range (Settings::sanitize)
+        let saved = crate::settings::Settings {
+            fps_limit: FPS_LIMIT_MAX,
+            ..Default::default()
+        };
+        assert_eq!(saved.sanitized().fps_limit, FPS_LIMIT_MAX);
     }
 
     /// The viewer's reports to a script channel are sent as they are, and

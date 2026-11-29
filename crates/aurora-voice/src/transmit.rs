@@ -10,7 +10,7 @@
 //! 0.30, and 0 while the microphone is muted. Opus is encoded as llwebrtc
 //! sends it: 48 kHz mono, 20 ms frames, VoIP application, in-band FEC.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};

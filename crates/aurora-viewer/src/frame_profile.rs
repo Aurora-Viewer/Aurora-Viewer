@@ -441,7 +441,7 @@ struct Period {
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
     /// g_weather in parts: shelter map, memories, wet ground, drops.
-    gpu_weather: [f32; 4],
+    gpu_weather: [f32; 5],
     gpu_frames: u32,
     /// Whole-frame GPU time (`RenderStats::gpu_ms`, timestamps at the
     /// frame's first and last pass): measured where the per-element marks
@@ -1078,7 +1078,10 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // g_weather in parts
-    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops"].iter().zip(p.gpu_weather) {
+    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog"]
+        .iter()
+        .zip(p.gpu_weather)
+    {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // shadows and depth in detail: culling, cascades, prepass; then the
