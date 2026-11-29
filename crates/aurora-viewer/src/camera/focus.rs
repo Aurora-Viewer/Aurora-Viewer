@@ -15,6 +15,8 @@ pub struct FocusObject {
     pub scale: Vec3,
     pub avatar: bool,
     pub mesh: bool,
+    /// The clicked attachment when the camera tracks its wearer instead.
+    pub picked_attachment: Option<uuid::Uuid>,
 }
 
 const AVATAR_ZOOM_MIN: Vec3 = Vec3::new(0.55, 0.7, 1.15);
@@ -142,6 +144,7 @@ mod tests {
             scale: Vec3::splat(size),
             avatar: false,
             mesh: false,
+            picked_attachment: None,
         }
     }
 

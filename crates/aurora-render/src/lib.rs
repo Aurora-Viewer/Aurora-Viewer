@@ -27,6 +27,7 @@ mod scene_variant;
 mod dedicated;
 mod device_lost;
 mod dlss;
+mod dlss_fg;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
 /// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
@@ -48,6 +49,12 @@ pub fn dlss_retry() {
 /// it too, so that its page names what draws.
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
+}
+/// DLSS frame generation is wanted, for the setting given:
+/// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
+/// asks), so that Preferences shows its status when the variable turns it on.
+pub fn dlss_fg_wanted(setting: bool) -> bool {
+    dlss::fg_wanted(setting)
 }
 pub use device_lost::{
     GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
@@ -189,6 +196,101 @@ pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 pub use renderer::rr_untraced as dlss_rr_untraced;
 pub use renderer::{CASCADES, RenderError};
 
+/// DLSS frame generation can be chosen: Streamline, started on the
+/// device, supports it (Linux's sl-ngx with frame generation, Windows'
+/// Streamline with it loaded; dlss.rs).
+pub fn dlss_fg_ready() -> bool {
+    dlss::fg_ready()
+}
+/// Why DLSS frame generation cannot be chosen, when Streamline said why
+/// (dlss.rs): what Preferences says under it. None while it can, and in a
+/// build or start where Streamline was not asked.
+pub fn dlss_fg_unavailable() -> Option<DlssFgUnavailable> {
+    dlss::fg_unavailable()
+}
+/// The DLSS frame generation setting as the renderer is about to be made
+/// (before `Renderer::new`): on Windows, Streamline loads frame generation
+/// at its start only when it is wanted then.
+pub fn dlss_fg_at_start(setting: bool) {
+    dlss::set_fg_at_start(setting);
+}
+/// The DLSS frame generation setting `setting` takes effect only after a
+/// restart: on Windows, Streamline loaded frame generation, or not, at its
+/// start.
+pub fn dlss_fg_restart(setting: bool) -> bool {
+    dlss::fg_restart(setting)
+}
+/// NVIDIA Reflex as it is asked for, for the setting given
+/// (`RenderSettings::dlss_reflex`): `AURORA_DLSS_REFLEX` wins over it, so
+/// that Preferences shows what runs. Frame generation raises it to On
+/// ([`DlssReflex::with_fg`]).
+pub fn dlss_reflex_wanted(setting: DlssReflex) -> DlssReflex {
+    dlss::reflex_wanted(setting)
+}
+/// Reflex can run, and its setting take effect, in this start: Windows'
+/// Streamline with Reflex loaded and supported; on Linux, a device whose
+/// sl-ngx presenter has `VK_NV_low_latency2` (whether the presenter runs
+/// now is `dlss_fg_status` and `dlss_reflex_alone`) (dlss.rs).
+pub fn dlss_reflex_ready() -> bool {
+    dlss::reflex_ready()
+}
+/// The Reflex setting as the renderer is about to be made (before
+/// `Renderer::new`): on Windows, Streamline loads Reflex at its start only
+/// when it, or frame generation, is wanted then.
+pub fn dlss_reflex_at_start(setting: DlssReflex) {
+    dlss::set_reflex_at_start(setting);
+}
+/// The Reflex setting `setting` takes effect only after a restart: on
+/// Windows, Streamline started without Reflex loaded.
+pub fn dlss_reflex_restart(setting: DlssReflex) -> bool {
+    dlss::reflex_restart(setting)
+}
+/// DLSS frame generation runs in the window, under Fifo: the frame cap
+/// stands aside (dlss_fg.rs; Linux only, Windows' Streamline paces its
+/// own presents).
+pub use dlss_fg::running as dlss_fg_running;
+/// DLSS frame generation as it runs in the window, over the last second:
+/// what shows its frames, Reflex, frames shown per frame drawn and both
+/// rates (dlss_fg.rs), for Preferences.
+pub use dlss_fg::{
+    FgHeld as DlssFgHeld, FgRefusal as DlssFgRefusal, FgShown as DlssFgShown, FgStatus as DlssFgStatus, ReflexAlone as DlssReflexAlone,
+    reflex_alone as dlss_reflex_alone, status as dlss_fg_status,
+};
+
+/// The DLSS folder's sl-ngx against this viewer's (Linux; dlss.rs): one
+/// built for another viewer version is updated in the background at the
+/// start, and used from the next.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DlssUpdate {
+    /// nothing to say: the folder has this viewer's sl-ngx, or no DLSS
+    None,
+    /// being built now
+    Running,
+    /// built: used from the next start
+    Done,
+    /// NVIDIA's licence changed since the install: the setup script, run
+    /// by hand, shows it
+    Licence,
+    /// not updated, with the script's last line or why it did not run
+    Failed(String),
+}
+
+/// sl-ngx's update for this viewer, for Preferences.
+pub fn dlss_update() -> DlssUpdate {
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        use dlss::update::State;
+        match dlss::update::state() {
+            State::Unknown | State::Current => DlssUpdate::None,
+            State::Running => DlssUpdate::Running,
+            State::Done(_) => DlssUpdate::Done,
+            State::Licence => DlssUpdate::Licence,
+            State::Failed(why) => DlssUpdate::Failed(why),
+        }
+    }
+    #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+    DlssUpdate::None
+}
 /// DLSS Ray Reconstruction can be chosen: the device was opened with its
 /// extensions and Streamline did not refuse it (dlss.rs).
 pub fn dlss_rr_ready() -> bool {
@@ -307,6 +409,16 @@ mod shader_tests {
         if let Err(e) = v.validate(&module) {
             panic!("{}", e.emit_to_string(src));
         }
+    }
+
+    #[test]
+    fn dlss_fg_mix_shader_is_valid() {
+        validate(include_str!("shaders/dlss_fg_mix.wgsl"));
+    }
+
+    #[test]
+    fn dlss_fg_ui_shader_is_valid() {
+        validate(include_str!("shaders/dlss_fg_ui.wgsl"));
     }
 
     #[test]

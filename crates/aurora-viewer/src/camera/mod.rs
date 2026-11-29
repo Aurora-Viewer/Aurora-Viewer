@@ -684,6 +684,12 @@ impl Camera {
         (!self.focus_on_avatar).then_some(self.focus_object).flatten()
     }
 
+    /// Look-at uses the original pick. The camera may track its wearer.
+    pub fn look_at_focus_object_id(&self) -> Option<Uuid> {
+        self.focus_object_id()
+            .map(|id| self.focus_geom.and_then(|geom| geom.picked_attachment).unwrap_or(id))
+    }
+
     pub fn third_person(&self) -> bool {
         self.mode == CameraMode::ThirdPerson
     }
@@ -2780,10 +2786,11 @@ impl Camera {
                 self.focus_object_offset = Vec3::ZERO;
                 self.fov_zoom = 0.0;
             }
-            Some(g) => {
+            Some(mut g) => {
                 if self.focus_geom.is_none() {
                     self.focus_object_offset = self.focus_target - g.position;
                 }
+                g.picked_attachment = self.focus_geom.and_then(|geom| geom.picked_attachment);
                 self.focus_geom = Some(g);
                 if !self.focus_on_avatar {
                     if track {
@@ -3648,6 +3655,7 @@ fn focus_geometry(world: &World, id: &Uuid, now: Instant, rendered_avatar: bool)
         scale: o.scale,
         avatar: o.is_avatar(),
         mesh: o.volume.is_mesh(),
+        picked_attachment: None,
     })
 }
 
@@ -3725,7 +3733,11 @@ pub fn pick_focus_object(world: &World, idx: usize, now: Instant) -> Option<(Uui
         root = parent;
     }
     let id = world.objects.get(focus)?.full_id;
-    Some((id, focus_object_geom(world, &id, now)?))
+    let mut geom = focus_object_geom(world, &id, now)?;
+    if focus != idx {
+        geom.picked_attachment = Some(world.objects.get(idx)?.full_id);
+    }
+    Some((id, geom))
 }
 
 /// A frame's camera position further than this from its view's eye is a
@@ -8029,6 +8041,33 @@ mod tests {
             (w.agent.yaw - (-256.0 * TAU / 1280.0)).abs() < 1e-5,
             "movement folds the orbit into heading"
         );
+    }
+
+    #[test]
+    fn an_attachment_pick_keeps_the_attachment_for_look_at_across_camera_updates() {
+        let (mut world, mut camera, settings, _) = focused_object();
+        for event in crate::demo::animesh_events() {
+            world.apply(event);
+        }
+        let wearer = crate::demo::DEMO_LOUP;
+        let attachment = Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | 9203);
+        let input = frame(1.0 / 60.0);
+        let hit = world.objects.index_of_uuid(&attachment).unwrap();
+        let tracked = pick_focus_object(&world, hit, input.now).unwrap();
+        assert_eq!(tracked.0, wearer);
+        let point = tracked.1.position;
+        let ray = (point + Vec3::X, Vec3::NEG_X);
+        camera.alt_focus(point, Some(tracked), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(attachment));
+
+        let hit = world.objects.index_of_uuid(&wearer).unwrap();
+        let direct = pick_focus_object(&world, hit, input.now).unwrap();
+        camera.alt_focus(point, Some(direct), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(wearer));
     }
 
     #[test]

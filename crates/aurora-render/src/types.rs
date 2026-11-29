@@ -1476,6 +1476,62 @@ impl DlssRrModel {
     }
 }
 
+/// NVIDIA Reflex with DLSS (`RenderSettings::dlss_reflex`; `sl::ReflexMode`
+/// in sl_reflex.h): the renderer waits before it reads the input so that
+/// the GPU's queue stays short, Boost also keeps the GPU's clocks up. Frame
+/// generation needs at least On, which it runs whatever this says
+/// ([`DlssReflex::with_fg`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DlssReflex {
+    #[default]
+    Off,
+    On,
+    Boost,
+}
+
+impl DlssReflex {
+    /// What runs: frame generation running raises Off to On (NVIDIA's
+    /// DLSS-G guide: Reflex in low-latency mode whenever frame generation
+    /// is on); On and Boost stay as chosen.
+    pub fn with_fg(self, fg: bool) -> Self {
+        if fg { self.max(DlssReflex::On) } else { self }
+    }
+
+    /// Its `sl::ReflexMode` value: eOff, eLowLatency, eLowLatencyWithBoost.
+    pub fn sl_mode(self) -> u32 {
+        match self {
+            DlssReflex::Off => 0,
+            DlssReflex::On => 1,
+            DlssReflex::Boost => 2,
+        }
+    }
+
+    /// The viewer's setting for the mode ([`DlssReflex::from_index`]'s).
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The viewer's setting (0 Off, 1 On, 2 On + Boost); anything else Off.
+    pub fn from_index(i: u8) -> Self {
+        match i {
+            1 => DlssReflex::On,
+            2 => DlssReflex::Boost,
+            _ => DlssReflex::Off,
+        }
+    }
+
+    /// `AURORA_DLSS_REFLEX`'s value: `0`/`off`, `1`/`on`, `2`/`boost`
+    /// (any case); None for anything else, empty included.
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(DlssReflex::Off),
+            "1" | "on" => Some(DlssReflex::On),
+            "2" | "boost" => Some(DlssReflex::Boost),
+            _ => None,
+        }
+    }
+}
+
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
 /// DLSS is in builds with the `dlss` feature only, from files the user
 /// adds (`dlss.rs`).
@@ -1505,11 +1561,36 @@ pub enum DlssSupport {
     /// a call that had not returned, and is not called beside it; or a
     /// render thread was left behind in a GPU call, its DLSS kept (for the
     /// rest of the run). FSR draws until the viewer restarts (or, after a
-    /// loss, another device opens).
+    /// loss, another device opens). On Windows also after a loss that left
+    /// Streamline started on the lost device: the next device opens with the
+    /// extensions, but DLSS stays off until the viewer restarts.
     Busy,
     /// A build without the `dlss` feature.
     #[default]
     NotBuilt,
+}
+
+/// Why Streamline said DLSS frame generation cannot run on this device
+/// (`slIsFeatureSupported`, and on Windows Reflex): what Preferences says
+/// under the setting in place of a reason it cannot know
+/// ([`crate::dlss_fg_unavailable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssFgUnavailable {
+    /// Windows' hardware-accelerated GPU scheduling is off
+    /// (`eErrorOSDisabledHWS`).
+    GpuSchedulingOff,
+    /// Windows is older than 10 20H1 (`eErrorOSOutOfDate`).
+    WindowsOutOfDate,
+    /// The NVIDIA driver is too old for it (`eErrorDriverOutOfDate`).
+    DriverOutOfDate,
+    /// The DLSS folder has no frame generation library, or it would not
+    /// load (`eErrorFeatureMissing`, `eErrorFeatureFailedToLoad`).
+    FilesMissing,
+    /// The graphics card has no frame generation
+    /// (`eErrorAdapterNotSupported`, `eErrorFeatureNotSupported`).
+    Card,
+    /// Any other answer: its `sl::Result` name, for the user to pass on.
+    Other(&'static str),
 }
 
 /// What drew a frame in FSR's place ([`RenderStats::dlss_drawing`]): the
@@ -1545,6 +1626,12 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
+    /// With DLSS: its frame generation shows a frame made between each two
+    /// drawn, paced by the screen ([`Self::frame_generation`]).
+    pub dlss_fg: bool,
+    /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
+    /// ([`DlssReflex::with_fg`]).
+    pub dlss_reflex: DlssReflex,
     /// The model DLSS draws with.
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
@@ -1632,6 +1719,19 @@ impl RenderSettings {
             && crate::dlss::rr_wanted(self.dlss_rr)
             && crate::dlss::rr_device()
     }
+
+    /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
+    /// otherwise): DLSS draws the FSR frames and Streamline, started on the
+    /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
+    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// Windows Streamline, which loaded it at its start, makes the frames
+    /// at the present (dlss.rs, `Dlss::fg_present`).
+    pub fn frame_generation(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::fg_wanted(self.dlss_fg)
+            && crate::dlss::fg_ready()
+    }
 }
 
 impl Default for RenderSettings {
@@ -1648,6 +1748,8 @@ impl Default for RenderSettings {
             fsr_sharpness: Some(0.8),
             dlss: false,
             dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             tonemapper: Tonemapper::KhronosNeutral,
@@ -2493,6 +2595,11 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of DLSS frame generation's work (ms): its copies, the
+    /// generation, the interface mix and the copies for sl-ngx's
+    /// presenter, after the frame's own GPU time and not in it (None in a
+    /// frame without it, or without timestamps between passes)
+    pub gpu_fg: Option<f32>,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water
@@ -2634,6 +2741,36 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation raises Reflex Off to On and leaves the user's On or
+    /// Boost; without it the choice holds, Off included.
+    #[test]
+    fn frame_generation_runs_reflex_at_least_on() {
+        use super::DlssReflex::{Boost, Off, On};
+        assert_eq!(super::DlssReflex::default(), Off);
+        assert_eq!(Off.with_fg(true), On);
+        assert_eq!(On.with_fg(true), On);
+        assert_eq!(Boost.with_fg(true), Boost);
+        for mode in [Off, On, Boost] {
+            assert_eq!(mode.with_fg(false), mode);
+        }
+        // sl::ReflexMode's values, in the setting's order
+        assert_eq!([Off, On, Boost].map(super::DlssReflex::sl_mode), [0, 1, 2]);
+        assert_eq!([0, 1, 2, 3, 255].map(super::DlssReflex::from_index), [Off, On, Boost, Off, Off]);
+    }
+
+    /// `AURORA_DLSS_REFLEX` takes the numbers and the names, in any case;
+    /// anything else (empty included) leaves the setting alone.
+    #[test]
+    fn the_reflex_override_reads_numbers_and_names() {
+        use super::DlssReflex::{Boost, Off, On};
+        for (v, mode) in [("0", Off), ("off", Off), ("1", On), (" On ", On), ("2", Boost), ("BOOST", Boost)] {
+            assert_eq!(super::DlssReflex::parse(v), Some(mode), "{v}");
+        }
+        for v in ["", " ", "3", "low", "on+boost"] {
+            assert_eq!(super::DlssReflex::parse(v), None, "{v}");
+        }
+    }
+
     #[test]
     fn the_normals_keep_16_bits_for_the_reflections_that_show_it() {
         use super::NormalPrecision::{Auto, High, Standard};

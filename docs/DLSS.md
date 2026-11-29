@@ -22,6 +22,23 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
 
 ## Install
 
+**From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
+› Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…** under its
+note). The viewer shows NVIDIA's licence; **Accept and install** downloads
+the same files as the setup scripts below, from the same pinned releases
+and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
+signature on each DLL), and puts them in the folder (*What is installed,
+and where*). On Windows only the files the viewer uses are read out of
+NVIDIA's Streamline zip, about 58 MB; a proxy that refuses range requests
+gets the whole zip (276 MB), kept in the temporary folder until the
+install ends or the licence is turned down. On Linux the viewer builds
+sl-ngx itself and needs only `g++` (or the compiler `CXX` names) and the
+Vulkan loader, about 118 MB of downloads. A download that stalls for a
+minute fails, and the dialog says why. Then **Restart now** starts the
+viewer again with DLSS chosen.
+
+**With the setup script**, on Linux:
+
 1. Run, in a terminal, from the viewer's folder:
 
    ```bash
@@ -95,10 +112,13 @@ On Linux the folder is `$AURORA_DLSS_DIR`, else
 `$XDG_DATA_HOME/aurora-dlss`, else `~/.local/share/aurora-dlss`:
 
 - `libnvidia-ngx-dlss.so.<version>`, copied from the SDK's
-  `lib/Linux_x86_64/rel`, and `libnvidia-ngx-dlssd.so.<version>`
-  beside it for Ray Reconstruction (optional: the driver ships its own);
+  `lib/Linux_x86_64/rel`, `libnvidia-ngx-dlssd.so.<version>`
+  beside it for Ray Reconstruction (optional: the driver ships its own),
+  and `libnvidia-ngx-dlssg.so.<version>` for frame generation (optional);
 - `libsl_ngx.so`, sl-ngx built against the SDK
-  (`make DLSS_SDK=<the SDK>`). It holds NVIDIA's NGX core from the SDK's
+  (`make DLSS_SDK=<the SDK>`), and the same as `libsl_ngx.<commit>.so`,
+  named after the sl-ngx commit it was built from (its first 12
+  characters). It holds NVIDIA's NGX core from the SDK's
   `libnvsdk_ngx.a`: keep it for your own use;
 - `NVIDIA-DLSS-LICENSE.txt`, NVIDIA's licence you accepted.
 
@@ -108,6 +128,30 @@ The viewer names its Vulkan instance and device to sl-ngx
 To update DLSS, run the setup again. To remove it:
 `./dlss-setup.sh --remove`. Both refuse an `AURORA_DLSS_DIR` anywhere
 inside an SDK checkout.
+
+**After a viewer update.** Each viewer version names the sl-ngx commit it
+was made for, and loads `libsl_ngx.<commit>.so` when the folder has it
+(else `libsl_ngx.so`). When the folder lacks it, the viewer runs
+`dlss-setup.sh --update` in the background at its start. It downloads
+NVIDIA's DLSS SDK again (its licence, headers and Linux files, about
+60 MB), builds that commit against it, installs sl-ngx under its versioned
+name only (keeping the three newest, so viewers of other versions on the
+PC keep theirs) and replaces the folder's `libnvidia-ngx-dlss*.so` with
+the SDK's. Its output goes to `update.log` in the folder. The new
+sl-ngx is used from the next start; until then the viewer runs with the
+one it loaded. Preferences › Graphics › Anti-aliasing says it under
+**Frame generation**: being built, built (restart to use it), or why not.
+The update never shows NVIDIA's licence: when the SDK's licence differs
+from the one you accepted, it stops with status 3, and you run
+`./dlss-setup.sh` to read it.
+
+One run of the script at a time changes the folder: an install, `--update`
+and `--remove` each hold a lock, `.aurora-dlss.dlss-setup.lock` beside the
+folder (named after the folder). An install or `--remove` started during
+another run waits for it and says so; `--update` does not wait: it exits
+with status 4 at once, writing nothing (not even `update.log`), and
+Preferences says the update is running. `./dlss-setup.sh --help` lists its
+exit statuses.
 
 ## Ray Reconstruction
 
@@ -174,12 +218,84 @@ Reconstruction's extensions, or refuses them, is made with super
 resolution's alone (the log says which are missing), and DLSS draws super
 resolution there.
 
+## Frame generation (Linux)
+
+With DLSS on, Preferences › Graphics › Anti-aliasing › **Frame generation**
+(experimental, off by default; Windows: *Frame generation on Windows*,
+below) has DLSS make a frame between
+each two the viewer draws, shown before the drawn one. The frame is drawn
+aside, into a texture in the window's format.
+
+**sl-ngx's presenter** shows the frames when it can. The viewer lets go of
+the window's surface and makes a new one, which it hands to sl-ngx
+(`slngxPresenterCreate`) without making a swapchain on it. At each frame's
+end it hands over the generated frame and the drawn one, in a ring of
+three. A thread of sl-ngx, on a queue of its own, copies them into its own
+swapchain and presents the generated frame first and the drawn one half a
+frame later, under Fifo, with Reflex where the driver has
+`VK_NV_low_latency2` (at least On, or the Reflex setting's On + Boost:
+*Reflex*, below). Turned off, the presenter stops and the window
+gets a swapchain of the viewer's again. It needs an sl-ngx with the
+presenter (one built from the commit the viewer names: *After a viewer
+update*, above) and a second queue in the graphics family.
+
+**The fallback** (the first prototype), when the presenter cannot run: at
+the frame's end the generated frame is presented in the window image
+acquired at the frame's start, then the drawn one in a second. It has no
+Reflex. It runs until the setting is next turned off, except while the
+second camera holds the window: the presenter starts once it closes. A
+presenter that stalled (a frame's images not given back within a second)
+is tried once more 5 seconds later; a second stall keeps the fallback.
+
+**Under the switch**, while it runs, a line in Preferences says what shows
+the frames (the presenter, or the fallback and why), and Reflex when it is
+not running. The top bar counts the frames shown, marked FG, with both
+rates in its hover; the Resource monitor counts the frames drawn, with the
+frames shown beside them. The shown frames are the ones presented: the
+viewer does not turn on present timing, so they are not the ones the
+screen showed.
+
+sl-ngx's presenter runs on Wayland; on X11 frame generation presents the
+fallback way, and Preferences says why.
+
+DLSS makes the frame from the drawn one before
+the interface; the interface on the generated frame is the drawn frame's,
+laid over it wherever the interface drew. While it runs the window presents under Fifo,
+whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
+test: *For a test*, below), and the frame rate limit stands aside (the
+background limit does not): the screen paces the pairs, so the viewer draws
+at half the refresh rate and shows a frame at every refresh. It stops
+while the viewer is not in front (neither its window nor one of its windows
+outside has the focus), so the window presents in the vsync setting's mode
+behind another workspace, and starts again with the focus; a capture or an
+`AURORA_PROFILE` run keeps it behind. Left running there, the window's first
+images once in front again waited up to a second each, for up to 11 s. A frame
+generation did not run on (a reset, a gap, a modal's blur, a photo) shows
+the drawn frame alone. Turned off, its images are let go and the vsync
+setting's mode comes back; NGX's own frame generation stays loaded until
+DLSS frees its resources (DLSS turned off, or the viewer closed).
+
+It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
+and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
+builds `9d4aa47`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md), and the viewer builds
+it again at start after an update), the SDK's
+`libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
+Streamline is asked when DLSS starts, and the choice is greyed while it is
+off and not offered (on, it can always be turned off, with a note under it).
+The viewer's GPU timers do not see NGX's pass; the log's
+`DLSS frame generation:` lines count the runs and the frames presented,
+and with the presenter, its own numbers (frames taken and skipped,
+swapchains made, its copies' GPU time, low latency, its last error).
+
 ## Windows
 
 DLSS on Windows (64-bit, NVIDIA RTX) works the same way, from a build with
 the `dlss` feature, with NVIDIA's signed Streamline release. Nothing is
 built. Run on Windows by a contributor (RTX 4090, 2026-11-24): DLSS drew
 at each mode and model, through a resize, fullscreen and an overlay.
+
+Install it from the viewer (*Install*, above), or with the setup script:
 
 1. Close the viewer (it holds the DLSS files open while it runs), then run,
    in PowerShell, from the viewer's folder:
@@ -206,6 +322,11 @@ files come from the release's `bin\x64`, unchanged:
 - `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`: NVIDIA Streamline;
 - `nvngx_dlss.dll`: the DLSS model;
 - `sl.dlss_d.dll` and `nvngx_dlssd.dll`: the same, for Ray Reconstruction;
+- `sl.dlss_g.dll` and `nvngx_dlssg.dll`: frame generation, with
+  `sl.reflex.dll`, `sl.pcl.dll` and `NvLowLatencyVk.dll`, the Reflex it
+  needs, which the Reflex setting loads alone too (*Frame generation on
+  Windows* and *Reflex*, below; files installed by an earlier run of the
+  script lack them: run it again);
 - `NVIDIA-DLSS-LICENSE.txt`, NVIDIA's licence you accepted, and
   `STREAMLINE-LICENSE.txt`, Streamline's own (MIT).
 
@@ -218,6 +339,140 @@ device through `sl.interposer.dll` too: Streamline is shut down on the
 window's device first and starts again on the headset's. Streamline normally also watches the frames
 presented. The viewer calls DLSS without that, which Streamline allows,
 but whether its long-running cleanup then runs has not been checked.
+
+### Frame generation on Windows (experimental)
+
+Preferences › Graphics › Anti-aliasing › **Frame generation** works on
+Windows too, through NVIDIA's own DLSS frame generation in Streamline rather
+than the Linux prototype's two presents: Streamline hooks the window's
+present (the viewer's Vulkan calls already go through `sl.interposer.dll`)
+and presents the generated frames itself, paced on its own queue, with
+Reflex keeping input latency down. Not yet run on Windows.
+
+- **A restart to turn it on.** Streamline loads frame generation when it
+  starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
+  through its proxy, which costs a copy even with frame generation off. So
+  the setting is read as the viewer starts, and Preferences says when a
+  change waits for a restart. Off at that start, nothing of it is loaded,
+  and the switch can be turned on whether or not the card has it: the
+  restart tells. Turned off while it runs, it stops at once; the proxy goes
+  at the next restart.
+- **What it is given.** For each frame DLSS draws: the depth and motion
+  DLSS reads, copied by the viewer before DLSS runs, the window's image
+  before the interface (a copy of it, in the window's format), and the
+  interface alone (Streamline's "UI colour and alpha": the frame as shown
+  where it differs from the image before the interface, opaque, transparent
+  elsewhere, as the Linux frames mix them), all four tagged valid until the
+  present, so Streamline copies none of them. With the interface given,
+  Streamline's interface recomposition is on: the scene and the interface
+  are interpolated apart and the interface laid over the generated frame,
+  so it does not move with the scene. `AURORA_DLSS_FG_UI=0` leaves the
+  interface out, as before, for a comparison: Streamline then takes it from
+  the difference itself, and moved it with the scene.
+- **Off for a frame** DLSS did not draw, under a modal's blur, and before
+  the window's size or vsync changes (NVIDIA's guide: not while the
+  swapchain is made again): the swapchain is made again once a present has
+  asked it off, or after three frames, or at once when the window gives no
+  image, asked off first. Off too in a window under the smallest size it
+  takes, and after three presents in a row whose status is not `ok`: tried
+  once more 2 seconds later (a present Streamline could not make as the
+  window started must not keep it off), then off until the window takes
+  another size. Off as DLSS goes (another anti-aliasing,
+  another model), its memory let go.
+- **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
+  generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
+  presents in the vsync-off mode until it is turned off, the window is
+  behind, or DLSS goes. The frame rate limit stays in effect, and
+  limits the frames drawn.
+- **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
+  hardware-accelerated GPU scheduling on (Windows' Graphics settings).
+  RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
+  asks for `n` per frame drawn for a test, at most what the card says,
+  read before the first ask (the log's `up to <n>x here`).
+- **The log.** `DLSS: frame generation supported here` (or why not) at the
+  start; `DLSS frame generation: on` when it is first asked for; then at the
+  first present with it, each 600th and at each change, its status (`ok`,
+  or what Streamline refused) and the frames presented per frame drawn.
+- **Not available.** Preferences says why under the setting when Streamline
+  said why: GPU scheduling off, Windows too old, an old driver, or frame
+  generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
+  run `dlss-setup.ps1` again); any other answer by name.
+- Other windows of the viewer that present (a window sent outside it) go
+  through Streamline's proxy too; only the main window is given frame
+  generation.
+
+## Reflex (experimental)
+
+Preferences › Graphics › Anti-aliasing › **Reflex**, with DLSS chosen:
+Off (the default), On or On + Boost (`RenderSettings::dlss_reflex`;
+`AURORA_DLSS_REFLEX` for one launch). NVIDIA Reflex keeps the graphics card
+from queueing frames ahead of the processor, so input reaches the screen
+sooner; Boost also keeps the card's clocks up while the processor holds it
+back, for more power. Frame generation keeps Reflex at least On, as NVIDIA
+requires: while frame generation runs with Reflex, Off chosen gives On, and
+Preferences shows On with Off greyed (the reason on hover; a click on
+that On saves On). Where frame generation presents without Reflex
+(Linux's fallback, below), Off stays free. Every frame DLSS draws where
+Reflex runs (on Windows, Streamline with Reflex loaded and supported; on
+Linux, sl-ngx's presenter), the viewer calls its sleep (on the main thread,
+last before the next frame reads its input) and its PCL markers whatever the
+mode (NVIDIA's Reflex guide asks for them even when Reflex is
+off), and gives Streamline the mode when it changes (`slReflexSetOptions`;
+the log's `DLSS: Reflex off`, `on` or `on + boost`); a mode Streamline
+refuses is logged once and asked again each frame, the sleep and markers
+going on. While frame generation was last asked on, Reflex stays at least
+On until it is asked off. No frame limit is set through Reflex: the viewer's own
+frame rate limit applies.
+
+- **Windows:** Streamline loads Reflex and PCL at its start when Reflex is
+  On or On + Boost then, or frame generation is on; otherwise not at all.
+  So turning Reflex on from Off waits for a restart (Preferences says so),
+  and between On and On + Boost, or back to Off, it changes at once.
+  Without frame generation the frame's token, sleep and markers are
+  Reflex's alone: nothing is tagged or presented through frame generation.
+  With another anti-aliasing chosen, or FSR standing in, and frame
+  generation not wanted, Reflex is asked off once, as no frame of DLSS's
+  paces it (On + Boost kept the card's clocks up), and the main thread
+  sleeps no more until DLSS draws again. The log says `DLSS: Reflex supported here` (or why not) at
+  the start; where it is not, Preferences says Reflex is not available
+  (an NVIDIA card or driver without it, or a DLSS folder without
+  `sl.reflex.dll`, `sl.pcl.dll` and `NvLowLatencyVk.dll`). Not yet run on Windows.
+- **Linux:** sl-ngx applies Reflex through `VK_NV_low_latency2` on the
+  swapchain of its presenter (*Frame generation (Linux)*, above), and only
+  there. So with Reflex On or On + Boost and frame generation off, the
+  presenter runs for the real frames alone: each frame is drawn into its
+  ring and handed over with no generated frame before it (the log's
+  `DLSS: sl-ngx's presenter started for Reflex alone`). What that costs
+  and leaves out:
+  - **Fifo, whatever the vsync setting:** the presenter's swapchain is
+    Fifo only, so the frames wait for the screen's refresh as with vertical
+    sync on. The frame rate limit still applies.
+  - **A copy a frame and a second queue:** the frame is copied into the
+    presenter's swapchain on a queue and thread of sl-ngx's own, and the
+    ring's images are made as for frame generation.
+  - **The window in front only:** as frame generation, the presenter runs
+    while the viewer's window is in front and DLSS draws the world;
+    otherwise the window presents itself, without Reflex.
+  - **Where the presenter refuses, Reflex is off**, and Preferences says
+    why under the list: X11 (the presenter runs on Wayland only), the
+    second camera holding the
+    window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
+    another mode than Fifo, the window's surface not let go or the
+    presenter not starting (a Vulkan result, a format it is not given),
+    or the presenter stopped: a frame not released within 1 s, a pause
+    refused, or the video memory refusing its ring. Each refusal holds
+    while Reflex or frame generation runs, and is tried again once neither
+    does: both off, the window behind another, or DLSS not drawing (as
+    for frame generation, a presenter that stopped can then wait up to 1 s
+    again before it refuses). A Reflex call that
+    fails turns Reflex off on the running presenter (the log says which).
+  Where Reflex cannot run at all (an sl-ngx older than its presenter, a
+  device without its second queue, or a driver without
+  `VK_NV_low_latency2`, under which the presenter still shows frame
+  generation's frames, without Reflex), the presenter does not start for
+  Reflex alone, and Preferences says Reflex is not available on Linux here;
+  with frame generation on, its line says Reflex is off, and Off stays free
+  in the list.
 
 ## Which DLSS version
 
@@ -259,4 +514,16 @@ more than K does.
   variables (`AURORA_DLSS_RR_SHOW`, `AURORA_DLSS_RR_TRANSPOSED`,
   `AURORA_DLSS_RR_BEHIND`) and the traced passes' denoisers
   (`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`) are in docs/TESTING.md.
+- `AURORA_DLSS_FG=1` or `0` turns frame generation (*Frame generation*,
+  above) on or off for one launch, whatever the setting. With it on, an
+  `AURORA_PRESENT_MODE` other than `fifo` (and one the window offers)
+  keeps sl-ngx's presenter from starting: the viewer presents both frames
+  itself, in that mode, and Preferences says why.
+  `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
+  (docs/TESTING.md). On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  generated frames per frame drawn (1 by default).
+- `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
+  Reflex Off, On or On + Boost for one launch, whatever the setting
+  (*Reflex*, above); frame generation still raises Off to On. On Windows
+  it also decides whether Streamline loads Reflex at its start.
 - The log's `DLSS:` lines say what was found and why DLSS did not start.

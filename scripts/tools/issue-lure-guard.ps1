@@ -1,0 +1,518 @@
+# Rules of the issue lure guard (HUMANS.md "Issue lure guard",
+# docs/BUG_REPORTING.md "Fake fixes in the comments"): a comment on someone
+# else's issue, from an account outside the team that is a few days old at
+# most, with a link to a file to download, is a malware lure passed off as a
+# fix. On 2026-11-29 two accounts made minutes earlier posted a "fix.zip"
+# that way on two new crash reports.
+#
+# Pure functions, no GitHub call: scripts/issue-lure-guard.ps1 applies them,
+# scripts/test-issue-lure-guard.ps1 tests them. A comment is written by
+# anyone: its text is only ever matched, never run, and nothing of it leaves
+# these functions but the reason of a match and a host name of a fixed shape
+# (never the link itself, which nothing may print or send on).
+#
+# The text is read against someone who knows the rule. A link is read every
+# way a page or a browser may read it (as written, and with its Markdown
+# escapes and HTML entities decoded), and one reading that is a download is
+# enough. A text that cannot be read in the time or the size allowed counts
+# as a download link: only a text made for it gets there.
+
+# How old an account may be, in days, and still count as new.
+$LureGuardAccountDays = 7
+# Who is outside the team: GitHub's author_association of the comment. A
+# CONTRIBUTOR has a merged pull request, and is left alone.
+$LureGuardOutside = @('NONE', 'FIRST_TIMER', 'FIRST_TIME_CONTRIBUTOR')
+# Marker of the guard's own warning, at its end, with the hidden comment's id.
+$LureGuardMarker = 'aurora-lure-guard'
+# The branch whose files only the team writes (the merge queue).
+$LureGuardBranch = 'main'
+
+# Limits of the reading: characters read of one link, links read in one
+# comment, links reported, and seconds for the whole comment.
+$LureMaxLink = 4000
+$LureMaxCandidates = 4000
+$LureMaxFound = 10
+$LureMaxSeconds = 5
+
+# The reasons of a match.
+$LureReasonHost = 'file host'
+$LureReasonAttachment = 'attached file'
+$LureReasonShortener = 'link shortener'
+$LureReasonArchive = 'archive or executable'
+$LureReasonNamed = 'link named like an archive or an executable'
+$LureReasonLong = 'link too long to read'
+$LureReasonUnreadable = 'text too tangled to read'
+
+# File hosts: a link there is a file to download, whatever its name. A host
+# matches itself and its subdomains.
+$LureFileHosts = @(
+    'mediafire.com', 'mega.nz', 'mega.io', 'mega.co.nz',
+    'dropbox.com', 'dropboxusercontent.com', 'drive.google.com', 'drive.usercontent.google.com',
+    'onedrive.live.com', '1drv.ms', 'wetransfer.com', 'we.tl',
+    'gofile.io', 'pixeldrain.com', 'transfer.sh', 'file.io', 'filebin.net',
+    'sendspace.com', '4shared.com', 'krakenfiles.com', 'workupload.com', '1fichier.com',
+    'uploadhaven.com', 'buzzheavier.com', 'qiwi.gg', 'ufile.io', 'tmpfiles.org', 'temp.sh',
+    'terabox.com', 'pcloud.link', 'files.fm', 'easyupload.io', 'anonymfile.com', 'limewire.com',
+    'box.com', 'icedrive.net', 'send.cm', 'fastupload.io', 'uploadnow.io', 'codeload.github.com'
+)
+# Hosts of attached files, where the file's name ends the link and most are
+# pictures: a link there counts unless its file is one of
+# $LureHarmlessExtensions.
+$LureAttachmentHosts = @('cdn.discordapp.com', 'media.discordapp.net', 'catbox.moe')
+$LureHarmlessExtensions = @('png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'mp4', 'webm', 'mov', 'mkv', 'txt', 'log')
+# Link shorteners: where the link leads cannot be read.
+$LureShorteners = @(
+    'bit.ly', 'tinyurl.com', 't.co', 'is.gd', 'v.gd', 'cutt.ly', 'rebrand.ly', 'shorturl.at',
+    'rb.gy', 'tiny.cc', 't.ly', 'ow.ly', 'buff.ly', 's.id', 'goo.su', 'shorturl.asia'
+)
+# Archives, disk images, installers and what Windows, macOS or Linux runs
+# on a double click or a pasted command. Not "com" (a domain ending found in
+# paths) nor "js" (every other web link).
+$LureExtensions = @(
+    'zip', 'rar', '7z', 'cab', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', 'zst', 'iso', 'img', 'vhd', 'vhdx',
+    'exe', 'msi', 'msix', 'msixbundle', 'appx', 'appxbundle', 'scr', 'bat', 'cmd', 'pif', 'lnk', 'hta',
+    'vbs', 'vbe', 'jse', 'wsf', 'wsh', 'ps1', 'jar', 'cpl', 'dll',
+    'dmg', 'pkg', 'command', 'appimage', 'deb', 'rpm', 'run', 'sh', 'apk'
+)
+# Pages that hand out an archive with no file name in the link, as
+# "host/path": a repository's source archive, a drive's direct download.
+$LureDownloadPages = @(
+    '^github\.com/[^/]+/[^/]+/(?:zipball|tarball|archive)(?:/|\z)',
+    '^api\.github\.com/repos/[^/]+/[^/]+/(?:zipball|tarball)(?:/|\z)',
+    '^docs\.google\.com/uc(?:[/?]|\z)'
+)
+
+# Every pattern has bounded repeats and runs with a time limit: the text is
+# hostile, and one that would take long is cut short (Find-LureLinks).
+function New-LureRegex([string]$Pattern) {
+    New-Object Text.RegularExpressions.Regex($Pattern, ([Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant'), ([TimeSpan]::FromSeconds(2)))
+}
+function Get-LureAlternation([string[]]$Values) {
+    (@($Values | ForEach-Object { [regex]::Escape($_) }) -join '|')
+}
+$extensions = Get-LureAlternation $LureExtensions
+# A listed extension that ends a name: followed by the end of the text or by
+# what ends a path segment, a query value or the link itself
+# ("fix.zip/file", "fix.zip?ex=1", "get?file=tool.exe&x=1", "fix.zip)"),
+# not by more of a name or of a search ("notes.zip-format", "cover.img.png",
+# "?q=viewer.exe+crash").
+$LureExtensionRegex = New-LureRegex ("\.(?:$extensions)(?=\z|[/?#&;,)\]'`"!*:~|>\s])")
+$LureHarmlessRegex = New-LureRegex ('\.(?:' + (Get-LureAlternation $LureHarmlessExtensions) + ')\z')
+# A label that names a file: its last word is a file name of a listed
+# extension, after three words at most ("AuroraFix.zip", "Download fix.exe";
+# not "aurora-viewer.exe crashes here").
+$LureFileNameRegex = New-LureRegex ("^(?:\S{1,60}\s{1,3}){0,3}[^\s/\\]{1,120}\.(?:$extensions)\z")
+$LureDownloadPageRegex = New-LureRegex ($LureDownloadPages -join '|')
+
+# Where a link starts. GitHub makes a link of a scheme that follows anything
+# but a letter ("1.https://", "x=https://"), and a browser reads the host
+# after any number of slashes or backslashes ("https:///host", "http:host").
+$LureSchemeRegex = New-LureRegex '(?<![a-z])(?:https?|ftp):[/\\]{0,8}(?=[^ \t\r\n\x0B\x0C<])'
+# A link runs to the next blank or "<": a quote, a ">" or a no-break space
+# does not end it in Markdown, and what follows them changes where it leads.
+$LureLinkEnd = [char[]]@(' ', "`t", "`r", "`n", [char]11, [char]12, '<')
+$inLink = '[^ \t\r\n\x0B\x0C<]'
+# What ends a sentence or closes the Markdown around a link.
+$LureTrailing = [char[]]@(')', '.', ',', ';', ':', '!', '?', ']', '}', "'", '"', '*', '_', '~', '`', '>', '|')
+# "//host/path" as the target of a Markdown link, a link definition or an
+# HTML link takes the scheme of the page.
+$LureRelativeRegex = New-LureRegex "(?:\]\(\s{0,10}<?|\]:\s{0,10}<?|href\s{0,10}=\s{0,10}[`"']?)(?<url>//$inLink{1,$LureMaxLink})"
+# What GitHub turns into a link with no scheme: a leading "www.".
+$LureWwwRegex = New-LureRegex "(?<![a-z0-9./@:_-])www\.$inLink{1,$LureMaxLink}"
+# A listed host written with a path but no scheme ("mediafire.com/file/...")
+# is not a link on the page, but it is one to paste: it counts. The host
+# alone ("it is on my Dropbox", "dropbox.com") does not.
+$LureBareHostRegex = New-LureRegex ('(?<![a-z0-9./@:_-])(?:[a-z0-9-]{1,63}\.){0,4}(?:' + (Get-LureAlternation ($LureFileHosts + $LureAttachmentHosts + $LureShorteners)) + ")/$inLink{1,$LureMaxLink}")
+# Targets that may hold blanks: <...> in Markdown, a quoted href in HTML.
+$LureAngleRegex = New-LureRegex "<(?<url>\s{0,10}(?:(?:https?|ftp):|//)[^<>\r\n]{1,$LureMaxLink})>"
+$LureHrefRegex = New-LureRegex "href\s{0,10}=\s{0,10}(?:`"(?<url>[^`"]{1,$LureMaxLink})`"|'(?<url>[^']{1,$LureMaxLink})')"
+# Labels: [label](link), [label][name] with "[name]: link" elsewhere, and
+# <a href="link">label</a> (read after its href). A link named like an
+# archive is a lure wherever it leads.
+$LureInlineRegex = New-LureRegex "\[(?<label>[^\]\r\n]{1,200})\]\(\s{0,10}<?(?<url>$inLink{1,$LureMaxLink})"
+$LureReferenceRegex = New-LureRegex '\[(?<label>[^\]\r\n]{1,200})\]\[(?<name>[^\]\r\n]{0,200})\]'
+$LureDefinitionRegex = New-Object Text.RegularExpressions.Regex("^[ \t>]{0,12}\[(?<name>[^\]\r\n]{1,200})\]:[ \t]{0,10}<?(?<url>$inLink{1,$LureMaxLink})",
+    ([Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant, Multiline'), ([TimeSpan]::FromSeconds(2)))
+$LureTagRegex = New-LureRegex '<[^>]{0,300}>'
+$LureAddressRegex = New-LureRegex '^(?:https?|ftp):[/\\]*(?<authority>[^/\\?#]*)(?<rest>.*)\z'
+$LureStartRegex = New-LureRegex '^(?:https?|ftp):'
+$LureEscapeRegex = New-LureRegex '(?:%[0-9a-f]{2})+'
+$LureIdn = New-Object Globalization.IdnMapping
+
+# "%2E" is "." to the site that serves the link: decode before matching, as
+# UTF-8, a few times for an encoding of an encoding.
+$LureEscapeEvaluator = [Text.RegularExpressions.MatchEvaluator] {
+    param($m)
+    $hex = $m.Value.Replace('%', '')
+    $bytes = New-Object byte[] ($hex.Length / 2)
+    for ($b = 0; $b -lt $bytes.Length; $b++) { $bytes[$b] = [Convert]::ToByte($hex.Substring(2 * $b, 2), 16) }
+    [Text.Encoding]::UTF8.GetString($bytes)
+}
+function ConvertFrom-LureEscapes([string]$Text) {
+    foreach ($i in 1..3) {
+        if ($Text.IndexOf('%') -lt 0) { break }
+        $next = $LureEscapeRegex.Replace($Text, $LureEscapeEvaluator)
+        if ($next -eq $Text) { break }
+        $Text = $next
+    }
+    $Text
+}
+
+# A link as found in the text -> @{ Host; Rest } (what follows the host,
+# decoded), or $null when it is not an address. The host is the one a
+# browser goes to: after the last "@" of the authority
+# ("https://github.com@evil.example/" leads to evil.example), without port,
+# decoded, and in the ASCII form of its name (full-width letters, the dots
+# of other scripts and soft hyphens are folded as a browser folds them).
+function Split-LureAddress([string]$Url) {
+    $m = $LureAddressRegex.Match($Url)
+    if (-not $m.Success) { return $null }
+    $authority = ConvertFrom-LureEscapes $m.Groups['authority'].Value
+    $at = $authority.LastIndexOf('@')
+    if ($at -ge 0) { $authority = $authority.Substring($at + 1) }
+    $hostName = ($authority -replace ':\d*\z', '').Trim('.')
+    if (-not $hostName) { return $null }
+    try { $hostName = $LureIdn.GetAscii($hostName) } catch { $hostName = [string]$hostName }
+    @{ Host = $hostName.Trim('.').ToLowerInvariant(); Rest = (ConvertFrom-LureEscapes $m.Groups['rest'].Value) }
+}
+
+# A host of a list, or one of its subdomains ("www.mediafire.com"; not
+# "notmediafire.com").
+function New-LureHostRegex([string[]]$List) {
+    New-LureRegex ('(?:^|\.)(?:' + (Get-LureAlternation $List) + ')\z')
+}
+$LureFileHostRegex = New-LureHostRegex $LureFileHosts
+$LureAttachmentHostRegex = New-LureHostRegex $LureAttachmentHosts
+$LureShortenerRegex = New-LureHostRegex $LureShorteners
+
+# The project's own pages that are no download of someone else's: its
+# releases (where every real build comes from), the source archives of its
+# tags, the files of its main branch, and its issues, pull requests and
+# discussions (pages, whatever a search in their link names). The link
+# starts with such a page, and its
+# path holds nothing a browser folds into another place: no "..", no
+# encoding, no backslash, plain characters only. What may trail a link in
+# the text (a bracket, a quote) cannot lead it elsewhere. Not the other
+# pages of the repository: a commit of any fork shows under blob/<sha>, and
+# anyone attaches a file to an issue (/files/).
+$LureOwnPageRegexes = @{}
+$LureUnsafePathRegex = New-LureRegex '\.\.|[%\\]|[^\x21-\x7E]'
+function Test-LureOwnPage([string]$Url, [string]$Repo) {
+    $start = $LureOwnPageRegexes[$Repo]
+    if (-not $start) {
+        if ($Repo -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { return $false }
+        $pages = "releases|issues|pull|discussions|archive/refs/tags|(?:blob|tree|raw)/$([regex]::Escape($LureGuardBranch))"
+        $start = New-LureRegex ('^https://github\.com/' + [regex]::Escape($Repo) + "/(?:$pages)(?=\z|[/?#])")
+        $LureOwnPageRegexes[$Repo] = $start
+    }
+    if (-not $start.IsMatch($Url)) { return $false }
+    -not $LureUnsafePathRegex.IsMatch(($Url -split '[?#]', 2)[0])
+}
+
+# Why an address is a download: @{ Reason; Host }, with Reason '' for an
+# address that is none, and $null for a text that is no address. Host is ''
+# when it is not plain letters, digits, dots and hyphens.
+function Get-LureAddressReason([string]$Url) {
+    $address = Split-LureAddress $Url
+    if (-not $address) { return $null }
+    $reason = ''
+    if ($LureFileHostRegex.IsMatch($address.Host)) {
+        $reason = $LureReasonHost
+    } elseif ($LureAttachmentHostRegex.IsMatch($address.Host)) {
+        $path = ($address.Rest -split '[?#]', 2)[0]
+        if (-not $LureHarmlessRegex.IsMatch($path)) { $reason = $LureReasonAttachment }
+    } elseif ($LureShortenerRegex.IsMatch($address.Host)) {
+        $reason = $LureReasonShortener
+    }
+    if (-not $reason -and $LureDownloadPageRegex.IsMatch($address.Host + $address.Rest)) { $reason = $LureReasonArchive }
+    if (-not $reason -and $LureExtensionRegex.IsMatch($address.Rest)) { $reason = $LureReasonArchive }
+    $shown = ''
+    if ($address.Host -cmatch '^[a-z0-9.-]{1,100}\z') { $shown = $address.Host }
+    [pscustomobject]@{ Reason = $reason; Host = $shown }
+}
+
+# The text of a label, without its Markdown marks, tags and entities.
+function Get-LureLabelText([string]$Label) {
+    if (-not $Label) { return '' }
+    ([Net.WebUtility]::HtmlDecode($LureTagRegex.Replace($Label, '')) -replace '[*_`~]', '').Trim()
+}
+
+# Why a link found in the text is a download, or $null. $Label: the text of
+# the link, if any. The link is read as written, and with the Markdown
+# escapes ("\.") and HTML entities ("&#46;") a page decodes in a link's
+# target: either reading that is a download counts, and only a link whose
+# every reading is one of the project's own pages is left out.
+function Get-LureLinkReason([string]$Url, [string]$Label, [string]$Repo) {
+    # a browser drops the tabs and line breaks of a link
+    $Url = ($Url -replace '[\t\r\n]', '').Trim()
+    if ($Url.StartsWith('//')) { $Url = "https:$Url" }
+    $readings = @($Url)
+    if ($Url.IndexOf('\') -ge 0 -or $Url.IndexOf('&') -ge 0) {
+        $decoded = [Net.WebUtility]::HtmlDecode(($Url -replace '\\([!-/:-@\[-`{-~])', '$1'))
+        if ($decoded -ne $Url) { $readings += $decoded }
+    }
+    # most targets of Markdown links are no address at all ("#anchor", a
+    # path); and a link whose every reading is one of our pages is left out
+    $started = $false
+    $own = $true
+    foreach ($reading in $readings) {
+        if ($LureStartRegex.IsMatch($reading)) { $started = $true }
+        if (-not (Test-LureOwnPage $reading $Repo)) { $own = $false }
+    }
+    if (-not $started -or $own) { return $null }
+    $address = $false
+    foreach ($reading in $readings) {
+        # what ends a sentence or closes the Markdown around the link
+        $link = Get-LureAddressReason $reading.TrimEnd($LureTrailing)
+        if (-not $link) { continue }
+        if ($link.Reason) { return $link }
+        $address = $true
+    }
+    if ($address -and $LureFileNameRegex.IsMatch((Get-LureLabelText $Label))) {
+        return [pscustomobject]@{ Reason = $LureReasonNamed; Host = '' }
+    }
+    $null
+}
+
+# The links of a text, as @{ Url; Label; Cut } (Cut: the link goes on past
+# the characters read). The same link may come out of several patterns.
+function Get-LureCandidates([string]$Body) {
+    $found = New-Object Collections.Generic.List[object]
+    # $LureMaxCandidates at most: Find-LureLinks takes a full list for a text
+    # it could not read to its end
+    $full = { $found.Count -ge $LureMaxCandidates }
+    # every place a scheme starts, a link nested in another included
+    # ("[![badge](https://a/b)](https://host/file)", "?u=https://host/file")
+    foreach ($m in $LureSchemeRegex.Matches($Body)) {
+        if (& $full) { break }
+        $count = [Math]::Min($LureMaxLink, $Body.Length - $m.Index)
+        $end = $Body.IndexOfAny($LureLinkEnd, $m.Index, $count)
+        if ($end -ge 0) { $count = $end - $m.Index }
+        # past the characters read with no end in sight: the link is cut
+        $found.Add(@{ Url = $Body.Substring($m.Index, $count); Label = ''; Cut = ($end -lt 0 -and $m.Index + $count -lt $Body.Length) })
+    }
+    foreach ($m in $LureRelativeRegex.Matches($Body)) { if (& $full) { break }; $found.Add(@{ Url = $m.Groups['url'].Value; Label = ''; Cut = $false }) }
+    foreach ($m in $LureAngleRegex.Matches($Body)) { if (& $full) { break }; $found.Add(@{ Url = $m.Groups['url'].Value; Label = ''; Cut = $false }) }
+    foreach ($m in $LureWwwRegex.Matches($Body)) { if (& $full) { break }; $found.Add(@{ Url = "http://$($m.Value)"; Label = ''; Cut = $false }) }
+    foreach ($m in $LureBareHostRegex.Matches($Body)) { if (& $full) { break }; $found.Add(@{ Url = "https://$($m.Value)"; Label = ''; Cut = $false }) }
+    # an HTML link: its target as quoted, and its label up to the closing tag
+    foreach ($m in $LureHrefRegex.Matches($Body)) {
+        if (& $full) { break }
+        $label = ''
+        $from = $m.Index + $m.Length
+        $chunk = $Body.Substring($from, [Math]::Min(1200, $Body.Length - $from))
+        $open = $chunk.IndexOf('>')
+        $close = $chunk.IndexOf('</a', [StringComparison]::OrdinalIgnoreCase)
+        if ($open -ge 0 -and $close -gt $open) { $label = $chunk.Substring($open + 1, $close - $open - 1) }
+        $found.Add(@{ Url = $m.Groups['url'].Value; Label = $label; Cut = $false })
+    }
+    foreach ($m in $LureInlineRegex.Matches($Body)) { if (& $full) { break }; $found.Add(@{ Url = $m.Groups['url'].Value; Label = $m.Groups['label'].Value; Cut = $false }) }
+    # [label][name] and [name], with "[name]: link" anywhere in the text
+    $definitions = @{}
+    foreach ($m in $LureDefinitionRegex.Matches($Body)) {
+        if (& $full) { break }
+        $name = $m.Groups['name'].Value.Trim().ToLowerInvariant()
+        if (-not $definitions.ContainsKey($name)) { $definitions[$name] = $m.Groups['url'].Value }
+        $found.Add(@{ Url = $m.Groups['url'].Value; Label = $m.Groups['name'].Value; Cut = $false })
+    }
+    if ($definitions.Count) {
+        foreach ($m in $LureReferenceRegex.Matches($Body)) {
+            if (& $full) { break }
+            $name = $m.Groups['name'].Value.Trim().ToLowerInvariant()
+            if (-not $name) { $name = $m.Groups['label'].Value.Trim().ToLowerInvariant() }
+            if ($definitions.ContainsKey($name)) { $found.Add(@{ Url = $definitions[$name]; Label = $m.Groups['label'].Value; Cut = $false }) }
+        }
+    }
+    , $found
+}
+
+# The download links of a text: one @{ Reason; Host } per reason and host,
+# $LureMaxFound at most. A text that takes too long, or holds too many links
+# to read them all, counts as one more ($LureReasonUnreadable).
+function Find-LureLinks([string]$Body, [string]$Repo) {
+    if (-not $Body) { return , @() }
+    $links = @()
+    $seen = @{}
+    $unreadable = $false
+    try {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        $candidates = Get-LureCandidates $Body
+        if ($candidates.Count -ge $LureMaxCandidates) { $unreadable = $true }
+        foreach ($c in $candidates) {
+            if ($links.Count -ge $LureMaxFound) { break }
+            if ($watch.Elapsed.TotalSeconds -gt $LureMaxSeconds) { $unreadable = $true; break }
+            $link = Get-LureLinkReason $c.Url $c.Label $Repo
+            if (-not $link -and $c.Cut) { $link = [pscustomobject]@{ Reason = $LureReasonLong; Host = '' } }
+            if (-not $link) { continue }
+            $key = "$($link.Reason)|$($link.Host)"
+            if ($seen[$key]) { continue }
+            $seen[$key] = $true
+            $links += $link
+        }
+    } catch {
+        # a pattern's time limit (the exception comes wrapped from a method call)
+        $timeout = $_.Exception -is [Text.RegularExpressions.RegexMatchTimeoutException] -or $_.Exception.InnerException -is [Text.RegularExpressions.RegexMatchTimeoutException]
+        if (-not $timeout) { throw }
+        $unreadable = $true
+    }
+    if ($unreadable) { $links += [pscustomobject]@{ Reason = $LureReasonUnreadable; Host = '' } }
+    , $links
+}
+
+# What needs no look at the account. $Comment: Body, Association (GitHub's
+# author_association), Author and AuthorType (the comment's), IssueAuthor.
+# Returns @{ Candidate; Why; Links }.
+#
+# - An app's comment (a bot) is left alone: only an admin installs an app.
+# - The team and those with a merged pull request are left alone.
+# - The reporter's own comments on their report are left alone: a tester who
+#   made an account to report a crash, and adds a zip of logs or a video,
+#   is the most common new account with a file link. A lure on the lurer's
+#   own issue reaches nobody's report.
+function Get-LureCandidate($Comment, [string]$Repo) {
+    $no = { param($why) @{ Candidate = $false; Why = $why; Links = @() } }
+    if ($Comment.AuthorType -eq 'Bot') { return (& $no 'an app') }
+    if ($LureGuardOutside -notcontains [string]$Comment.Association) { return (& $no 'team or contributor') }
+    if ($Comment.Author -and $Comment.Author -eq $Comment.IssueAuthor) { return (& $no 'own report') }
+    $links = Find-LureLinks ([string]$Comment.Body) $Repo
+    if (-not $links.Count) { return (& $no 'no download link') }
+    @{ Candidate = $true; Why = 'download link from outside the team'; Links = $links }
+}
+
+# The whole rule. $AccountCreated: when the comment's author made their
+# account ($null: GitHub no longer knows the account, which then counts as
+# new); $Now: when the comment is judged. Returns @{ Lure; Why; Links; Age }
+# (Age: a TimeSpan, $null when unknown).
+function Get-LureVerdict($Comment, [string]$Repo, $AccountCreated, [datetime]$Now) {
+    $c = Get-LureCandidate $Comment $Repo
+    if (-not $c.Candidate) { return @{ Lure = $false; Why = $c.Why; Links = @(); Age = $null } }
+    if ($null -eq $AccountCreated) { return @{ Lure = $true; Why = 'download link from an account GitHub no longer knows'; Links = $c.Links; Age = $null } }
+    $age = $Now.ToUniversalTime() - ([datetime]$AccountCreated).ToUniversalTime()
+    if ($age.TotalDays -ge $LureGuardAccountDays) {
+        return @{ Lure = $false; Why = "account older than $LureGuardAccountDays days"; Links = $c.Links; Age = $age }
+    }
+    @{ Lure = $true; Why = "download link from an account under $LureGuardAccountDays days old"; Links = $c.Links; Age = $age }
+}
+
+# A time of the API (a text, or a DateTime where ConvertFrom-Json already
+# read it as one) -> a UTC DateTime.
+function ConvertTo-LureTime($Value) {
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    $styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+    [datetime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, $styles)
+}
+
+# "6 minutes", "1 hour", "3 days".
+function Format-LureAge($Age) {
+    if ($null -eq $Age) { return $null }
+    $plural = { param([int]$n, $unit) if ($n -eq 1) { "1 $unit" } else { "$n ${unit}s" } }
+    if ($Age.TotalMinutes -lt 1) { return 'less than a minute' }
+    if ($Age.TotalHours -lt 1) { return (& $plural ([int][Math]::Floor($Age.TotalMinutes)) 'minute') }
+    if ($Age.TotalDays -lt 1) { return (& $plural ([int][Math]::Floor($Age.TotalHours)) 'hour') }
+    & $plural ([int][Math]::Floor($Age.TotalDays)) 'day'
+}
+
+# A GitHub login, or '' when the value is not one (never trust the shape of
+# a value read from an event). "\z", not "$": "$" lets a final line break by.
+function Get-LureLogin($Value) {
+    if ([string]$Value -match '^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\z') { return [string]$Value }
+    ''
+}
+
+# The warning for the reporter, posted on the issue once the comment is
+# hidden. $Reporter: the issue's author ('' to greet nobody); $Age: the
+# account's age when it posted (a TimeSpan, $null when unknown); $Hidden:
+# $false when the comment could not be hidden.
+function Format-LureWarning([string]$Reporter, $Age, [string]$Repo, [long]$CommentId, [bool]$Hidden = $true) {
+    $account = 'an account that GitHub no longer knows'
+    $ageText = Format-LureAge $Age
+    if ($ageText) { $account = "an account created $ageText before it posted" }
+    $done = 'It has been hidden as spam, automatically.'
+    if (-not $Hidden) { $done = 'Do not open it; a maintainer will hide it.' }
+    $hello = ''
+    if ($Reporter) { $hello = "@$Reporter, a" } else { $hello = 'A' }
+    @(
+        '## Do not run the file offered in the comments',
+        '',
+        "$hello comment on this report offered a file to download, from $account. $done This is how malware is passed off as a ""fix"" or a ""diagnostic tool"" on crash reports.",
+        '',
+        "**The Aurora team never hands out a fix or a tool as a download.** A test build only ever comes from a [release page of this repository](https://github.com/$Repo/releases), named on the issue by a team member (the ""Member"" badge beside their name), never from a file-sharing site, a chat attachment or a link from an account you do not know.",
+        '',
+        'If you downloaded the file, delete it. If you opened or ran anything from it, run a full scan with your antivirus and change the passwords saved on that PC.',
+        '',
+        'When in doubt, ask here before running anything. Your report is still being looked at.',
+        '',
+        '<sub>Posted by the Issue lure guard workflow. If the hidden comment was genuine, a maintainer will show it again.</sub>',
+        '',
+        "<!-- $LureGuardMarker comment=$CommentId -->"
+    ) -join "`n"
+}
+
+# Whether one of an issue's comments is the guard's warning for this comment
+# (its marker): the guard acts once per comment, so a comment a maintainer
+# showed again is not hidden again when its author edits it. $Bodies: the
+# texts of the comments github-actions wrote on the issue.
+function Test-LureHandled([string[]]$Bodies, [long]$CommentId) {
+    $marker = "<!-- $LureGuardMarker comment=$CommentId -->"
+    foreach ($b in $Bodies) { if ($b -and $b.Contains($marker)) { return $true } }
+    $false
+}
+
+# What the alert of a lure starts with: Discord then notifies everyone who
+# is online in the channel. The test of the alert pings nobody.
+$LureGuardPing = '@here'
+
+# Whether a message may ping: it starts with $LureGuardPing and holds no
+# other "@". Discord is then allowed that one mention; for any other text it
+# is allowed none, so that nothing that got into a message can ping anyone.
+function Test-LurePing([string]$Text) {
+    $Text.StartsWith("$LureGuardPing ") -and $Text.IndexOf('@', 1) -lt 0
+}
+
+# The message for the team's Discord channel, under the 2,000 characters
+# Discord takes. Nothing of the comment's text goes in it: the link to the
+# comment on GitHub, built here, the login and the hosts, both of a fixed
+# shape (neither can hold an "@") and written as code so that Discord makes
+# no link of them. $Hidden, $Warned: what the guard managed to do.
+function Format-LureAlert([string]$Repo, [int]$Issue, [long]$CommentId, [string]$Login, $Age, $Links, [bool]$Hidden, [bool]$Warned) {
+    $who = 'an account GitHub no longer knows'
+    $safeLogin = Get-LureLogin $Login
+    $ageText = Format-LureAge $Age
+    if ($safeLogin -and $ageText) { $who = "``$safeLogin`` (account created $ageText before)" }
+    elseif ($safeLogin) { $who = "``$safeLogin`` (account age unknown)" }
+    $all = @($Links | ForEach-Object {
+            if ($_.Host -match '^[a-z0-9.-]{1,100}\z') { "$($_.Reason) ``$($_.Host)``" } else { $_.Reason }
+        } | Select-Object -Unique)
+    $what = @($all | Select-Object -First 5) -join ', '
+    if ($all.Count -gt 5) { $what += " and $($all.Count - 5) more" }
+    $state = 'Hidden as spam, reporter warned.'
+    if (-not $Hidden -and -not $Warned) { $state = '**It could NOT be hidden and the reporter was NOT warned: do both by hand.**' }
+    elseif (-not $Hidden) { $state = '**It could NOT be hidden: hide it by hand (the comment''s menu, Hide, Spam).** The reporter was warned.' }
+    elseif (-not $Warned) { $state = 'Hidden as spam, but **the reporter could NOT be warned: post the warning by hand.**' }
+    $text = @(
+        "$LureGuardPing **Malware lure on issue #$Issue** ($Repo)",
+        "From $who. Found: $what.",
+        $state,
+        'To do: check it, and block the account for the organisation if it is a lure (an admin''s decision). If the comment was genuine, show it again (its menu, Unhide).',
+        "<https://github.com/$Repo/issues/$Issue#issuecomment-$CommentId>",
+        '**Do not open the link of the hidden comment.**'
+    ) -join "`n"
+    if ($text.Length -gt 1900) { $text = $text.Substring(0, 1900) }
+    $text
+}
+
+# The message of a test of the alert, run by hand from the workflow.
+function Format-LureTestAlert([string]$Repo) {
+    $where = ''
+    if ($Repo -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z') { $where = " ($Repo)" }
+    @(
+        "**Test of the Issue lure guard alert**$where",
+        'Nothing happened: a maintainer ran the workflow by hand to check that its alerts reach this channel.'
+    ) -join "`n"
+}
+
+# A Discord webhook address, and nothing else: the secret is never sent to
+# another host, whatever it was set to. Returns $true or $false.
+function Test-LureWebhook([string]$Url) {
+    $Url -match '^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d{1,2}/)?webhooks/\d{5,25}/[A-Za-z0-9_-]{20,200}(?:\?thread_id=\d{5,25})?\z'
+}
