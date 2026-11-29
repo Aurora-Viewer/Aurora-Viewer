@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llavatarlist.cpp,
 //   newview/llavatarlist.h, llmessage/llavatarname.cpp,
 //   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
@@ -20,17 +20,17 @@
 //   newview/llviewermessage.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2001-2022, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

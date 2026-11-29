@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, newview/llpanellandmarks.cpp,
 //   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
@@ -10,7 +10,7 @@
 //   newview/llplacesinventorypanel.h, newview/llslurl.cpp, newview/llslurl.h,
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

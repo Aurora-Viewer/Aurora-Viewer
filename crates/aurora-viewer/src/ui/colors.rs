@@ -5,7 +5,7 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2001-2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
@@ -13,10 +13,10 @@
 //     Boost Software License 1.0
 //   newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

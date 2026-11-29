@@ -3,7 +3,7 @@
 //   newview/app_settings/settings.xml,
 //   newview/app_settings/settings_per_account.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD

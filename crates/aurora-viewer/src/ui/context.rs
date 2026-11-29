@@ -2,10 +2,10 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
 //   newview/llagent.h, newview/llagentwearables.cpp,
 //   newview/llagentwearables.h, newview/llavataractions.cpp,
@@ -27,15 +27,15 @@
 //   newview/llvoavatarself.h, newview/llweb.cpp, newview/llweb.h,
 //   llprimitive/object_flags.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
 //   newview/fsscrolllistctrl.cpp
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
@@ -43,25 +43,25 @@
 //     Boost Software License 1.0
 //   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
 //     Copyright (c) 2015 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
 //   newview/fsradarmenu.h, llui/fsregistrarutils.cpp, llui/fsregistrarutils.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/piemenu.cpp, newview/piemenu.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

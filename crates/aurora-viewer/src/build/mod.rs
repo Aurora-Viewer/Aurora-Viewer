@@ -2,10 +2,10 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloaterimport.h
 //     Copyright (c) 2012 Techwolf Lupindo
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llagentcamera.cpp, newview/llagentcamera.h,
 //   newview/llfloatertools.cpp, newview/llfloatertools.h,
 //   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
@@ -36,17 +36,17 @@
 //   newview/llworld.cpp, newview/llworld.h, newview/pipeline.cpp,
 //   newview/pipeline.h, llmath/xform.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
-//     no licence in its header: the sources' LICENSE (LGPL 2.1)
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

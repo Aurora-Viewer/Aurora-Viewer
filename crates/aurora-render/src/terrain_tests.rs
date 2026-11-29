@@ -3,7 +3,7 @@
 //   newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl
 //     Copyright (C) 2023, Linden Research, Inc.
 //     Copyright © 2015 Inigo Quilez
-//     LGPL 2.1 only, with parts under the MIT licence
+//     originally LGPL 2.1 only, with parts under the MIT licence
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

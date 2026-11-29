@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterstreamtitle.cpp, newview/fsfloaterstreamtitle.h
 //     Copyright (c) 2022 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/streamtitledisplay.cpp
 //     Copyright (c) 2010 Katharine Berry All rights reserved
 //     Copyright (c) 2013 Cinder Roxley

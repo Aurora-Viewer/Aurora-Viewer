@@ -3,7 +3,7 @@
 //   newview/app_settings/shaders/class3/deferred/materialF.glsl,
 //   newview/app_settings/shaders/class1/deferred/pbropaqueF.glsl
 //     Copyright (C) 2007-2022, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   Khronos PBR Neutral tone mapper (KhronosGroup/ToneMapping), as
 //   tonemapUtilF.glsl ships it
 //     by The Khronos Group

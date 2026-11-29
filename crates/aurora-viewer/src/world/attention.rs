@@ -5,13 +5,13 @@
 //     3-clause BSD
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/app_settings/growl_notifications.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/growlmanager.cpp
 //     Copyright (c) 2010 Katharine Berry All rights reserved
 //     3-clause BSD
@@ -22,7 +22,7 @@
 //   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
 //   llwindow/llwindow.cpp, llwindow/llwindow.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

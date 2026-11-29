@@ -6,12 +6,12 @@
 //   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
 //   llmessage/llxorcipher.cpp, llmessage/llxorcipher.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
 //   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
 //     Copyright (C) 2012, Wolfspirit Magic
 //     Copyright (C) 2016, Ansariel Hiller
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

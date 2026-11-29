@@ -3,17 +3,17 @@
 //   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
 //   newview/fsradarentry.cpp, newview/fsradarentry.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsradarlistctrl.cpp
 //     Copyright (c) 2011 Arrehn Oberlander
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/llviewerchat.cpp, newview/llviewerchat.h, newview/llworld.cpp,
 //   newview/llworld.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

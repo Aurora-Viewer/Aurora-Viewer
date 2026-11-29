@@ -6,15 +6,15 @@
 //   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/fsexportperms.cpp
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -6,15 +6,15 @@
 //   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/animationexplorer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2013, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h
 //     Copyright (C) 2012, Wolfspirit Magic
 //     Copyright (C) 2016, Ansariel Hiller
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

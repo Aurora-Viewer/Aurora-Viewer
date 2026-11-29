@@ -10,16 +10,16 @@
 //   newview/llworldmapview.cpp, newview/llworldmapview.h,
 //   llprimitive/object_flags.h
 //     Copyright (C) 2001-2013, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fspanelradar.cpp, newview/fspanelradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

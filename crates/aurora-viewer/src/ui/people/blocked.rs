@@ -2,12 +2,12 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llblocklist.cpp, newview/llblocklist.h, newview/llmutelist.cpp,
 //   newview/llmutelist.h, newview/llpanelblockedlist.cpp,
 //   newview/llpanelblockedlist.h
 //     Copyright (C) 2010-2012, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

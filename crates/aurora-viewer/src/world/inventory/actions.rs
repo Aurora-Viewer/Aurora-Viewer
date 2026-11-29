@@ -4,7 +4,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
 //   newview/llenvironment.cpp, newview/llenvironment.h,
 //   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
@@ -24,21 +24,21 @@
 //   newview/llviewerinventory.cpp, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/fsexportperms.cpp
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/lfsimfeaturehandler.cpp
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/rlvinventory.cpp, newview/rlvinventory.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -4,16 +4,16 @@
 //   newview/skins/default/xui/en/panel_fs_search_legacy_events.xml,
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 //   llmessage/llcachename.cpp, llmessage/llcachename.h,
 //   newview/llfloatersearch.cpp, newview/llfloatersearch.h,
 //   newview/llgroupmgr.cpp, newview/llgroupmgr.h, llcommon/lluri.cpp,
 //   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

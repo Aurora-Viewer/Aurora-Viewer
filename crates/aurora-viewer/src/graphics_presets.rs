@@ -2,11 +2,11 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llfeaturemanager.cpp, newview/llfeaturemanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/app_settings/graphic_preset_controls.xml,
 //   newview/featuretable.txt, newview/featuretable_mac.txt
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

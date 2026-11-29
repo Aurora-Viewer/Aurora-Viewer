@@ -3,7 +3,7 @@
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llimprocessing.cpp, newview/llimprocessing.h,
 //   newview/llmutelist.cpp, newview/llmutelist.h, llui/llnotifications.cpp,
@@ -12,7 +12,7 @@
 //   newview/llviewerpartsource.cpp, newview/llvoavatar.cpp,
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

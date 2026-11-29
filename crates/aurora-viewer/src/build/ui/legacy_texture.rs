@@ -3,10 +3,10 @@
 //   newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/panel_fs_tools_texture.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

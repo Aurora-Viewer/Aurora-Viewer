@@ -52,16 +52,16 @@
 //   newview/llworldmap.cpp, newview/llworldmap.h,
 //   llmessage/mean_collision_data.h, llmath/xform.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloateravataralign.cpp, newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/llfloaterscriptrecover.cpp, newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

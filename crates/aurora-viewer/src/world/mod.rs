@@ -2,18 +2,18 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/alfloaterregiontracker.cpp
 //     Copyright (C) 2014, Alchemy Viewer Project
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/animationexplorer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2013, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/aoengine.cpp, newview/aoengine.h
 //     Copyright (C) 2011, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h
 //     Copyright (C) 2012, Wolfspirit Magic
 //     Copyright (C) 2016, Ansariel Hiller
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
@@ -69,43 +69,43 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h, newview/llworld.cpp,
 //   newview/llworld.h, newview/llworldmap.cpp
 //     Copyright (C) 2001-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h,
 //   newview/fskeywords.cpp, newview/fskeywords.h, newview/fslslbridge.cpp,
 //   newview/fslslbridge.h
 //     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsslurl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/growlmanager.cpp
 //     Copyright (c) 2010 Katharine Berry All rights reserved
 //     3-clause BSD
 //   newview/lfsimfeaturehandler.cpp
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp, newview/rlvhandler.h
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/app_settings/growl_notifications.xml,
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/teleport_strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

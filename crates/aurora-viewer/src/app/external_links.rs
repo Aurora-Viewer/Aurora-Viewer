@@ -4,12 +4,12 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsgridhandler.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llappviewer.cpp, newview/llappviewer.h,
 //   newview/llloginhandler.cpp, newview/llloginhandler.h, newview/llslurl.cpp,
 //   newview/llslurl.h, newview/llstartup.cpp, newview/llstartup.h,
@@ -17,7 +17,7 @@
 //   newview/llviewernetwork.cpp, newview/llviewernetwork.h,
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -2,10 +2,10 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsareasearch.cpp
 //     Copyright (c) 2012 Techwolf Lupindo
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
 //   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
 //   newview/llpanelobjectinventory.cpp, newview/llpreviewscript.cpp,
@@ -17,16 +17,16 @@
 //   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
 //   newview/llviewerobject.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvlocks.h
 //     Copyright (c) 2009-2011, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

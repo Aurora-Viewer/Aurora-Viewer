@@ -4,10 +4,10 @@
 //   llmath/llcalcparser.h
 //     Copyright 2008 Aimee Walton
 //     Copyright (C) 2008, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   llmath/llmath.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD

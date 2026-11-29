@@ -3,14 +3,14 @@
 //   newview/app_settings/shaders/class1/deferred/CASF.glsl
 //     Copyright (C) 2024, Linden Research, Inc.
 //     Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved
-//     LGPL 2.1 only, with parts under the MIT licence
+//     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class1/interface/glowcombineF.glsl,
 //   newview/app_settings/shaders/class1/effects/glowExtractF.glsl,
 //   newview/app_settings/shaders/class1/deferred/postDeferredGammaCorrect.glsl,
 //   newview/app_settings/shaders/class1/deferred/postDeferredTonemap.glsl,
 //   newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl
 //     Copyright (C) 2007-2024, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   Khronos PBR Neutral tone mapper (KhronosGroup/ToneMapping), as
 //   tonemapUtilF.glsl ships it
 //     by The Khronos Group

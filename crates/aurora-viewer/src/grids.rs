@@ -2,23 +2,23 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloatersearch.cpp
 //     Copyright (C) 2012, Cinder Roxley
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsslurl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/llslurl.cpp, newview/llslurl.h, newview/llteleporthistory.cpp,
 //   newview/llteleporthistory.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

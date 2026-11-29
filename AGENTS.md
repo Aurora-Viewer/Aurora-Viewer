@@ -147,10 +147,10 @@ best implementation for Aurora.
   // Second Life viewer and Firestorm sources (indra/):
   //   newview/fsradar.cpp, newview/fsradarentry.cpp
   //     Copyright (c) 2013 Ansariel Hiller @ Second Life
-  //     LGPL 2.1 only
+  //     originally LGPL 2.1 only
   //   newview/llworld.cpp
   //     Copyright (C) 2010, Linden Research, Inc.
-  //     LGPL 2.1 only
+  //     originally LGPL 2.1 only
   // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
   // Project, Inc. Translated to Rust and modified by the Aurora Viewer
   // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -167,7 +167,10 @@ best implementation for Aurora.
     "wrote this file" of a Beer-Ware notice. No e-mail address in the block.
     A source without a copyright line is said to have none: never invent a
     holder, a year or a licence.
-  - **The licence of that header.** The Boost licence text never names
+  - **The licence of that header.** An LGPL line reads "originally LGPL …": the port is
+    distributed under the GPL (section 3 of the LGPL 2.1), so the line must
+    not read as the licence of the Aurora file. A BSD, Boost, Beer-Ware or
+    MIT line stays as it is, that licence still applies. The Boost licence text never names
     itself and reads like MIT: check for "Boost Software License". A header
     holding two notices (LGPL with an MIT part) states both.
   - **The right file.** A shader name exists in several `class1` to `class3`

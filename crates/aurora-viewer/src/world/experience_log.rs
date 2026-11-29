@@ -4,10 +4,10 @@
 //   newview/llpanelexperiencelog.cpp, newview/llpanelexperiencelog.h,
 //   llui/lltrans.cpp, llui/lltrans.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/panel_experience_log.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -3,7 +3,7 @@
 //   newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llinventoryfunctions.cpp, newview/llinventoryfunctions.h,
 //   newview/llpanelobjectinventory.cpp, llinventory/llpermissions.cpp,
 //   llinventory/llpermissions.h, llinventory/llpermissionsflags.h,
@@ -12,7 +12,7 @@
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

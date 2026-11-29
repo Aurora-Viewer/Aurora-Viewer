@@ -6,10 +6,10 @@
 //   llwindow/llwindow.cpp, llwindow/llwindow.h, newview/pipeline.cpp,
 //   newview/pipeline.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlveffects.cpp, newview/rlveffects.h
 //     Copyright (c) 2021, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

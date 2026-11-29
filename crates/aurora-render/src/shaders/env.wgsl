@@ -3,11 +3,11 @@
 //   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
 //     Copyright (C) 2007, Linden Research, Inc.
 //     Copyright (c) 2018 Sascha Willems
-//     LGPL 2.1 only, with parts under the MIT licence
+//     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl
 //     Copyright (C) 2023, Linden Research, Inc.
 //     Copyright © 2015 Inigo Quilez
-//     LGPL 2.1 only, with parts under the MIT licence
+//     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
 //   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
 //   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
@@ -33,7 +33,7 @@
 //   newview/app_settings/shaders/class3/environment/waterF.glsl,
 //   newview/app_settings/shaders/class1/environment/waterV.glsl
 //     Copyright (C) 2005-2024, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

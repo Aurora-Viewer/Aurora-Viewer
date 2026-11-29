@@ -2,13 +2,13 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llpanelgroup.cpp, newview/llpanelgroup.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

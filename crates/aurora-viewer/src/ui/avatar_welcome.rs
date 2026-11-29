@@ -2,12 +2,12 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/llfloateravatarwelcomepack.cpp,
 //   newview/llfloateravatarwelcomepack.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

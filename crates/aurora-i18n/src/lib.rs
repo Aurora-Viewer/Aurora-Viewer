@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llui.cpp, llui/llui.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   llcommon/tea.cpp, llcommon/tea.h
 //     Copyright (C) 2012 arminweatherwax
 //     Boost Software License 1.0

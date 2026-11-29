@@ -15,12 +15,12 @@
 //   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2001-2023, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
 //   newview/fsnearbychatcontrol.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/app_settings/settings.xml, newview/skins/default/colors.xml,
 //   newview/skins/default/toolbars.xml,
 //   newview/skins/default/xui/en/floater_camera.xml,
@@ -37,7 +37,7 @@
 //   newview/skins/default/xui/en/panel_preferences_sound.xml,
 //   newview/skins/default/xui/en/panel_volume_pulldown.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

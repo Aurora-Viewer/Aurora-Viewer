@@ -3,7 +3,7 @@
 //   newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h,
 //   newview/llfloatergroups.cpp, newview/llfloatergroups.h,
 //   newview/llfloatermediasettings.cpp, newview/llfloatermediasettings.h,
@@ -15,13 +15,13 @@
 //   newview/llpanelmediasettingsgeneral.h, newview/llselectmgr.cpp,
 //   newview/llselectmgr.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/floater_build_options.xml,
 //   newview/skins/default/xui/en/floater_whitelist_entry.xml,
 //   newview/skins/default/xui/en/notifications.xml,
 //   newview/skins/default/xui/en/panel_preferences_firestorm.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

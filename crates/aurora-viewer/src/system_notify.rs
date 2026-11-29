@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/app_settings/growl_notifications.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/desktopnotifierlinux.cpp
 //     Copyright (c) 2010 Discrete Dreamscape All rights reserved
 //     3-clause BSD

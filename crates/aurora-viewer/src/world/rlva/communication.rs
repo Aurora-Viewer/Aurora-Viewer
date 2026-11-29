@@ -7,13 +7,13 @@
 //   newview/llimprocessing.cpp, newview/llimprocessing.h,
 //   newview/llimview.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -2,18 +2,18 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/skins/default/xui/en/floater_phototools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     the sources' LICENSE (LGPL 2.1)
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/llenvironment.cpp, newview/llenvironment.h,
 //   newview/llfloaterenvironmentadjust.cpp,
 //   newview/llfloaterenvironmentadjust.h
 //     Copyright (C) 2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/quickprefs.cpp
 //     Copyright (C) 2011, WoLf Loonie @ Second Life
 //     Copyright (C) 2013, Zi Ree @ Second Life
 //     Copyright (C) 2013, Ansariel Hiller @ Second Life
 //     Copyright (C) 2013, Cinder Biscuits @ Me too
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

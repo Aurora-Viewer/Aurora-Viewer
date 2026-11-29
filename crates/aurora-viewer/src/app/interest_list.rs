@@ -2,11 +2,11 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsareasearch.cpp, newview/fsareasearch.h
 //     Copyright (c) 2012 Techwolf Lupindo
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llagent.cpp, newview/llagent.h, newview/llfloater360capture.cpp,
 //   newview/llfloater360capture.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

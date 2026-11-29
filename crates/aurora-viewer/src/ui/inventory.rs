@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterpartialinventory.cpp, newview/fsfloaterpartialinventory.h
 //     Copyright (c) 2022 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   llcommon/llassettype.cpp, llcommon/llassettype.h,
 //   newview/llavataractions.cpp, newview/llavataractions.h,
@@ -28,13 +28,13 @@
 //   newview/llviewertexteditor.h, llappearance/llwearabletype.cpp,
 //   llappearance/llwearabletype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

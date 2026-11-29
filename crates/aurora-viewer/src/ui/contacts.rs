@@ -2,10 +2,10 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fsfloatercontactsetconfiguration.h,
@@ -14,10 +14,10 @@
 //     Boost Software License 1.0
 //   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
-//     LGPL 2.1 or later
+//     originally LGPL 2.1 or later
 //   newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
 //   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
 //   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
@@ -27,7 +27,7 @@
 //   llui/llmultifloater.h, llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

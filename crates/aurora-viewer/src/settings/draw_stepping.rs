@@ -3,7 +3,7 @@
 //   newview/llagent.cpp, newview/llagent.h, newview/llstartup.cpp,
 //   newview/llstartup.h, newview/llviewerdisplay.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   SpeedRez, which the progressive draw distance is originally based on
 //     by Henri Beauchamp
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

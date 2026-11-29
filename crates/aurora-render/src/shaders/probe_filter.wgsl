@@ -3,13 +3,13 @@
 //   newview/app_settings/shaders/class1/interface/radianceGenF.glsl
 //     Copyright (C) 2022, Linden Research, Inc.
 //     Copyright (c) 2018 Sascha Willems
-//     LGPL 2.1 only, with parts under the MIT licence
+//     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class2/interface/irradianceGenF.glsl,
 //   llrender/llcubemaparray.cpp, llrender/llcubemaparray.h,
 //   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
 //   newview/app_settings/shaders/class1/interface/reflectionmipF.glsl
 //     Copyright (C) 2022, Linden Research, Inc.
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 //   ibl_filtering.frag of the Khronos glTF Sample Viewer, as
 //   irradianceGenF.glsl derives from it
 //     by The Khronos Group

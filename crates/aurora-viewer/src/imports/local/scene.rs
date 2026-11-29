@@ -3,7 +3,7 @@
 //   newview/vjlocalmesh.cpp
 //     Copyright (C) 2022, Vaalith Jinn
 //     Authors: Vaalith Jinn
-//     LGPL 2.1 only
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
