@@ -1009,10 +1009,13 @@ impl DrawLists {
     }
 }
 
-/// One camera-facing particle quad (instance data, 48 bytes).
+/// One particle quad (instance data, 80 bytes): facing the camera, or for a
+/// ribbon (`particle_flags::RIBBON`) the segment between two links, flat in
+/// the world.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ParticleInstance {
+    /// The quad's centre; for a ribbon, the particle's end of the segment.
     pub pos: [f32; 3],
     /// Bindless texture slot.
     pub texture: u32,
@@ -1021,9 +1024,18 @@ pub struct ParticleInstance {
     pub flags: u32,
     /// Straight RGBA, sRGB encoded.
     pub color: [u8; 4],
-    /// Orientation axis for ribbons / velocity-aligned particles.
+    /// Orientation axis of a velocity-aligned particle or of a line; for a
+    /// ribbon, the width of the particle's end: its direction, as long as
+    /// the ribbon is wide there.
     pub axis: [f32; 3],
     pub glow: f32,
+    /// Ribbons: the parent's end of the segment, and its glow.
+    pub prev_pos: [f32; 3],
+    pub prev_glow: f32,
+    /// Ribbons: the width of the parent's end, as `axis` is the particle's.
+    pub prev_axis: [f32; 3],
+    /// Ribbons: the colour of the parent's end, as `color`.
+    pub prev_color: [u8; 4],
 }
 
 pub mod particle_flags {
@@ -1031,7 +1043,7 @@ pub mod particle_flags {
     pub const EMISSIVE: u32 = 1;
     /// Additive blending (destination factor ONE).
     pub const ADDITIVE: u32 = 2;
-    /// Quad stretched along its world-space `axis` (ribbons).
+    /// Quad facing the camera, stretched along its world-space `axis`.
     pub const AXIS: u32 = 4;
     /// Velocity-oriented billboard: project its axis onto the viewing plane.
     pub const FOLLOW_VELOCITY: u32 = 8;
@@ -1039,6 +1051,11 @@ pub mod particle_flags {
     /// soft across its width only, so that segments end to end make one
     /// unbroken line instead of a string of beads.
     pub const LINE: u32 = 16;
+    /// A ribbon's segment, flat in the world between the particle's end
+    /// (`pos`, `axis`, `color`, `glow`) and its parent's (`prev_*`), as
+    /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
+    /// and does not fade where it lies on a surface.
+    pub const RIBBON: u32 = 32;
 }
 
 #[derive(Debug, Clone, Copy)]
