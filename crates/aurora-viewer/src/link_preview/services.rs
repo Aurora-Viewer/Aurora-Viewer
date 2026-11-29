@@ -794,9 +794,7 @@ pub(super) fn soop_clip(page: &str, html: &str) -> Option<FoundClip> {
         return None;
     };
     let embed = Url::parse(&metadata_url(html, &["og:video:secure_url", "og:video"])?).ok()?;
-    if !matches!(embed.host_str()?, "vod.sooplive.com" | "vod.sooplive.co.kr")
-        || segments(&embed).as_slice() != ["player", *id, "embed"]
-    {
+    if !matches!(embed.host_str()?, "vod.sooplive.com" | "vod.sooplive.co.kr") || segments(&embed).as_slice() != ["player", *id, "embed"] {
         return None;
     }
     let clip = super::Clip::of(embed.as_str())?;
@@ -816,7 +814,12 @@ fn soop_uses_the_player_advertised_for_the_same_vod() {
         <meta property="og:title" content="Tournament replay">"#;
     let found = soop_clip(page, html).unwrap();
     assert_eq!(found.title, "Tournament replay");
-    assert!(found.clip.player().ends_with("/player/12345/embed?autoPlay=true&showChat=false&mutePlay=false"));
+    assert!(
+        found
+            .clip
+            .player()
+            .ends_with("/player/12345/embed?autoPlay=true&showChat=false&mutePlay=false")
+    );
     assert!(soop_clip(page, &html.replace("12345", "12346")).is_none());
     assert!(soop_clip(page, &html.replace("vod.sooplive.com", "example.org")).is_none());
 }
@@ -1363,18 +1366,19 @@ pub(super) fn reddit_embed(page: &str, html: &str) -> Option<RedditEmbed> {
         .and_then(|tag| attribute(tag, "poster"))
         .map(unescape)
         .filter(|source| picture_host_ok(Service::Reddit, source))
-        .or_else(|| body
-        .split("<img ")
-        .skip(1)
-        .filter_map(|img| img.split_once('>'))
-        .find_map(|(img, _)| {
-            let tag = format!(" {img}");
-            if !matches!(attribute(&tag, "alt"), Some("Media error" | "media poster")) {
-                return None;
-            }
-            let source = unescape(attribute(&tag, "src")?);
-            picture_host_ok(Service::Reddit, &source).then_some(source)
-        }));
+        .or_else(|| {
+            body.split("<img ")
+                .skip(1)
+                .filter_map(|img| img.split_once('>'))
+                .find_map(|(img, _)| {
+                    let tag = format!(" {img}");
+                    if !matches!(attribute(&tag, "alt"), Some("Media error" | "media poster")) {
+                        return None;
+                    }
+                    let source = unescape(attribute(&tag, "src")?);
+                    picture_host_ok(Service::Reddit, &source).then_some(source)
+                })
+        });
     Some(RedditEmbed {
         post: super::PostInfo {
             title,
@@ -1431,8 +1435,18 @@ fn reddit_uses_the_published_progressive_video_for_the_same_post() {
     assert_eq!(clip.player(), "https://packaged-media.redd.it/example123/pb/example.mp4");
     assert_eq!(dimensions, (360.0, 640.0));
     assert_eq!(entry.poster.as_deref(), Some("https://preview.redd.it/poster.jpg"));
-    assert!(reddit_embed(page, &html.replace("post-id=\"t3_demo01\"", "post-id=\"t3_other1\"")).unwrap().video.is_none());
-    assert!(reddit_embed(page, &html.replace("/example123/pb/", "/unrelated/pb/")).unwrap().video.is_none());
+    assert!(
+        reddit_embed(page, &html.replace("post-id=\"t3_demo01\"", "post-id=\"t3_other1\""))
+            .unwrap()
+            .video
+            .is_none()
+    );
+    assert!(
+        reddit_embed(page, &html.replace("/example123/pb/", "/unrelated/pb/"))
+            .unwrap()
+            .video
+            .is_none()
+    );
 }
 
 /// The public embed can publish a smaller MP4 for the original Reddit GIF.

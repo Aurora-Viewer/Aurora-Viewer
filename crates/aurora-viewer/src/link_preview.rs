@@ -1309,7 +1309,11 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                     }
                 });
                 let Some(found) = found else {
-                    return if rednote { Ok(rednote_link_card()) } else { Err(Failure::Unavailable) };
+                    return if rednote {
+                        Ok(rednote_link_card())
+                    } else {
+                        Err(Failure::Unavailable)
+                    };
                 };
                 if let Some(clip) = found.clip {
                     let video = services::FoundClip {

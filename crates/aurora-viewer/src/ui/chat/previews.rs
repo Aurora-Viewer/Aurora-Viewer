@@ -704,8 +704,7 @@ impl Previews {
         let work = crate::ui::layout::work_area(ctx);
         let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
         let dock_height = if can_dock { 27.0 } else { 0.0 };
-        let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect)
-            + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
+        let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
         let default = window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8).max(minimum);
         let pos = work.center() - default * 0.5;
         let browser_tip = link_tip(&v.link, false);
