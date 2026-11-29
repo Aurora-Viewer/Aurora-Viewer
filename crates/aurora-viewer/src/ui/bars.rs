@@ -2075,7 +2075,7 @@ fn build_menu(
         *action = BarAction::Build(0);
     }
     // the shortcuts in the keys column, so that the toolbar buttons keep
-    // the short labels (menu_viewer.xml: Ctrl+3, Ctrl+4, Ctrl+5); the menu
+    // the short labels (menu_viewer.xml: Ctrl+1 to Ctrl+5); the menu
     // keys stay those saved interfaces already name
     for (mode, entry, id, label, key) in [
         (
