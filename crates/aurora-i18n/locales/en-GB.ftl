@@ -153,6 +153,16 @@ ui-options-blend-order-help = Standard sorts the transparent surfaces object by 
 
 ui-options-dlss-update-licence = sl-ngx was not updated: NVIDIA's DLSS licence changed since it was installed. Run { $script } to read it and update.
 
+ui-options-dlss-not-installed = NVIDIA's DLSS files are not installed yet. Install NVIDIA DLSS below downloads them from NVIDIA once you accept NVIDIA's licence, and DLSS starts after a restart. They go in { $folder }.
+
+ui-options-dlss-install-help = Downloads DLSS from NVIDIA and sets it up, after you accept NVIDIA's licence.
+
+ui-options-dlss-install-fetching = Getting NVIDIA's licence…
+
+ui-options-dlss-install-intro-windows = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 58 MB) and sets it up. Please read and accept NVIDIA's licence first:
+
+ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 118 MB) and builds its library with g++. Please read and accept NVIDIA's licence first:
+
 ui-options-colored-sky-ambient = Coloured sky ambient
 
 ui-options-colored-sky-ambient-help = Lights with the sky's ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer

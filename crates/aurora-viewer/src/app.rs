@@ -19050,6 +19050,16 @@ impl App {
             self.disk_cache.clear();
             self.net.send(NetCommand::ClearObjectCache);
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if res.restart_for_dlss {
+            crate::dlss_install::request_restart();
+            self.confirm_exit(ui::exit::Action::Quit);
+            // a quit turned down (unsaved work) leaves no restart for a
+            // later quit
+            if !self.exit_prompt.quitting() {
+                crate::dlss_install::cancel_restart();
+            }
+        }
         if res.open_chat_logs
             && let Some(dir) = self.world.chat_log.dir()
         {
@@ -27559,11 +27569,38 @@ fn capture_files(path: &std::path::Path, frames: &str) -> Vec<(u64, std::path::P
 /// of this instance is kept (title, frame cap, language, grid), not the
 /// one-time login or start place.
 pub fn restart_with_vr(mode: crate::camera::VrView) {
-    let cli = crate::cli::get();
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(mut command) = restart_command() else {
         log::warn!("restart into VR: the viewer's path is unknown");
         return;
     };
+    let mode = match mode {
+        crate::camera::VrView::FirstPerson => "first-person",
+        crate::camera::VrView::Avatar => "avatar",
+        crate::camera::VrView::Flycam => "flycam",
+    };
+    command.arg("--vr").arg(format!("--vr-mode={mode}"));
+    match command.spawn() {
+        Ok(_) => log::info!("restarting into VR"),
+        Err(e) => log::warn!("restart into VR failed: {e}"),
+    }
+}
+
+/// Start this viewer again as the process ends (a restart asked from the
+/// DLSS installation, dlss_install): the same identity as `restart_with_vr`.
+pub fn restart_plain() {
+    let Some(mut command) = restart_command() else {
+        log::warn!("restart: the viewer's path is unknown");
+        return;
+    };
+    match command.spawn() {
+        Ok(_) => log::info!("restarting"),
+        Err(e) => log::warn!("restart failed: {e}"),
+    }
+}
+
+fn restart_command() -> Option<std::process::Command> {
+    let cli = crate::cli::get();
+    let exe = std::env::current_exe().ok()?;
     let mut command = std::process::Command::new(exe);
     if let Some(title) = &cli.title {
         command.arg("--title").arg(title);
@@ -27578,16 +27615,7 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
     if crate::updater::packaged() {
         command.arg("--packaged");
     }
-    let mode = match mode {
-        crate::camera::VrView::FirstPerson => "first-person",
-        crate::camera::VrView::Avatar => "avatar",
-        crate::camera::VrView::Flycam => "flycam",
-    };
-    command.arg("--vr").arg(format!("--vr-mode={mode}"));
-    match command.spawn() {
-        Ok(_) => log::info!("restarting into VR"),
-        Err(e) => log::warn!("restart into VR failed: {e}"),
-    }
+    Some(command)
 }
 
 #[cfg(test)]

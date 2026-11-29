@@ -332,9 +332,8 @@ fn dlss_blocked(cx: &Cx) -> Option<Option<String>> {
         Support::Vr => Some(tr!("ui-options-dlss-vr").to_string()),
         Support::Busy => Some(tr!("ui-options-dlss-busy").to_string()),
         Support::NoFiles => Some(tr!(
-            "ui-options-dlss-no-files",
-            folder = cx.st.dlss_folder.clone().unwrap_or_default(),
-            setup = aurora_render::DLSS_SETUP
+            "ui-options-dlss-not-installed",
+            folder = cx.st.dlss_folder.clone().unwrap_or_default()
         )),
     })
 }
@@ -382,11 +381,18 @@ fn anti_aliasing(cx: &mut Cx) {
         return;
     };
     let mut choices: Vec<(u8, &str, Option<&str>)> = base.iter().map(|&(v, l)| (v, l, None)).collect();
-    let greyed = if dlss_choosable(cx) { None } else { blocked.as_deref() };
+    // without the files, choosing DLSS offers to install them (dlss_install)
+    let installable = cfg!(any(windows, target_os = "linux")) && cx.st.dlss == aurora_render::DlssSupport::NoFiles;
+    let greyed = if dlss_choosable(cx) || installable {
+        None
+    } else {
+        blocked.as_deref()
+    };
     let name = tr!("ui-options-dlss");
     choices.push((DLSS, name, greyed));
     let words: Vec<&str> = choices.iter().map(|(_, l, _)| *l).collect();
     cx.keywords(&words.join(" "));
+    let install = std::cell::Cell::new(false);
     cx.row(label, hint, &fields!(antialiasing, dlss), |ui, s| {
         // (`AURORA_DLSS` for a test overrides the setting: the list shows
         // what draws, aurora_render::dlss_wanted)
@@ -395,12 +401,19 @@ fn anti_aliasing(cx: &mut Cx) {
         } else {
             s.antialiasing
         };
-        let changed = crate::ui::options::combo_blocked(ui, &mut v, &choices);
-        if changed {
+        let mut changed = crate::ui::options::combo_blocked(ui, &mut v, &choices);
+        if changed && v == DLSS && installable {
+            install.set(true);
+            changed = false;
+        } else if changed {
             (s.antialiasing, s.dlss) = if v == DLSS { (7, true) } else { (v, false) };
         }
         changed
     });
+    #[cfg(any(windows, target_os = "linux"))]
+    if install.get() {
+        cx.st.dlss_install.ask();
+    }
     // (DLSS saved but kept out by `AURORA_DLSS=0`: the list shows FSR, which
     // draws, and the note still says why)
     if let Some(why) = &blocked
@@ -408,6 +421,27 @@ fn anti_aliasing(cx: &mut Cx) {
         && (cx.s.dlss || aurora_render::dlss_wanted(cx.s.dlss))
     {
         cx.note(&tr!("ui-options-dlss-fallback", why = why.as_str()));
+        // chosen before its files were there: installed from here
+        // (dlss_install)
+        #[cfg(any(windows, target_os = "linux"))]
+        if installable {
+            let p = cx.p;
+            let ask = std::cell::Cell::new(false);
+            cx.row_with(
+                tr!("ui-options-dlss-install"),
+                tr!("ui-options-dlss-install-help"),
+                &Nothing,
+                |ui, _, _, _| {
+                    use crate::ui::widgets::{ActionKind, action_button};
+                    let label = tr!("ui-options-dlss-install-button");
+                    ask.set(action_button(ui, &p, "download", label, ActionKind::Flat, egui::Vec2::new(0.0, 24.0)).clicked());
+                    false
+                },
+            );
+            if ask.get() {
+                cx.st.dlss_install.ask();
+            }
+        }
         // NVIDIA's library refused it while the viewer runs: asked again
         // on demand (a refused start is not asked again by itself,
         // aurora-render's dlss.rs)
@@ -2084,6 +2118,107 @@ fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
         DlssUpdate::Licence => tr!("ui-options-dlss-update-licence", script = script),
         DlssUpdate::Failed(why) => tr!("ui-options-dlss-update-failed", why = why.as_str(), script = script),
     })
+}
+
+/// The DLSS installation started by choosing NVIDIA DLSS without its files
+/// (dlss_install): NVIDIA's licence, the progress, then the restart.
+#[cfg(any(windows, target_os = "linux"))]
+pub(in crate::ui::options) fn dlss_install_modal(
+    ctx: &egui::Context,
+    p: &crate::theme::Palette,
+    s: &mut crate::settings::Settings,
+    st: &mut super::super::OptionsUi,
+    r: &mut super::super::OptionsResult,
+) {
+    use crate::dlss_install::State;
+    use crate::ui::widgets;
+    use aurora_i18n::tr;
+    use egui::Vec2;
+    if !st.dlss_install.active() {
+        return;
+    }
+    let state = st.dlss_install.state();
+    let folder = st.dlss_folder.clone().map(std::path::PathBuf::from);
+    let (mut accept, mut cancel, mut restart) = (false, false, false);
+    let modal = widgets::Modal::new(egui::Id::unique("dlss_install")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        ui.label(RichText::new(tr!("ui-options-dlss-install")).strong().size(16.0));
+        ui.add_space(6.0);
+        match &state {
+            State::Idle => {}
+            State::Fetching => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr!("ui-options-dlss-install-fetching"));
+                });
+            }
+            State::Licence(text) => {
+                ui.label(if cfg!(windows) {
+                    tr!("ui-options-dlss-install-intro-windows")
+                } else {
+                    tr!("ui-options-dlss-install-intro-linux")
+                });
+                ui.add_space(4.0);
+                widgets::surface(ui, p, |ui| {
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(text.shown.as_str()).small());
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let label = tr!("ui-options-dlss-install-accept");
+                    accept = widgets::primary_button_sized(ui, p, label, Vec2::new(150.0, 26.0)).clicked();
+                    cancel = ui.button(tr!("common-cancel")).clicked();
+                });
+            }
+            State::Working(step, f) => {
+                use crate::dlss_install::Step;
+                ui.label(match step {
+                    Step::Starting => tr!("ui-options-dlss-install-starting"),
+                    Step::Downloading => tr!("ui-options-dlss-install-downloading"),
+                    Step::Building => tr!("ui-options-dlss-install-building"),
+                    Step::Installing => tr!("ui-options-dlss-install-installing"),
+                });
+                let percent = format!("{:.0} %", f * 100.0);
+                widgets::progress(ui, p, "dlss_install_progress", *f, ui.available_width(), &percent, None);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+            State::Done => {
+                ui.label(tr!("ui-options-dlss-install-done"));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let label = tr!("ui-options-dlss-install-restart");
+                    restart = widgets::primary_button_sized(ui, p, label, Vec2::new(130.0, 26.0)).clicked();
+                    cancel = ui.button(tr!("ui-options-dlss-install-later")).clicked();
+                });
+            }
+            State::Failed(why) => {
+                ui.label(tr!("ui-options-dlss-install-failed", why = why.as_str()));
+                ui.add_space(8.0);
+                cancel = ui.button(tr!("common-close")).clicked();
+            }
+        }
+    });
+    if matches!(state, State::Fetching | State::Working(..)) {
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    if accept {
+        match folder {
+            Some(folder) => st.dlss_install.install(folder),
+            // (said, instead of an Accept that does nothing)
+            None => st.dlss_install.fail("the viewer has no folder for NVIDIA's files"),
+        }
+    }
+    if matches!(state, State::Done) && (restart || cancel) {
+        // DLSS is the choice from the next start
+        (s.antialiasing, s.dlss) = (7, true);
+        r.changed = true;
+        r.restart_for_dlss = restart;
+        st.dlss_install.close();
+    } else if cancel || (modal.should_close() && !matches!(state, State::Working(..) | State::Fetching)) {
+        st.dlss_install.close();
+    }
 }
 
 #[cfg(test)]

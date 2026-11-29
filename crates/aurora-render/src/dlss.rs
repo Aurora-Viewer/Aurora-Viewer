@@ -2510,7 +2510,10 @@ mod imp {
                 }
                 None => {
                     // the usual case: DLSS was never set up (docs/DLSS.md)
-                    log::info!("DLSS: no {SNIPPET}* in {dir} ({} puts it there): not offered", sl::SETUP);
+                    log::info!(
+                        "DLSS: no {SNIPPET}* in {dir} (Install NVIDIA DLSS in Preferences, or {}, puts it there): not offered",
+                        sl::SETUP
+                    );
                     None
                 }
             }
