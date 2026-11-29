@@ -3911,8 +3911,10 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
     if ((in.flags & PART_LINE) != 0u) {
-        // a line's segment: soft across, even along (its neighbours carry on)
-        let a = clamp(1.0 - abs(in.uv.x * 2.0 - 1.0), 0.0, 1.0);
+        // a line's segment: soft across, even along (its neighbours carry
+        // on). Lines are axis (AXIS) quads, whose v runs across and u
+        // along (vs_particle); faded by u, each segment was a bead.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
