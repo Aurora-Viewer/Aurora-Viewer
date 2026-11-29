@@ -1,4 +1,4 @@
-//! The drop pod (`Effect::DropPod`): a pod falls from the sky with a glowing
+//! The drop pod, the first arrival effect (`drop-pod`): a pod falls from the sky with a glowing
 //! trail, slams into the ground where our avatar stands (a dust burst, a
 //! short shake of the view), its door opens and our avatar shows; the pod
 //! lingers, then sinks into the ground and goes. It needs ground under our
@@ -6,7 +6,7 @@
 //! An original design, a generic hexagonal capsule; drawn by
 //! `scene/arrival/drop_pod.rs`.
 
-use super::{Probe, Script, Show, Site};
+use super::{Entry, Probe, Script, Show, Site};
 use glam::{Quat, Vec3};
 
 // ---- the timeline (seconds from the pod's start; tune here)
@@ -227,6 +227,18 @@ pub fn frame(site: &Site, t: f32) -> Frame {
         pose: pose(t, site.from, facing),
     }
 }
+
+/// Its name in the setting and `AURORA_ARRIVAL_EFFECT`.
+pub const ID: &str = "drop-pod";
+
+/// Its line in `arrival::EFFECTS`.
+pub const ENTRY: Entry = Entry {
+    id: ID,
+    aliases: &["pod"],
+    label: || aurora_i18n::tr!("ui-options-fun-arrival-drop-pod"),
+    help: || aurora_i18n::tr!("ui-options-fun-arrival-drop-pod-help"),
+    script: &DropPod,
+};
 
 pub struct DropPod;
 

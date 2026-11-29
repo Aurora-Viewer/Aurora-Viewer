@@ -49,7 +49,7 @@ impl App {
     pub(super) fn update_arrival(&mut self) {
         // (AURORA_DEMO_DROP_POD: on for the scenario's teleports)
         let effect = if self.demo && crate::demo::drop_pod::mode().is_some() {
-            Effect::DropPod
+            Effect::named(crate::arrival::drop_pod::ID).unwrap_or_default()
         } else {
             Effect::for_launch(self.settings.arrival_effect)
         };
@@ -59,16 +59,16 @@ impl App {
         let st = &mut self.arrival;
         let new_arrival = arrivals != st.seen;
         st.seen = arrivals;
-        if new_arrival && effect != Effect::None && in_world {
+        if new_arrival && effect != Effect::NONE && in_world {
             st.arrival.teleported(effect, now);
-            log::info!("arrival effect: {effect:?} after a teleport");
+            log::info!("arrival effect: {} after a teleport", effect.id());
         }
         st.show = None;
         if st.arrival.idle() {
             self.scene.arrival_hidden = None;
             return;
         }
-        if effect == Effect::None || !in_world {
+        if effect == Effect::NONE || !in_world {
             // turned off, or the session ended: our avatar shows as it is
             st.arrival.cancel();
             self.scene.arrival_hidden = None;
@@ -121,6 +121,8 @@ impl App {
         }
         let c = self.palette.violet;
         let limit = (self.settings.max_particles as usize / 8).min(160);
-        crate::scene::arrival::particles(&mut self.scene.lists.particles, show, [c.r(), c.g(), c.b()], limit);
+        self.scene
+            .arrivals
+            .particles(&mut self.scene.lists.particles, show, [c.r(), c.g(), c.b()], limit);
     }
 }

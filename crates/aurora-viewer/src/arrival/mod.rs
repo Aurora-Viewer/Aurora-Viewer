@@ -25,31 +25,88 @@
 //!   mark of our own that other Aurora viewers would read is not allowed
 //!   (AGENTS.md, "No data of our own in shared places").
 //!
-//! Adding an effect: a value of `Effect` (its name in `Effect::parse` and
-//! its label in Preferences › Just for fun, three catalogues), a script
-//! module here implementing `Script` whose frames are a new variant of
-//! `Show`, and its drawer in `scene/arrival/` called from
-//! `scene::arrival::Arrivals`. The lifecycle, the hiding, the fallback,
-//! the reveal and the shake need nothing more.
+//! The effects are drop-ins: Preferences' list, the setting's value, the
+//! test variable and the lifecycle all read `EFFECTS`, and the scene's
+//! drawers are `scene::arrival::DRAWERS`. The drop pod is the first one.
+//! Adding an effect:
+//!
+//! 1. a script module here (`my_effect.rs`) implementing `Script`, with its
+//!    `Entry` (`id`, label, script) added to `EFFECTS`;
+//! 2. its frame, a new variant of `Show`;
+//! 3. its drawer in `scene/arrival/` implementing `scene::arrival::Drawer`,
+//!    added to `scene::arrival::DRAWERS`;
+//! 4. its label's and help's keys in the English, French and Japanese
+//!    catalogues.
+//!
+//! The lifecycle, the hiding, the fallback, the reveal, the shake, the
+//! setting, the drop-down and `AURORA_ARRIVAL_EFFECT` need nothing more;
+//! the tests check that every entry has a drawer, a label and a help.
 
 pub mod drop_pod;
 
 use glam::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::time::{Duration, Instant};
 
-/// What our avatar's teleport arrivals look like.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub enum Effect {
-    /// As before: the rez effect's line, if it is on.
-    #[default]
-    None,
-    DropPod,
+/// One arrival effect, as Preferences lists it.
+pub struct Entry {
+    /// Its name: the setting's value and `AURORA_ARRIVAL_EFFECT`'s. Never
+    /// changed once released (a saved setting names it).
+    pub id: &'static str,
+    /// Other names `AURORA_ARRIVAL_EFFECT` takes for it.
+    pub aliases: &'static [&'static str],
+    /// Its name in Preferences' drop-down (`tr!`).
+    pub label: fn() -> &'static str,
+    /// What it does, under the drop-down while it is chosen (`tr!`).
+    pub help: fn() -> &'static str,
+    pub script: &'static dyn Script,
 }
 
+/// Every effect, in the drop-down's order after None.
+pub static EFFECTS: &[Entry] = &[drop_pod::ENTRY];
+
+/// The id of no effect, in the setting and the variable.
+const NONE_ID: &str = "none";
+
+/// What our avatar's teleport arrivals look like: no effect, or one of
+/// `EFFECTS`. Saved as its `Entry::id`; an id no effect has any more (or
+/// from a newer viewer) reads as None.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Effect(Option<&'static str>);
+
 impl Effect {
-    /// The effect of this launch: `AURORA_ARRIVAL_EFFECT=none|drop-pod` for
-    /// a test (the settings are shared, AGENTS.md section 4), otherwise the
+    /// As before: the rez effect's line, if it is on.
+    pub const NONE: Effect = Effect(None);
+
+    /// The effect of `EFFECTS` named `id` (or one of its aliases; case,
+    /// spaces, dashes and underscores aside), `None` if there is none.
+    pub fn named(id: &str) -> Option<Effect> {
+        let key = |s: &str| -> String {
+            s.chars()
+                .filter(char::is_ascii_alphanumeric)
+                .map(|c| c.to_ascii_lowercase())
+                .collect()
+        };
+        let wanted = key(id);
+        EFFECTS
+            .iter()
+            .find(|e| key(e.id) == wanted || e.aliases.iter().any(|a| key(a) == wanted))
+            .map(|e| Effect(Some(e.id)))
+    }
+
+    /// Its entry; `None` for no effect.
+    pub fn entry(self) -> Option<&'static Entry> {
+        let id = self.0?;
+        EFFECTS.iter().find(|e| e.id == id)
+    }
+
+    /// Its name, as saved.
+    pub fn id(self) -> &'static str {
+        self.0.unwrap_or(NONE_ID)
+    }
+
+    /// The effect of this launch: `AURORA_ARRIVAL_EFFECT=none|<id>` for a
+    /// test (the settings are shared, AGENTS.md section 4), otherwise the
     /// setting.
     pub fn for_launch(setting: Effect) -> Effect {
         static FORCED: std::sync::OnceLock<Option<Effect>> = std::sync::OnceLock::new();
@@ -59,19 +116,30 @@ impl Effect {
     }
 
     fn parse(value: Option<&str>) -> Option<Effect> {
-        match value?.trim().to_ascii_lowercase().as_str() {
-            "none" | "off" | "0" => Some(Effect::None),
-            "drop-pod" | "droppod" | "pod" | "1" => Some(Effect::DropPod),
-            _ => None,
+        let value = value?.trim();
+        match value.to_ascii_lowercase().as_str() {
+            NONE_ID | "off" | "0" => Some(Effect::NONE),
+            "1" => EFFECTS.first().map(|e| Effect(Some(e.id))),
+            _ => Effect::named(value),
         }
     }
 
     /// Its script; `None` for no effect.
     pub fn script(self) -> Option<&'static dyn Script> {
-        match self {
-            Effect::None => None,
-            Effect::DropPod => Some(&drop_pod::DropPod),
-        }
+        self.entry().map(|e| e.script)
+    }
+}
+
+impl Serialize for Effect {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for Effect {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(d)?;
+        Ok(Effect::named(&id).unwrap_or(Effect::NONE))
     }
 }
 
@@ -338,6 +406,10 @@ mod tests {
         }
     }
 
+    fn pod() -> Effect {
+        Effect::named(drop_pod::ID).expect("the drop pod is listed")
+    }
+
     fn at(t0: Instant, seconds: f32) -> Instant {
         t0 + Duration::from_secs_f32(seconds)
     }
@@ -353,13 +425,35 @@ mod tests {
 
     #[test]
     fn the_setting_is_none_by_default_and_the_variable_reads_its_names() {
-        assert_eq!(Effect::default(), Effect::None);
-        assert_eq!(Effect::parse(Some("drop-pod")), Some(Effect::DropPod));
-        assert_eq!(Effect::parse(Some(" Pod ")), Some(Effect::DropPod));
-        assert_eq!(Effect::parse(Some("none")), Some(Effect::None));
+        let pod = Effect::named(drop_pod::ID).expect("the drop pod is listed");
+        assert_eq!(Effect::default(), Effect::NONE);
+        assert_eq!(Effect::parse(Some("drop-pod")), Some(pod));
+        assert_eq!(Effect::parse(Some(" Pod ")), Some(pod));
+        assert_eq!(Effect::parse(Some("DropPod")), Some(pod));
+        assert_eq!(Effect::parse(Some("none")), Some(Effect::NONE));
         assert_eq!(Effect::parse(Some("beam")), None);
         assert_eq!(Effect::parse(None), None);
-        assert!(Effect::None.script().is_none() && Effect::DropPod.script().is_some());
+        assert!(Effect::NONE.script().is_none() && pod.script().is_some());
+    }
+
+    #[test]
+    fn every_effect_has_its_own_name_and_a_label() {
+        let mut ids = std::collections::HashSet::new();
+        for e in EFFECTS {
+            assert!(e.id != NONE_ID && ids.insert(e.id), "{} named twice", e.id);
+            assert_eq!(Effect::named(e.id).map(Effect::id), Some(e.id));
+            assert!(!(e.label)().is_empty() && !(e.help)().is_empty(), "{} has no label or help", e.id);
+        }
+    }
+
+    #[test]
+    fn the_setting_is_saved_by_name_and_an_unknown_one_reads_as_none() {
+        let pod = Effect::named(drop_pod::ID).expect("the drop pod is listed");
+        let saved = serde_json::to_string(&pod).expect("an effect is saved");
+        assert_eq!(saved, format!("\"{}\"", drop_pod::ID));
+        assert_eq!(serde_json::from_str::<Effect>(&saved).ok(), Some(pod));
+        assert_eq!(serde_json::from_str::<Effect>("\"none\"").ok(), Some(Effect::NONE));
+        assert_eq!(serde_json::from_str::<Effect>("\"gone\"").ok(), Some(Effect::NONE));
     }
 
     #[test]
@@ -374,7 +468,7 @@ mod tests {
     fn nothing_happens_without_an_effect() {
         let t0 = Instant::now();
         let mut a = Arrival::default();
-        a.teleported(Effect::None, t0);
+        a.teleported(Effect::NONE, t0);
         assert!(a.idle());
         assert_eq!(a.tick(t0, false, false, false, &Unasked), Frame::default());
     }
@@ -383,7 +477,7 @@ mod tests {
     fn our_avatar_hides_behind_the_screen_and_shows_at_the_scripts_moment() {
         let t0 = Instant::now();
         let mut a = Arrival::default();
-        a.teleported(Effect::DropPod, t0);
+        a.teleported(pod(), t0);
         // the screen still covers the world: hidden, the scene not asked
         let f = a.tick(at(t0, 0.5), true, false, false, &Unasked);
         assert!(f.hide_own && !f.reveal && f.show.is_none());
@@ -452,7 +546,7 @@ mod tests {
         let nowhere = Scene { site: None, roof: false };
         for (scene, moved) in [(&roofed, false), (&flying, false), (&nowhere, false), (&open(), true)] {
             let mut a = Arrival::default();
-            a.teleported(Effect::DropPod, t0);
+            a.teleported(pod(), t0);
             let f = a.tick(t0 + LAND_WAIT, false, moved, false, scene);
             assert!(f.reveal && !f.hide_own && f.show.is_none(), "{:?} {moved}", scene.site);
             assert!(a.idle());
@@ -463,7 +557,7 @@ mod tests {
     fn a_screen_that_never_lifts_does_not_keep_our_avatar_hidden() {
         let t0 = Instant::now();
         let mut a = Arrival::default();
-        a.teleported(Effect::DropPod, t0);
+        a.teleported(pod(), t0);
         assert!(a.tick(at(t0, 5.0), true, false, false, &Unasked).hide_own);
         let f = a.tick(t0 + MAX_HIDDEN, true, false, false, &Unasked);
         assert!(f.reveal && !f.hide_own && a.idle());
@@ -473,7 +567,7 @@ mod tests {
     fn a_new_teleport_drops_the_running_effect() {
         let t0 = Instant::now();
         let mut a = started(&drop_pod::DropPod, t0);
-        a.teleported(Effect::DropPod, at(t0, 1.0));
+        a.teleported(pod(), at(t0, 1.0));
         let f = a.tick(at(t0, 1.1), true, false, false, &Unasked);
         assert!(f.hide_own && f.show.is_none());
     }
@@ -482,7 +576,7 @@ mod tests {
     fn a_local_teleport_waits_a_moment_for_our_avatar_to_follow() {
         let t0 = Instant::now();
         let mut a = Arrival::default();
-        a.teleported(Effect::DropPod, t0);
+        a.teleported(pod(), t0);
         // no screen, but our avatar's object is not there yet: hidden
         let f = a.tick(at(t0, 0.1), false, false, false, &Unasked);
         assert!(f.hide_own && f.show.is_none());

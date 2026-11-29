@@ -1,6 +1,7 @@
 //! The drawers of the teleport arrival effects (`crate::arrival`): each
-//! effect's frame (`arrival::Show`) goes to its own drawer, which makes what
-//! it draws the first time its effect plays (nothing with the effects off).
+//! effect has a `Drawer` of its own in `DRAWERS`, which picks its effect's
+//! frames (`arrival::Show`) and makes what it draws the first time its
+//! effect plays (nothing with the effects off).
 //! Also what the scene tells an effect when it is placed: where our avatar
 //! stands (`Scene::arrival_site`) and whether a roof is over a path
 //! (`SceneProbe`, `Scene::segment_roofed`).
@@ -13,38 +14,71 @@ use crate::world::World;
 use aurora_render::{DrawLists, ParticleInstance, Renderer};
 use glam::Vec3;
 
-/// One drawer per effect.
-#[derive(Default)]
+/// What draws one effect (`arrival::Show`'s variant of its own): its
+/// meshes and records on the GPU, made the first time it plays, and its
+/// particles.
+pub trait Drawer: Send + Sync {
+    /// Whether `show` is this drawer's effect.
+    fn draws(&self, show: &Show) -> bool;
+    /// Frees everything (the scene is cleared).
+    fn clear(&mut self, renderer: &mut Renderer);
+    /// The draws of this frame; `show` is the frame of whatever effect
+    /// plays, if one does (a drawer whose effect it is not draws nothing).
+    /// `accent` is the theme's (linear).
+    fn update(&mut self, renderer: &mut Renderer, show: Option<&Show>, accent: [f32; 3]);
+    /// Adds this frame's draws to the lists, once the world's are built.
+    fn append(&self, lists: &mut DrawLists);
+    /// The effect's particles this frame, at most `limit`, if `show` is
+    /// its; `accent` the theme's (sRGB).
+    fn particles(&self, out: &mut Vec<ParticleInstance>, show: &Show, accent: [u8; 3], limit: usize);
+}
+
+/// Every effect's drawer (`arrival::EFFECTS`' order does not matter here:
+/// each one picks its own frames).
+pub static DRAWERS: &[fn() -> Box<dyn Drawer>] = &[|| Box::<drop_pod::DropPod>::default()];
+
+/// The drawers, one per effect.
 pub struct Arrivals {
-    drop_pod: drop_pod::DropPod,
+    drawers: Vec<Box<dyn Drawer>>,
+}
+
+impl Default for Arrivals {
+    fn default() -> Self {
+        Arrivals {
+            drawers: DRAWERS.iter().map(|make| make()).collect(),
+        }
+    }
 }
 
 impl Arrivals {
     /// Frees everything (the scene is cleared).
     pub fn clear(&mut self, renderer: &mut Renderer) {
-        self.drop_pod.clear(renderer);
+        for d in &mut self.drawers {
+            d.clear(renderer);
+        }
     }
 
     /// The draws of this frame: `show` the effect's frame, if one plays;
     /// `accent` the theme's (linear).
     pub fn update(&mut self, renderer: &mut Renderer, show: Option<&Show>, accent: [f32; 3]) {
-        let pod = show.map(|s| match s {
-            Show::DropPod(f) => f,
-        });
-        self.drop_pod.update(renderer, pod, accent);
+        for d in &mut self.drawers {
+            d.update(renderer, show, accent);
+        }
     }
 
     /// Adds this frame's draws to the lists, once the world's are built.
     pub fn append(&self, lists: &mut DrawLists) {
-        self.drop_pod.append(lists);
+        for d in &self.drawers {
+            d.append(lists);
+        }
     }
-}
 
-/// The effect's particles this frame, at most `limit`; `accent` the
-/// theme's (sRGB).
-pub fn particles(out: &mut Vec<ParticleInstance>, show: &Show, accent: [u8; 3], limit: usize) {
-    match show {
-        Show::DropPod(f) => drop_pod::particles(out, f, accent, limit),
+    /// The effect's particles this frame, at most `limit`; `accent` the
+    /// theme's (sRGB).
+    pub fn particles(&self, out: &mut Vec<ParticleInstance>, show: &Show, accent: [u8; 3], limit: usize) {
+        if let Some(d) = self.drawers.iter().find(|d| d.draws(show)) {
+            d.particles(out, show, accent, limit);
+        }
     }
 }
 
@@ -86,5 +120,26 @@ impl Scene {
             from: arrival::from_direction(eye, landing),
             ground_gap: ground.map(|g| (feet.z - g).max(0.0)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arrival::EFFECTS;
+
+    #[test]
+    fn every_effect_has_exactly_one_drawer() {
+        let drawers = Arrivals::default().drawers;
+        let site = Site {
+            landing: Vec3::new(128.0, 128.0, 22.0),
+            from: Vec3::X,
+            ground_gap: Some(0.0),
+        };
+        for e in EFFECTS {
+            let show = e.script.show(&site, e.script.reveal_at());
+            let n = drawers.iter().filter(|d| d.draws(&show)).count();
+            assert_eq!(n, 1, "{}: {n} drawers", e.id);
+        }
     }
 }

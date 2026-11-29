@@ -14,6 +14,7 @@
 //! The trail and the impact's dust are billboards of the frame's particle
 //! list, worked out from the time alone (no emitter, no state).
 
+use crate::arrival::Show;
 use crate::arrival::drop_pod::{self as pod, Frame, POD_HEIGHT, POD_RADIUS};
 use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, ParticleInstance, Renderer, ShadowCaster, Vertex, flags, particle_flags};
 use glam::{Mat4, Quat, Vec3};
@@ -169,6 +170,38 @@ impl Default for DropPod {
             state: State::Idle,
             records: Vec::new(),
             cmds: Vec::new(),
+        }
+    }
+}
+
+/// The pod's frame in `show`, if the pod plays.
+fn pod_frame(show: Option<&Show>) -> Option<&Frame> {
+    match show {
+        Some(Show::DropPod(f)) => Some(f),
+        _ => None,
+    }
+}
+
+impl super::Drawer for DropPod {
+    fn draws(&self, show: &Show) -> bool {
+        pod_frame(Some(show)).is_some()
+    }
+
+    fn clear(&mut self, renderer: &mut Renderer) {
+        DropPod::clear(self, renderer);
+    }
+
+    fn update(&mut self, renderer: &mut Renderer, show: Option<&Show>, accent: [f32; 3]) {
+        DropPod::update(self, renderer, pod_frame(show), accent);
+    }
+
+    fn append(&self, lists: &mut DrawLists) {
+        DropPod::append(self, lists);
+    }
+
+    fn particles(&self, out: &mut Vec<ParticleInstance>, show: &Show, accent: [u8; 3], limit: usize) {
+        if let Some(f) = pod_frame(Some(show)) {
+            particles(out, f, accent, limit);
         }
     }
 }

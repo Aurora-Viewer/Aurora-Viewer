@@ -13936,7 +13936,7 @@ What the inventory must show with these scenarios:
 |---|---|
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
-| `AURORA_ARRIVAL_EFFECT=none\|drop-pod` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
+| `AURORA_ARRIVAL_EFFECT=none\|<effect>` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
@@ -14109,11 +14109,13 @@ What the inventory must show with these scenarios:
   normals in its place; by default it keeps its own. `AURORA_DLSS_RR_FAIL=1`
   has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
   super resolution and Preferences shows the refusal and Try again.
-- **`AURORA_ARRIVAL_EFFECT=none|drop-pod`** (`crate::arrival::Effect::for_launch`):
+- **`AURORA_ARRIVAL_EFFECT=none|<effect>`** (`crate::arrival::Effect::for_launch`):
   the teleport arrival effect of this launch only, whatever the setting
-  says, so that a test does not change the shared settings. `drop-pod` (or
-  `pod`) plays the drop pod after each teleport of our own avatar on a grid
-  or in the demo; `none` turns it off. Any other value leaves the setting.
+  says, so that a test does not change the shared settings. `<effect>` is
+  an effect's name in `arrival::EFFECTS` (case, dashes and spaces aside)
+  or one of its aliases, and plays after each teleport of our own avatar
+  on a grid or in the demo: today `drop-pod` (or `pod`); `1` the first
+  effect; `none` turns it off. Any other value leaves the setting.
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer
   statistics to the region's `ViewerStats` capability once the agent has

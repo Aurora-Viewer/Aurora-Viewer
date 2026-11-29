@@ -3,7 +3,8 @@
 //! jelly under the pointer (`ui/nameplate/fidget.rs`), and a click combo
 //! counts the clicks on each plate (`ui/nameplate/combo.rs`). A sample
 //! plate under them tries both as they are set. Our teleport arrivals can
-//! come in a drop pod (`crate::arrival`).
+//! play an arrival effect, one of `crate::arrival::EFFECTS` (the drop pod
+//! is the first): the drop-down lists them all.
 
 use super::super::cx::{Cx, Nothing, field};
 
@@ -34,18 +35,22 @@ pub fn page(cx: &mut Cx) {
             });
     });
     cx.group(tr!("ui-options-fun-arrival"), |cx| {
-        use crate::arrival::Effect;
-        if cx.s.arrival_effect != Effect::None && cx.s.reduce_motion {
+        use crate::arrival::{EFFECTS, Effect};
+        if cx.s.arrival_effect != Effect::NONE && cx.s.reduce_motion {
             cx.note(tr!("ui-options-fun-arrival-reduced-motion"));
         }
+        // None, then every effect of the registry
+        let choices: Vec<(Effect, &str)> = std::iter::once((Effect::NONE, tr!("ui-options-fun-arrival-none")))
+            .chain(EFFECTS.iter().filter_map(|e| Some((Effect::named(e.id)?, (e.label)()))))
+            .collect();
         cx.combo(
             tr!("ui-options-fun-arrival-effect"),
             tr!("ui-options-fun-arrival-effect-help"),
             &field!(arrival_effect),
-            &[
-                (Effect::None, tr!("ui-options-fun-arrival-none")),
-                (Effect::DropPod, tr!("ui-options-fun-arrival-drop-pod")),
-            ],
+            &choices,
         );
+        if let Some(e) = cx.s.arrival_effect.entry() {
+            cx.note((e.help)());
+        }
     });
 }
