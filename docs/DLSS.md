@@ -34,7 +34,7 @@ gets the whole zip (276 MB), kept in the temporary folder until the
 install ends or the licence is turned down. On Linux the viewer builds
 sl-ngx itself and needs only `g++` (or the compiler `CXX` names) and the
 Vulkan loader, about 118 MB of downloads (the files as they land; the
-setup script below counts git's compressed transfer of the same SDK files). A download that stalls for a
+setup script's figure below is git's compressed transfer of the SDK). A download that stalls for a
 minute fails, and the dialog says why. Then **Restart now** starts the
 viewer again with DLSS chosen.
 
@@ -79,18 +79,20 @@ over Link, 2026-11-24): both eyes drew DLSS, and the window drew it again
 after leaving VR. Not run in VR on Linux.
 After a graphics driver reset (the device lost and opened again), DLSS
 starts again on the new device, with any earlier refusal forgotten; if
-NVIDIA's library refuses it there, FSR draws. Nothing of NVIDIA's is called
-on a lost device. If NVIDIA's library is still busy on the lost device
-after a second, it is left as it is and the new device opens without DLSS:
-FSR draws, and Preferences says so. On Windows that lasts until the viewer
-restarts; on Linux the next device that opens with NVIDIA's library free
-starts DLSS again. The same
+NVIDIA's library refuses it there, FSR draws. On Windows that holds only
+where Streamline had not started on the lost device; otherwise DLSS stays
+off until the viewer restarts (*Windows*, below). Nothing of NVIDIA's
+is called on a lost device. If NVIDIA's library is still busy on the lost
+device after a second, it is left as it is and the new device opens
+without DLSS: FSR draws, and Preferences says so. The same
 holds when a closing window's render thread stays stuck in the GPU or
 the VR runtime with DLSS started on a device that still works: its DLSS
 is kept as it is, never ended under it, and the next device opens without
 DLSS. If that device was lost, or DLSS had not started, the next device
 starts DLSS as usual; if the thread returns later, its DLSS is shut down
-then, and the devices after it start DLSS again. When the video memory refuses what DLSS needs, FSR
+then, and the devices after it start DLSS again. On Linux, after a library
+still busy on a lost device, the next device that opens with it free
+starts DLSS again. When the video memory refuses what DLSS needs, FSR
 draws, Preferences says DLSS failed, and the next remake of the targets
 (a resize, a setting) tries again.
 Film export from the Director keeps the window's DLSS aside while it draws
@@ -103,7 +105,7 @@ leaves it on.
 Help › About and the Dev Toolbox name what drew the last frame: NVIDIA
 DLSS, DLAA or DLSS Ray Reconstruction, or FSR 3.1 while it stands in for
 DLSS. The crash report writes the same as `aa-dlss<mode>`, `aa-dlaa`,
-`aa-dlss-rr<mode>` or `aa-fsr<mode>`, the mode as its number.
+`aa-dlss-rr<mode>` or `aa-fsr<mode>`, the mode as the setting's number.
 While the window is being resized FSR draws, and DLSS is made once the
 size has held for a moment.
 With stochastic transparency on, the transparency pass keeps its own
@@ -196,7 +198,7 @@ library. On Linux the driver
 ships one (`libnvidia-ngx-builtin-dlssd.so`, in nvidia-utils 620), which
 NGX uses when the folder has none; the setup also installs the SDK's copy,
 which may be newer. On Windows it comes with Streamline's release. It costs more than super resolution alone. With
-the ray-traced shadows off, or where the card cannot trace, DLSS draws
+the ray-traced shadows or the shadows off, or where the card cannot trace, DLSS draws
 super resolution and the guides are not drawn; the choice stays saved. Ray
 Reconstruction never draws in the second camera or the VR eyes, which trace
 nothing. If
@@ -252,8 +254,9 @@ update*, above) and a second queue in the graphics family.
 **The fallback** (the first prototype), when the presenter cannot run: at
 the frame's end the generated frame is presented in the window image
 acquired at the frame's start, then the drawn one in a second. It has no
-Reflex. It runs until the setting is next turned off, the window goes
-behind another, or DLSS stops drawing, except while the
+Reflex. It runs until neither frame generation nor Reflex wants the
+presenter (both off, the window behind another, or DLSS not drawing:
+*Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
 presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
@@ -473,19 +476,22 @@ frame rate limit applies.
     second camera holding the
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
-    presenter not starting (a Vulkan result, a format it is not given,
-    an sl-ngx older than its presenter), or the presenter stopped: a
+    presenter not starting (a Vulkan result, a format it is not given),
+    or the presenter stopped: a
     frame not released within 1 s, a pause refused, or the video memory
     refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
     for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex call that fails turns Reflex off
-    on the running presenter with frame generation on; on a presenter
+    again before it refuses). A Reflex sleep or marker call that fails
+    turns Reflex off on the running presenter with frame generation on
+    (a mode refused is asked again at the next frame, the sleep and
+    markers going on); on a presenter
     running for Reflex alone, the presenter stops, Reflex stays off and
     the window presents itself again (the log says which).
-  Where Reflex cannot run at all (a device without its second queue, or a
-  driver without `VK_NV_low_latency2` and `VK_KHR_present_id`, under which
+  Where Reflex cannot run at all (an sl-ngx older than its presenter, a
+  device without its second queue, or a driver without
+  `VK_NV_low_latency2` or `VK_KHR_present_id`, under which
   the presenter still shows frame generation's frames, without Reflex),
   the presenter does not start for Reflex alone, and Preferences says
   Reflex is not available on Linux here; with frame generation on, its line says Reflex is off, and Off stays free
