@@ -1749,6 +1749,16 @@ impl World {
         true
     }
 
+    /// Whether the agent's position is a place in the main region. False
+    /// between a teleport's change of region (TeleportFinish) and its
+    /// arrival (AgentMovementComplete): `set_main_region` moves the agent
+    /// with the region on a border crossing only, so until the arrival
+    /// places it the position is still the one in the region left. What
+    /// turns it into a global position (voice) waits for the arrival.
+    pub fn agent_placed(&self) -> bool {
+        self.movement_complete || !self.teleporting
+    }
+
     /// How far what is kept in main-region coordinates outside the world
     /// (the camera) must move since last asked, after a border crossing.
     pub fn take_origin_shift(&mut self) -> Vec3 {
@@ -8429,6 +8439,54 @@ mod motion_tests {
             look_at: Vec3::X,
         });
         assert!(!world.awaiting_own_animations(Instant::now()), "a teleport in the region");
+    }
+
+    /// Between a teleport's change of region and its arrival the agent's
+    /// position is still the one in the region left: not a place in the
+    /// main region. A walk into the next region moves the position with the
+    /// region, and a teleport inside the region changes no region.
+    #[test]
+    fn the_agent_is_not_placed_between_a_region_change_and_the_arrival_of_a_teleport() {
+        let (mut world, handle) = teleport_fixture();
+        let east = handle + (256_u64 << 32);
+        world.agent.position = Vec3::new(250.0, 128.0, 25.0);
+        assert!(world.agent_placed());
+        world.begin_teleport(true);
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        world.apply(NetEvent::TeleportFinished {
+            handle: east,
+            flying: false,
+        });
+        assert!(world.agent_placed(), "the region left is still the main one");
+        world.apply(NetEvent::MainRegionChanged { handle: east });
+        assert_eq!(world.main_region, Some(east));
+        assert_eq!(world.agent.position, Vec3::new(250.0, 128.0, 25.0), "the place in the region left");
+        assert!(!world.agent_placed());
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: east,
+            position: Vec3::new(6.0, 128.0, 25.0),
+            look_at: Vec3::X,
+        });
+        assert_eq!(world.agent.position, Vec3::new(6.0, 128.0, 25.0));
+        assert!(world.agent_placed());
+
+        // walking back west: the position follows the region at once
+        world.agent.position = Vec3::new(-0.5, 128.0, 25.0);
+        world.apply(NetEvent::MainRegionChanged { handle });
+        assert!(!world.movement_complete);
+        assert_eq!(world.agent.position, Vec3::new(255.5, 128.0, 25.0));
+        assert!(world.agent_placed());
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: Vec3::new(255.4, 128.0, 25.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.agent_placed());
+
+        // a teleport inside the region
+        world.begin_teleport(false);
+        world.apply(NetEvent::TeleportLocal { flying: false });
+        assert!(world.agent_placed());
     }
 
     #[test]
