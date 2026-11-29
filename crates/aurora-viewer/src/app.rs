@@ -26587,6 +26587,13 @@ impl ApplicationHandler for App {
         self.hide_windows_for_exit();
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        // The background jobs end before the process does: a texture decode
+        // still running holds the renderer's staging memory, and the last
+        // reference dropped on its thread during `exit` crashed the viewer
+        // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
+        // yet are dropped, apart from the disk cache writes; the others run
+        // and are waited for. The decodes running take milliseconds.
+        self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
