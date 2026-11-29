@@ -430,7 +430,7 @@ pub(super) fn adult_clip(page: &str, html: &str) -> Option<FoundClip> {
     if !matches!(domain.as_str(), "redgifs.com" | "pornhub.com" | "xvideos.com") {
         return None;
     }
-    let player = metadata(html, &["og:video:secure_url", "og:video", "twitter:player"])?;
+    let player = metadata_url(html, &["og:video:secure_url", "og:video", "twitter:player"])?;
     let player_url = page_url.join(&player).ok()?;
     if bare_host(&player_url)? != domain {
         return None;
@@ -641,6 +641,20 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         return None;
     }
     let host = bare_host(url)?;
+    if host == "t.me" {
+        let parts = segments(url);
+        let ([channel, post] | ["s", channel, post]) = parts.as_slice() else {
+            return None;
+        };
+        if !(5..=32).contains(&channel.len())
+            || !channel.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || !(1..=12).contains(&post.len())
+            || !post.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        return Some((Service::Site, Step::Publisher(format!("https://t.me/{channel}/{post}?embed=1"))));
+    }
     if host == "clip.naver.com" {
         return Some((Service::Site, Step::Publisher(naver_clip_page(url)?)));
     }
@@ -677,6 +691,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
                 && id.starts_with("Y3JpZDovL")
                 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         }
+        ("dzen.ru", ["video", "watch", id]) => alnum(id, 6, 80),
         ("tver.jp", ["episodes", id]) => slug(id),
         ("nicovideo.jp" | "sp.nicovideo.jp", ["watch", id]) | ("nico.ms", [id]) => {
             ["sm", "so", "nm"].iter().any(|prefix| id.strip_prefix(prefix).is_some_and(digits))
@@ -694,7 +709,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         ("iqiyi.com", [id]) => id.strip_prefix("v_").is_some_and(html_id),
         ("v.youku.com", ["v_show", id]) => id.strip_prefix("id_").is_some_and(html_id),
         ("v.youku.com", ["video"]) => video_id.as_deref().is_some_and(slug),
-        ("mgtv.com", ["b", series, id]) => digits(series) && html_id(id),
+        ("mgtv.com", ["b" | "h", series, id]) => digits(series) && id.strip_suffix(".html").is_some_and(digits),
         _ => false,
     };
     if !safe {
@@ -709,6 +724,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         ("iesdouyin.com", ["share", "video", id]) => Url::parse(&format!("https://www.douyin.com/video/{id}")).ok()?,
         ("v.qq.com", ["x", "m", "play"]) => Url::parse(&format!("https://v.qq.com/x/page/{}.html", video_id?)).ok()?,
         ("v.youku.com", ["video"]) => Url::parse(&format!("https://v.youku.com/v_show/id_{}.html", video_id?)).ok()?,
+        ("mgtv.com", ["h", series, id]) => Url::parse(&format!("https://www.mgtv.com/b/{series}/{id}")).ok()?,
         _ => url.clone(),
     };
     if !matches!((host.as_str(), parts.as_slice()), ("pornhub.com", ["embed", _])) {
@@ -722,6 +738,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         page.query_pairs_mut().append_pair("viewkey", &key);
     }
     if host == "xiaohongshu.com" {
+        page.set_host(Some("www.xiaohongshu.com")).ok()?;
         for (key, value) in url
             .query_pairs()
             .filter(|(key, value)| matches!(key.as_ref(), "xsec_token" | "xsec_source") && slug(value))
@@ -770,9 +787,22 @@ fn arte_plays_only_the_embed_advertised_for_that_programme() {
 
 /// A public poster at the publisher or one of its own media hosts.
 pub(super) fn publisher_poster(page: &str, html: &str) -> Option<String> {
+    head_meta(html).find_map(|(key, value)| {
+        matches!(key.to_ascii_lowercase().as_str(), "og:image" | "og:image:url" | "twitter:image")
+            .then(|| publisher_image_url(page, &unescape(value)))
+            .flatten()
+    })
+}
+
+pub(super) fn publisher_image_url(page: &str, value: &str) -> Option<String> {
     let page = Url::parse(page).ok()?;
     let owner = bare_host(&page)?;
     let allowed: &[&str] = match owner.as_str() {
+        "vk.com" | "vkvideo.ru" => &["vkuser.net", "vk-cdn.net", "userapi.com", "vkvideo.ru"],
+        "rutube.ru" => &["rutube.ru", "rtbcdn.ru"],
+        "ok.ru" => &["okcdn.ru"],
+        "dzen.ru" => &["dzeninfra.ru", "yastatic.net"],
+        "t.me" => &["telesco.pe", "cdn-telegram.org", "cdn.telegram.org"],
         "pornhub.com" => &["phncdn.com"],
         "xvideos.com" => &["xvideos-cdn.com", "xvideos-cdn.net"],
         "onlyfans.com" => &["ofstatic.com"],
@@ -788,18 +818,14 @@ pub(super) fn publisher_poster(page: &str, html: &str) -> Option<String> {
         "tv.kakao.com" => &["kakaocdn.net"],
         "douyin.com" => &["douyinpic.com", "pstatp.com"],
         "kuaishou.com" => &["kwaicdn.com", "gifshow.com"],
-        "xiaohongshu.com" => &["xhscdn.com"],
+        "xiaohongshu.com" => &["xhscdn.com", "rednotecdn.com"],
         "v.qq.com" => &["qpic.cn", "gtimg.cn"],
         "iqiyi.com" => &["qiyi.com", "iqiyipic.com"],
         "v.youku.com" => &["ykimg.com"],
         "mgtv.com" => &["mgtv.com", "hunantv.com"],
         _ => &[],
     };
-    head_meta(html).find_map(|(key, value)| {
-        matches!(key.to_ascii_lowercase().as_str(), "og:image" | "og:image:url" | "twitter:image")
-            .then(|| publisher_image(&page, &owner, allowed, &unescape(value)))
-            .flatten()
-    })
+    publisher_image(&page, &owner, allowed, value)
 }
 
 fn publisher_image(page: &Url, owner: &str, allowed: &[&str], value: &str) -> Option<String> {
@@ -1028,6 +1054,14 @@ pub(super) fn metadata(html: &str, keys: &[&str]) -> Option<String> {
             .take(200)
             .collect();
         (!value.is_empty()).then_some(value)
+    })
+}
+
+fn metadata_url(html: &str, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        let (_, value) = head_meta(html).find(|(name, _)| name.eq_ignore_ascii_case(key))?;
+        let value = value.trim();
+        (!value.is_empty() && value.len() <= 4096).then(|| unescape(value))
     })
 }
 
@@ -1701,3 +1735,347 @@ pub(super) fn demo_clip(url: &str) -> Option<FoundClip> {
 #[cfg(test)]
 #[path = "services_tests.rs"]
 mod tests;
+
+pub(super) fn public_post_video_source(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !url.path().ends_with(".mp4")
+    {
+        return false;
+    }
+    let host = url.host_str().unwrap_or_default();
+    (["telesco.pe", "cdn-telegram.org", "cdn.telegram.org"]
+        .iter()
+        .any(|domain| super::in_domain(host, domain))
+        && url.path().starts_with("/file/"))
+        || ["xhscdn.com", "douyinvod.com", "kwaicdn.com"]
+            .iter()
+            .any(|domain| super::in_domain(host, domain))
+}
+
+pub(super) fn chinese_post_clip(page: &str, html: &str) -> Option<FoundClip> {
+    let host = bare_host(&Url::parse(page).ok()?)?;
+    let cdn = match host.as_str() {
+        "xiaohongshu.com" => "xhscdn.com",
+        "douyin.com" => "douyinvod.com",
+        "kuaishou.com" => "kwaicdn.com",
+        _ => return None,
+    };
+    let candidate = metadata_url(html, &["og:video:secure_url", "og:video:url", "og:video", "twitter:player:stream"])?;
+    let url = Url::parse(&candidate).ok()?;
+    if !super::in_domain(url.host_str()?, cdn) || !public_post_video_source(&url) {
+        return None;
+    }
+    Some(FoundClip {
+        clip: super::Clip::of(&candidate)?,
+        title: metadata(html, &["og:title", "twitter:title"])?,
+        channel: metadata(html, &["author", "og:site_name"]).unwrap_or_default(),
+        posters: publisher_poster(page, html).into_iter().collect(),
+        size: metadata(html, &["og:video:width"])
+            .and_then(|width| width.parse().ok())
+            .zip(metadata(html, &["og:video:height"]).and_then(|height| height.parse().ok())),
+    })
+}
+
+pub(super) struct PublicMediaPost {
+    pub post: super::PostInfo,
+    pub poster: Option<String>,
+    pub clip: Option<super::Clip>,
+}
+
+/// Mango TV's programme pages can advertise generic site metadata. Use the
+/// episode title only when the publisher's player names the requested episode.
+pub(super) fn mango_episode(page: &str, html: &str) -> Option<super::PostInfo> {
+    let page = Url::parse(page).ok()?;
+    if bare_host(&page).as_deref() != Some("mgtv.com") {
+        return None;
+    }
+    let parts = segments(&page);
+    let ["b", series, episode] = parts.as_slice() else { return None };
+    let episode = episode.strip_suffix(".html")?;
+    let player_matches = html.split("<div ").skip(1).any(|part| {
+        let Some((tag, _)) = part.split_once('>') else { return false };
+        let tag = &format!(" {tag}");
+        attribute(tag, "data-cid") == Some(series)
+            && attribute(tag, "data-vid") == Some(episode)
+            && attribute(tag, "class").is_some_and(|classes| classes.split_ascii_whitespace().any(|name| name == "c-player-video"))
+    });
+    if !player_matches {
+        return None;
+    }
+    let heading = html.split_once("<title>")?.1.split_once("</title>")?.0;
+    let (title, _) = heading.split_once(" - ")?;
+    let title = unescape(title).trim().chars().take(200).collect::<String>();
+    (!title.is_empty()).then(|| super::PostInfo {
+        title,
+        channel: "Mango TV".to_owned(),
+        summary: String::new(),
+    })
+}
+
+#[test]
+fn mango_episode_cards_require_the_requested_player() {
+    let html = r#"<title>Public episode - Mango TV</title><div class="c-player-video wrapper" data-cid="305080" data-vid="6402362">"#;
+    let page = "https://www.mgtv.com/b/305080/6402362.html";
+    assert!(matches!(
+        recognize("https://www.mgtv.com/h/305080/6402362.html"),
+        Some((Service::Site, Step::Publisher(resolved))) if resolved == page
+    ));
+    assert_eq!(mango_episode(page, html).unwrap().title, "Public episode");
+    assert!(mango_episode(page, &html.replace("6402362", "6402363")).is_none());
+}
+
+pub(super) fn telegram_post(page: &str, html: &str) -> Option<PublicMediaPost> {
+    let url = Url::parse(page).ok()?;
+    if url.host_str()? != "t.me" {
+        return None;
+    }
+    let parts = segments(&url);
+    let [channel, post] = parts.as_slice() else { return None };
+    let id = format!("{channel}/{post}");
+    let body = html.match_indices("data-post=\"").find_map(|(index, prefix)| {
+        let (widget_id, body) = html[index + prefix.len()..].split_once('"')?;
+        widget_id.eq_ignore_ascii_case(&id).then_some(body)
+    })?;
+    let body = body.split_once("data-post=\"").map_or(body, |(body, _)| body);
+    let body = body.split_once("tgme_widget_message_footer").map_or(body, |(body, _)| body);
+    let summary = body
+        .split_once("class=\"tgme_widget_message_text ")
+        .and_then(|(_, text)| text.split_once('>'))
+        .and_then(|(_, text)| text.split_once("</div>"))
+        .map(|(text, _)| {
+            let mut parts = text.split('<');
+            let first = parts.next().unwrap_or_default();
+            let content = std::iter::once(first)
+                .chain(parts.filter_map(|part| part.split_once('>').map(|(_, value)| value)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            unescape(&content)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(320)
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    let poster = body
+        .split('<')
+        .filter(|tag| tag.contains("tgme_widget_message_photo_wrap") || tag.contains("tgme_widget_message_video_thumb"))
+        .filter_map(|tag| attribute(tag.split_once('>')?.0, "style"))
+        .filter_map(|style| style.split_once("background-image:url('")?.1.split_once("')").map(|(src, _)| src))
+        .find_map(|src| publisher_image_url(page, &unescape(src)));
+    let clip = body
+        .split("<video")
+        .skip(1)
+        .filter(|video| video.starts_with(|character: char| character.is_ascii_whitespace() || character == '>'))
+        .filter_map(|video| video.split_once('>'))
+        .flat_map(|(tag, contents)| {
+            let nested_sources = contents
+                .split_once("</video>")
+                .into_iter()
+                .flat_map(|(contents, _)| contents.split("<source").skip(1))
+                .filter(|tag| tag.starts_with(|character: char| character.is_ascii_whitespace()))
+                .filter_map(|source| attribute(source.split_once('>')?.0, "src"));
+            attribute(tag, "src").into_iter().chain(nested_sources)
+        })
+        .map(unescape)
+        .find_map(|src| {
+            let parsed = Url::parse(&src).ok()?;
+            let host = parsed.host_str()?;
+            (["telesco.pe", "cdn-telegram.org", "cdn.telegram.org"]
+                .iter()
+                .any(|domain| super::in_domain(host, domain))
+                && public_post_video_source(&parsed))
+            .then(|| super::Clip::of(&src))
+            .flatten()
+        });
+    if summary.is_empty() && poster.is_none() && clip.is_none() {
+        return None;
+    }
+    let title = if clip.is_some() && !summary.is_empty() {
+        summary.chars().take(120).collect()
+    } else {
+        format!("@{id}")
+    };
+    Some(PublicMediaPost {
+        post: super::PostInfo {
+            title,
+            channel: "Telegram".to_owned(),
+            summary,
+        },
+        poster,
+        clip,
+    })
+}
+
+#[test]
+fn regional_post_media_matches_its_publisher() {
+    let html = r#"<div data-post="test_public/123"><video src="https://cdn1.telesco.pe/file/sample.mp4"></video>
+        <div class="tgme_widget_message_text js-message_text"><b>A public update</b> for everyone.</div>"#;
+    let post = telegram_post("https://t.me/test_public/123?embed=1", html).unwrap();
+    assert_eq!(post.post.summary, "A public update for everyone.");
+    assert!(post.clip.is_some());
+    assert!(telegram_post("https://t.me/test_public/124?embed=1", html).is_none());
+    assert!(
+        telegram_post("https://t.me/test_public/123?embed=1", &html.replace("telesco.pe", "example.net"))
+            .unwrap()
+            .clip
+            .is_none()
+    );
+
+    let html = r#"<div data-post="test_public/123"><video><source src="https://example.net/unrelated.mp4">
+        <source src="https://cdn1.telesco.pe/file/sample.mp4"></video></div>
+        <div data-post="test_public/124"><video></video><source src="https://cdn1.telesco.pe/file/elsewhere.mp4">
+        <div class="tgme_widget_message_text js-message_text">Just text</div></div>
+        <div data-post="test_public/125"><video src="https://cdn1.telesco.pe/file/other-post.mp4"></video></div>"#;
+    let post = telegram_post("https://t.me/Test_Public/123?embed=1", html).unwrap();
+    assert!(post.clip.is_some());
+    let post = telegram_post("https://t.me/test_public/124?embed=1", html).unwrap();
+    assert_eq!(post.post.summary, "Just text");
+    assert!(post.clip.is_none());
+
+    let html =
+        r#"<meta property="og:title" content="Travel note"><meta property="og:video" content="https://sns-video.xhscdn.com/demo.mp4">"#;
+    assert!(chinese_post_clip("https://www.xiaohongshu.com/explore/123abc", html).is_some());
+    assert!(chinese_post_clip("https://www.douyin.com/video/123", html).is_none());
+}
+
+/// Ignore the generic login page returned for expired or restricted note links.
+pub(super) fn rednote_post(page: &str, html: &str) -> Option<PublicMediaPost> {
+    let page_url = Url::parse(page).ok()?;
+    if bare_host(&page_url).as_deref() != Some("xiaohongshu.com") {
+        return None;
+    }
+    let same_note = |link: &str| {
+        let Ok(link) = page_url.join(link) else { return false };
+        if link.scheme() != "https" || bare_host(&link).as_deref() != Some("xiaohongshu.com") {
+            return false;
+        }
+        let original = segments(&page_url);
+        let other = segments(&link);
+        matches!(other.as_slice(), ["explore", _] | ["discovery", "item", _]) && original.last() == other.last()
+    };
+    if metadata_url(html, &["og:url"]).is_some_and(|url| !same_note(&url)) {
+        return None;
+    }
+    let structured = html.split("<script ").skip(1).find_map(|script| {
+        let (tag, rest) = script.split_once('>')?;
+        if attribute(&format!(" {tag}"), "type") != Some("application/ld+json") {
+            return None;
+        }
+        let item: serde_json::Value = serde_json::from_str(rest.split_once("</script>")?.0).ok()?;
+        matches!(item["@type"].as_str(), Some("VideoObject" | "SocialMediaPosting" | "Article"))
+            .then_some(item)
+            .filter(|item| item["url"].as_str().is_some_and(same_note))
+    });
+    let text = |key: &str, limit: usize| -> Option<String> {
+        let value = structured.as_ref()?.get(key)?.as_str()?.trim();
+        (!value.is_empty()).then(|| value.chars().take(limit).collect())
+    };
+    let title = text("headline", 200)
+        .or_else(|| text("name", 200))
+        .or_else(|| metadata(html, &["og:title", "twitter:title"]))?;
+    let lower = title.to_ascii_lowercase();
+    if lower.starts_with("log in") || lower.starts_with("sign in") || title.contains("登录") {
+        return None;
+    }
+    let summary = text("description", 320)
+        .or_else(|| metadata(html, &["og:description", "twitter:description"]))
+        .unwrap_or_default();
+    let channel = structured
+        .as_ref()
+        .and_then(|note| note["author"]["name"].as_str())
+        .map(|name| name.chars().take(80).collect())
+        .or_else(|| metadata(html, &["author", "og:site_name"]))
+        .unwrap_or_else(|| "RedNote".to_owned());
+    let poster = structured
+        .as_ref()
+        .and_then(|note| {
+            let image = note.get("image").or_else(|| note.get("thumbnailUrl"))?;
+            image
+                .as_str()
+                .or_else(|| image.get(0)?.as_str())
+                .or_else(|| image.get("url")?.as_str())
+        })
+        .and_then(|image| publisher_image_url(page, image))
+        .or_else(|| publisher_poster(page, html));
+    let clip = structured
+        .as_ref()
+        .filter(|note| note["@type"].as_str() == Some("VideoObject"))
+        .and_then(|note| Url::parse(note["contentUrl"].as_str()?).ok())
+        .filter(|url| url.host_str().is_some_and(|host| super::in_domain(host, "xhscdn.com")) && public_post_video_source(url))
+        .and_then(|url| super::Clip::of(url.as_str()))
+        .or_else(|| chinese_post_clip(page, html).map(|found| found.clip));
+    Some(PublicMediaPost {
+        post: super::PostInfo { title, channel, summary },
+        poster,
+        clip,
+    })
+}
+
+#[test]
+fn rednote_distinguishes_a_public_post_from_the_login_card() {
+    let page = "https://www.xiaohongshu.com/explore/abc123";
+    let login = r#"<meta property="og:title" content="Log in - rednote">"#;
+    assert!(rednote_post(page, login).is_none());
+    let photo = r#"<script type="application/ld+json">{"@type":"SocialMediaPosting","url":"https://www.xiaohongshu.com/discovery/item/abc123","headline":"A walk","description":"A text note","image":["https://img.xhscdn.com/photo.webp"]}</script>"#;
+    let note = rednote_post(page, photo).unwrap();
+    assert_eq!(note.post.summary, "A text note");
+    assert!(note.poster.is_some() && note.clip.is_none());
+    assert!(rednote_post(page, &photo.replace("abc123", "other")).is_none());
+}
+
+pub(super) fn douyin_embed_endpoint(page: &str) -> Option<Url> {
+    let page = Url::parse(page).ok()?;
+    if page.scheme() != "https" || bare_host(&page).as_deref() != Some("douyin.com") {
+        return None;
+    }
+    let parts = segments(&page);
+    let ["video", id] = parts.as_slice() else { return None };
+    if !(15..=24).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Url::parse_with_params(
+        "https://open.douyin.com/api/douyin/v1/video/get_iframe_by_video",
+        [("video_id", *id)],
+    )
+    .ok()
+}
+
+pub(super) fn douyin_embed(page: &str, body: &[u8]) -> Option<FoundClip> {
+    let request = douyin_embed_endpoint(page)?;
+    let (_, id) = request.query_pairs().next()?;
+    let expected = format!("https://www.douyin.com/video/{id}");
+    let response: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if response["err_no"].as_i64()? != 0 {
+        return None;
+    }
+    let video = &response["data"];
+    let (_, tag) = video["iframe_code"].as_str()?.split_once("<iframe ")?;
+    let src = unescape(attribute(&format!(" {}", tag.split_once('>')?.0), "src")?);
+    let url = Url::parse(&src).ok()?;
+    let player = super::hosted::Hosted::of(&url).filter(super::hosted::Hosted::regional)?;
+    if player.page() != expected {
+        return None;
+    }
+    Some(FoundClip {
+        clip: super::Clip::of(&src)?,
+        title: video["video_title"].as_str()?.chars().take(200).collect(),
+        channel: "Douyin".to_owned(),
+        posters: Vec::new(),
+        size: video["video_width"].as_f64().zip(video["video_height"].as_f64()),
+    })
+}
+
+#[test]
+fn official_douyin_embed_only_plays_the_requested_item() {
+    let page = "https://www.douyin.com/video/7616708656440085779";
+    let payload = br#"{"err_no":0,"data":{"video_title":"Official video","video_width":1920,"video_height":1080,
+        "iframe_code":"<iframe src=\"https://open.douyin.com/player/video?vid=7616708656440085779&amp;autoplay=0\"></iframe>"}}"#;
+    assert_eq!(douyin_embed(page, payload).unwrap().size, Some((1920.0, 1080.0)));
+    assert!(douyin_embed("https://www.douyin.com/video/7356906132482428172", payload).is_none());
+    assert!(douyin_embed(page, br#"{"err_no":28003004}"#).is_none());
+}
