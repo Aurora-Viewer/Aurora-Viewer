@@ -197,8 +197,9 @@ ships one (`libnvidia-ngx-builtin-dlssd.so`, in nvidia-utils 620), which
 NGX uses when the folder has none; the setup also installs the SDK's copy,
 which may be newer. On Windows it comes with Streamline's release. It costs more than super resolution alone. With
 the ray-traced shadows off, or where the card cannot trace, DLSS draws
-super resolution and the guides are not drawn; the choice stays saved. The
-second camera and the VR eyes always draw super resolution. If
+super resolution and the guides are not drawn; the choice stays saved. Ray
+Reconstruction never draws in the second camera or the VR eyes, which trace
+nothing. If
 Streamline refuses Ray Reconstruction, or the video memory refuses its guides or
 the render targets only it reads, DLSS falls back to super resolution, and
 the log says why; the refusal holds for that card until **Try again**
@@ -472,9 +473,10 @@ frame rate limit applies.
     second camera holding the
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
-    presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a frame not released within 1 s, a pause
-    refused, or the video memory refusing its ring. Each refusal holds
+    presenter not starting (a Vulkan result, a format it is not given,
+    an sl-ngx older than its presenter), or the presenter stopped: a
+    frame not released within 1 s, a pause refused, or the video memory
+    refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
     for frame generation, a presenter that stopped can then wait up to 1 s
@@ -482,15 +484,11 @@ frame rate limit applies.
     on the running presenter with frame generation on; on a presenter
     running for Reflex alone, the presenter stops, Reflex stays off and
     the window presents itself again (the log says which).
-  - **An sl-ngx older than its presenter** is found only when the
-    presenter starts: Reflex is refused, and Preferences says why under
-    the list.
   Where Reflex cannot run at all (a device without its second queue, or a
-  driver without `VK_NV_low_latency2`, under which the presenter still
-  shows frame generation's frames, without Reflex), the presenter does not
-  start for Reflex alone, and Preferences says Reflex is not available on
-  Linux here;
-  with frame generation on, its line says Reflex is off, and Off stays free
+  driver without `VK_NV_low_latency2` and `VK_KHR_present_id`, under which
+  the presenter still shows frame generation's frames, without Reflex),
+  the presenter does not start for Reflex alone, and Preferences says
+  Reflex is not available on Linux here; with frame generation on, its line says Reflex is off, and Off stays free
   in the list.
 
 ## Which DLSS version
