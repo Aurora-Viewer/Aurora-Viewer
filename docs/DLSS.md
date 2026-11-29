@@ -20,6 +20,31 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
 `dlss-setup.ps1` on Windows. From a source checkout, run them from the
 `scripts` folder.
 
+## Build it yourself
+
+DLSS is not in the published downloads. To use it, build the viewer with the
+`dlss` feature, for your own use. You need an NVIDIA RTX card (frame
+generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
+on Windows, the Visual Studio C++ build tools. On Linux, see first
+[Installing on Linux](LINUX.md#building-from-source).
+
+```powershell
+git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
+cd aurora-viewer
+git checkout v0.9.14
+cargo build --release -p aurora-viewer --features aurora-viewer/dlss
+./target/release/aurora-viewer.exe
+```
+
+On Linux the viewer is `./target/release/aurora-viewer`. Then choose
+**NVIDIA DLSS** in Preferences › Graphics › Anti-aliasing and follow
+**Accept and install** (below).
+
+- **Keep your build for yourself:** do not redistribute it. The licence
+  permission needed to distribute a viewer with DLSS is not in place.
+- **Do not use the viewer's Update on your own build:** it installs the
+  official package, without DLSS. Take the new version's tag and build again.
+
 ## Install
 
 **From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
