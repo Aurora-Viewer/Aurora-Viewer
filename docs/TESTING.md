@@ -8726,7 +8726,11 @@ failure. Grid validation and any paid upload are performed by the human.
   `835,1240,1310` for the click modes. Add `AURORA_DEMO_SOUND=1` to hear the
   existing sounds. `emote`: the second IM and the group's are emotes
   ("/me waves…"); their toasts read "Nova Exemple waves…" and "Tess Touch
-  is setting up…", never "/me". Capture at `900,960`.
+  is setting up…", never "/me". Capture at `900,960`. `display`: the case
+  of #5248 reproduced, the group message from "surekthx Resident" (chosen
+  display name "Rina Regular") saying "What battle are we preparing for
+  lol", and Nova's display name "Nova ✦ Example": the toasts name the
+  sender with the display name, as the chat headers do. Capture at `960`.
 - **`AURORA_DEMO_CONV_BUTTON=1|mute|still|menu`**: the Conversations window
   closed, Tess says something in nearby chat at frame 700 and Nova writes an
   IM at 900. The demo's group chat already lit the chat island's button

@@ -8101,6 +8101,7 @@ demo-toast-hello = やあ！広場にいるよ 😄
 demo-restart-toast = 今夜のコンサート来る？
 demo-toast-are-you-there = いる？新しい噴水を見においで ✨
 demo-toast-group-message = ミーティングは10分後にステージで始まります
+demo-toast-conference-message = なんの戦いの準備をしてるのwww
 demo-toast-emote = が噴水から手を振っています 👋
 demo-toast-group-emote = がステージを準備しています
 demo-friend-prompt-message = こんにちは！昨夜ラグーンのパーティーで会ったよね。これからも連絡取り合わない？🌊

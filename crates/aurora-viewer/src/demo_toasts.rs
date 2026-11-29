@@ -5,8 +5,9 @@
 //! closed / minimized before it). The Conversations button flashes while
 //! the window is closed, its bar while it is minimized. `emote`: the second
 //! message and the group's are emotes ("/me …"), toasted as "Name …".
-//! `display`: Nova and Tess have chosen display names, different from their
-//! legacy ones, so that a toast shows which of the two it uses (#5248).
+//! `display`: the reported case reproduced (#5248): the group message comes
+//! from "surekthx Resident", whose chosen display name is "Rina Regular",
+//! and Nova's too, so that the toasts show which of the two names they use.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
@@ -48,8 +49,9 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
     let emote = mode().as_deref() == Some("emote");
     let said = |plain: &str, as_emote: &str| if emote { format!("/me {as_emote}") } else { plain.to_owned() };
     match frame {
-        // `display`: names chosen by the residents, different from their
-        // legacy ones, so that a toast shows which of the two it uses.
+        // `display`: the names of the report, chosen by the residents
+        // (surekthx Resident is now Rina Regular), so that a toast shows
+        // which of the two it uses.
         500 if mode().as_deref() == Some("display") => vec![NetEvent::DisplayNames {
             names: vec![
                 aurora_net::AvatarNameData {
@@ -62,10 +64,10 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
                 },
                 aurora_net::AvatarNameData {
                     id: DEMO_TESS,
-                    username: "tess.example".into(),
-                    display_name: "Tess ✦ Touch".into(),
-                    legacy_first: "Tess".into(),
-                    legacy_last: "Touch".into(),
+                    username: "surekthx.resident".into(),
+                    display_name: "Rina Regular".into(),
+                    legacy_first: "surekthx".into(),
+                    legacy_last: "Resident".into(),
                     ..Default::default()
                 },
             ],
@@ -98,18 +100,26 @@ pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
             &said(aurora_i18n::tr!("demo-toast-are-you-there"), aurora_i18n::tr!("demo-toast-emote")),
             b"",
         )],
-        940 => vec![im(
-            agent,
-            DEMO_TESS,
-            "Tess Touch",
-            17,
-            DEMO_GROUP1,
-            &said(
-                aurora_i18n::tr!("demo-toast-group-message"),
-                aurora_i18n::tr!("demo-toast-group-emote"),
-            ),
-            b"Aurora Builders\0",
-        )],
+        940 => {
+            let display = mode().as_deref() == Some("display");
+            let text = if display {
+                aurora_i18n::tr!("demo-toast-conference-message").to_owned()
+            } else {
+                said(
+                    aurora_i18n::tr!("demo-toast-group-message"),
+                    aurora_i18n::tr!("demo-toast-group-emote"),
+                )
+            };
+            vec![im(
+                agent,
+                DEMO_TESS,
+                if display { "surekthx Resident" } else { "Tess Touch" },
+                17,
+                DEMO_GROUP1,
+                &text,
+                b"Aurora Builders\0",
+            )]
+        }
         _ => Vec::new(),
     }
 }

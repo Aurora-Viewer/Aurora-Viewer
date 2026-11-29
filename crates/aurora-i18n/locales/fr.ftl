@@ -8210,6 +8210,7 @@ demo-toast-hello = Coucou ! Je suis sur la place 😄
 demo-restart-toast = Tu viens au concert ce soir ?
 demo-toast-are-you-there = Tu es là ? Viens voir la nouvelle fontaine ✨
 demo-toast-group-message = La réunion commence dans dix minutes sur la scène
+demo-toast-conference-message = Pour quelle bataille on se prépare mdr
 demo-toast-emote = fait signe depuis la fontaine 👋
 demo-toast-group-emote = installe la scène
 demo-friend-prompt-message = Coucou ! On s'est croisés à la fête du lagon hier soir, on reste en contact ? 🌊
