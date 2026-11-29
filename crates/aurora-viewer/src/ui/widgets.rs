@@ -965,16 +965,19 @@ impl<'a> Floater<'a> {
         !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
     }
 
-    /// An egui area can be moved by its body too. Only a press on the
-    /// previous pass's visible title hit target may tear it off.
-    fn title_drag_armed(ctx: &egui::Context, window: egui::Id) -> bool {
+    /// Save the floater's position before egui moves it. A press on the
+    /// previous pass's visible title hit target is required for tear-off.
+    fn title_drag_origin(ctx: &egui::Context, window: egui::Id) -> Option<egui::Pos2> {
         let (down, press) = ctx.input(|i| {
             (
                 i.pointer.primary_down(),
                 i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(),
             )
         });
-        let armed_id = window.with("tearoff_title_press");
+        if !down {
+            return None;
+        }
+        let press_id = window.with("tearoff_title_press");
         if let Some(press) = press {
             let in_title = [
                 "title_double_click",
@@ -986,9 +989,14 @@ impl<'a> Floater<'a> {
                 ctx.read_response(window.with(part))
                     .is_some_and(|r| r.interact_rect.contains(press))
             });
-            ctx.data_mut(|d| d.insert_temp(armed_id, in_title));
+            let origin = if in_title {
+                ctx.memory(|memory| memory.area_rect(window)).map(|rect| rect.min)
+            } else {
+                None
+            };
+            ctx.data_mut(|d| d.insert_temp(press_id, origin));
         }
-        down && ctx.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false)
+        ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(press_id)).flatten()
     }
 
     /// Whether the floater's armed move drag crossed the viewer viewport edge.
@@ -1124,7 +1132,8 @@ impl<'a> Floater<'a> {
 
     /// Show the floater; `open` is cleared by the close button.
     pub fn show<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        super::layout::set_partial_outside(ctx, egui::Id::unique(self.id), self.partial_outside);
+        let window_id = egui::Id::unique(self.id);
+        super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
         let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role);
         // A window outside the viewer's stays up while the interface is
@@ -1132,10 +1141,8 @@ impl<'a> Floater<'a> {
         // covers nothing of the world. It is still counted with the hidden
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
-        let stays_outside = *open && self.goes_outside() && {
-            let window_id = egui::Id::unique(self.id);
-            crate::outside::wanted(ctx, window_id) && !super::layout::reset_pending(ctx, window_id)
-        };
+        let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
             // as it does the windows it toggles itself
@@ -1152,14 +1159,13 @@ impl<'a> Floater<'a> {
             return None;
         }
         if !*open {
-            crate::outside::clear_start_drag(ctx, egui::Id::unique(self.id));
+            crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
             return None;
         }
-        if self.goes_outside() && crate::outside::wanted(ctx, egui::Id::unique(self.id)) {
-            let window_id = egui::Id::unique(self.id);
+        if outside {
             if !super::layout::reset_pending(ctx, window_id) {
                 return self.show_outside(ctx, p, open, body);
             }
@@ -1171,7 +1177,13 @@ impl<'a> Floater<'a> {
         let min_id = egui::Id::unique((self.id, "minimized"));
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
-        let reset = super::layout::take_reset(ctx, egui::Id::unique(self.id));
+        let reset = super::layout::take_reset(ctx, window_id);
+        let return_pos = ctx.data_mut(|d| {
+            let id = window_id.with(TEAROFF_RETURN_POS);
+            let pos = d.get_persisted::<egui::Pos2>(id)?;
+            d.remove::<egui::Pos2>(id);
+            (!reset).then_some(pos)
+        });
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
@@ -1276,8 +1288,11 @@ impl<'a> Floater<'a> {
         let mut drag_outside = None;
         let mut reset_one = false;
         let mut out = None;
-        let window_id = egui::Id::unique(self.id);
-        let tearoff_armed = self.goes_outside() && !self.headless && Self::title_drag_armed(ctx, window_id);
+        let tearoff_origin = if self.goes_outside() && !self.headless {
+            Self::title_drag_origin(ctx, window_id)
+        } else {
+            None
+        };
         let title_field_id = window_id.with("title_rename_field");
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
@@ -1296,16 +1311,19 @@ impl<'a> Floater<'a> {
             super::layout::reanchor(ctx, window_id);
             ctx.data_mut(|d| d.insert_temp(window_id.with(PLACE_POS), self.default_pos));
         }
-        let opening = self.cascade.and_then(|group| {
-            cascade::prepare(
-                ctx,
-                window_id,
-                group,
-                egui::Rect::from_min_size(self.default_pos, expanded),
-                work,
-                self.min_size,
-            )
-        });
+        let opening = self
+            .cascade
+            .and_then(|group| {
+                cascade::prepare(
+                    ctx,
+                    window_id,
+                    group,
+                    egui::Rect::from_min_size(self.default_pos, expanded),
+                    work,
+                    self.min_size,
+                )
+            })
+            .filter(|_| return_pos.is_none());
         // A window as tall as its content (fixed, or of automatic height)
         // whose content is taller than the room scrolls it, from the frame
         // after the one that showed it too tall, and for as long as it is.
@@ -1391,7 +1409,7 @@ impl<'a> Floater<'a> {
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
         let slot = super::layout::slot(ctx, window_id);
-        if opening.is_some() {
+        if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
         }
         let mut asked = opening.as_ref().map(|o| o.pos).or(slot.pos);
@@ -1439,7 +1457,10 @@ impl<'a> Floater<'a> {
         } else {
             w.constrain_to(slot.limits.unwrap_or_else(|| super::layout::reach(room, size, edges)))
         };
-        if let Some(pos) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS))) {
+        let placed_pos = ctx
+            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
+            .or(return_pos);
+        if let Some(pos) = placed_pos {
             asked = Some(pos);
             if self.cascade.is_some() {
                 cascade::placed(ctx, window_id);
@@ -1766,14 +1787,13 @@ impl<'a> Floater<'a> {
             let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
             // A snapped group moves inside the viewer as a block.
             if Self::dragged_outside_viewport(
-                tearoff_armed && slot.limits.is_none(),
+                tearoff_origin.is_some() && slot.limits.is_none(),
                 ctx.dragged_id(),
                 window_id,
                 pointer,
                 viewport,
             ) {
-                go_outside = true;
-                drag_outside = pointer;
+                drag_outside = pointer.zip(tearoff_origin);
             }
             if content_sized {
                 let too_tall = if scrolls {
@@ -1850,14 +1870,15 @@ impl<'a> Floater<'a> {
             if self.cascade.is_some() {
                 cascade::hidden(ctx, window_id);
             }
-        } else if go_outside {
+        } else if go_outside || drag_outside.is_some() {
             // (it comes back expanded, where and as large as it was; a
             // compact view stays the view it has, outside too)
             if self.compact_minimized.is_none() {
                 unminimize_quietly(ctx, self.id);
             }
             crate::outside::want(ctx, window_id, true);
-            if let Some(pointer) = drag_outside {
+            if let Some((pointer, origin)) = drag_outside {
+                ctx.data_mut(|d| d.insert_persisted(window_id.with(TEAROFF_RETURN_POS), origin));
                 crate::outside::start_drag(ctx, window_id, pointer);
             }
         } else if reset_one {
@@ -2573,6 +2594,8 @@ const OUTSIDE_ICON: &str = "app-window-filled";
 const INSIDE_ICON: &str = "picture-in-picture-filled";
 /// The size a window had outside the viewer's, kept with the layout.
 pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
+/// The floater's position before the tear-off, kept until it returns inside.
+const TEAROFF_RETURN_POS: &str = "tearoff_return_pos";
 /// The windows that never leave the viewer's. The Dev Toolbox: its tools
 /// read the world under the pointer of the viewer's window and draw over
 /// it.

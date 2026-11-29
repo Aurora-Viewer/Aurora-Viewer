@@ -76,27 +76,36 @@ fn only_an_eligible_title_bar_drag_past_the_viewer_edge_tears_off() {
 }
 
 #[test]
-fn a_title_drag_tears_off_and_reattaches_without_holding_the_pointer() {
+fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
     let p = crate::theme::Theme::default().palette();
     let name = "test tear-off gesture";
     let id = egui::Id::unique(name);
-    for from_title in [false, true] {
+    for (from_title, group) in [(false, None), (true, None), (true, Some(CascadeGroup::Texture))] {
         let mut frames = elide_tests::Frames::new();
         let mut open = true;
         let mut body_point = egui::Pos2::ZERO;
+        let floater = || {
+            let floater = window(name).silent();
+            if let Some(group) = group { floater.cascade(group) } else { floater }
+        };
         {
             let mut draw = |ui: &mut egui::Ui| {
-                window(name).silent().show(ui.ctx(), &p, &mut open, |ui| {
+                crate::ui::layout::frame(ui.ctx(), &p, false);
+                floater().show(ui.ctx(), &p, &mut open, |ui| {
                     body_point = ui.cursor().min + egui::vec2(35.0, 25.0);
                 });
             };
             frames.run(Vec::new(), &mut draw);
+            move_floater(&frames.ctx, name, egui::pos2(220.0, 130.0));
+            frames.run(Vec::new(), &mut draw);
             frames.run(Vec::new(), &mut draw);
         }
+        let start = frames.ctx.memory(|memory| memory.area_rect(id)).expect("initial floater rect");
         let title = frames.ctx.read_response(id.with("title_double_click")).unwrap().interact_rect;
         let press = if from_title { title.center() } else { body_point };
         let mut draw = |ui: &mut egui::Ui| {
-            window(name).silent().show(ui.ctx(), &p, &mut open, |_| {});
+            crate::ui::layout::frame(ui.ctx(), &p, false);
+            floater().show(ui.ctx(), &p, &mut open, |_| {});
         };
         frames.run(
             vec![
@@ -110,6 +119,14 @@ fn a_title_drag_tears_off_and_reattaches_without_holding_the_pointer() {
             ],
             &mut draw,
         );
+        for delta in [egui::vec2(60.0, 40.0), egui::vec2(120.0, 80.0)] {
+            frames.run(vec![egui::Event::PointerMoved(press + delta)], &mut draw);
+        }
+        assert!(!crate::outside::wanted(&frames.ctx, id));
+        if from_title {
+            let moved = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater dragged inside");
+            assert_ne!(moved.min, start.min);
+        }
         let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
         frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
         assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title);
@@ -128,6 +145,7 @@ fn a_title_drag_tears_off_and_reattaches_without_holding_the_pointer() {
         crate::outside::want(&frames.ctx, id, false);
         frames.run(vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))], &mut draw);
         let reattached = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater back inside");
+        assert_eq!(reattached.min, start.min);
         frames.run(vec![egui::Event::PointerMoved(egui::pos2(700.0, 600.0))], &mut draw);
         assert_eq!(frames.ctx.memory(|memory| memory.area_rect(id)), Some(reattached));
     }
