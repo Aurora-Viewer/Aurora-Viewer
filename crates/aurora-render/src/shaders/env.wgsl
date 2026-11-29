@@ -1671,7 +1671,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     let wake=water_wake_at(in.world_pos.xy,in.level,bed.y);
     let furrow=1.0-smoothstep(0.003,0.035,-wake.z)*0.7;
     // the GPU's finer maps of the wind sea, when on (water_fx_fine)
-    var fine=WaterFine(vec2<f32>(0.0),0.0,0.0,0.0);
+    var fine=WaterFine(vec2<f32>(0.0),0.0,0.0);
     // the gradient of its fold on the water (per metre), for the small
     // crests' lips below: taken here, while the control flow is uniform
     // (screen derivatives are not allowed after the underwater return)

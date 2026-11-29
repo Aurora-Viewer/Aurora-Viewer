@@ -2,7 +2,7 @@
 //! (shaders/water_ocean.wgsl): the short cascade's waves on a grid twice as
 //! fine as the CPU's (the same waves, so the surface the CPU floats
 //! boats on is the one drawn), and a finest cascade of ripples down to some
-//! 4 cm. The surface reads their slopes, folds and lingering foam per pixel
+//! 4 cm. The surface reads their slopes and folds per pixel
 //! through mips (frame group binding 36, common.wgsl `water_fx_fine`): at
 //! 128² the CPU's maps left the short waves two or three texels long, and
 //! interpolated they drew round blobs instead of the sharp facets that
@@ -11,8 +11,10 @@
 use crate::pipeline_cache::CachedPipelines;
 use crate::water_fft::{FINE_N, FINE_TILE, OCEAN_TILES, OceanMaps};
 
-/// Map layers: per cascade its displacement and its slopes, then the foam.
-const LAYERS: u32 = 5;
+/// Map layers: per cascade its displacement and its slopes. (The foam the
+/// crests leave is the CPU's alone, `water_fft::Ocean::linger`: a fifth
+/// layer of the GPU's own foam, kept frame to frame, was never read.)
+const LAYERS: u32 = 4;
 const MIPS: u32 = FINE_N.trailing_zeros() + 1;
 
 #[repr(C)]
@@ -20,9 +22,6 @@ const MIPS: u32 = FINE_N.trailing_zeros() + 1;
 struct Params {
     time: [f32; 4],
     wind: [f32; 4],
-    /// x: the wind's speed (m/s), y, z: how fast each cascade's crests
-    /// carry their foam (`water_fft::ride_speed`)
-    ride: [f32; 4],
 }
 
 pub(crate) struct OceanGpu {
@@ -37,12 +36,9 @@ pub(crate) struct OceanGpu {
     columns: wgpu::ComputePipeline,
     unpack: wgpu::ComputePipeline,
     mip: wgpu::ComputePipeline,
-    /// Per foam buffer read (the other is written): the passes' group.
-    groups: [wgpu::BindGroup; 2],
+    group: wgpu::BindGroup,
     mip_groups: Vec<wgpu::BindGroup>,
-    flip: usize,
     generation: Option<u64>,
-    last_time: Option<f64>,
     /// Whether the maps hold this frame's sea (`encode` runs).
     pub ready: bool,
 }
@@ -94,7 +90,6 @@ impl OceanGpu {
             bytemuck::bytes_of(&Params {
                 time: [0.0; 4],
                 wind: [1.0, 0.0, OCEAN_TILES[1], FINE_TILE],
-                ride: [0.0; 4],
             }),
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
@@ -109,11 +104,6 @@ impl OceanGpu {
         };
         let fields = buffer("water fine fields", complex);
         let spare = buffer("water fine fields (rows)", complex);
-        let foam = [
-            // (per cascade the foam left behind, then the foam riding on)
-            buffer("water fine foam", (4 * FINE_N * FINE_N * 4) as u64),
-            buffer("water fine foam", (4 * FINE_N * FINE_N * 4) as u64),
-        ];
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("water fine maps"),
             source: wgpu::ShaderSource::Wgsl(crate::water_shader_source(
@@ -151,12 +141,10 @@ impl OceanGpu {
                     },
                     count: None,
                 },
-                storage(2, false),
-                storage(3, false),
-                storage(4, true),
-                storage(5, false),
+                storage(2),
+                storage(3),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 6,
+                    binding: 4,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
@@ -192,43 +180,32 @@ impl OceanGpu {
             ..Default::default()
         });
         let top = array(0, 1);
-        let group = |read: usize| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("water fine maps"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: params.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&h0_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: fields.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: spare.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: foam[read].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: foam[1 - read].as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&top),
-                    },
-                ],
-            })
-        };
-        let groups = [group(0), group(1)];
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("water fine maps"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&h0_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: fields.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: spare.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&top),
+                },
+            ],
+        });
         let mip_layout = mip.get_bind_group_layout(0);
         let mip_groups = (1..MIPS)
             .map(|level| {
@@ -258,11 +235,9 @@ impl OceanGpu {
             columns,
             unpack,
             mip,
-            groups,
+            group,
             mip_groups,
-            flip: 0,
             generation: None,
-            last_time: None,
             ready: false,
         }
     }
@@ -297,24 +272,11 @@ impl OceanGpu {
                 },
             );
         }
-        // (the foam's step: none across a jump of the clock or the loop)
-        let dt = match self.last_time {
-            Some(before) if maps.fine_time >= before && maps.fine_time - before < 1.0 => (maps.fine_time - before) as f32,
-            _ => 0.0,
-        };
-        self.last_time = Some(maps.fine_time);
         let params = Params {
-            time: [maps.fine_time as f32, maps.chop, maps.scale, dt],
+            time: [maps.fine_time as f32, maps.chop, maps.scale, 0.0],
             wind: [maps.toward[0], maps.toward[1], OCEAN_TILES[1], FINE_TILE],
-            ride: [
-                maps.speed,
-                crate::water_fft::ride_speed(1, maps.speed),
-                crate::water_fft::ride_speed(2, maps.speed),
-                0.0,
-            ],
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params));
-        self.flip ^= 1;
         self.ready = true;
     }
 
@@ -327,7 +289,7 @@ impl OceanGpu {
             label: Some("water fine maps"),
             timestamp_writes: None,
         });
-        pass.set_bind_group(0, &self.groups[self.flip], &[]);
+        pass.set_bind_group(0, &self.group, &[]);
         pass.set_pipeline(&self.spectrum);
         pass.dispatch_workgroups(n / 16, n / 16, 2);
         pass.set_pipeline(&self.rows);
@@ -345,12 +307,12 @@ impl OceanGpu {
     }
 }
 
-fn storage(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+fn storage(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
         ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
+            ty: wgpu::BufferBindingType::Storage { read_only: false },
             has_dynamic_offset: false,
             min_binding_size: None,
         },

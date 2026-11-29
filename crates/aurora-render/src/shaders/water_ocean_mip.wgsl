@@ -12,7 +12,7 @@ fn cs_mip(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let s = vec2<i32>(id.xy) * 2;
-    for (var layer = 0; layer < 5; layer++) {
+    for (var layer = 0; layer < 4; layer++) {
         let v = textureLoad(larger, s, layer, 0) + textureLoad(larger, s + vec2<i32>(1, 0), layer, 0)
             + textureLoad(larger, s + vec2<i32>(0, 1), layer, 0) + textureLoad(larger, s + vec2<i32>(1, 1), layer, 0);
         textureStore(smaller, vec2<i32>(id.xy), layer, v * 0.25);

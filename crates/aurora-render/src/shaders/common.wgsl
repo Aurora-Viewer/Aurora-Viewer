@@ -3824,35 +3824,13 @@ fn water_surface_z(p:vec2<f32>,level:f32)->f32 {
 // the maps here), so the ripples' crests pinch sharp and their troughs
 // open wide: the jagged facets that break the sun into glints. `slope`
 // both cascades' slopes (the short one's replaces the CPU's, read with it
-// in water_fx_ocean), `foam` the short cascade's lingering foam, `kept`
-// how much of the finest ripples the pixel still resolves, `fold` how much
+// in water_fx_ocean), `kept` how much of the finest ripples the pixel
+// still resolves, `fold` how much
 // the short cascade alone pinches the surface together here (1 - its
 // displacement's Jacobian, filtered over the pixel: the crests of the small
 // wind waves, steep however small they are, where the sea's whole fold
 // takes the long swell with it and seldom shows them).
-struct WaterFine { slope: vec2<f32>, foam: f32, kept: f32, fold: f32 };
-// The short cascade's foam on the GPU's finer maps at `p` (some 11 cm a
-// texel, made texel by texel as the CPU's: water_ocean.wgsl), as a cubic
-// B-spline in four filtered taps (Sigg and Hadwiger, "Fast Third-Order
-// Texture Filtering", GPU Gems 2), through the pixel's footprint (`gx`,
-// `gy`): read bilinear, the stamped trail behind the crests showed its
-// texels as squares close to the camera (water_fx_ocean_foam).
-fn water_fine_foam(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->f32 {
-    let tile=water_fx.fine.y;
-    let size=f32(textureDimensions(water_fine).x);
-    let pos=p/tile*size-0.5;
-    let base=floor(pos);let t=pos-base;
-    let wx=water_bspline(t.x);let wy=water_bspline(t.y);
-    let g0=vec2<f32>(wx.x+wx.y,wy.x+wy.y);let g1=vec2<f32>(wx.z+wx.w,wy.z+wy.w);
-    let a=(base+0.5+vec2<f32>(wx.y/g0.x,wy.y/g0.y)-1.0)/size;
-    let b=(base+0.5+vec2<f32>(wx.w/g1.x,wy.w/g1.y)+1.0)/size;
-    let du=gx/tile;let dv=gy/tile;
-    let s00=textureSampleGrad(water_fine,tex_sampler,a,4,du,dv).x;
-    let s10=textureSampleGrad(water_fine,tex_sampler,vec2<f32>(b.x,a.y),4,du,dv).x;
-    let s01=textureSampleGrad(water_fine,tex_sampler,vec2<f32>(a.x,b.y),4,du,dv).x;
-    let s11=textureSampleGrad(water_fine,tex_sampler,b,4,du,dv).x;
-    return g0.y*(g0.x*s00+g1.x*s10)+g1.y*(g0.x*s01+g1.x*s11);
-}
+struct WaterFine { slope: vec2<f32>, kept: f32, fold: f32 };
 fn water_fine_on() -> bool { return water_fx.fine.x > 0.5; }
 // The short cascade's Jacobian on the GPU's finer maps (∂Dx/∂x, ∂Dx/∂y,
 // ∂Dy/∂y: layers 1 and 0) at `uv` in tiles, as a Catmull-Rom spline over the
@@ -3883,7 +3861,7 @@ fn water_fine_fold(uv:vec2<f32>,size:f32)->vec3<f32> {
 // the lakes' chop, read with the CPU's maps; the finest ripples, the
 // wind's, stay on any water)
 fn water_fx_fine(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>,chop:f32,open:f32)->WaterFine {
-    var o=WaterFine(vec2<f32>(0.0),0.0,0.0,0.0);
+    var o=WaterFine(vec2<f32>(0.0),0.0,0.0);
     if(!water_fine_on()){return o;}
     let short=chop*open;
     for(var c=0;c<2;c++){
@@ -3911,7 +3889,6 @@ fn water_fx_fine(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>,chop:f32,open:f32)->Water
             }
         }
     }
-    o.foam=water_fine_foam(p,gx,gy)*short;
     o.kept=1.0-smoothstep(0.02,0.1,max(length(gx),length(gy)));
     return o;
 }
