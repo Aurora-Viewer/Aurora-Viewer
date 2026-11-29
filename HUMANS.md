@@ -174,6 +174,40 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
+- **Issue lure guard**: malware gets passed off as a fix in the comments of
+  crash reports (on 2026-11-29 three accounts made minutes earlier each
+  posted a zip to download on a new crash report). The Issue lure guard
+  workflow reads every comment written or edited on an issue, and acts
+  when all of this holds: the author is outside the team and has no merged
+  PR, is not the issue's reporter, has an account under 7 days old (or one
+  GitHub no longer knows), and the comment links to a file host, an
+  attached file that is not a picture or a video (a chat attachment), a
+  shortened link, an archive or an executable, or has a link named like
+  one. A file name in the text with no link does not count, nor does a
+  link to the project's own releases. A text made to wear the rule out
+  (thousands of link pieces, a link of thousands of characters) counts as
+  a download link. It then hides the comment as spam, posts a warning for
+  the reporter on the issue (the team never hands out a fix as a download;
+  what to do if they ran it), and sends a message to the team's Discord
+  channel with the link of the comment, never the lure's.
+  - **What is yours**: look at the hidden comment without opening its
+    link. A lure: an admin blocks the account for the organisation (the
+    guard never does). A genuine comment: show it again (its menu ›
+    Unhide); the guard acts once per comment and will not hide it again.
+  - **The alert** needs the `LURE_GUARD_DISCORD_WEBHOOK` repository secret
+    (Settings › Secrets and variables › Actions): the address of a webhook
+    of the Discord channel. Without it the guard still hides and warns.
+    Actions › Issue lure guard › Run workflow with "test alert" ticked
+    sends a test message there.
+  - **To see what the rule says** without writing anything: the same Run
+    workflow with a comment's number (the end of its link), or
+    `./scripts/issue-lure-guard.ps1 -Comment <number>`;
+    `./scripts/issue-lure-guard.ps1 -Since 2026-11-20` lists every comment
+    since that day that has a download link from outside the team.
+  - **What it does not see**: the comments of pull requests, the text of a
+    new issue, and a lure from an older account. Keep an eye on new crash
+    reports, and hide by hand what it missed (the comment's menu › Hide ›
+    Spam).
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -601,5 +635,9 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - CI looks for secrets in each PR (and in the merge queue), and so does the
   agent's review. If you see a credential or a token go by, tell the agent
   to stop and report it.
+- A comment that offers a fix or a tool to download is malware, whoever it
+  seems to come from: the team never hands one out that way. Do not open
+  it; the Issue lure guard hides those of new accounts ("GitHub in
+  practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.
