@@ -31,7 +31,8 @@ const RESTART_WINDOW: u64 = 180;
 
 /// A freeze the window came out of this soon before the end (s) is named in
 /// the Window row; an older one is past history. The real reports that
-/// showed it ended 1 to 12 s after the window answered again.
+/// showed it logged the window answering again at least 1 to 12 s before
+/// their last log line.
 const LATE_FREEZE: u64 = 60;
 
 fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summary {
@@ -130,7 +131,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // 5 s older than the end of the session. A freeze the window came out
     // of shortly before the end is told too: Windows ends a window it took
     // for hung even after it answers again (0xCFFFFFFF; #4553, #5262, #5278
-    // froze 1 to 12 s before the end and read "answering until the end").
+    // logged the window answering again at least 1 to 12 s before their last
+    // log line, and read "answering until the end"). An `answered_at` after
+    // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
     if let (Some(end), Some(_)) = (end, tick) {
@@ -141,9 +144,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
             Some(_) => match answered {
-                Some((at, frozen_s)) if end.saturating_sub(at) <= LATE_FREEZE => format!(
-                    "answering again {} s before the end, after not answering for about {frozen_s} s",
-                    end.saturating_sub(at)
+                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => format!(
+                    "answering again {} s before the end, after not answering for about {after_s} s",
+                    end - at
                 ),
                 _ => "answering until the end".to_owned(),
             },
@@ -1905,7 +1908,7 @@ mod tests {
 
     #[test]
     fn a_window_that_answered_again_just_before_windows_ended_it_tells_its_freeze() {
-        // #5278's shape: the watchdog saw the window answer again 1 s before
+        // #5278's shape: the window answered again a second or so before
         // Windows ended the viewer as not responding.
         let (dir, record) = session();
         std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
@@ -1936,6 +1939,8 @@ mod tests {
             "tick=1099\nresponsive=1099\nanswered_at=1039\nanswered_after_s=8\n",
             // an `alive.txt` of a version without the keys
             "tick=1099\nresponsive=1099\n",
+            // answered after the end: the clock stepped back in between
+            "tick=1099\nresponsive=1099\nanswered_at=1101\nanswered_after_s=8\n",
         ] {
             std::fs::write(dir.join("alive.txt"), alive).unwrap();
             let body = build_at(&record, &dir, None).body;

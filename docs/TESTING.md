@@ -9772,19 +9772,21 @@ failure. Grid validation and any paid upload are performed by the human.
   ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window). No
   connection and no GPU initialisation, except for `freeze` and
   `freeze-answered`: the viewer
-  starts, its main thread stops answering once the window shows, and 13 s
-  later the process ends itself with exit code 1, as Task Manager's End task
-  would. The window then says "Frozen, then ended" and `public-report.md`
+  starts and its main thread stops answering once the window shows. With
+  `freeze`, 13 s later the process ends itself with exit code 1, as Task
+  Manager's End task would. The window then says "Frozen, then ended" and `public-report.md`
   holds `| Crash | Freeze |`, `| Window | not answering for the last … s |`,
   the main and render threads' stacks and the "Last state" table (on Linux
   too: there the window is taken for frozen when the main loop makes no
   pass for 5 s). `freeze-answered` freezes the main thread for 8 s, lets
   the window answer again, and 3 s later ends the process with exit code
-  `0xCFFFFFFF`, as Windows ends a window it took for hung: the report
+  `0xCFFFFFFF` (exit status 255 on Linux), as Windows ends a window it
+  took for hung: the report
   holds `| Crash | Unexpected shutdown |` and
   `| Window | answering again 3 s before the end, after not answering for about 8 s |`
-  (the seconds may differ by one; on Linux, where no watcher sees the end,
-  the end is the last sign of life and the row says `0 s before the end`). `oom`
+  (the seconds may differ by one; where no watcher sees the end, as on
+  Linux, the end is the last sign of life and the row says
+  `0 s before the end`). `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's

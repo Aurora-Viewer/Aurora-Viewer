@@ -798,7 +798,9 @@ pub fn demo_freeze() {
     }
 }
 
-/// Ends this process with that exit code, as another program would.
+/// Ends this process with that exit code, as another program would: 1 for
+/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// Unix, which keeps only the low byte).
 fn demo_end(code: u32) -> ! {
     #[cfg(windows)]
     // SAFETY: ends this process, as another program would.

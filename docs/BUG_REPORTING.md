@@ -93,7 +93,9 @@ What each part tells the one who fixes it:
   again M s before the end, after not answering for about N s": Windows
   may still end a window it took for hung after it answers again (exit
   code `0xCFFFFFFF`), and without it the report would say it answered
-  until the end.
+  until the end. The end is when the watcher saw the viewer stop, which
+  can be later than the moment it was ended; with no watcher (Linux) it is
+  the last sign of life, so M reads 0.
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
