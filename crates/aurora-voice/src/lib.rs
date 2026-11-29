@@ -158,12 +158,44 @@ impl std::fmt::Debug for VoiceSession {
     }
 }
 
+/// The HTTP client of a voice session and the runtime its requests run on.
+///
+/// A session has a runtime of its own, which ends with it, and the task that
+/// drives an HTTP connection belongs to the runtime that opened it. Opened
+/// from a session and kept by the client for the next request, a connection
+/// would fail under whoever reuses it when that session ends: a poll of the
+/// simulator's event queue for one, whose events are then lost (the agent's
+/// parcel after a region crossing). The requests of a client other code
+/// uses therefore run on a runtime that outlives the sessions.
+#[derive(Clone)]
+pub struct VoiceHttp {
+    client: reqwest::Client,
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl VoiceHttp {
+    /// A client other code uses too: the requests run on `runtime`, the one
+    /// that code runs on.
+    pub fn shared(client: reqwest::Client, runtime: tokio::runtime::Handle) -> VoiceHttp {
+        VoiceHttp {
+            client,
+            runtime: Some(runtime),
+        }
+    }
+
+    /// A client of one session alone: the requests run on that session's
+    /// runtime.
+    pub fn of_one_session(client: reqwest::Client) -> VoiceHttp {
+        VoiceHttp { client, runtime: None }
+    }
+}
+
 impl VoiceSession {
     /// Starts connecting in the background (dedicated thread with its own
     /// tokio runtime) and returns immediately. Received voice is pushed into
     /// `sink`. Non-WebRTC regions end up in [`VoiceStatus::Unsupported`]
     /// without any network traffic.
-    pub fn connect(http: reqwest::Client, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
+    pub fn connect(http: VoiceHttp, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
         // rustls' process-wide crypto provider is ambiguous when several
         // backends are compiled in (ring via webrtc, aws-lc-rs via reqwest);
         // webrtc's DTLS takes its own provider, the other rustls users do
@@ -233,6 +265,11 @@ impl VoiceSession {
         *self.shared.tx.mic.lock() = mic;
     }
 
+    /// Whether a microphone is attached ([`VoiceSession::set_mic`]).
+    pub fn has_mic(&self) -> bool {
+        self.shared.tx.mic.lock().is_some()
+    }
+
     /// Starts / stops transmitting the microphone (push-to-talk or toggle,
     /// driven by the application; off by default). When off, the track sends
     /// silence frames exactly like libwebrtc's muted track; switching ramps
@@ -269,6 +306,25 @@ impl VoiceSession {
     /// [`SPEAKING_AUDIO_LEVEL`].
     pub fn own_speaking(&self) -> bool {
         self.own_level() > SPEAKING_AUDIO_LEVEL
+    }
+
+    /// Whether this spatial connection is to the agent's own region, the
+    /// primary one (true from the start). Only the primary connection
+    /// carries our voice: a neighbour region's is joined listen-only, so
+    /// that nobody hears us twice. A change is told to the server with the
+    /// join message again (`{"j":{"p":true}}` or `{"j":{}}`) at the next
+    /// update, as LLVoiceWebRTCConnection::connectionStateMachine
+    /// (VOICE_STATE_SESSION_UP) calls sendJoin when `mPrimary` changes; the
+    /// server passes it to the other participants. The application keeps
+    /// the microphone on the primary connection alone
+    /// (LLVoiceWebRTCSpatialConnection::setMuteMic). Unused on a call.
+    pub fn set_primary(&self, primary: bool) {
+        self.shared.primary.store(primary, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the connection is the primary one ([`VoiceSession::set_primary`]).
+    pub fn is_primary(&self) -> bool {
+        self.shared.primary.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Updates the spatial coordinates (global metres; rotations in the
@@ -374,7 +430,7 @@ mod tests {
     #[test]
     fn vivox_regions_are_reported_unsupported() {
         for kind in ["vivox", ""] {
-            let s = VoiceSession::connect(reqwest::Client::new(), params(kind), VoiceSink::null());
+            let s = VoiceSession::connect(VoiceHttp::of_one_session(reqwest::Client::new()), params(kind), VoiceSink::null());
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if let VoiceStatus::Unsupported(msg) = s.status() {
@@ -397,7 +453,11 @@ mod tests {
 
     #[test]
     fn user_prefs_are_recorded() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let id = Uuid::from_u128(9);
         s.set_user_volume(id, 2.0);
         s.set_user_mute(id, true);
@@ -412,7 +472,11 @@ mod tests {
 
     #[test]
     fn transmit_controls() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         assert!(!s.is_transmitting());
         assert_eq!(s.mic_gain(), 1.0);
         s.set_mic_gain(3.0);
@@ -435,7 +499,7 @@ mod tests {
         s.shared
             .participants
             .lock()
-            .apply(&updates, &state::LocalPrefs::default(), true, me);
+            .apply(&updates, &state::LocalPrefs::default(), true, true, me);
         s.shared.tx.set_level(0.5);
         let p = &s.participants()[0];
         assert_eq!(p.agent_id, me);
@@ -446,7 +510,11 @@ mod tests {
     /// Leaving a channel (a drop) stops the microphone before the logout.
     #[test]
     fn a_dropped_session_lets_go_of_the_microphone() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let (_feed, mic) = aurora_audio::MicCapture::virtual_input();
         s.set_mic(Some(mic));
         s.set_transmit(true);

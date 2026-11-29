@@ -1,7 +1,9 @@
 //! The `rolld` chat command: dice rolls with modifiers.
 //!
 //! Port of the FSCmdLineRollDice branch of cmd_line_chat
-//! (indra/newview/chatbar_as_cmdline.cpp, Firestorm), with the French texts
+//! (indra/newview/chatbar_as_cmdline.cpp, Firestorm, originally
+//! BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice is at the
+//! top of `cmdline/mod.rs` and in NOTICE.md), with the French texts
 //! of its strings.xml (FSCmdLineRollDice*). Syntax: `rolld [dice faces
 //! [modifier value]]`, 1 d6 without arguments; modifiers `+`, `-` (bonus,
 //! penalty), `>`, `<` (successes), `!`, `!>`, `!<` (exploding), `!p`, `!p>`,

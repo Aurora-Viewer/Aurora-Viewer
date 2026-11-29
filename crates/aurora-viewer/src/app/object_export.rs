@@ -176,13 +176,7 @@ impl App {
                 map.into_iter().chain(faces)
             })
             .collect();
-        let cx = Context::new(
-            self.world.agent_id,
-            grid,
-            self.world.prim_limits().max,
-            &self.world.inventory,
-            &assets,
-        );
+        let cx = Context::new(self.world.agent_id, grid, &self.world.inventory, &assets);
         let mut total = 0;
         let mut waiting = false;
         let mut allowed = Vec::new();

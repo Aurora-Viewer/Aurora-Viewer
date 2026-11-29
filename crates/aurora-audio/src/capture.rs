@@ -11,7 +11,7 @@
 //! `indra/newview/llvoicewebrtc.cpp`): RMS over 300 ms of 10 ms blocks,
 //! mapped as `0.8 - 0.01 * (-20 log10 rms)`.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

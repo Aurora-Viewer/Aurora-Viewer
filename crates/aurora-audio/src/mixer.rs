@@ -6,7 +6,7 @@
 //!
 //! Portions derived from the Second Life / Firestorm viewer source code,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
-//! licensed under the GNU Lesser General Public License, version 2.1.
+//! originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

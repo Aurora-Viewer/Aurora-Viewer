@@ -1,7 +1,9 @@
-//! Contacts window, port of Firestorm's FSFloaterContacts and
-//! FSPanelContactSets (indra/newview/fsfloatercontacts.cpp,
-//! fspanelcontactsets.cpp, floater_fs_contacts.xml,
-//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1): the
+//! Contacts window, port of Firestorm's FSFloaterContacts
+//! (indra/newview/fsfloatercontacts.cpp, floater_fs_contacts.xml,
+//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1) and
+//! FSPanelContactSets (fspanelcontactsets.cpp, originally under the Boost
+//! Software License, Copyright (C) 2013 Cinder Roxley: its notice is at the
+//! top of `ui/people/sets.rs` and in NOTICE.md): the
 //! first tab of the Conversations window (or its own window once torn off,
 //! ContactsTornOff) with three tabs:
 //! - "Friends": the friend list (multi-selection, online first, configurable

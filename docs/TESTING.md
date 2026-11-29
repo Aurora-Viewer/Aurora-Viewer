@@ -4063,9 +4063,11 @@ and "saved"; `<path>` (and its `.mtl` for OBJ) and `Garden_tiles.png` are
 written beside it, and a notification names the file. Import the file in
 Blender: the lamp stands upright on its base (Collada is Z up, OBJ Y up),
 the tiles on the base, the globe and the post in their face colours. On the grid, the human compares with the Legacy Viewer's Save as ›
-Collada on an object of their own (prim, sculpt and mesh), on a bought one
-(nothing exportable) and on a megaprim, and checks that a texture they did not
-upload, or have no item of, is never written.
+Collada on an object of their own (prim, sculpt and mesh) and on a bought one
+(nothing exportable), and checks that a texture they did not upload, or have
+no item of, is never written. A megaprim someone else made is not exportable
+in Aurora, where the Legacy Viewer exports it: Aurora is stricter there
+(`build/export/rights.rs`).
 
 **`AURORA_DEMO_WORN=1|animated|menu|edit|move|freeze|inspect|detach-delete|detach-delete-confirm|derender-part|inventory|library|sound|temporary|temporary-detach|temporary-drop`** — our avatar wears on its
 back (Spine point) a two-prim object, touchable, modifiable, linked to an
@@ -5824,6 +5826,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
+| `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
 
 ### Details
@@ -6283,6 +6286,26 @@ both open states and the selection count. Capture at frame 620.
   `photo round: constants not updated, buffer refused (AURORA_GPU_OOM_STILL)`
   once, then a count every 10 s, and no crash window follows. Before,
   wgpu's `create_buffer_init` panicked on the refused buffer.
+- **`AURORA_GPU_OOM_BLAS=<seconds>[,<after>]`** (demo or grid, with ray
+  tracing on, `AURORA_RT_SHADOWS=1`): for that long after the first
+  acceleration structure is made, or from `after` seconds, every new one
+  counts as refused by a full video memory. A bottom level is really made
+  invalid (sizes wgpu refuses), the object a full card leaves; a top level
+  is refused before it is made. The frames go on drawing: the faces whose
+  levels were refused are not traced (they cast no traced shadow), and
+  they come back as the levels are made
+  again once the time is over, the first try 2 s after a refusal, then
+  twice as long each time up to 30 s. `AURORA_GPU_OOM_BLAS=10,5` refuses
+  them from 5 s to 15 s, while avatars move and the region fills. The log
+  says `ray tracing: rt shadows face refused (out of video memory
+  (AURORA_GPU_OOM_BLAS)): what it holds is not traced until it is made`
+  (or `skeleton`, `cell`, `scene`, `skeletons`) once, then a count every
+  10 s, and no `is used before it is built` error follows. Before, one
+  refused level voided the build of all those made with it, and every
+  submit after it was rejected for good: the window kept its last image
+  (#4845). A frame rejected for a level never built or invalid, whatever
+  the cause, now makes all the levels again (`ray tracing: a frame was rejected for a
+  level never built`).
 - **`AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]`** (demo or grid): every
   allocation of `mb` megabytes or more made through
   `aurora-render/src/gpu_alloc.rs` fails as if video memory were full
@@ -13910,6 +13933,10 @@ What the inventory must show with these scenarios:
 | `AURORA_DEBUG_MOTION=1` | The screen's motion vectors shown instead of the image |
 | `AURORA_TAA_MOTION=0` or `alt` | TAA reprojected through the camera alone, without the motion vectors, as before |
 | `AURORA_FSR_QUALITY=<0-4>` | FSR's mode for this launch, with `AURORA_AA=7`: native AA, quality, balanced, performance, ultra performance |
+| `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files; NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
+| `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
+| `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
+| `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
@@ -13932,6 +13959,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_PROJECTOR_TRACE=1` | Log projector shadow selection and fades each frame |
 | `AURORA_CONTACT_SOFT=0` | Contact shadows with hard pixel edges (no softening) |
 | `AURORA_CONTACT_VARIANT=bend`, `no-early-out`, `no-shared`, `short` or `skip` | Diagnostic: the contact shadows' shader without one of its constructs (GPU hangs of the AMD RX 9000 cards) |
@@ -13955,6 +13983,37 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
 ### Details
+
+- **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
+  build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
+  the temporal history and the à-trous filter (ReSTIR's reuse of last
+  frame's light choices stays), `spatial` the à-trous filter only, `0`
+  neither; with DLSS Ray Reconstruction drawing, the default keeps every
+  pass's own denoiser, and these force it either way.
+  `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray
+  Reconstruction without its own à-trous filter too (its history stays;
+  the reflections keep theirs unless `AURORA_RT_RAW` says otherwise).
+  Look at the speckle and the smear of the traced shadows and the
+  indirect light in a dim interior with many lights while the camera
+  turns.
+- **Ray Reconstruction debugging** (`dlss` feature, docs/DLSS.md):
+  `AURORA_DLSS_RR_SHOW=diffuse`, `specular`, `normals`, `roughness` or
+  `albedo` draws that guide over the image (the specular one times
+  `AURORA_DLSS_RR_SHOW_SCALE`, 0.1 by default).
+  `AURORA_DLSS_RR_TRANSPOSED=1` hands Streamline the camera matrices transposed,
+  to compare with the row-major layout NVIDIA documents: they matter where
+  the reflections move with the camera, so look at the reflections on
+  glossy floors and on the water while the camera turns and moves.
+  `AURORA_DLSS_RR_BEHIND=1` gives Ray Reconstruction the depth, motion and
+  guides of the opaque surface behind the blended faces opaque to the eye,
+  as before (the impostor cards stay in all three): with `AURORA_RT_SHADOWS=1`,
+  `AURORA_DEMO_RT_WALK=1` and
+  `AURORA_DEMO_HAIR_CARDS=24,layered` (our avatar walks from frame 700 in a
+  blended hair), the hair then smears the history of what lies behind it
+  while it moves, and `AURORA_DLSS_RR_SHOW=normals` shows the ground's
+  normals in its place; by default it keeps its own. `AURORA_DLSS_RR_FAIL=1`
+  has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
+  super resolution and Preferences shows the refusal and Try again.
 
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer

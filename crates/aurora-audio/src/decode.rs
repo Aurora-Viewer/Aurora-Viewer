@@ -31,7 +31,8 @@ pub(crate) enum Layout {
     /// A sound asset of the grid, read as the Legacy Viewer reads it: every
     /// decoded sample in order, as one mono stream at 44.1 kHz, whatever
     /// the file declares. Port of LLVorbisDecodeState::initDecode and
-    /// decodeSection (indra/llaudio/llaudiodecodemgr.cpp): the WAV header
+    /// decodeSection (indra/llaudio/llaudiodecodemgr.cpp, originally LGPL 2.1):
+    /// the WAV header
     /// written for every sound says 1 channel at 44 100 Hz, and the samples
     /// of ov_read, left and right interleaved for a stereo file, follow it
     /// unchanged. The upload makes mono 44.1 kHz files, which play the same

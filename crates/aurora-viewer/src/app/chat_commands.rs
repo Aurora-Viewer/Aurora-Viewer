@@ -1,6 +1,8 @@
 //! Running the chat bar commands (see [`crate::cmdline`]): what each branch
-//! of Firestorm's cmd_line_chat does (indra/newview/chatbar_as_cmdline.cpp),
-//! with Aurora's world, camera and network.
+//! of Firestorm's cmd_line_chat does (indra/newview/chatbar_as_cmdline.cpp,
+//! originally BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice
+//! is at the top of `cmdline/mod.rs` and in NOTICE.md), with Aurora's world,
+//! camera and network.
 
 use std::time::Instant;
 

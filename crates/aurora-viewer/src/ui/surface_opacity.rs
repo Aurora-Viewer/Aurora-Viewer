@@ -2,7 +2,8 @@
 //! the Legacy Viewer's Floating Window Opacity: ActiveFloaterTransparency and
 //! InactiveFloaterTransparency (LLFloater::updateTransparency,
 //! indra/llui/llfloater.cpp), FSIMOpacity and FSImActiveOpacityOverride
-//! (FSFloaterIMContainer::getCurrentTransparency): `level` has the rules,
+//! (FSFloaterIMContainer::getCurrentTransparency), originally LGPL 2.1:
+//! `level` has the rules,
 //! simpler than the Legacy Viewer's, by the human's choice: Conversations
 //! follows its own slider alone, not the lower of it and the inactive one,
 //! and the Camera and Movement windows follow the other windows' sliders
