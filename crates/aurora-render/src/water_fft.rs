@@ -609,8 +609,20 @@ impl Ocean {
                 let d = texels[base + i];
                 let s = texels[base + n * n + i];
                 let fold = 1.0 - ((1.0 + s[2]) * (1.0 + s[3]) - d[3] * d[3]);
-                // (only a crest that breaks white leaves foam: `foam_from`)
-                let fold = if fold >= self.foam_from { fold } else { 0.0 };
+                // (only a crest that breaks white leaves foam: `foam_from`;
+                // and at most half again as much as it takes: the shader
+                // reads the foam left against that fold as its age, 1 as
+                // the crest breaks and nothing some 10 s after (env.wgsl
+                // `left`), and a crest folding three to five times past it
+                // left foam that read as fresh for 8 s, over the whole sea
+                // downwind of a gale's crests, as a pale veil, never old)
+                let fold = if fold < self.foam_from {
+                    0.0
+                } else if self.foam_from > 0.0 {
+                    fold.min(self.foam_from * 1.5)
+                } else {
+                    fold
+                };
                 *f = fold.max(spread[i] * fade).max(0.0);
                 ride[i] = fold.max(carried[i] * ride_fade).max(0.0);
                 texels[base + 2 * n * n + i] = [f.max(ride[i]), 0.0, 0.0, 0.0];
@@ -875,12 +887,17 @@ mod tests {
         // two folds on the long cascade: 0.3 and 0.6, the whitecaps' from 0.45
         texels[n * n + 40 * n + 40][2] = -0.3;
         texels[n * n + 80 * n + 80][2] = -0.6;
+        // and one folding four times as far
+        texels[n * n + 20 * n + 100][2] = -1.8;
         ocean.foam_from = 0.45;
         ocean.foam_time = None;
         ocean.linger(&mut texels, 0.0, toward, 16.0, true);
         let foam = |t: &[[f32; 4]], x: usize, y: usize| t[2 * n * n + y * n + x][0];
         assert_eq!(foam(&texels, 40, 40), 0.0, "a crest short of breaking white");
         assert!((foam(&texels, 80, 80) - 0.6).abs() < 1e-5, "{}", foam(&texels, 80, 80));
+        // leaves as much as one half again past breaking: the shader reads
+        // it as the foam's age, 1 to 1.5 as it breaks
+        assert!((foam(&texels, 100, 20) - 0.675).abs() < 1e-5, "{}", foam(&texels, 100, 20));
         // the whitecap moves on: its foam stays a while
         texels[n * n + 80 * n + 80][2] = 0.0;
         ocean.linger(&mut texels, 0.5, toward, 16.0, true);
