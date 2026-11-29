@@ -43,15 +43,17 @@ fn avatar_hitbox_frame(pos: Vec3, rot: Quat, scale: Vec3) -> (Vec3, Quat, Vec3) 
 /// goes and lags behind its turns; using it here made the box chase the
 /// movement instead of holding the avatar's reported facing (#4510).
 fn hitbox_rotation(world: &World, avatar: &crate::world::objects::Object, now: Instant) -> Option<Quat> {
-    if avatar.parent_id != 0 {
+    let rotation = if avatar.parent_id != 0 {
         let parent = world.objects.parent_of(avatar)?;
         let (_, seat_rotation, _) = Scene::object_transform_unshifted(world, parent, now)?;
-        return (seat_rotation * avatar.rotation).try_normalize();
-    }
-    if avatar.full_id == world.agent_id && world.agent.has_local_control() {
-        return Some(world.agent.body_rotation());
-    }
-    avatar.rotation.try_normalize()
+        seat_rotation * avatar.rotation
+    } else if avatar.full_id == world.agent_id && world.agent.has_local_control() {
+        world.agent.body_rotation()
+    } else {
+        avatar.rotation
+    };
+    let length_squared = rotation.length_squared();
+    (length_squared.is_finite() && length_squared > f32::EPSILON).then(|| rotation.normalize())
 }
 
 struct Lines<'a> {
