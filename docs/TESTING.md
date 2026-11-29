@@ -13861,7 +13861,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
-| `AURORA_SCENE_VARIANT=full` | Metal: the scene pass's full shader and generic pipelines, as on Vulkan, instead of the specialised ones |
+| `AURORA_SCENE_VARIANT=full\|refuse` | Metal: the scene pass's full shader and generic pipelines, as on Vulkan, instead of the specialised ones; `refuse` makes the lean ones, then refuses them as a failed compile |
 | `AURORA_LIST_INDEX=0` or `check` | Draw lists that walk all the objects as before, or check of their index |
 | `AURORA_TEXTURE_TODO=0` or `check` | Texture streaming that walks every texture as before, or check of its to-do list |
 | `AURORA_CPU_ATTACH=1` | Worn objects and rigged meshes placed by the sync, without the GPU anchors |
@@ -14007,9 +14007,15 @@ What the inventory must show with these scenarios:
   `AURORA_FPS_LIMIT=8` so that both are at the same scene time), of the
   frame rate (`gpu_frame=` and `scene_lean=` of the perf summary) and of the
   start (`pipelines: … made … in … ms` in the log). The lean pipelines are
-  compiled after the start, with the set for the user's settings or by a
-  worker of their own (`lean scene pipelines ready in … ms`); until then the
-  frames draw with the full shader (`scene_lean=0%`). For a start with an
+  compiled after the start by a worker of their own, never beside another
+  set (`lean scene pipelines ready in … ms`); until then the frames draw
+  with the full shader (`scene_lean=0%`). A lean pipeline the driver refuses
+  (on M3 and later Macs, a shader Apple's compiler crashes on, as in #4945)
+  leaves the full shader drawing: the log says `lean scene pipelines: N
+  refused`, then makes them one after another and names the ones at fault
+  (`refused when made alone: …`). `AURORA_SCENE_VARIANT=refuse` refuses
+  them once made, as such a failure would: the window must draw as with
+  `full`, no `scene variant` line in the log, and no second attempt. For a start with an
   empty Metal shader cache, as after an update, change a constant of
   `object.wgsl` on disk and launch with `AURORA_DEMO_WATER_SHADERS=1`. The
   log also says when the variant changes, and why (`scene variant …`). No

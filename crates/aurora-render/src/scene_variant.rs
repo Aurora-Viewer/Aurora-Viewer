@@ -25,7 +25,9 @@
 //!
 //! `AURORA_SCENE_VARIANT=full` keeps the full variant and the generic
 //! pipelines on Metal too (the lean ones are then not made), for a
-//! comparison.
+//! comparison. `AURORA_SCENE_VARIANT=refuse` makes them, then refuses them
+//! as if the driver's compiler had failed on one (`refuse_lean`): the full
+//! shader must stay.
 
 /// Debug views (`debug_view`, common.wgsl): the low byte of
 /// `frame.light_mode.z`.
@@ -119,9 +121,23 @@ pub(crate) fn material_classes(blend: &[crate::types::DrawCmd], records: &crate:
     );
 }
 
+fn variable() -> Option<&'static str> {
+    static VALUE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VALUE.get_or_init(|| std::env::var("AURORA_SCENE_VARIANT").ok()).as_deref()
+}
+
 fn forced_full() -> bool {
-    static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FULL.get_or_init(|| forced_full_from(std::env::var("AURORA_SCENE_VARIANT").ok().as_deref()))
+    forced_full_from(variable())
+}
+
+/// `AURORA_SCENE_VARIANT=refuse`: the lean pipelines refused once made, as
+/// when the driver's compiler fails on one (`LeanBuild` in renderer.rs).
+pub(crate) fn refuse_lean() -> bool {
+    refuse_from(variable())
+}
+
+fn refuse_from(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "refuse")
 }
 
 /// Whether `AURORA_SCENE_VARIANT`'s value keeps the full variant.
@@ -159,6 +175,11 @@ mod tests {
         assert!(!forced_full_from(Some("")));
         assert!(!forced_full_from(Some("lean")));
         assert!(!forced_full_from(Some("Full")));
+        // the refusal test keeps the lean pipelines made, then refuses them
+        assert!(!forced_full_from(Some("refuse")));
+        assert!(refuse_from(Some("refuse")));
+        assert!(!refuse_from(Some("full")));
+        assert!(!refuse_from(None));
     }
 
     #[test]

@@ -11,11 +11,20 @@
 //! ([`Resolve`]). Every worker keeps the error scopes of the making thread's
 //! [`crate::gpu_alloc::scoped_apart`] (`gpu_alloc::on_worker`): a pipeline
 //! refused at the start still makes the renderer again.
+//!
+//! A batch run inside [`checked`] catches each pipeline's own errors and
+//! names the pipelines refused: the lean scene pipelines (Metal) are made
+//! that way, so that a shader the driver's compiler fails on leaves the full
+//! shader drawing instead of a black window. On M3 and later Apple GPUs a
+//! crash of the compiler (`MTLCompilerService`, #4945) fails every pipeline
+//! compiling beside it (`XPC_ERROR_CONNECTION_INTERRUPTED`), so a parallel
+//! run names the victims too: a `serial` one makes them one after another,
+//! and names the ones at fault.
 
 use super::{PipeDesc, make_pipeline};
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 /// At most this many workers: drivers compile in parallel, but each
@@ -78,6 +87,54 @@ impl Job<'_> {
     }
 }
 
+impl Job<'_> {
+    /// [`Job::make`] in error scopes of its own: the label of a pipeline
+    /// wgpu refused (an internal error: the driver's compiler failed; or a
+    /// validation error) noted in `check`, and said in the log.
+    fn make_checked(&self, device: &wgpu::Device, check: &Check) -> wgpu::RenderPipeline {
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let made = self.make(device);
+        let invalid = pollster::block_on(invalid.pop());
+        let internal = pollster::block_on(internal.pop());
+        for e in internal.iter().chain(&invalid) {
+            log::error!("pipeline '{}' refused: {}", self.desc.label, crate::main_thread::error_text(e));
+        }
+        if (internal.is_some() || invalid.is_some())
+            && let Ok(mut refused) = check.refused.lock()
+        {
+            refused.push(self.desc.label.clone());
+        }
+        made
+    }
+}
+
+/// The batches run inside [`checked`] on this thread.
+struct Check {
+    serial: bool,
+    refused: Mutex<Vec<String>>,
+}
+
+thread_local! {
+    static CHECK: RefCell<Option<Arc<Check>>> = const { RefCell::new(None) };
+}
+
+/// Runs `make` and gives back the labels of the pipelines its batches made
+/// that wgpu refused, none when every one was made. `serial`: one after
+/// another on this thread, so that a compiler crash fails only the pipeline
+/// that caused it.
+pub(super) fn checked<T>(serial: bool, make: impl FnOnce() -> T) -> (T, Vec<String>) {
+    let check = Arc::new(Check {
+        serial,
+        refused: Mutex::new(Vec::new()),
+    });
+    let outer = CHECK.with(|c| c.replace(Some(check.clone())));
+    let made = make();
+    CHECK.with(|c| *c.borrow_mut() = outer);
+    let refused = check.refused.lock().map(|r| r.clone()).unwrap_or_default();
+    (made, refused)
+}
+
 /// Pipelines to make together.
 #[derive(Default)]
 pub(super) struct Batch<'a> {
@@ -101,16 +158,26 @@ impl<'a> Batch<'a> {
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
         let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
-        let workers = std::thread::available_parallelism()
-            .map_or(4, std::num::NonZero::get)
-            .min(MAX_WORKERS)
-            .min(jobs.len());
+        let check = CHECK.with(|c| c.borrow().clone());
+        let make = |job: &Job<'_>| match &check {
+            Some(check) => job.make_checked(device, check),
+            None => job.make(device),
+        };
+        // (a serial check makes every one on this thread, below)
+        let workers = if check.as_ref().is_some_and(|c| c.serial) {
+            0
+        } else {
+            std::thread::available_parallelism()
+                .map_or(4, std::num::NonZero::get)
+                .min(MAX_WORKERS)
+                .min(jobs.len())
+        };
         let parent = crate::gpu_alloc::enclosing();
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, next, parent) = (&jobs, &made, &next, parent.as_deref());
+                let (jobs, made, next, parent, make) = (&jobs, &made, &next, parent.as_deref(), &make);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
@@ -120,7 +187,7 @@ impl<'a> Batch<'a> {
                                 let (Some(job), Some(slot)) = (jobs.get(i), made.get(i)) else {
                                     break;
                                 };
-                                let _ = slot.set(job.make(device));
+                                let _ = slot.set(make(job));
                             }
                         });
                     });
@@ -135,7 +202,7 @@ impl<'a> Batch<'a> {
         });
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
-                let _ = slot.set(job.make(device));
+                let _ = slot.set(make(job));
             }
         }
         log::info!(
@@ -233,5 +300,68 @@ mod tests {
         assert!(owned.rest.unclipped_depth && !owned.rest.depth_write);
         assert_eq!(owned.rest.cull, Some(wgpu::Face::Back));
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
+    }
+
+    fn plain(label: &str, fs: &'static str) -> PipeDesc<'static> {
+        PipeDesc {
+            label: Box::leak(label.to_owned().into_boxed_str()),
+            vs: "vs",
+            fs: Some(fs),
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: None,
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        }
+    }
+
+    #[test]
+    fn a_checked_batch_names_the_pipelines_refused_and_only_them() {
+        let _guard = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("batch check"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                 @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+                    .into(),
+            ),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor::default());
+        for serial in [false, true] {
+            let (made, refused) = checked(serial, || {
+                let batch = Batch::default();
+                let slots = [
+                    batch.add(&module, &layout, plain("good 1", "fs")),
+                    // an entry point the module does not have: refused
+                    batch.add(&module, &layout, plain("bad", "fs_missing")),
+                    batch.add(&module, &layout, plain("good 2", "fs")),
+                ];
+                let mut done = batch.run(&device);
+                slots.resolve(&mut done)
+            });
+            assert_eq!(made.len(), 3);
+            assert_eq!(refused, vec!["bad".to_owned()], "serial: {serial}");
+        }
+        // outside a check, a batch notes nothing (and leaves no check behind)
+        let (_, refused) = checked(false, || ());
+        assert!(refused.is_empty());
+        assert!(CHECK.with(|c| c.borrow().is_none()));
     }
 }

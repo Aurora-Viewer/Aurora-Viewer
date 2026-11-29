@@ -2481,8 +2481,8 @@ pub(crate) struct Backend {
     /// The lean scene pipelines being compiled after the start (Metal,
     /// `start_lean_build`), if any.
     lean_build: Option<LeanBuild>,
-    /// What a lean build failed for (its worker not started, or stopped
-    /// without the pipelines): not tried again until
+    /// What a lean build failed for (its worker not started, stopped
+    /// without the pipelines, or a pipeline refused): not tried again until
     /// it changes, so a build that always fails is not started every frame.
     lean_failed: Option<LeanKey>,
     /// This frame draws a photo or film frame, or belongs to a photo drawn
@@ -3980,16 +3980,19 @@ struct PipelineBuild {
 type LeanKey = (u32, Option<wgpu::TextureFormat>, bool, bool);
 
 /// The lean scene pipelines (Metal, `scene_variant::specialised`) compiled
-/// on a worker thread once the renderer has started: made with the others,
-/// the 112 of them took the first start after an update (an empty Metal
-/// shader cache) from 6.7 to 27.7 s on an M2 Pro. The frames draw with the
-/// full shader meanwhile, the same image. Taken only if the pipelines in use
-/// are still those it was made for; a set compiled for new ones
-/// (`PipelineBuild`) carries its own.
+/// on a worker thread of their own once the renderer has started, never
+/// with another set: made with the others, the 112 of them took the first
+/// start after an update (an empty Metal shader cache) from 6.7 to 27.7 s on
+/// an M2 Pro, and on M3 and later Apple GPUs a shader the driver's compiler
+/// crashes on failed every pipeline compiling beside it, the full ones
+/// included: a black window (#4945's crash, reported on this PR on an M4
+/// Max). The frames draw with the full shader meanwhile, the same image, and
+/// keep it when a lean pipeline is refused (`pipeline_batch::checked`).
+/// Taken only if the pipelines in use are still those it was made for.
 struct LeanBuild {
     key: LeanKey,
     started: std::time::Instant,
-    /// The pipelines (none: the worker could not make them).
+    /// The pipelines, or none when a lean one was refused.
     done: std::sync::mpsc::Receiver<Option<Pipelines>>,
 }
 
@@ -8710,10 +8713,13 @@ impl Backend {
             self.apply_settings_with(s, None);
             return;
         }
-        if self
-            .pipeline_build
-            .as_ref()
-            .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.soft) != (samples, gbuf, albedo, soft))
+        // (not while the lean pipelines compile: a compiler crash there
+        // would fail this set too, `LeanBuild`; the settings wait for them)
+        if self.lean_build.is_none()
+            && self
+                .pipeline_build
+                .as_ref()
+                .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.soft) != (samples, gbuf, albedo, soft))
         {
             log::info!(
                 "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}",
@@ -8861,7 +8867,28 @@ impl Backend {
                     true,
                 )
             };
-            let scene = Some(make());
+            let (scene, mut refused) = pipeline_batch::checked(false, make);
+            if crate::scene_variant::refuse_lean() {
+                refused.push("AURORA_SCENE_VARIANT=refuse".to_owned());
+            }
+            let scene = if refused.is_empty() {
+                Some(scene)
+            } else {
+                drop(scene);
+                log::error!(
+                    "lean scene pipelines: {} refused, the full scene shader stays; each made alone to name the one at fault",
+                    refused.len()
+                );
+                // one after another: a compiler crash then fails only the
+                // pipeline that caused it (the log names it, for a fix in
+                // the shader as #4945's)
+                let (_, alone) = pipeline_batch::checked(true, make);
+                log::error!(
+                    "lean scene pipelines refused when made alone: {}",
+                    if alone.is_empty() { "none".to_owned() } else { alone.join(", ") }
+                );
+                None
+            };
             // (refused once no longer wanted: dropped)
             let _ = tx.send(scene);
         });
@@ -8886,9 +8913,10 @@ impl Backend {
     /// Take the lean scene pipelines once their worker made them, if the
     /// pipelines in use are still those they were made for.
     /// Started once the start is over (the user's settings applied, `seed`
-    /// gone) and no other set is compiling: a set compiled for the user's
-    /// settings carries its own lean pipelines, and the ray tracer's worker
-    /// (`RtBuild`) is left the driver's compiler to itself.
+    /// gone) and no other set is compiling, and no other set starts while it
+    /// runs (`apply_settings`): a compiler crash fails what compiles beside
+    /// it. The ray tracer's worker (`RtBuild`) is left the driver's compiler
+    /// to itself too.
     fn take_lean_build(&mut self) {
         let Some(build) = &self.lean_build else {
             if self.seed.is_none() && self.pipeline_build.is_none() && self.rt_build.is_none() {
@@ -8947,7 +8975,6 @@ impl Backend {
             self.impostors.layout.clone(),
         ];
         let format = self.config.format;
-        let specialise = self.specialise;
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let scene = Self::make_pipelines(
@@ -8963,7 +8990,9 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 soft,
-                specialise,
+                // (the lean pipelines on a worker of their own, alone:
+                // `start_lean_build`)
+                false,
             );
             let impostors = Impostors::make_pipelines(
                 &device,
