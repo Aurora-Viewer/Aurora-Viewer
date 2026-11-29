@@ -66,6 +66,20 @@ impl Pose {
     pub(super) fn authored_rotation(&self, rig: &Rig, bone: usize) -> Quat {
         (rig.local_rot[bone] * self.origin[bone].inverse() * self.rotations[bone]).normalize()
     }
+    /// The rotation an export writes for `bone`: the one shown once the user
+    /// changed it (or chose a complete T-pose), rest while it is still the
+    /// captured one.
+    pub(super) fn exported_rotation(&self, rig: &Rig, bone: usize) -> Quat {
+        // q and -q are the same rotation; components, as storage::native
+        // compares them, so that a small facial edit still counts
+        let (rotation, origin) = (self.rotations[bone], self.origin[bone]);
+        let changed = (rotation - origin).length_squared().min((rotation + origin).length_squared()) > 1e-10;
+        if changed || self.hold_rotation[bone] {
+            self.rotations[bone].normalize()
+        } else {
+            rig.local_rot[bone]
+        }
+    }
     pub fn matrices(&self, rig: &Rig, model: Mat4) -> Vec<Mat4> {
         if self.locks.is_empty() {
             return rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
@@ -163,15 +177,21 @@ impl Session {
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
             || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
     }
-    /// The pose an export writes: the user's changes on the rest skeleton,
-    /// without what the captured pose brought (FSPoserAnimator::
-    /// getJointExportRotation, indra/newview/fsposeranimator.cpp, writes the
-    /// change and not the base too). A change, not a filter on edited joints,
-    /// so that touching a joint does not bring its captured rotation along.
+    /// The pose an export writes: the joints the user changed, as the poser
+    /// shows them, on the rest skeleton; a joint still on its captured
+    /// rotation stays at rest, so that the upload leaves it to attachments
+    /// (#4316). The Legacy Viewer exports a joint only once its base rotation
+    /// is zeroed, and zeroes it on every edit while a BVH is saved
+    /// (FSPoserAnimator::getJointExportRotation and updateJointFromManip,
+    /// indra/newview/fsposeranimator.cpp, originally LGPL 2.1): the joint
+    /// drops its captured rotation on screen too, so what it writes is what
+    /// its poser shows. Aurora keeps the captured rotation on screen, so it
+    /// exports it with the change: writing the change alone made the upload
+    /// and the .bvh differ from the pose shown (#5275).
     pub fn authored(&self, rig: &Rig, model: Mat4) -> Option<Pose> {
         let resolved = self.pose.snapshot(rig, model)?;
         let pose = Pose {
-            rotations: (0..rig.len()).map(|b| resolved.authored_rotation(rig, b)).collect(),
+            rotations: (0..rig.len()).map(|b| resolved.exported_rotation(rig, b)).collect(),
             positions: (0..rig.len())
                 .map(|b| rig.local_pos[b] + resolved.positions[b] - self.base.positions[b])
                 .collect(),

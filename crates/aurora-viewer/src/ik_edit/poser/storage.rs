@@ -37,9 +37,10 @@ enum Output {
     Listed(Vec<Entry>),
     Loaded(Uuid, Loaded),
     Overwrite(Document, Arc<SubjectPose>, bool, bool),
-    Saved(PathBuf),
+    /// Saved in the library; `true` when the .bvh was written beside it.
+    Saved(PathBuf, bool),
     /// Saved outside the library by Save as…
-    SavedTo(PathBuf),
+    SavedTo(PathBuf, bool),
     Prepared(clip::Prepared),
     /// A folder of Legacy Viewer poses converted into the library.
     ImportedFolder(legacy_pose::Imported),
@@ -94,6 +95,17 @@ fn bvh_file(pose: &Path) -> PathBuf {
         .find(|ext| lower.ends_with(*ext))
         .map_or(name.as_str(), |ext| &name[..name.len() - ext.len()]);
     pose.with_file_name(format!("{stem}.bvh"))
+}
+/// The notice after a save. "Also .bvh" writes on the next save and opens no
+/// dialog of its own, so the notice names the .bvh it wrote (#5275).
+fn saved_message(pose: &Path, bvh: bool) -> String {
+    let path = pose.display().to_string();
+    if bvh {
+        let bvh = bvh_file(pose).display().to_string();
+        aurora_i18n::tr!("poser-saved-with-bvh", path = path.as_str(), bvh = bvh.as_str()).to_string()
+    } else {
+        aurora_i18n::tr!("poser-saved-to", path = path.as_str()).to_string()
+    }
 }
 pub(super) struct Service {
     pub entries: Vec<Entry>,
@@ -268,16 +280,15 @@ impl Service {
                 Output::Loaded(subject, value) => loaded.push((subject, value)),
                 Output::Overwrite(document, pose, bvh, unlock) => self.overwrite = Some((document, pose, bvh, unlock)),
                 Output::Prepared(value) => self.prepared.push(value),
-                Output::Saved(path) => {
+                Output::Saved(path, bvh) => {
                     self.ready = false;
                     self.selected = None;
-                    self.message = Some(aurora_i18n::tr!("poser-saved-to", path = path.display().to_string()).to_string());
+                    self.message = Some(saved_message(&path, bvh));
                     self.saved_path = Some(path);
                 }
-                Output::SavedTo(path) => {
+                Output::SavedTo(path, bvh) => {
                     self.ready = false;
-                    let path = path.display().to_string();
-                    self.message = Some(aurora_i18n::tr!("poser-saved-to", path = path.as_str()).to_string());
+                    self.message = Some(saved_message(&path, bvh));
                 }
                 Output::ImportedFolder(imported) => {
                     self.ready = false;
@@ -397,13 +408,14 @@ impl Service {
                         let dir = path.parent().unwrap_or(&root);
                         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                         write_atomic(dir, &path, &bytes)?;
+                        let wrote_bvh = bvh.is_some();
                         if let Some(bvh) = bvh {
                             std::fs::write(&bvh_path, bvh).map_err(|e| e.to_string())?;
                         }
                         if pick && dir != root {
-                            Output::SavedTo(path)
+                            Output::SavedTo(path, wrote_bvh)
                         } else {
-                            Output::Saved(path)
+                            Output::Saved(path, wrote_bvh)
                         }
                     }
                     Job::Import(pose, name, priority) => Output::Prepared(native(&rig, &pose, name, priority)?),

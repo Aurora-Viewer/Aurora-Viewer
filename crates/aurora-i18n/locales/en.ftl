@@ -14404,6 +14404,7 @@ poser-import-legacy-title = Folder of Legacy Viewer or Alchemy poses
 poser-legacy-invalid = This file is not a Legacy Viewer or Alchemy pose.
 poser-imported = Poses added to the library: { $added }. Already there, kept: { $kept }. Unreadable: { $unreadable }.
 poser-saved-to = Pose saved to { $path }.
+poser-saved-with-bvh = Pose saved to { $path }, and the .bvh to { $bvh }.
 poser-save-as = Save as…
 poser-pose-filter = Aurora pose
 poser-format-limits = The local pose format retains scales and collision volumes. Native animations and BVH do not contain scale tracks; BVH also omits collision volumes. Upload always opens the normal preview and price confirmation.
