@@ -190,9 +190,15 @@ pub struct ScriptSettings {
     pub search_inline: bool,
     pub convert_tabs: bool,
     pub preprocessor: bool,
-    /// Unused code goes from the upload, as the Legacy Viewer's preprocessor
-    /// does it (`preprocessor::lsl::optimize`).
+    /// The optimizer's passes, each switchable in Preferences.
     pub optimize: bool,
+    pub optimize_defaults: bool,
+    pub optimize_casts: bool,
+    /// Off by default: short names make an upload harder to read in another viewer.
+    pub optimize_names: bool,
+    pub optimize_consts: bool,
+    /// Off by default: keeps a one-call helper's function indentation in the uploaded source.
+    pub optimize_inline: bool,
     pub switches: bool,
     pub lazy_lists: bool,
     pub disk_includes: bool,
@@ -215,15 +221,16 @@ pub struct ScriptSettings {
 impl ScriptSettings {
     /// The dock's six tabs, in the order they are shown: what the reader
     /// dragged, then the tabs it does not name, in the default order.
-    pub(super) fn dock_order(&self) -> [DockTab; 5] {
-        const ALL: [DockTab; 5] = [
+    pub(super) fn dock_order(&self) -> [DockTab; 6] {
+        const ALL: [DockTab; 6] = [
             DockTab::Console,
             DockTab::Problems,
             DockTab::Outline,
             DockTab::Search,
             DockTab::References,
+            DockTab::Optimizations,
         ];
-        let mut order: Vec<DockTab> = Vec::with_capacity(5);
+        let mut order: Vec<DockTab> = Vec::with_capacity(6);
         for name in self.dock_tabs.split(',').map(str::trim) {
             if let Some(tab) = DockTab::from_name(name)
                 && !order.contains(&tab)
@@ -244,7 +251,7 @@ impl ScriptSettings {
     }
 
     /// Keep the order the reader dragged the dock's tabs into.
-    pub(super) fn set_dock_order(&mut self, order: [DockTab; 5]) {
+    pub(super) fn set_dock_order(&mut self, order: [DockTab; 6]) {
         let names: Vec<&str> = order.iter().map(|tab| tab.name()).collect();
         self.dock_tabs = names.join(",");
     }
@@ -308,6 +315,11 @@ impl Default for ScriptSettings {
             convert_tabs: true,
             preprocessor: false,
             optimize: true,
+            optimize_defaults: true,
+            optimize_casts: true,
+            optimize_names: false,
+            optimize_consts: true,
+            optimize_inline: false,
             switches: true,
             lazy_lists: true,
             disk_includes: false,

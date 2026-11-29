@@ -2,6 +2,12 @@
 ### Shared with Australian English through catalogue inheritance.
 
 language-name = English (UK)
+script-dock-optimizations = Optimisations
+script-preferences-optimizations = Optimisations
+script-opt-lua = A Lua script is not preprocessed: it is uploaded as it is.
+script-opt-no-preprocessor = The preprocessor is off: the script is uploaded as it is.
+script-opt-unsaved = The passes run when the script is saved.
+script-opt-saved = As of the save at { $time }.
 
 anim-couple-face-tip = Stand Person B half a metre in front of you, facing you
 

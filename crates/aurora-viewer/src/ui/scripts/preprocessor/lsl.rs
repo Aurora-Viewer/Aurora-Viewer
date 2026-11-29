@@ -49,7 +49,7 @@ fn error() -> String {
     aurora_i18n::tr!("script-preproc-lsl-extension").into()
 }
 
-fn replace(source: &str, start: usize, end: usize, replacement: &str) -> Result<String, String> {
+pub(super) fn replace(source: &str, start: usize, end: usize, replacement: &str) -> Result<String, String> {
     if source.len() - (end - start) + replacement.len() > aurora_net::scripts::MAX_SOURCE {
         return Err(aurora_i18n::tr!("script-source-too-large").into());
     }
@@ -245,7 +245,9 @@ pub(super) fn optimize(source: &str) -> String {
         if tokens.get(name).is_none_or(|t| t.kind != Kind::Word) {
             return source.into();
         }
-        let Some(next) = tokens.get(name + 1) else { return source.into() };
+        let Some(next) = tokens.get(name + 1) else {
+            return source.into();
+        };
         let function = next.text == "(";
         let end = if function {
             let Some(args) = lex::close(&tokens, name + 1, "(", ")") else {

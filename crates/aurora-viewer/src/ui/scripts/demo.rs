@@ -68,6 +68,34 @@ impl Editors {
         }
     }
 
+    pub fn demo_optimizations(&mut self) {
+        let roots: Vec<Uuid> = self.documents.iter().filter(|e| e.is_open()).map(Self::window_key).collect();
+        for root in roots {
+            self.dock_tabs.insert(root, view::DockTab::Optimizations);
+            self.problems_folded.insert(root, false);
+        }
+        let source = "integer LIMIT = 5;\ninteger count = 0;\nstring label = \"\";\nlist values = [1, 2];\nunused_function() { llOwnerSay(\"unused\"); }\nreport_once() { llOwnerSay(label); }\ndefault { state_entry() { count += 1; values += [3]; llOwnerSay((string)LIMIT + (string)label); report_once(); switch (LIMIT) { case 5: llOwnerSay(\"five\"); break; default: llOwnerSay(\"other\"); } } }";
+        let settings = settings::ScriptSettings {
+            preprocessor: true,
+            ..Default::default()
+        };
+        let mut loader = |_: &str, _: &str| Err(String::new());
+        if let Ok(output) = super::preprocessor::process(
+            source,
+            "optimizer-demo.lsl",
+            &settings,
+            &preprocessor::Environment::default(),
+            &mut loader,
+        ) {
+            for editor in self.documents.iter_mut().filter(|e| e.is_open() && !e.lua()) {
+                editor.processor_settings = settings.clone();
+                editor.source = source.into();
+                editor.baseline = source.into();
+                editor.tools.optimization = Some(output.optimization.clone());
+            }
+        }
+    }
+
     pub fn demo_discard_prompts(&mut self) -> usize {
         let mut discarded = 0;
         for e in &mut self.documents {

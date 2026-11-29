@@ -383,6 +383,9 @@ impl App {
         if self.frame_count == 300 && mode == "console" {
             self.script_editors.demo_console();
         }
+        if self.frame_count == 300 && matches!(mode.as_str(), "optimize" | "optimizations") {
+            self.script_editors.demo_optimizations();
+        }
         if self.frame_count == 300 && matches!(mode.as_str(), "linkset" | "split") {
             // what the region reports of the object's scripts, for the bar:
             // the demo's bridge has no endpoint here, so it gives the figure
@@ -512,6 +515,8 @@ impl App {
                     | "outline"
                     | "search-linkset"
                     | "console"
+                    | "optimize"
+                    | "optimizations"
                     | "simple"
                     | "root-menu"
                     | "script-menu"
