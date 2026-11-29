@@ -16231,7 +16231,8 @@ their grid coordinates (`1000,1003`).
   viewer did not ask for (`begun by the simulator`); its steps:
   TeleportStart, each TeleportProgress with its text, TeleportFinish, the
   new region's circuit (`UseCircuitCode sent`, or `already open for … s` when
-  it was a neighbour, and whether it was acknowledged), `circuit … up`
+  it was a neighbour, whether it was acknowledged, then `UseCircuitCode sent
+  again … TeleportFinish`), `circuit … up`
   (UseCircuitCode acknowledged), the seed capability asked and its reply
   (number of capabilities and time, or the error), `event queue … started`
   and its first event, EstablishAgentCommunication, CompleteAgentMovement
@@ -16255,8 +16256,13 @@ their grid coordinates (`1000,1003`).
   after 30 s.
 - `region link:` lines, as they happen: EnableSimulator,
   EstablishAgentCommunication, UseCircuitCode sent, circuit up (or not
-  acknowledged), event queue started or given up, DisableSimulator, circuit
-  closed (with how long it was open). Inside a timeline they are steps too.
+  acknowledged), UseCircuitCode sent again (an EnableSimulator or a
+  TeleportFinish for a circuit already open), event queue started or given
+  up, DisableSimulator, circuit closed (with how long it was open). Inside a
+  timeline they are steps too. Without `AURORA_PROFILE`,
+  `RUST_LOG=info,aurora_net::session=debug` still writes each
+  `UseCircuitCode sent again to region <handle>` and each event of the
+  queues.
 - The demo's remote teleport (`AURORA_DEMO_TP=remote`) writes a timeline
   with its simulated steps only (no simulator: no messages).
 
