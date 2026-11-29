@@ -1,7 +1,8 @@
 //! The network half of the manager: the conversation list and one
 //! resident's pass through its history pages. Port of requestList,
 //! processList, syncResident, pace and handleRequestFailure
-//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5).
+//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5, originally LGPL
+//! 2.1).
 
 use super::manager::{Discovery, Flow, MetaState, PassWait, Phase, Step};
 use super::{Action, Context, Env, LIST_INTERVAL, Manager, PreparedArchive, RATE_LIMIT_DELAY, REQUEST_SPACING, RETRY_DELAY};
@@ -158,6 +159,9 @@ impl Manager {
                 return None;
             }
         };
+        // This notification shares the validated response and the manager's
+        // consent, server mute-list, deletion, epoch and pacing checks.
+        self.rt.outbox.push(Action::ConversationsListed(list.entries.clone()));
         let entries = list.entries;
         let listed: HashSet<Uuid> = entries.iter().map(|e| e.resident_id).collect();
         let mut confirm = false;

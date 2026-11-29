@@ -95,7 +95,6 @@ pub fn facts(
         owner_mask: p.owner_mask,
         everyone_mask: p.everyone_mask,
         group_owned: !p.owner_id.is_nil() && p.owner_id == p.group_id,
-        scale: o.scale,
         shape,
     }))
 }
