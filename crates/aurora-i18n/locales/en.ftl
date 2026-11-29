@@ -9098,6 +9098,7 @@ photo-vf-hints = Controls list
 photo-vf-shown = Shown
 photo-vf-hidden-one = Hidden
 photo-vf-keep-framing = Keep the framing
+photo-vf-keep-framing-tip = The photo mode opens again on the view it was closed on (a click to switch)
 photo-vf-dial-focal = focal length
 photo-vf-dial-aperture = aperture
 photo-vf-dial-exposure = exposure
