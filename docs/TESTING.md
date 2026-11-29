@@ -5657,8 +5657,12 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_LIGHT_TILES=check` and `AURORA_PROBE_WALK=check`, asked while the
   viewer runs. One view at a time replaces the image (glow, shadows or
   ambient occlusion). `hitboxes` is O10, the avatars' hitboxes of the
-  Legacy Viewer's Avatar Hitboxes, on the avatars within 32 m, each in the
-  colour of its minimap dot, drawn over the scene with no depth test. `lod` (Preferences › Debug › Detail
+  Legacy Viewer's Avatar Hitboxes. Boxes follow the scene's draw distance,
+  use the colour of each avatar's minimap dot and keep the reported facing
+  and hover-free position. Pan across the screen edge to check that visible
+  edge segments remain. A wall should hide only the part of the box behind
+  it (`AURORA_LABEL_OCCLUSION=0` draws the boxes over the scene).
+  `lod` (Preferences › Debug › Detail
   levels) labels the objects around the pointer with the level they are
   drawn at (0 to 3), the one their distance asks for when it is another,
   and the distance and radius it comes from, the numbers of Firestorm's
