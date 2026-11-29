@@ -955,13 +955,65 @@ impl<'a> Floater<'a> {
 
     /// The user may send this window to a window of the system, outside
     /// the viewer's, and bring it back (outside.rs): its title bar has the
-    /// button for it. Not in the Legacy Viewer. Every window may, but those
+    /// button for it, and dragging its title bar beyond the viewer's edge
+    /// tears it off. Not in the Legacy Viewer. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
     /// follow (`show_outside`): a height the user sets at a held width. A
     /// window drawn over an overlay of the viewer's (`order`) is a window
     /// of its own outside, over nothing.
     fn goes_outside(&self) -> bool {
         !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+    }
+
+    /// An egui area can be moved by its body too. Only a press on the
+    /// previous pass's visible title hit target may tear it off.
+    fn title_drag_armed(ctx: &egui::Context, window: egui::Id) -> bool {
+        let (down, press) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(),
+            )
+        });
+        let armed_id = window.with("tearoff_title_press");
+        if let Some(press) = press {
+            let in_title = [
+                "title_double_click",
+                "title_double_click_before_rename",
+                "title_double_click_after_rename",
+            ]
+            .into_iter()
+            .any(|part| {
+                ctx.read_response(window.with(part))
+                    .is_some_and(|r| r.interact_rect.contains(press))
+            });
+            ctx.data_mut(|d| d.insert_temp(armed_id, in_title));
+        }
+        down && ctx.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false)
+    }
+
+    /// Whether the floater's armed move drag crossed the viewer viewport edge.
+    fn dragged_outside_viewport(
+        can_go_outside: bool,
+        dragged: Option<egui::Id>,
+        window: egui::Id,
+        pointer: Option<egui::Pos2>,
+        viewport: egui::Rect,
+    ) -> bool {
+        can_go_outside && dragged == Some(window.with("move")) && pointer.is_some_and(|position| !viewport.contains(position))
+    }
+
+    /// Position a newly detached window so the held pointer is over it and
+    /// the native window can continue the operating-system move drag.
+    fn tearoff_position(min: egui::Pos2, size: Vec2, pointer: egui::Pos2) -> egui::Pos2 {
+        let offset = |delta: f32, span: f32| {
+            let inset = (span * 0.05).clamp(0.0, 8.0);
+            delta.clamp(inset, (span - inset).max(inset))
+        };
+        pointer
+            - Vec2::new(
+                offset(pointer.x - min.x, size.x),
+                offset(pointer.y - min.y, size.y.min(super::layout::TITLE_BAR_H)),
+            )
     }
 
     pub fn framed_header(mut self, icon: &'a str) -> Self {
@@ -1100,6 +1152,7 @@ impl<'a> Floater<'a> {
             return None;
         }
         if !*open {
+            crate::outside::clear_start_drag(ctx, egui::Id::unique(self.id));
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
@@ -1220,9 +1273,11 @@ impl<'a> Floater<'a> {
         }
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
         let mut go_outside = false;
+        let mut drag_outside = None;
         let mut reset_one = false;
         let mut out = None;
         let window_id = egui::Id::unique(self.id);
+        let tearoff_armed = self.goes_outside() && !self.headless && Self::title_drag_armed(ctx, window_id);
         let title_field_id = window_id.with("title_rename_field");
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
@@ -1708,6 +1763,18 @@ impl<'a> Floater<'a> {
         });
         if let Some(response) = response {
             window_click_tolerance(&response.response);
+            let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            // A snapped group moves inside the viewer as a block.
+            if Self::dragged_outside_viewport(
+                tearoff_armed && slot.limits.is_none(),
+                ctx.dragged_id(),
+                window_id,
+                pointer,
+                viewport,
+            ) {
+                go_outside = true;
+                drag_outside = pointer;
+            }
             if content_sized {
                 let too_tall = if scrolls {
                     still_too_tall
@@ -1790,6 +1857,9 @@ impl<'a> Floater<'a> {
                 unminimize_quietly(ctx, self.id);
             }
             crate::outside::want(ctx, window_id, true);
+            if let Some(pointer) = drag_outside {
+                crate::outside::start_drag(ctx, window_id, pointer);
+            }
         } else if reset_one {
             // taken at the next frame (`layout::take_reset`), as after
             // Preferences' "Reset windows…"
@@ -1825,6 +1895,7 @@ impl<'a> Floater<'a> {
         let close_key = super::close_key::take(ctx, window_id);
         super::close_key::shown_extra(ctx, window_id);
         if close_key || close_asked(ctx, self.id) {
+            crate::outside::clear_start_drag(ctx, window_id);
             *open = false;
             return None;
         }
@@ -1847,12 +1918,20 @@ impl<'a> Floater<'a> {
                 .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
                 .or_else(|| inside.and_then(|s| s.size))
                 .unwrap_or(self.default_size);
-            let min = inside.map_or(self.default_pos, |s| s.left_top_pos());
+            let mut min = inside.map_or(self.default_pos, |s| s.left_top_pos());
+            let tearoff = crate::outside::take_start_drag(ctx, window_id);
+            if let Some(pointer) = tearoff {
+                let pointer = ctx
+                    .input(|input| input.pointer.primary_down().then(|| input.pointer.interact_pos()).flatten())
+                    .unwrap_or(pointer);
+                min = Self::tearoff_position(min, size, pointer);
+            }
             crate::outside::ask(
                 ctx,
                 crate::outside::Ask {
                     window: window_id,
                     title: self.title.clone(),
+                    tearoff: tearoff.is_some(),
                     rect: egui::Rect::from_min_size(min, size),
                     min_size: self.min_size,
                     content_sized: !self.resizable,

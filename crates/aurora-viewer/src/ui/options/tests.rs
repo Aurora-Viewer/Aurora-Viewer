@@ -266,6 +266,7 @@ const BEFORE: &[&str] = &[
     "ui_scale",
     "use_pie_menu",
     "snap_windows",
+    "window_display_recovery",
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
