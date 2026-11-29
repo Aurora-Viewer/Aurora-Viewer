@@ -1335,6 +1335,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
     assert!(!imports.busy());
     imports.restore_draft(imports.entries[0].id);
     assert_eq!(imports.total(&prices()), Some(20), "acknowledged pieces are not charged again");
+    assert_eq!(imports.estimate(&prices()).expect("remaining price").sound_pieces, Some(2));
     imports.start(&world, &Default::default(), &Default::default(), &prices());
     assert_eq!(
         imports.queue.iter().map(|step| step.name.as_str()).collect::<Vec<_>>(),

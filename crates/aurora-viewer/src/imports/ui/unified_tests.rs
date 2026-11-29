@@ -519,6 +519,39 @@ fn type_window_confirmation_keeps_its_price_and_action_when_another_type_is_open
 }
 
 #[test]
+fn advanced_sound_piece_count_matches_the_selected_sounds_and_the_price() {
+    let mut f = Fixture::new();
+    let source = Source::Sound(Arc::new(Sound {
+        source_channels: 1,
+        source_bits: 16,
+        mono: vec![0.0; 3 * 44100],
+    }));
+    let mut track = Entry::new("track.wav".into(), Ok(source.clone()), Default::default());
+    track.sound.options.segment = Some(1.0);
+    let tone = Entry::new("tone.wav".into(), Ok(source.clone()), Default::default());
+    let mut skipped = Entry::new("skipped.wav".into(), Ok(source), Default::default());
+    skipped.selected = false;
+    f.imports.entries = vec![track, tone, skipped];
+    f.imports.demo_started = true;
+    f.imports.open = false;
+    f.imports.confirm = true;
+    f.imports.confirm_choice = Some(Choice::Sound);
+    let output = f.settle();
+    for label in [
+        aurora_i18n::tr!("import-confirm-price", cost = 40),
+        aurora_i18n::tr!("import-confirm-sound-pieces", count = 4),
+    ] {
+        assert!(
+            output
+                .shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == label)),
+            "missing label: {label}"
+        );
+    }
+}
+
+#[test]
 fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_reuses_them() {
     let mut f = Fixture::new();
     let map = LocalImage {
