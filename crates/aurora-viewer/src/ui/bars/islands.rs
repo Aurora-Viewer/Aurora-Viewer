@@ -594,6 +594,11 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
                 super::status_menu(ui, p, st.status, action);
+                // the balance block beside it is not drawn while the balance
+                // is hidden: its switch stays reachable here, not only in
+                // Preferences
+                menu::separator(ui, p);
+                super::balance_switch(ui, p, st, action);
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
                 super::balance_menu(ui, p, st, action);
@@ -621,6 +626,13 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         Some((egui::RectAlign::BOTTOM_START, 10.0)),
         |ui| {
             status_menu_body(ui, p, st.status, action);
+            // the left click too, a switch like the rows above it: a hidden
+            // balance has no block of its own to click (#5257)
+            menu::separator(ui, p);
+            let mut shown = st.show_balance;
+            if menu::toggle(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), &mut shown) {
+                *action = BarAction::ShowBalance(shown);
+            }
         },
     );
     status.on_hover_text(status_tip(&st.status));
