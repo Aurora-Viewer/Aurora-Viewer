@@ -20,7 +20,8 @@
 //! asks for one per script.
 //!
 //! The scripts of one linkset share a window: the tree of the linkset beside
-//! the source, a star on the row of a script with unsaved text, and the menus
+//! the source, a star on the row of a script with unsaved source or upload
+//! settings, and the menus
 //! and toolbar above both (`linkset.rs`), Aurora's own layout where the Legacy
 //! Viewer opens one floater per script.
 
@@ -277,8 +278,49 @@ struct PendingSave {
     request: Uuid,
     source: String,
     compile: CompileTarget,
+    preprocessor: PreprocessorProfile,
     experience: Option<Uuid>,
     running: bool,
+}
+
+/// The preprocessor choices that affect the source uploaded for this script.
+/// Editor appearance and other preferences do not make a script unsaved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreprocessorProfile {
+    enabled: bool,
+    optimize: bool,
+    optimize_defaults: bool,
+    optimize_casts: bool,
+    optimize_consts: bool,
+    optimize_inline: bool,
+    optimize_names: bool,
+    switches: bool,
+    lazy_lists: bool,
+    disk_includes: bool,
+    include_directory: String,
+}
+
+impl PreprocessorProfile {
+    fn new(settings: &settings::ScriptSettings, compile: CompileTarget) -> Self {
+        let enabled = settings.preprocessor && compile != CompileTarget::Luau;
+        Self {
+            enabled,
+            optimize: enabled && settings.optimize,
+            optimize_defaults: enabled && settings.optimize_defaults,
+            optimize_casts: enabled && settings.optimize_casts,
+            optimize_consts: enabled && settings.optimize_consts,
+            optimize_inline: enabled && settings.optimize_inline,
+            optimize_names: enabled && settings.optimize_names,
+            switches: enabled && settings.switches,
+            lazy_lists: enabled && settings.lazy_lists,
+            disk_includes: enabled && settings.disk_includes,
+            include_directory: if enabled && settings.disk_includes {
+                settings.include_directory.clone()
+            } else {
+                String::new()
+            },
+        }
+    }
 }
 
 pub struct Editor {
@@ -299,6 +341,7 @@ pub struct Editor {
     colors: colors::State,
     folding: folding::State,
     baseline: String,
+    baseline_preprocessor: Option<PreprocessorProfile>,
     loaded: bool,
     loading: Option<Uuid>,
     saving: Option<PendingSave>,
@@ -338,7 +381,7 @@ impl Editor {
         !self.closed
     }
 
-    /// Its text has changes the item does not have yet.
+    /// Its source, compile target or preprocessor profile differs from its last save.
     pub(crate) fn unsaved(&self) -> bool {
         self.dirty()
     }
@@ -353,6 +396,10 @@ impl Editor {
         self.lang().is_lua()
     }
 
+    pub(super) fn preprocessor_on(&self) -> bool {
+        self.processor_settings.preprocessor && self.compile != CompileTarget::Luau
+    }
+
     /// The number of the first line: Lua counts from 1, LSL from 0
     /// (LLScriptEditor::drawLineNumbers, LLScriptEdCore::updateDynamicHelp).
     fn first_line(&self) -> usize {
@@ -360,7 +407,14 @@ impl Editor {
     }
 
     fn dirty(&self) -> bool {
-        self.loaded && (self.source != self.baseline || self.compile != self.baseline_compile || self.experience.dirty())
+        self.loaded
+            && (self.source != self.baseline
+                || self.compile != self.baseline_compile
+                || self.experience.dirty()
+                || self
+                    .baseline_preprocessor
+                    .as_ref()
+                    .is_some_and(|baseline| *baseline != PreprocessorProfile::new(&self.processor_settings, self.compile)))
     }
 
     /// The hash of the text the window shows -- the preprocessed one while the
@@ -417,8 +471,8 @@ impl Editor {
     }
 
     /// Closes the document -- its colour picker's pending click goes with it --
-    /// or asks about the text first when it has changes the item has not, or a
-    /// save on its way: LLFloaterScriptEd's close check.
+    /// or asks about unsaved work or a save on its way: LLFloaterScriptEd's
+    /// close check.
     fn close_asking(&mut self) {
         self.colors.cancel(&mut self.source);
         if self.dirty() || self.saving.is_some() {
@@ -449,11 +503,13 @@ impl Editor {
             request,
             source: self.source.clone(),
             compile: self.compile,
+            preprocessor: PreprocessorProfile::new(&self.processor_settings, self.compile),
             experience: self.experience.selected,
             running: self.running.unwrap_or(false),
         });
         self.status = aurora_i18n::tr!("script-saving").into();
         self.errors.clear();
+        self.tools.optimization = None;
         self.tools.diagnostics_processed = false;
         // the LSL preprocessor would mangle SLua source
         if self.processor_settings.preprocessor && self.compile != CompileTarget::Luau {
@@ -953,6 +1009,7 @@ impl Editors {
             colors: colors::State::new(format!("script_color_picker_{}_{}", target.object, target.item)),
             folding: folding::State::default(),
             baseline: String::new(),
+            baseline_preprocessor: None,
             loaded: false,
             loading: request,
             saving: None,
@@ -1020,6 +1077,7 @@ impl Editors {
             colors: colors::State::new(format!("script_color_picker_{}_{}", target.object, target.item)),
             folding: folding::State::default(),
             baseline: String::new(),
+            baseline_preprocessor: None,
             // nothing to load: it is a page, not an item of the object
             loaded: true,
             loading: None,
@@ -1147,6 +1205,7 @@ impl Editors {
             Ok(saved) => {
                 e.baseline = pending.source;
                 e.baseline_compile = pending.compile;
+                e.baseline_preprocessor = Some(pending.preprocessor);
                 e.experience.baseline = pending.experience;
                 e.compile_failed = !saved.compiled;
                 e.errors.clone_from(&saved.errors);
@@ -1589,6 +1648,9 @@ impl Editors {
                     continue;
                 }
                 e.recompile_allowed = settings.preprocessor && settings.recompile;
+                if e.loaded && e.baseline_preprocessor.is_none() {
+                    e.baseline_preprocessor = Some(PreprocessorProfile::new(settings, e.compile));
+                }
                 if e.processor_settings != *settings {
                     e.processor_settings.clone_from(settings);
                 }
@@ -1625,6 +1687,7 @@ impl Editors {
                             e.tools.has_processed = true;
                             e.tools.diagnostics_processed = true;
                             e.tools.processed_source = output.uploaded.clone();
+                            e.tools.optimization = Some(output.optimization.clone());
                             // LLPreviewLSL::saveIfNeeded: //mono and //lsl2 only choose between the LSL VMs
                             if let Some(mono) = output.mono
                                 && matches!(e.compile, CompileTarget::Mono | CompileTarget::Lsl2)

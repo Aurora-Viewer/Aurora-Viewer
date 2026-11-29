@@ -72,6 +72,8 @@ pub(super) struct Tools {
     pub processed: bool,
     pub processed_source: String,
     pub has_processed: bool,
+    pub(super) optimization: Option<super::preprocessor::Optimization>,
+    pub(super) estimate: Option<(u64, usize)>,
     /// Where the strip (the minimap, or the thin overview) was drawn this
     /// frame.
     pub overview: Option<egui::Rect>,
@@ -632,7 +634,7 @@ pub(super) fn body(
                 folded,
                 column.dock,
                 tab,
-                &settings.dock_order(),
+                settings,
                 search,
                 references,
                 check,
@@ -726,7 +728,7 @@ pub(super) fn split_body(
     right: &mut Editor,
     right_id: Id,
     focused: Side,
-    settings: &ScriptSettings,
+    settings: &mut ScriptSettings,
     prefs: &mut Panels,
     problems: &[Problem],
     all_sources: Option<&mut bool>,
@@ -829,7 +831,7 @@ pub(super) fn split_body(
             folded,
             column.dock,
             tab,
-            &settings.dock_order(),
+            settings,
             search,
             references,
             check,
@@ -1024,6 +1026,8 @@ pub(super) enum DockTab {
     /// to answer for): the first tab, as a console is in an IDE.
     #[default]
     Console,
+    /// The script's size and the effects of its preprocessor passes.
+    Optimizations,
 }
 
 impl DockTab {
@@ -1035,6 +1039,7 @@ impl DockTab {
             DockTab::Search => "search",
             DockTab::References => "references",
             DockTab::Console => "console",
+            DockTab::Optimizations => "optimizations",
         }
     }
 
@@ -1046,6 +1051,7 @@ impl DockTab {
             DockTab::Search,
             DockTab::References,
             DockTab::Console,
+            DockTab::Optimizations,
         ]
         .into_iter()
         .find(|tab| tab.name() == name)
@@ -1075,7 +1081,7 @@ pub(super) enum DockClick {
     /// Check every script of the window's object.
     Check,
     /// The tabs of the dock, dragged into another order.
-    Reorder([DockTab; 5]),
+    Reorder([DockTab; 6]),
     /// The dock's edge dragged to a new height.
     Resize(f32),
     /// Empty the Console tab.
@@ -1425,6 +1431,7 @@ fn tab_label(tab: DockTab) -> String {
         DockTab::Search => aurora_i18n::tr!("script-dock-search").to_string(),
         DockTab::References => aurora_i18n::tr!("script-dock-references").to_string(),
         DockTab::Console => aurora_i18n::tr!("script-dock-console").to_string(),
+        DockTab::Optimizations => aurora_i18n::tr!("script-dock-optimizations").to_string(),
     }
 }
 
@@ -1435,7 +1442,7 @@ fn problems_badge(rows: usize) -> Option<String> {
 
 /// The whole order of the tabs once `moved` is dropped on `onto`: before it
 /// when it comes from its right, after it when it comes from its left.
-fn reorder_tabs(order: [DockTab; 5], moved: DockTab, onto: DockTab) -> [DockTab; 5] {
+fn reorder_tabs(order: [DockTab; 6], moved: DockTab, onto: DockTab) -> [DockTab; 6] {
     let from = order.iter().position(|tab| *tab == moved);
     let at = order.iter().position(|tab| *tab == onto);
     let (Some(from), Some(at)) = (from, at) else {
@@ -1934,6 +1941,105 @@ fn references_dock(ui: &mut egui::Ui, p: &Palette, dock: ReferencesDock<'_>) -> 
     clicked
 }
 
+/// What the script weighs, and what each preprocessor pass did to the upload.
+fn optimizer_dock(ui: &mut egui::Ui, p: &Palette, e: &mut Editor) -> Option<DockClick> {
+    egui::ScrollArea::vertical()
+        .id_salt("script_optimizations")
+        .max_height(ui.available_height().max(0.0))
+        .show(ui, |ui| {
+            ui.add_space(4.0);
+            let source = size_label(weigh(ui, e));
+            opt_row(ui, p, aurora_i18n::tr!("script-opt-script").as_ref(), &source, false);
+            let whole = e.lua() || !e.preprocessor_on();
+            let upload = e
+                .tools
+                .optimization
+                .as_ref()
+                .map(|report| size_label(report.uploaded))
+                .or_else(|| whole.then(|| source.clone()))
+                .unwrap_or_else(|| "—".into());
+            opt_row(ui, p, aurora_i18n::tr!("script-opt-upload").as_ref(), &upload, false);
+            if e.lua() {
+                widgets::quiet_note(ui, p, aurora_i18n::tr!("script-opt-lua").as_ref());
+            } else if !e.preprocessor_on() {
+                widgets::quiet_note(ui, p, aurora_i18n::tr!("script-opt-no-preprocessor").as_ref());
+            }
+            widgets::divider(ui, p);
+            match e.tools.optimization.as_ref() {
+                Some(report) => {
+                    ui.add_space(2.0);
+                    ui.label(RichText::new(aurora_i18n::tr!("script-opt-steps")).size(DOCK_STATUS).color(p.muted));
+                    for step in &report.steps {
+                        opt_row(ui, p, optimizer_step_label(step.kind), &optimizer_step_effect(step), !step.ran);
+                    }
+                    if let Some(saved) = e.saved_at {
+                        widgets::quiet_note(
+                            ui,
+                            p,
+                            aurora_i18n::tr!("script-opt-saved", time = crate::ui::chat::hhmmss(saved)).as_ref(),
+                        );
+                    }
+                }
+                None => table_none(ui, p, aurora_i18n::tr!("script-opt-unsaved").as_ref()),
+            }
+        });
+    None
+}
+
+/// One row of the Optimizations tab: what it names at the left, its value at the right.
+fn opt_row(ui: &mut egui::Ui, p: &Palette, name: &str, value: &str, muted: bool) {
+    ui.horizontal(|ui| {
+        let color = if muted { p.muted_dim } else { p.ink };
+        ui.add(egui::Label::new(RichText::new(name).size(DOCK_TEXT).color(color)).truncate());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(value).size(DOCK_STATUS).color(p.muted)).truncate());
+        });
+    });
+}
+
+fn weigh(ui: &egui::Ui, e: &mut Editor) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    e.text_key(Some(ui.input(|i| i.time))).hash(&mut hash);
+    let key = hash.finish();
+    if let Some((made, bytes)) = e.tools.estimate
+        && made == key
+    {
+        return bytes;
+    }
+    let bytes = super::preprocessor::optimize::estimate(&e.source);
+    e.tools.estimate = Some((key, bytes));
+    bytes
+}
+
+fn optimizer_step_label(kind: super::preprocessor::StepKind) -> &'static str {
+    use super::preprocessor::StepKind;
+    match kind {
+        StepKind::Consts => aurora_i18n::tr!("script-preferences-opt-consts"),
+        StepKind::Defaults => aurora_i18n::tr!("script-preferences-opt-defaults"),
+        StepKind::Casts => aurora_i18n::tr!("script-preferences-opt-casts"),
+        StepKind::Inline => aurora_i18n::tr!("script-preferences-opt-inline"),
+        StepKind::LazyLists => aurora_i18n::tr!("script-preferences-lazy-lists"),
+        StepKind::Switches => aurora_i18n::tr!("script-preferences-switches"),
+        StepKind::Optimize => aurora_i18n::tr!("script-preferences-opt-unused"),
+        StepKind::Names => aurora_i18n::tr!("script-preferences-opt-names"),
+    }
+}
+
+fn optimizer_step_effect(step: &super::preprocessor::Step) -> String {
+    if !step.ran {
+        return aurora_i18n::tr!("script-opt-off").to_string();
+    }
+    if !step.changed {
+        return aurora_i18n::tr!("script-opt-nothing").to_string();
+    }
+    if step.after <= step.before {
+        aurora_i18n::tr!("script-opt-took", size = size_label(step.before - step.after)).to_string()
+    } else {
+        aurora_i18n::tr!("script-opt-added", size = size_label(step.after - step.before)).to_string()
+    }
+}
+
 /// The dock under the source: what the window has to show of the object and of
 /// the script in front -- the problems, the outline, a word's hits or a name's
 /// places -- with the same tabs, the same fields and the same table in every
@@ -1948,7 +2054,7 @@ fn dock(
     folded: &mut bool,
     height: f32,
     tab: &mut DockTab,
-    order: &[DockTab; 5],
+    settings: &mut ScriptSettings,
     mut search: Option<SearchDock<'_>>,
     references: Option<ReferencesDock<'_>>,
     check: Option<CheckDock>,
@@ -1960,6 +2066,7 @@ fn dock(
     grip: Option<Grip>,
 ) -> Option<DockClick> {
     let mut clicked = None;
+    let order = settings.dock_order();
     // a window of the inventory has no object that could say anything, so no
     // Console tab (a draft's own window keeps it, for its own words)
     let console_tab = !(e.target.object.is_nil() && e.linkset == super::INVENTORY_WINDOW);
@@ -2092,7 +2199,7 @@ fn dock(
                     let current = shown.iter().position(|shown| shown == tab).unwrap_or(0);
                     let mut selected = current;
                     if let Some((from, to)) = widgets::tabs_reorderable_badged(ui, p, &mut selected, &labels, &badges) {
-                        clicked = Some(DockClick::Reorder(reorder_tabs(*order, shown[from], shown[to])));
+                        clicked = Some(DockClick::Reorder(reorder_tabs(order, shown[from], shown[to])));
                     } else if selected != current {
                         *tab = shown[selected];
                     }
@@ -2155,6 +2262,7 @@ fn dock(
                     let all = console_all.as_ref().map(|all| **all).unwrap_or(true);
                     Some(console_dock(ui, p, console, all, mine, filter))
                 }
+                DockTab::Optimizations => Some(optimizer_dock(ui, p, e)),
                 DockTab::Problems => None,
             };
             if let Some(own) = own {
@@ -4828,28 +4936,28 @@ mod tests {
     /// from its right, after it when it comes from its left.
     #[test]
     fn a_dragged_tab_takes_the_place_of_the_one_it_is_dropped_on() {
-        use DockTab::{Console, Outline, Problems, References, Search};
-        let order = [Problems, Outline, Search, References, Console];
+        use DockTab::{Console, Optimizations, Outline, Problems, References, Search};
+        let order = [Problems, Outline, Search, References, Console, Optimizations];
         assert_eq!(
             reorder_tabs(order, Search, Outline),
-            [Problems, Search, Outline, References, Console],
+            [Problems, Search, Outline, References, Console, Optimizations],
             "from the right, before it"
         );
         assert_eq!(
             reorder_tabs(order, Outline, References),
-            [Problems, Search, References, Outline, Console],
+            [Problems, Search, References, Outline, Console, Optimizations],
             "from the left, after it"
         );
         assert_eq!(reorder_tabs(order, Problems, Problems), order, "dropped on itself");
         // the last tab moves like the others, and none is lost on the way
         assert_eq!(
             reorder_tabs(order, Console, Problems),
-            [Console, Problems, Outline, Search, References],
+            [Console, Problems, Outline, Search, References, Optimizations],
             "the Console tab to the front"
         );
         assert_eq!(
             reorder_tabs(order, Console, References),
-            [Problems, Outline, Search, Console, References],
+            [Problems, Outline, Search, Console, References, Optimizations],
             "the Console tab before References"
         );
     }
@@ -4929,6 +5037,10 @@ mod tests {
                     request: Uuid::from_u128(11),
                     source: String::new(),
                     compile: aurora_net::scripts::CompileTarget::Mono,
+                    preprocessor: super::super::PreprocessorProfile::new(
+                        &super::super::settings::ScriptSettings::default(),
+                        aurora_net::scripts::CompileTarget::Mono,
+                    ),
                     experience: None,
                     running: false,
                 });

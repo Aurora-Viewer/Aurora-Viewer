@@ -580,6 +580,7 @@ enum Page {
     Look,
     Editing,
     Preprocessor,
+    Optimizations,
     External,
     Errors,
     Layout,
@@ -637,6 +638,11 @@ impl Preferences {
                     aurora_i18n::tr!("script-preferences-preprocessing").to_string(),
                 ),
                 (
+                    Page::Optimizations,
+                    "sparkles-filled",
+                    aurora_i18n::tr!("script-preferences-optimizations").to_string(),
+                ),
+                (
                     Page::External,
                     "external-link-filled",
                     aurora_i18n::tr!("script-preferences-external-page").to_string(),
@@ -670,6 +676,7 @@ impl Preferences {
                         Page::Look => self.look(ui, p, settings),
                         Page::Editing => self.editing(ui, p, settings),
                         Page::Preprocessor => self.preprocessor(ui, p, settings),
+                        Page::Optimizations => self.optimizations(ui, p, settings),
                         Page::External => self.external(ui, p, settings),
                         Page::Errors => self.errors(ui, p, settings, errors),
                         Page::Layout => self.layout(ui, p, settings),
@@ -877,6 +884,57 @@ impl Preferences {
             );
             crate::ui::widgets::switch_labeled(ui, p, &mut settings.switches, aurora_i18n::tr!("script-preferences-switches"));
             crate::ui::widgets::switch_labeled(ui, p, &mut settings.lazy_lists, aurora_i18n::tr!("script-preferences-lazy-lists"));
+        });
+    }
+
+    /// The LSL optimizations, each with its own setting.
+    fn optimizations(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
+        crate::ui::widgets::section_header(
+            ui,
+            p,
+            "sparkles-filled",
+            aurora_i18n::tr!("script-preferences-optimizations").as_ref(),
+        );
+        ui.label(
+            RichText::new(aurora_i18n::tr!("script-preferences-opt-hint"))
+                .small()
+                .color(p.muted),
+        );
+        ui.add_enabled_ui(settings.preprocessor, |ui| {
+            crate::ui::widgets::switch_labeled(ui, p, &mut settings.optimize, aurora_i18n::tr!("script-preferences-opt-unused"));
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.optimize_defaults,
+                aurora_i18n::tr!("script-preferences-opt-defaults"),
+            );
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.optimize_casts,
+                aurora_i18n::tr!("script-preferences-opt-casts"),
+            );
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.optimize_consts,
+                aurora_i18n::tr!("script-preferences-opt-consts"),
+            )
+            .on_hover_text(aurora_i18n::tr!("script-preferences-opt-consts-hint"));
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.optimize_inline,
+                aurora_i18n::tr!("script-preferences-opt-inline"),
+            )
+            .on_hover_text(aurora_i18n::tr!("script-preferences-opt-inline-hint"));
+            crate::ui::widgets::switch_labeled(
+                ui,
+                p,
+                &mut settings.optimize_names,
+                aurora_i18n::tr!("script-preferences-opt-names"),
+            )
+            .on_hover_text(aurora_i18n::tr!("script-preferences-opt-names-hint"));
         });
     }
 

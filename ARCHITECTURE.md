@@ -3317,7 +3317,8 @@ files of `language.syntax*`, read on the runtime's blocking threads.
 (`ui/scripts/files.rs`): one private folder per run, the name the editors
 read the script's id from.
 
-`ui/scripts/view.rs` composes the menus, the toolbar, the line gutter and the
+`ui/scripts/view.rs` composes the menus, the toolbar, the line gutter, the
+six-tab dock (including the Optimizations table with script size and per-pass effects) and the
 clickable diagnostics. `editing.rs` shares the native cursor and history
 between the commands and typing; `dialogs.rs` carries search/replace, the
 preferences and the keyword help.
@@ -3371,13 +3372,16 @@ all together or per object.
 
 `ui/scripts/preprocessor/` prepares the save on a separate thread: lexing,
 C macros and conditional expressions, includes of scripts from the
-inventory, optional local includes, LSL transformations of extended lists
-and `switch`, removal of unused functions/variables. The include requests
-and their replies go through the editor's actions; no network or file wait
-blocks a frame. The original source is wrapped with Firestorm's markers and
-decoded on opening, while the simulator compiles the preprocessed result.
-The two views use separate cursors: viewing the result replaces neither the
-source nor its undo history.
+inventory, optional local includes, and eight measured optimization passes:
+constant globals, default initializers, redundant casts, one-call helpers,
+lazy lists, `switch`, unused code and short names. Their per-pass settings
+live in Script editor Preferences, and the Optimizations dock reports the
+weight of the source, full upload and each pass. The include requests and
+their replies go through the editor's actions;
+no network or file wait blocks a frame. The original source is wrapped with
+Firestorm's markers and decoded on opening, while the simulator compiles the
+preprocessed result. The two views use separate cursors: viewing the result
+replaces neither the source nor its undo history.
 `preprocessor/clock.rs` produces the date and time macros: local clock of
 Windows, with a system call limited to the SYSTEMTIME structure; UTC for the
 other platforms.

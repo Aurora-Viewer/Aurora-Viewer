@@ -60,6 +60,7 @@ mod expression;
 mod lex;
 mod lsl;
 mod macros;
+pub(super) mod optimize;
 
 const START: &str = "//start_unprocessed_text\n/*";
 const END: &str = "*/\n//end_unprocessed_text";
@@ -109,10 +110,39 @@ pub(super) struct Request {
 }
 pub(super) struct Output {
     pub uploaded: String,
+    pub optimization: Optimization,
     #[cfg(test)]
     pub generated: String,
     pub mono: Option<bool>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum StepKind {
+    Consts,
+    Defaults,
+    Casts,
+    Inline,
+    LazyLists,
+    Switches,
+    Optimize,
+    Names,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Step {
+    pub kind: StepKind,
+    pub ran: bool,
+    pub changed: bool,
+    pub before: usize,
+    pub after: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Optimization {
+    pub steps: Vec<Step>,
+    /// Estimated size of the complete upload the region compiles.
+    pub uploaded: usize,
 }
 
 pub(super) struct Job {
@@ -245,19 +275,43 @@ where
         operations: 0,
     };
     let mut generated = processor.file(source, name, Uuid::nil(), 0)?;
-    if settings.lazy_lists || processor.definitions.contains_key("USE_LAZY_LISTS") {
-        generated = lsl::lazy_lists(&generated)?;
+    let mut optimization = Optimization::default();
+    for (kind, on, pass) in [
+        (
+            StepKind::Consts,
+            settings.optimize_consts,
+            optimize::consts as fn(&str) -> Result<String, String>,
+        ),
+        (StepKind::Defaults, settings.optimize_defaults, optimize::defaults),
+        (StepKind::Casts, settings.optimize_casts, optimize::casts),
+        (StepKind::Inline, settings.optimize_inline, optimize::inline),
+    ] {
+        optimization.steps.push(step(&mut generated, kind, on, pass)?);
     }
-    if settings.switches || processor.definitions.contains_key("USE_SWITCHES") {
-        generated = lsl::switches(&generated)?;
+    macro_rules! extension {
+        ($kind:expr, $on:expr, $pass:expr) => {{
+            optimization.steps.push(step(&mut generated, $kind, $on, $pass)?);
+        }};
     }
-    if settings.optimize {
-        generated = lsl::optimize(&generated);
-    }
+    extension!(
+        StepKind::LazyLists,
+        settings.lazy_lists || processor.definitions.contains_key("USE_LAZY_LISTS"),
+        lsl::lazy_lists
+    );
+    extension!(
+        StepKind::Switches,
+        settings.switches || processor.definitions.contains_key("USE_SWITCHES"),
+        lsl::switches
+    );
+    extension!(StepKind::Optimize, settings.optimize, |source| Ok(lsl::optimize(source)));
+    optimization
+        .steps
+        .push(step(&mut generated, StepKind::Names, settings.optimize_names, optimize::names)?);
     let uploaded = format!("{}\n{generated}", encode(source));
     if uploaded.len() > MAX_SOURCE {
         return Err(aurora_i18n::tr!("script-source-too-large").into());
     }
+    optimization.uploaded = optimize::estimate(&uploaded);
     let mono = if source.lines().any(|line| line == "//mono") {
         Some(true)
     } else if source.lines().any(|line| line == "//lsl2") {
@@ -267,10 +321,30 @@ where
     };
     Ok(Output {
         uploaded,
+        optimization,
         #[cfg(test)]
         generated,
         mono,
         warnings: processor.warnings,
+    })
+}
+
+/// Run one preprocessor pass and retain its effect for the Optimizations tab.
+fn step<F>(generated: &mut String, kind: StepKind, ran: bool, pass: F) -> Result<Step, String>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
+    let before_text = generated.clone();
+    let before = optimize::estimate(&before_text);
+    if ran {
+        *generated = pass(generated)?;
+    }
+    Ok(Step {
+        kind,
+        ran,
+        changed: *generated != before_text,
+        before,
+        after: optimize::estimate(generated),
     })
 }
 
