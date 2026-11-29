@@ -1336,6 +1336,28 @@ pub fn previews_offline() -> bool {
     !*NET.get_or_init(|| std::env::var("AURORA_DEMO_CONV_PREVIEWS").is_ok_and(|v| v == "net" || v.starts_with("hosted:")))
 }
 
+fn demo_media_url(raw: &str) -> Option<&str> {
+    if raw.len() > 2048 || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    let domain = url.domain()?;
+    (url.scheme() == "https" && domain.contains('.') && url.username().is_empty() && url.password().is_none() && url.port().is_none())
+        .then_some(raw)
+}
+
+#[test]
+fn a_custom_media_demo_loads_a_single_public_https_link() {
+    let link = "https://t.me/Telegram/394";
+    assert_eq!(demo_media_url(link), Some(link));
+    assert!(demo_media_url("http://example.com/a.webm").is_none());
+    assert!(demo_media_url("https://user@example.com/a.webm").is_none());
+    assert!(demo_media_url("https://127.0.0.1/a.webm").is_none());
+    assert!(demo_media_url("https://localhost/a.webm").is_none());
+    assert!(demo_media_url("https://example.com:8443/a.webm").is_none());
+    assert!(demo_media_url("https://example.com/a.webm\nhttps://example.org/b.webm").is_none());
+}
+
 /// AURORA_DEMO_CONV_PREVIEWS=services: the made-up Nextcloud of the demo's
 /// links is one of the picture sites (#1063), without being added to the
 /// user's settings.
@@ -1801,6 +1823,11 @@ pub fn bubbles_lines(world: &mut crate::world::World, view: Bubbles) {
                         ),
                     ]
                 } else if let Some(provider) = mode.strip_prefix("hosted:") {
+                    if let Some(url) = provider.strip_prefix("url:") {
+                        return demo_media_url(url)
+                            .map(|url| vec![line(ago(1), name, friend, ChatKind::Im, url)])
+                            .unwrap_or_default();
+                    }
                     let url = match provider {
                         "streamable" => "https://streamable.com/hn8hq",
                         "vimeo" => "https://vimeo.com/1084537",
