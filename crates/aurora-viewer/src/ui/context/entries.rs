@@ -1188,7 +1188,9 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
 
 /// "Add to contact set" (Avatar.AddToContactSet): the sets of
 /// FSFloaterAddToContactSet's list in a submenu, then its "+"
-/// (AddNewContactSet), as `contact_set_submenu` of the lists.
+/// (AddNewContactSet), as `contact_set_submenu` of the lists
+/// (fsfloateraddtocontactset.cpp, originally under the Boost Software
+/// License: see NOTICE.md).
 fn contact_set_entries(ui: &mut Builder, f: &Facts, id: Uuid) {
     // Avatar.AddToContactSet: RLV.CanShowName. Its handler
     // (FSAddToContactSet) opens nothing while `@shownames` is set, for an

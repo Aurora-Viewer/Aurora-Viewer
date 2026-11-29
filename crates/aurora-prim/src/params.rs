@@ -1,5 +1,5 @@
 //! Volume (prim shape) parameters, ported from `llmath/llvolume.h` and
-//! `llprimitive/llvolumemessage.cpp`.
+//! `llprimitive/llvolumemessage.cpp` (originally LGPL 2.1).
 
 pub const CUT_QUANTA: f32 = 0.00002;
 pub const SCALE_QUANTA: f32 = 0.01;

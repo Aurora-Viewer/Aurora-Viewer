@@ -1,7 +1,9 @@
 //! What `world/attention.rs` records, decided and done: the taskbar flash
 //! (LLWindowWin32::flashIcon, indra/llwindow/llwindowwin32.cpp) and the
 //! system notification (GrowlManager::performNotification / shouldNotify,
-//! indra/newview/growlmanager.cpp, originally LGPL 2.1), and the click on a
+//! indra/newview/growlmanager.cpp, originally BSD-3-Clause, Copyright (c)
+//! 2010 Katharine Berry: its notice is at the top of `world/attention.rs`
+//! and in NOTICE.md), and the click on a
 //! notification, which brings the window back to what it told.
 
 use super::App;

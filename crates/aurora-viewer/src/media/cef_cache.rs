@@ -8,7 +8,8 @@
 //! bound (#1714: 92 GB in 770,000 files).
 //!
 //! Port of LLAppViewer::startCefCachePurge and FSCefCachePurgeThread
-//! (indra/newview/llappviewer.cpp): at start, before any browser, each
+//! (indra/newview/llappviewer.cpp, originally LGPL 2.1): at start, before any
+//! browser, each
 //! profile of an earlier run is renamed `<pid>_old`, and a background thread
 //! then deletes everything renamed, so a large cache never slows the start.
 //! A purge cut short by the exit carries on at the next start.
