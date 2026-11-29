@@ -582,10 +582,29 @@ fn check_loopback_channel(channel: ChannelKind) {
         wait_for("position update", Duration::from_secs(5), || {
             state.data_messages.lock().iter().any(|m| m.starts_with(r#"{"sp":"#))
         });
-        let msgs = state.data_messages.lock();
-        assert_eq!(msgs[0], r#"{"j":{"p":true}}"#);
-        let pos = msgs.iter().find(|m| m.starts_with(r#"{"sp":"#)).unwrap();
-        assert!(pos.contains(r#""sp":{"x":25610000,"y":25620000,"z":2300}"#), "{pos}");
+        wait_for("primary join", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().any(|m| m == r#"{"j":{"p":true}}"#)
+        });
+        {
+            // a spatial connection joins as non-primary, sends its position,
+            // then says it is primary (connectionStateMachine)
+            let msgs = state.data_messages.lock();
+            assert_eq!(msgs[0], r#"{"j":{}}"#);
+            assert!(msgs[1].starts_with(r#"{"sp":"#), "{msgs:?}");
+            let pos = &msgs[1];
+            assert!(pos.contains(r#""sp":{"x":25610000,"y":25620000,"z":2300}"#), "{pos}");
+            assert_eq!(msgs.iter().filter(|m| m.starts_with(r#"{"j":"#)).count(), 2, "{msgs:?}");
+        }
+        // a crossing makes it a neighbour's connection: joined again as
+        // non-primary, then primary again once we come back
+        session.set_primary(false);
+        wait_for("non-primary join", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().filter(|m| *m == r#"{"j":{}}"#).count() == 2
+        });
+        session.set_primary(true);
+        wait_for("primary join again", Duration::from_secs(5), || {
+            state.data_messages.lock().iter().filter(|m| *m == r#"{"j":{"p":true}}"#).count() == 2
+        });
     }
 
     // Mute / volume are forwarded on the data channel.
