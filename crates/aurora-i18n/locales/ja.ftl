@@ -8975,6 +8975,7 @@ photo-vf-hints = 操作の一覧
 photo-vf-shown = 表示中
 photo-vf-hidden-one = 非表示
 photo-vf-keep-framing = 構図を保持
+photo-vf-keep-framing-tip = 次に写真モードを開くと、閉じたときの構図に戻ります（クリックで切り替え）
 photo-vf-dial-focal = 焦点距離
 photo-vf-dial-aperture = 絞り
 photo-vf-dial-exposure = 露光

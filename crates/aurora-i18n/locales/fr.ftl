@@ -9090,6 +9090,7 @@ photo-vf-hints = Aide-mémoire
 photo-vf-shown = Affiché
 photo-vf-hidden-one = Masqué
 photo-vf-keep-framing = Garder le cadrage
+photo-vf-keep-framing-tip = Le mode photo se rouvre sur la vue de sa dernière fermeture (un clic pour basculer)
 photo-vf-dial-focal = focale
 photo-vf-dial-aperture = ouverture
 photo-vf-dial-exposure = exposition
