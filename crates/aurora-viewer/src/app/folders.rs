@@ -63,28 +63,28 @@ impl App {
                     Folder::TranslateModel => aurora_i18n::tr!("ui-options-translate-model-choose"),
                     _ => aurora_i18n::tr!("ui-options-change-folder"),
                 };
-                let file = match folder {
+                let file: Option<(&str, &str, &[&str])> = match folder {
                     Folder::LanguageFile => Some((
                         self.settings.custom_language_file.trim(),
                         aurora_i18n::tr!("language-file-filter"),
-                        "ftl",
+                        &["ftl"],
                     )),
                     Folder::TranslateModel => Some((
                         self.settings.translate.model.trim(),
                         aurora_i18n::tr!("ui-options-translate-model-filter"),
-                        "gguf",
+                        &["gguf", "safetensors"],
                     )),
                     _ => None,
-                }
-                .map(|(current, filter, extension)| {
+                };
+                let file = file.map(|(current, filter, extensions)| {
                     let current = std::path::Path::new(current);
-                    (filter, extension, current.parent().map(std::path::Path::to_path_buf))
+                    (filter, extensions, current.parent().map(std::path::Path::to_path_buf))
                 });
                 let _ = std::thread::Builder::new().name("aurora-folder-dialog".into()).spawn(move || {
                     let dialog = rfd::FileDialog::new().set_title(title);
                     let picked = match file {
-                        Some((filter, extension, folder)) => {
-                            let dialog = dialog.add_filter(filter, &[extension]);
+                        Some((filter, extensions, folder)) => {
+                            let dialog = dialog.add_filter(filter, extensions);
                             match folder.filter(|folder| folder.is_dir()) {
                                 Some(folder) => dialog.set_directory(folder),
                                 None => dialog,

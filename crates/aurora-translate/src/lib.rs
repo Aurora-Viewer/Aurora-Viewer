@@ -12,9 +12,10 @@
 //!   (whatlang), which skips a line already in the target language and
 //!   checks more strictly the answer to a line that leans to it;
 //! - `gemma3.rs`: quantized Gemma 3 / TranslateGemma GGUF loader;
+//! - `nllb.rs`: NLLB-200 (`M2M100`) safetensors encoder-decoder loader;
 //! - `spm.rs`: SentencePiece GGUF tokenizer (`tokenizer.ggml.model = "llama"`);
-//! - `engine.rs`: the model's load (Qwen2, Qwen3 or Gemma3, told by the GGUF)
-//!   and greedy generation;
+//! - `engine.rs`: the model's load (Qwen2, Qwen3, Gemma3 or NLLB) and greedy
+//!   generation;
 //! - `worker.rs`: the model on a thread of its own, the bounded queue, the
 //!   status;
 //! - `threads.rs`: the threads a translation takes.
@@ -26,7 +27,9 @@
 pub mod clean;
 pub mod engine;
 pub mod gemma3;
+pub mod hunyuan_dense;
 pub mod lang;
+pub mod nllb;
 pub mod prompt;
 pub mod spm;
 pub mod threads;

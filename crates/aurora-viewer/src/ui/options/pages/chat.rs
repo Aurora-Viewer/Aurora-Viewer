@@ -941,7 +941,7 @@ fn translation(cx: &mut Cx) {
                     .inner
             },
         );
-        cx.keywords("gguf qwen gemma translategemma download hugging face")
+        cx.keywords("gguf safetensors qwen gemma translategemma nllb download hugging face")
             .below()
             .row_with(
                 tr!("ui-options-translate-model"),
