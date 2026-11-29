@@ -189,7 +189,6 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_EMOJI_FONT=<path>` | Uses another emoji font than the built-in one (PNG bitmaps: CBDT or sbix) |
 | `AURORA_TRANSLATE_MODEL=<file.gguf>`, `AURORA_TRANSLATE_TOKENIZER=<tokenizer.json>` | The local chat translation's model (and tokenizer) for this launch |
 | `AURORA_TRANSLATE_DOWNLOAD_BASE=<http://127.0.0.1:port>`, `AURORA_TRANSLATE_MODELS_DIR=<folder>` | The translation models downloaded from a server of this PC, and into this folder, for this launch |
-| `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_SHADOWS`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
