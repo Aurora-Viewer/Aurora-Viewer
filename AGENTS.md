@@ -126,14 +126,27 @@ best implementation for Aurora.
   example: `Port of LLMotionController::updateMotionsByType
   (indra/llcharacter/llmotioncontroller.cpp, originally LGPL 2.1)`. This code
   is distributed under the GPLv3 (see [NOTICE.md](NOTICE.md)).
+- **Read the licence in the header of each source file: never assume it.**
+  Most headers say "version 2.1 of the License only": the comment of the
+  port then says `originally LGPL 2.1`. Some say otherwise, and the comment
+  and the Licence column of [NOTICE.md](NOTICE.md) then name that licence
+  instead: the 3-clause BSD licence (`growlmanager.cpp`,
+  `chatbar_as_cmdline.cpp`), the Boost Software License
+  (`fspanelcontactsets.cpp`), the Beer-Ware Licence (the pose stand), MIT
+  (parts of some shaders), or the LGPL 2.1 "or (at your option) any later
+  version" (`daeexport.cpp`: `originally LGPL 2.1 or later`). A file with
+  no licence in its header falls under the sources' `LICENSE` (LGPL 2.1).
 - **Credit the authors of what you port, in the same PR.** Open the header
   of the source file you follow: when its copyright names someone other than
   Linden Research or The Phoenix Firestorm Project (a resident, another
   viewer's project, a shader's author), add or extend their line in the
   "Authors of the ported code" table of [NOTICE.md](NOTICE.md), with the
-  Aurora files that follow it. Code under another licence (MIT, BSD,
-  Apache…) keeps its notice: its own NOTICE.md section with the licence
-  text, and the notice at the top of the ported file. A test of `check.ps1`
+  Aurora files that follow it. Code under another licence (MIT, BSD, Boost,
+  Beer-Ware, Apache…) keeps its notice: its own NOTICE.md section with the
+  notice copied as it stands in the source file, and that notice at the top
+  of the Aurora file that ports most of it; the other Aurora files that
+  follow the same source name its copyright and its licence, and say where
+  the notice is. A test of `check.ps1`
   fails when the table names a file that no longer exists: a renamed or
   moved file takes its credit along. When in doubt, credit.
 - An implementation that differs from Firestorm's is normal. A difference in
@@ -782,6 +795,12 @@ The link goes both ways: the issue shows its PR, the PR names its issue.
   functions, not a viewer (`LLAgent::setFlying`, indra/newview/llagent.cpp),
   and the folder of the sources stays `../phoenix-firestorm`: a path, not a
   mention.
+- **Credits and licence notices keep the real names.**
+  [NOTICE.md](NOTICE.md), the licence and notice files, the notices kept at
+  the top of ported files, and the README's credit, licence and
+  non-affiliation lines say "Firestorm" and "the Second Life viewer", with
+  their repositories: a credit that says "Legacy Viewer" names nobody.
+  Everything else follows the rule above.
 - Commit messages in English, in the imperative, clear:
   `Add the fade-out of stopped animations`.
 
@@ -878,7 +897,7 @@ them):
 | Legacy Viewer fidelity | ✅ files checked: … |
 | Creators' permissions | ✅ same as the Legacy Viewer or stricter, both interface styles |
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
-| Credits | ✅ authors of the ported files in NOTICE.md, THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
+| Credits | ✅ authors of the ported files in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
 | Docs (README, ARCHITECTURE, TASKS) | ✅ |
 

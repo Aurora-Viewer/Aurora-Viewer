@@ -1,8 +1,8 @@
 //! Sculpted prim geometry (`LLVolume::sculpt` and helpers).
 //!
 //! Port of the sculpt functions in `indra/llmath/llvolume.cpp` from the
-//! Second Life viewer, Copyright (C) Linden Research, Inc., licensed under
-//! the GNU Lesser General Public License, version 2.1.
+//! Second Life viewer, Copyright (C) Linden Research, Inc., originally
+//! LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::f32::consts::PI;
 

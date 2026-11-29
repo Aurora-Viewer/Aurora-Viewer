@@ -8,7 +8,8 @@
 //! Port of the multi-selection of FSFloaterPoser's joint lists
 //! (`multi_select` in floater_fs_poser.xml, FSFloaterPoser::getUiSelectedPoserJoints)
 //! and of setSelectedJointsRotation / setSelectedJointsPosition /
-//! setSelectedJointsScale (indra/newview/fsfloaterposer.cpp), which apply a
+//! setSelectedJointsScale (indra/newview/fsfloaterposer.cpp, originally LGPL
+//! 2.1), which apply a
 //! change to every selected joint. The Legacy Viewer gives each joint the
 //! same absolute value in its default mode; here each follower gets the
 //! leader's change on top of its own pose, so joints that start apart keep

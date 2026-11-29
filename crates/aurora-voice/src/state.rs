@@ -4,7 +4,7 @@
 //! (`setAvatarPosition`, `setListenerPosition`, `enforceTether`,
 //! `sendPositionUpdate`, `OnDataReceivedImpl`).
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::collections::{HashMap, HashSet};
 

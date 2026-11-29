@@ -1,5 +1,6 @@
 //! Reliable UDP circuit bookkeeping (port of the essentials of
-//! `llmessage/llcircuit.cpp`): sequence numbers, resends, acks, dedupe.
+//! `llmessage/llcircuit.cpp`, originally LGPL 2.1): sequence numbers,
+//! resends, acks, dedupe.
 
 use crate::circuit_socket::DatagramOut;
 use crate::packet_loss::PacketLoss;
