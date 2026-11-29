@@ -189,7 +189,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   a download link. It then hides the comment as spam, posts a warning for
   the reporter on the issue (the team never hands out a fix as a download;
   what to do if they ran it), and sends a message to the team's Discord
-  channel with the link of the comment, never the lure's.
+  channel with the link of the comment, never the lure's. The message
+  starts with `@here`: everyone online in the channel is notified.
   - **What is yours**: look at the hidden comment without opening its
     link. A lure: an admin blocks the account for the organisation (the
     guard never does). A genuine comment: show it again (its menu ›
@@ -198,7 +199,9 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     (Settings › Secrets and variables › Actions): the address of a webhook
     of the Discord channel. Without it the guard still hides and warns.
     Actions › Issue lure guard › Run workflow with "test alert" ticked
-    sends a test message there.
+    sends a test message there, which pings nobody. For another ping than
+    `@here` (a role, or none), ask an agent: it is one line of
+    `scripts/tools/issue-lure-guard.ps1`.
   - **To see what the rule says** without writing anything: the same Run
     workflow with a comment's number (the end of its link), or
     `./scripts/issue-lure-guard.ps1 -Comment <number>`;

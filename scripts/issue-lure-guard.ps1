@@ -56,10 +56,15 @@ function Send-Alert([string]$Text) {
         Write-Host '::error::LURE_GUARD_DISCORD_WEBHOOK is not a Discord webhook address: nothing was sent.'
         return $false
     }
+    # Discord pings only what this list allows. The alert of a lure starts
+    # with @here and holds no other "@" (Test-LurePing): then, and only
+    # then, "everyone" is allowed, which is Discord's name for @everyone and
+    # @here. Any other text, the test alert included, pings nobody.
+    $mentions = @()
+    if (Test-LurePing $Text) { $mentions = @('everyone') }
     $message = @{
         content          = $Text
-        # the text names nobody, and nothing in it may ping anyone
-        allowed_mentions = @{ parse = @() }
+        allowed_mentions = @{ parse = $mentions }
         # no preview of the link to the comment
         flags            = 4
     } | ConvertTo-Json -Compress -Depth 4

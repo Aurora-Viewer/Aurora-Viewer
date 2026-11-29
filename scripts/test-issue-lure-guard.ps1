@@ -331,6 +331,12 @@ Assert-Lure ($alert.Contains('issue #5262') -and $alert.Contains('`newcomer` (ac
 Assert-Lure ($alert.Contains("<https://github.com/$repo/issues/5262#issuecomment-7251068172>") -and $alert.Contains('Hidden as spam, reporter warned.')) 'The alert links the comment on GitHub and says what was done.'
 Assert-Lure (-not $alert.Contains('mediafire.com/') -and ([regex]::Matches($alert, 'https?://')).Count -eq 1) 'The alert carries one link, the comment on GitHub, never the lure.'
 Assert-Lure ($alert.Contains('admin''s decision')) 'The alert leaves the blocking to an admin.'
+# the alert of a lure pings the channel once, and nothing else may ping
+Assert-Lure ($alert.StartsWith('@here **Malware lure on issue #5262**') -and $alert.Split('@').Count -eq 2 -and (Test-LurePing $alert)) 'The alert of a lure starts with @here, its only "@".'
+$pingTry = Format-LureAlert $repo 5262 7251068172 '@everyone' $null @([pscustomobject]@{ Reason = $LureReasonArchive; Host = '@everyone' }) $false $false
+Assert-Lure ($pingTry.Split('@').Count -eq 2 -and (Test-LurePing $pingTry) -and -not $pingTry.Contains('everyone')) 'A login or a host that is a mention never reaches the alert.'
+Assert-Lure (-not (Test-LurePing (Format-LureTestAlert $repo)) -and -not (Test-LurePing "$alert @everyone") -and -not (Test-LurePing "x $alert") -and
+    -not (Test-LurePing '@here') -and -not (Test-LurePing '@everyone hello') -and -not (Test-LurePing '')) 'Only a text that starts with @here and holds no other "@" may ping.'
 $failedAlert = Format-LureAlert $repo 5262 7251068172 'not a login!' $null $links $false $false
 Assert-Lure ($failedAlert.Contains('an account GitHub no longer knows') -and -not $failedAlert.Contains('not a login') -and $failedAlert.Contains('could NOT be hidden and the reporter was NOT warned')) 'The alert says what failed, and prints no login of an unexpected shape.'
 # a comment with many links: the rule reports ten at most, the alert names
@@ -467,8 +473,9 @@ try {
     Assert-Lure ($r.HideArgs.Contains('classifier: SPAM') -and $r.HideArgs.EndsWith('id=IC_kwDOtest0000000000')) 'The comment of the event is the one hidden, as spam.'
     Assert-Lure ($r.WarnTarget -eq "repos/$repo/issues/5262/comments" -and $r.Warning.Contains('@reporter, a comment on this report') -and
         $r.Warning -match 'an account created [5-6] minutes before it posted' -and $r.Warning.TrimEnd().EndsWith('<!-- aurora-lure-guard comment=7251068172 -->')) 'The warning goes to the issue of the event, to its reporter, with the marker of the comment.'
-    Assert-Lure ($r.AlertUri -eq $hook -and $r.Alert.Contains('"allowed_mentions":{"parse":[]}') -and $r.Alert.Contains('"flags":4') -and
-        $r.Alert.Contains('issue #5262') -and $r.Alert.Contains('issuecomment-7251068172') -and -not $r.Alert.Contains('mediafire.com/')) 'The alert goes to the webhook, pings nobody, and carries the comment''s link, never the lure''s.'
+    Assert-Lure ($r.AlertUri -eq $hook -and $r.Alert.Contains('"allowed_mentions":{"parse":["everyone"]}') -and $r.Alert.Contains('"flags":4') -and
+        $r.Alert.Contains('@here **Malware lure on issue #5262') -and $r.Alert.Split('@').Count -eq 2 -and
+        $r.Alert.Contains('issuecomment-7251068172') -and -not $r.Alert.Contains('mediafire.com/')) 'The alert goes to the webhook, pings @here and nothing else, and carries the comment''s link, never the lure''s.'
     Assert-Lure ($r.Summary.Contains('comment hidden: yes') -and $r.Summary.Contains('reporter warned: yes') -and $r.Summary.Contains('team alerted on Discord: yes')) 'The run''s summary says what was done.'
 
     $r = Invoke-Guard $comment @{ Account = $null; Webhook = $hook }
@@ -517,7 +524,8 @@ try {
     $global:LureGuardTest.Calls.Clear()
     $env:LURE_GUARD_DISCORD_WEBHOOK = $hook
     & $guard -TestAlert *> $null
-    Assert-Lure ($LASTEXITCODE -eq 0 -and ($global:LureGuardTest.Calls -join ' ') -eq 'alert' -and $global:LureGuardTest.Alert.Contains('Test of the Issue lure guard alert')) 'The test alert is sent to the webhook, and nothing else is called.'
+    Assert-Lure ($LASTEXITCODE -eq 0 -and ($global:LureGuardTest.Calls -join ' ') -eq 'alert' -and $global:LureGuardTest.Alert.Contains('Test of the Issue lure guard alert') -and
+        $global:LureGuardTest.Alert.Contains('"allowed_mentions":{"parse":[]}') -and -not $global:LureGuardTest.Alert.Contains('@')) 'The test alert is sent to the webhook, pings nobody, and nothing else is called.'
     $global:LureGuardTest.Calls.Clear()
     $env:LURE_GUARD_DISCORD_WEBHOOK = ''
     & $guard -TestAlert *> $null
