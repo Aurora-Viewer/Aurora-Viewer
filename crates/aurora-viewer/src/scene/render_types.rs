@@ -1,8 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llspatialpartition.h, newview/llviewermenu.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvograss.cpp,
+//   newview/llvograss.h, newview/llvotree.cpp, newview/llvotree.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rendering types: the world's kinds of things one can stop drawing, to
 //! see what is behind them or find what costs the frame (Advanced ›
 //! Rendering types). Port of the render types of the Legacy Viewer's
 //! Develop menu (LLPipeline::toggleRenderTypeControl, render_type_from_string
-//! in indra/newview/llviewermenu.cpp): not saved, all drawn again at each
+//! in indra/newview/llviewermenu.cpp, originally LGPL 2.1): not saved, all
+//! drawn again at each
 //! launch, as there.
 //!
 //! Each object falls in one kind, as the Legacy Viewer's drawables do:

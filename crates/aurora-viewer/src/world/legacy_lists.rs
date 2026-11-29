@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   llfilesystem/lldir.cpp, llfilesystem/lldir.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A Legacy Viewer's lists brought into the account, one way and adding
 //! only: its files are only read, and what the account has already stays
 //! (`HistoryStorage::merge`, `Derender::merge`, `MediaFilter::merge`,
@@ -345,6 +361,36 @@ mod tests {
         let (mut world, _) = demo_world();
         let report = world.merge_legacy_lists(lists);
         assert_eq!((report.teleports, report.total()), (1, 1));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// On the beta grid, the account's folders named with the beta grid's
+    /// labels (LLDir::setLindenUserDir with LLGridManager::getGridLabel, the
+    /// same suffix as its chat log folder), never its main-grid folder nor
+    /// another grid's.
+    #[test]
+    fn find_on_the_beta_grid_reads_its_beta_folders_only() {
+        let root = folder("find-beta");
+        for name in [
+            "mira_resident",
+            "mira_resident.second_life_beta",
+            "mira_resident.aditi",
+            "mira_resident.osgrid",
+            "mira_resident.my_beta_grid",
+        ] {
+            std::fs::create_dir_all(root.join(name)).expect("account");
+            write_lists(&root.join(name));
+        }
+        let account = Account {
+            first: "Mira".into(),
+            last: "Resident".into(),
+            grid: "aditi".into(),
+        };
+        let found: Vec<PathBuf> = find(std::slice::from_ref(&root), &account).into_iter().map(|f| f.dir).collect();
+        assert_eq!(
+            found,
+            [root.join("mira_resident.aditi"), root.join("mira_resident.second_life_beta")]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

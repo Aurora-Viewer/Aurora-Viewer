@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/exposureF.glsl,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/app_settings/shaders/class1/deferred/luminanceF.glsl,
+//   newview/pipeline.cpp, newview/pipeline.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Automatic exposure of skies that are not classic, in one dispatch of one
 // workgroup: the average luminance of a 256 x 256 grid over the middle of
 // the scene (luminanceF.glsl and the mip chain LLPipeline::generateLuminance

@@ -36,6 +36,8 @@ $ClaudeAllowRules = @(
     'PowerShell(gh issue reopen *)'
     'PowerShell(./scripts/pr-captures.ps1 *)'
     'PowerShell(./scripts/issue-board.ps1 *)'
+    'PowerShell(./scripts/review-claim.ps1 *)'
+    'PowerShell(./scripts/review-queue.ps1 *)'
 )
 # On Linux the agents have no PowerShell tool: the same commands go through the
 # Bash tool, the scripts of the repository through pwsh.
@@ -55,6 +57,8 @@ $ClaudeAutoModeRules = @(
     'In the Aurora-Viewer repository, labelling, editing, assigning to the human''s own account (--add-assignee / --remove-assignee @me), closing and reopening an issue of that repository with gh issue edit, gh issue close or gh issue reopen is allowed: triaging the issues is part of the agents'' work (AGENTS.md, section 15).'
     'In the Aurora-Viewer repository, publishing the demo captures of a pull request with scripts/pr-captures.ps1 is allowed: the script only pushes image files to the dedicated captures branch, never to main (AGENTS.md, section 12).'
     'In the Aurora-Viewer repository, reading the team''s project board and moving the Status of an issue of that repository on it (adding the issue to the board if needed) with scripts/issue-board.ps1 is allowed: tracking the issues on the board is part of the agents'' work, and the script never changes the Priority or the milestone (AGENTS.md, section 15).'
+    'In the Aurora-Viewer repository, listing the review claims with scripts/review-claim.ps1, and claiming or releasing a pull request for the human''s own account with its -Claim and -Release options (it only adds or removes the human as assignee, and refuses a PR another maintainer has claimed), is allowed: claiming a review is part of the agents'' work (AGENTS.md, section 11).'
+    'In the Aurora-Viewer repository, listing the pull requests to review next and what waits on the human with scripts/review-queue.ps1 is allowed: the script only reads GitHub and never claims, assigns or comments (AGENTS.md, section 11).'
 )
 
 if ($IsLinux) { $ClaudeAutoModeRules = @($ClaudeAutoModeRules | ForEach-Object { $_ -replace 'in PowerShell', 'in the shell' }) }

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp,
+//   llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Wire formats of Second Life WebRTC voice: the `ProvisionVoiceAccountRequest`
 //! / `VoiceSignalingRequest` capability bodies (LLSD), SDP munging, and the
 //! JSON messages carried on the "SLData" data channel.
@@ -5,7 +17,7 @@
 //! Ported from Firestorm's `indra/newview/llvoicewebrtc.cpp` and
 //! `indra/llwebrtc/llwebrtc.cpp`.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::fmt::Write as _;
 

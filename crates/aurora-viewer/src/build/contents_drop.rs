@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventoryfunctions.cpp, newview/llinventoryfunctions.h,
+//   newview/llpanelobjectinventory.cpp, llinventory/llpermissions.cpp,
+//   llinventory/llpermissions.h, llinventory/llpermissionsflags.h,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory dropped into an object's contents: one entry, or a whole
 //! selection with its folders, from the world (dragged over an object) or
 //! onto the Contents tab. Port of LLToolDragAndDrop::{willObjectAcceptInventory,
@@ -54,7 +75,7 @@ pub enum Target {
 
 pub fn reason_text(reason: &str) -> &'static str {
     match reason {
-        "rez-marketplace" => aurora_i18n::tr!("rez-marketplace"),
+        "rez-marketplace" => aurora_i18n::tr!("rez-marketplace-listed-stock"),
         "rez-incomplete" => aurora_i18n::tr!("rez-incomplete"),
         "rez-object-only" => aurora_i18n::tr!("rez-object-only"),
         "rez-worn" => aurora_i18n::tr!("rez-worn"),
