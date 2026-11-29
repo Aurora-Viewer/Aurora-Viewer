@@ -106,6 +106,9 @@ impl App {
                 Some(mode) if mode.starts_with("interface") => {
                     self.panels.ao = true;
                     self.ao_ui.interface_demo(mode, &self.ao_catalog);
+                    // (set for every mode of this family, so that none
+                    // depends on what the demo's own settings hold)
+                    self.settings.ao.preview_hidden = mode == "interface-no-preview";
                     if mode == "interface-group"
                         && let Some(set) = self.ao_catalog.selected(
                             self.settings
