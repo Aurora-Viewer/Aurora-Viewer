@@ -16454,6 +16454,8 @@ toolbar-location-bar = Barre d’adresse SLURL
 toolbar-add-from-menu = Ajouter à la barre d’outils
 toolbar-remove-from-menu = Retirer de la barre d’outils
 # Build › Edit objects, Create prims and Edit land as toolbar buttons (the menu shows their Ctrl+3/4/5 keys apart)
+toolbar-command-build-focus = Orienter la caméra
+toolbar-command-build-grab = Déplacer des objets
 toolbar-command-build-edit = Modifier des objets
 toolbar-command-build-create = Créer des prims
 toolbar-command-build-land = Modifier le terrain

@@ -444,6 +444,19 @@ pub struct StatusInfo<'a> {
     /// The conversations' thumbnails at the top right (#1134): how many,
     /// 0 for none (`thumbnails::reserve_top`).
     pub conversation_thumbnails: usize,
+    /// The states behind the menu rows of toolbar commands.
+    pub toggles: MenuToggles,
+}
+
+/// What the toolbar buttons keep in `ToolbarUi` and the menus tick too.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MenuToggles {
+    pub picks: bool,
+    pub swimming: bool,
+    pub water_walk: bool,
+    pub chat_bar: bool,
+    pub gaming_mode: bool,
+    pub photo_roll_empty: bool,
 }
 
 /// Help › Knowledge base, the Legacy Viewer's "[CURRENT_GRID] Help": the
@@ -1031,6 +1044,49 @@ fn stand_up_enabled(seated: bool, sit_locked: bool) -> bool {
     seated && !sit_locked
 }
 
+/// A toolbar command as a menu row: the catalogue's icon and label, and the
+/// button's own handler (`run_command`). `checked`: a tick, set while on.
+fn command_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, id: &'static str, checked: Option<bool>) {
+    let row = menu::command(ui, p, id);
+    let clicked = match checked {
+        Some(on) => row.toolbar_command_check(id, on),
+        None => row.toolbar_command(id),
+    };
+    if clicked {
+        *action = run_command(ui.ctx(), id, panels);
+    }
+}
+
+/// [`command_entry`] of a window, ticked while its toolbar button is lit.
+fn window_entry(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &mut BarAction, id: &'static str) {
+    let open = command_active(id, panels, false, false, false);
+    command_entry(ui, p, panels, action, id, Some(open));
+}
+
+/// World > VR view: the choices of the toolbar button's own menu.
+fn vr_view_menu(ui: &mut egui::Ui, p: &Palette, action: &mut BarAction) {
+    use crate::camera::VrView;
+    let Some(command) = super::toolbar::command("vr_view").filter(|command| command.ready) else {
+        return;
+    };
+    menu::command(ui, p, command.id).submenu(command.icon, command.label(), true, |ui| {
+        for (key, icon, mode, label) in [
+            (
+                "vr-first-person",
+                "eye-filled",
+                VrView::FirstPerson,
+                aurora_i18n::tr!("ui-options-camera-vr-view-first-person"),
+            ),
+            ("vr-avatar", "user-filled", VrView::Avatar, aurora_i18n::tr!("vr-mode-avatar")),
+            ("vr-flycam", "video-filled", VrView::Flycam, aurora_i18n::tr!("vr-mode-flycam")),
+        ] {
+            if menu::command(ui, p, key).item(icon, label) {
+                *action = BarAction::VrView(mode);
+            }
+        }
+    });
+}
+
 /// Viewer menus: the submenus of the wolf menu button of the navigation bar
 /// (without "Advanced" unless `advanced`). An entry carries the icon its
 /// function has in the bottom toolbar and in the world menus.
@@ -1050,6 +1106,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "ui-bars-profile").item("user-filled", aurora_i18n::tr!("ui-bars-profile")) {
             *action = BarAction::MyProfile;
         }
+        // menu_viewer.xml: Avatar > Picks
+        command_entry(ui, p, panels, action, "picks", Some(st.toggles.picks));
         // menu_viewer.xml: Marketplace listings, before Buy L$
         if st.marketplace
             && menu::command(ui, p, "marketplace-listings-menu").item("tag-filled", aurora_i18n::tr!("marketplace-listings-menu"))
@@ -1158,6 +1216,11 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "movement-title").toolbar_command("movement_enhancer") {
             *action = BarAction::MovementEnhancer;
         }
+        command_entry(ui, p, panels, action, "movement", Some(st.toggles.swimming));
+        command_entry(ui, p, panels, action, "water_walk", Some(st.toggles.water_walk));
+        let ao_open = panels.ao;
+        command_entry(ui, p, panels, action, "ao", Some(ao_open));
+        window_entry(ui, p, panels, action, "ao_mini");
         // Firestorm keeps its double-click teleport beside its movement
         // entries (Avatar › Movement): the four choices of the preference
         menu::command(ui, p, "ui-options-double-click-ground").submenu(
@@ -1209,6 +1272,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.chat,
             )
         });
+        command_entry(ui, p, panels, action, "defaultchatbar", Some(st.toggles.chat_bar));
         // menu_viewer.xml: Omnifilter, after Conversations (Floater.Toggle)
         menu::identified(ui, "toolbar-command-omnifilter", |ui| {
             flip_window(
@@ -1253,6 +1317,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 panels.people_tab = tab;
             }
         }
+        command_entry(ui, p, panels, action, "contact_sets", None);
+        window_entry(ui, p, panels, action, "group_titles");
+        window_entry(ui, p, panels, action, "voice");
         menu::separator(ui, p);
         // Firestorm "Online Status" menu
         menu::command(ui, p, "ui-bars-online-status").submenu("circle-filled", aurora_i18n::tr!("ui-bars-online-status"), true, |ui| {
@@ -1384,6 +1451,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
                 &mut panels.region_tracker,
             )
         });
+        let address = location_popup::is_open(ui.ctx());
+        command_entry(ui, p, panels, action, "location_bar", Some(address));
         // menu_viewer.xml: Stream Title (its window keeps the history of
         // the titles), then Landmark this Place, after the maps
         menu::identified(ui, "ui-bars-stream-title", |ui| {
@@ -1670,9 +1739,18 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
         if menu::command(ui, p, "ui-bars-reset-camera-esc").item("camera-filled", aurora_i18n::tr!("ui-bars-reset-camera-esc")) {
             *action = BarAction::ResetCamera;
         }
+        vr_view_menu(ui, p, action);
         let photo = crate::keybinds::chord_label("KeyS", true, false, true);
         if menu::command(ui, p, "photo-title").item_keys("photo-filled", aurora_i18n::tr!("photo-title"), &photo) {
             *action = BarAction::PhotoWindow;
+        }
+        command_entry(ui, p, panels, action, "snapshot_to_disk", None);
+        window_entry(ui, p, panels, action, "360capture");
+        // dimmed while the session has no photo, as its button
+        let empty = st.toggles.photo_roll_empty;
+        let tip = if empty { aurora_i18n::tr!("photo-reel-none") } else { "" };
+        if menu::command(ui, p, "photo_roll").toolbar_command_tip("photo_roll", !empty, tip) {
+            *action = BarAction::PhotoRoll;
         }
         // Phototools (menu_viewer.xml `phototools_item_call`, alt|P)
         let phototools = crate::keybinds::chord_label("KeyP", false, true, false);
@@ -1721,6 +1799,8 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             menu::identified(ui, "graphics", |ui| {
                 flip_window(ui, p, "settings-filled", graphics, super::options::WINDOW, &mut panels.settings)
             });
+            window_entry(ui, p, panels, action, "quickprefs");
+            command_entry(ui, p, panels, action, "gaming_mode", Some(st.toggles.gaming_mode));
             let toolbox = aurora_i18n::tr!("dev-toolbox-menu");
             menu::identified(ui, "toolbox", |ui| {
                 flip_window(
@@ -2005,9 +2085,23 @@ fn build_menu(
         *action = BarAction::Build(0);
     }
     // the shortcuts in the keys column, so that the toolbar buttons keep
-    // the short labels (menu_viewer.xml: Ctrl+3, Ctrl+4, Ctrl+5); the menu
+    // the short labels (menu_viewer.xml: Ctrl+1 to Ctrl+5); the menu
     // keys stay those saved interfaces already name
     for (mode, entry, id, label, key) in [
+        (
+            4,
+            "build_focus",
+            "build_focus",
+            aurora_i18n::tr!("toolbar-command-build-focus"),
+            "Digit1",
+        ),
+        (
+            5,
+            "build_grab",
+            "build_grab",
+            aurora_i18n::tr!("toolbar-command-build-grab"),
+            "Digit2",
+        ),
         (
             1,
             "entry-pencil-filled",
@@ -2204,6 +2298,8 @@ fn contents_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &m
             &mut panels.inventory,
         )
     });
+    window_entry(ui, p, panels, action, "inventory_dual");
+    window_entry(ui, p, panels, action, "texture_library");
     let gestures = crate::keybinds::chord_label("KeyG", true, false, false);
     if menu::command(ui, p, "gesture-title").item_keys("hand-move", aurora_i18n::tr!("gesture-title"), &gestures) {
         super::widgets::toggle_floater(ui.ctx(), "gestures", &mut panels.gestures);
@@ -2215,6 +2311,7 @@ fn contents_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, action: &m
     if menu::command(ui, p, "ui-bars-script-library").item("code", aurora_i18n::tr!("ui-bars-script-library")) {
         request(ui.ctx(), CtxAction::OpenUrl(SCRIPT_LIBRARY.into()));
     }
+    window_entry(ui, p, panels, action, "webbrowser");
     menu::separator(ui, p);
     if menu::command(ui, p, "ui-bars-message-of-the-day").item_if("message-filled", aurora_i18n::tr!("ui-bars-message-of-the-day"), motd) {
         *action = BarAction::MessageOfTheDay;

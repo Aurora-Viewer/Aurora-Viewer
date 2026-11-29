@@ -16252,6 +16252,8 @@ toolbar-location-bar = SLURLアドレスバー
 toolbar-add-from-menu = ツールバーに追加
 toolbar-remove-from-menu = ツールバーから削除
 # Build › Edit objects, Create prims and Edit land as toolbar buttons (the menu shows their Ctrl+3/4/5 keys apart)
+toolbar-command-build-focus = カメラのフォーカス
+toolbar-command-build-grab = オブジェクトを移動
 toolbar-command-build-edit = オブジェクトを編集
 toolbar-command-build-create = プリムを作成
 toolbar-command-build-land = 土地を編集
