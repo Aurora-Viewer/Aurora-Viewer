@@ -1794,7 +1794,11 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
     if (camera_underwater()) { return true; }
     // (with the wind's waves, under the surface drawn here:
     // water_fx_under_waves)
-    if (water_fx_on(1u)) { return water_fx_under_waves(world_pos); }
+    if (water_fx_on(1u)) {
+        let drawn = water_drawn_over(world_pos);
+        if (drawn >= 0) { return drawn == 1; }
+        return water_fx_under_waves(world_pos);
+    }
     return world_pos.z < camera_water_level();
 }
 
@@ -3747,6 +3751,32 @@ fn water_fx_ocean_tap(q:vec2<f32>,row:i32)->vec4<f32> {
     return mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0),f.x),
         mix(textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0),f.x),f.y);
 }
+// Whether the frame's own water surface lies in front of `world_pos`, as
+// drawn at its pixel (the nearest water's depth, env.wgsl `fs_water_mask`,
+// written before the scene): 1 behind the water, 0 in front of it, -1 not
+// known here (a reflection, no water drawn at that pixel, a pixel the
+// water is kept out of, off the screen). The surface itself decides, to the
+// pixel: by the waves' shape worked out again here (water_fx_under_waves),
+// the shore just above a trough's waterline took the water's fog, dark
+// and without the weather's, and the bed just under it the weather's, a
+// pale band through the water, at every shore in a high sea (the human,
+// 2026-11-29). The water particles hide behind it the same way
+// (water_particle_unhidden).
+fn water_drawn_over(world_pos: vec3<f32>) -> i32 {
+    if (in_reflection_pass()) { return -1; }
+    let clip = world_clip(world_pos);
+    if (clip.w <= 0.0) { return -1; }
+    let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return -1; }
+    let size = vec2<i32>(textureDimensions(water_interface));
+    let pixel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    let first = textureLoad(water_interface, pixel, 0);
+    if (first <= 0.0 || textureLoad(water_exclusion_mask, pixel, 0).r < 0.5) { return -1; }
+    // (both as the distance along the view: water_interface_depth's 1/(1+w))
+    let water = 1.0 / first - 1.0;
+    return select(0, 1, clip.w > water + 0.02);
+}
+
 // Whether `world_pos` is under the wind's waves as they are drawn there
 // (water_fogs_source), not under the camera's water level: that is the
 // waves' height where the camera is, so as it rode a swell up and down,
