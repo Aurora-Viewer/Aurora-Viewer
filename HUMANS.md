@@ -140,6 +140,23 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
+- **Actions policy**: from 2026-12-02 GitHub blocks, by default, the
+  workflows of a public repository that start on `pull_request_target`
+  (the event that runs with the repository's rights on a PR from a fork).
+  The PR description and Review slots workflows need it to label and
+  comment on outside contributors' PRs, and neither runs the PR's code, so
+  a policy of the repository allows it: Settings › Actions › Policies,
+  "Allow pull_request_target for PR description and Review slots". It
+  covers these two workflow files only, and it is an allow-list of the
+  events that start them: `pull_request_target`, `pull_request`,
+  `schedule` and `workflow_dispatch`. The other workflows are not touched.
+  An event added to one of the two files does not start it until the
+  policy lists it, and a new workflow on `pull_request_target` is not
+  covered: GitHub's default may block it. A blocked run fails with an
+  error such as "Event '…' is not allowed to trigger Actions workflows",
+  and Settings › Actions › Policy insights lists the runs a policy blocked
+  or would block. An admin of the repository edits the policy on its page;
+  an agent asks you first, since it is a security setting.
 - **Labels**: each PR has a **type** (`feature`, `fix`, `performance`,
   `maintenance`, `docs`, and `breaking` if it breaks a compatibility), which
   files it in the release notes, and an **area** (`render`, `avatar`,
