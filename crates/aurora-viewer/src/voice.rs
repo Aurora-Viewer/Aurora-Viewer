@@ -85,6 +85,11 @@ pub struct VoiceRegion<'a> {
     pub voice_server: &'a str,
 }
 
+/// The channel to be on ([`Voice::wanted`]): its key, its kind and the
+/// region's provisioning and signalling capabilities; None to keep the
+/// current call; or why there is none.
+type Wanted = Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String>;
+
 /// One connection to a voice channel, with the mutes and volumes sent to it.
 struct Link {
     session: VoiceSession,
@@ -216,6 +221,10 @@ impl Voice {
             _ => HashSet::new(),
         };
         let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
+        if !gone.is_empty() {
+            // a promoted crossing never goes through `leave`
+            self.closing.retain(|session| !session.is_finished());
+        }
         for handle in gone {
             if let Some(link) = self.neighbours.remove(&handle) {
                 log::info!("voice: leaving neighbour region {handle:x}");
@@ -271,7 +280,7 @@ impl Voice {
         current.unwrap_or_default().with(self.closing.drain(..))
     }
     /// A channel to join, None to keep the current call, or why to leave.
-    fn wanted(v: &VoiceInputs, current: Option<&ChannelKey>) -> Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String> {
+    fn wanted(v: &VoiceInputs, current: Option<&ChannelKey>) -> Wanted {
         if !v.enabled {
             return Err(aurora_i18n::tr!("common-voice-disabled").into());
         }
@@ -297,10 +306,7 @@ impl Voice {
     }
 
     /// Region data is needed to join, not to maintain a non-spatial call.
-    fn connection(
-        v: &VoiceInputs,
-        current: Option<&ChannelKey>,
-    ) -> Result<Option<(ChannelKey, ChannelKind, String, Option<String>)>, String> {
+    fn connection(v: &VoiceInputs, current: Option<&ChannelKey>) -> Wanted {
         // LLWebRTCVoiceClient::voiceConnectionCoro (indra/newview/llvoicewebrtc.cpp)
         // changes regional channels only in spatial voice. During a teleport,
         // region/caps/backend can disappear before the destination is ready;
@@ -323,8 +329,30 @@ impl Voice {
             return Err(aurora_i18n::tr!("voice-vivox-region-voice-is-not-supported").into());
         }
         let signaling = caps.get("VoiceSignalingRequest").cloned();
-        let (key, channel) = Self::channel(region, v.region_flags, v.parcel, v.call)?;
+        let (key, channel) = match Self::channel(region, v.region_flags, v.parcel, v.call) {
+            Ok(found) => found,
+            Err(why) => region_wide_until_parcel(current, region, v).ok_or(why)?,
+        };
         Ok(Some((key, channel, provision, signaling)))
+    }
+
+    /// A region entered before its parcel is known
+    /// ([`region_wide_until_parcel`]): its region-wide channel goes on only
+    /// when it is already joined, as the neighbour's connection that the
+    /// crossing promotes. A region whose channel would have to be joined
+    /// afresh (a teleport, "Only the region I am in") waits for its parcel
+    /// first, as a first join does.
+    fn through_crossing(&mut self, wanted: Wanted, current: Option<&ChannelKey>, parcel_known: bool) -> Wanted {
+        let wait = matches!(
+            &wanted,
+            Ok(Some((key @ ChannelKey::Local { .. }, ..)))
+                if !parcel_known && current != Some(key) && !self.promote(key)
+        );
+        if wait {
+            Err(aurora_i18n::tr!("voice-waiting-for-parcel").into())
+        } else {
+            wanted
+        }
     }
 
     /// LLWebRTCVoiceClient::voiceConnectionCoro (indra/newview/llvoicewebrtc.cpp):
@@ -418,7 +446,9 @@ impl Voice {
         }
 
         // session for the current channel
-        match Self::wanted(&v, self.session.as_ref().map(|(key, _)| key)) {
+        let current = self.session.as_ref().map(|(key, _)| key.clone());
+        let wanted = Self::wanted(&v, current.as_ref());
+        match self.through_crossing(wanted, current.as_ref(), v.parcel.is_some()) {
             Ok(Some((key, channel, provision, signaling))) => {
                 if self.session.as_ref().map(|(k, _)| k) != Some(&key) && !self.promote(&key) {
                     // changing channel: leave the old one first (the drop
@@ -670,6 +700,29 @@ fn crossing(current: Option<&ChannelKey>, wanted: &ChannelKey) -> Option<(u64, u
         ) if from != to => Some((*from, *to)),
         _ => None,
     }
+}
+
+/// The region-wide channel of `region` while the agent's parcel there is not
+/// known yet, for an agent already on a region-wide channel: this region's
+/// own, or the one of the region it just left. `MainRegionChanged` forgets
+/// the parcel left, and the new one comes a moment after the arrival, or
+/// much later when its message is lost: nearby voice must not stop
+/// meanwhile. LLWebRTCVoiceClient::voiceConnectionCoro
+/// (indra/newview/llvoicewebrtc.cpp, originally LGPL 2.1) keeps the estate
+/// session through a crossing and takes the region-wide channel while the
+/// agent has no parcel. Once the parcel comes, it decides as usual. None
+/// when the region does not allow voice or is not known yet, on a call,
+/// and off a region-wide channel; `Voice::through_crossing` then lets only
+/// a channel already joined go on.
+fn region_wide_until_parcel(current: Option<&ChannelKey>, region: u64, v: &VoiceInputs) -> Option<(ChannelKey, ChannelKind)> {
+    let on_region_wide = matches!(current, Some(ChannelKey::Local { parcel: None, .. }));
+    let allowed = v
+        .region_flags
+        .is_some_and(|flags| flags & aurora_net::region_flags::ALLOW_VOICE != 0);
+    (on_region_wide && allowed && v.parcel.is_none() && v.call.is_none()).then_some((
+        ChannelKey::Local { region, parcel: None },
+        ChannelKind::Local { parcel_local_id: None },
+    ))
 }
 
 /// The participants of several connections, each resident once. A
@@ -1030,6 +1083,122 @@ mod tests {
         // leaving drops the neighbours too
         assert!(voice.leave());
         assert!(voice.neighbours.is_empty());
+        let _ = voice.close_for_exit().wait(Duration::from_secs(5));
+    }
+
+    /// LLWebRTCVoiceClient::voiceConnectionCoro: on a region-wide channel,
+    /// a region entered keeps region-wide voice while its parcel is awaited.
+    #[test]
+    fn the_region_wide_channel_goes_on_while_the_parcel_is_awaited() {
+        let http = reqwest::Client::new();
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
+        let mut v = inputs(&http);
+        v.caps = Some(&caps);
+        v.region = Some(8);
+        // right after a crossing from region 7, and while staying in region 8
+        for current in [estate(7), estate(8)] {
+            let (key, kind, _, _) = Voice::connection(&v, Some(&current))
+                .expect("region-wide voice goes on")
+                .expect("a channel");
+            assert_eq!(key, estate(8));
+            assert_eq!(kind, ChannelKind::Local { parcel_local_id: None });
+        }
+        // a first join, a parcel's own channel and a call just left wait
+        let own = ChannelKey::Local {
+            region: 7,
+            parcel: Some(3),
+        };
+        let call = ChannelKey::Call("c".into());
+        for current in [None, Some(&own), Some(&call)] {
+            assert_eq!(Voice::connection(&v, current).err(), waiting);
+        }
+        // the region entered must be known, and allow voice
+        v.region_flags = None;
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(7))).err(),
+            Some(aurora_i18n::tr!("voice-waiting-for-region").to_owned())
+        );
+        v.region_flags = Some(0);
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(7))).err(),
+            Some(aurora_i18n::tr!("voice-voice-disabled-in-this-region").to_owned())
+        );
+        // the parcel, once it comes, decides as usual
+        v.region_flags = Some(aurora_net::region_flags::ALLOW_VOICE);
+        let own_channel = aurora_net::ParcelInfo {
+            local_id: 42,
+            flags: parcel_flags::ALLOW_VOICE_CHAT,
+            ..Default::default()
+        };
+        v.parcel = Some(&own_channel);
+        let (key, _, _, _) = Voice::connection(&v, Some(&estate(8))).expect("allowed").expect("a channel");
+        assert_eq!(
+            key,
+            ChannelKey::Local {
+                region: 8,
+                parcel: Some(42)
+            }
+        );
+        let silent = aurora_net::ParcelInfo::default();
+        v.parcel = Some(&silent);
+        assert_eq!(
+            Voice::connection(&v, Some(&estate(8))).err(),
+            Some(aurora_i18n::tr!("voice-voice-disabled-on-this-parcel").to_owned())
+        );
+    }
+
+    /// Before the parcel of a region entered is known, only a channel
+    /// already joined goes on: the neighbour's, promoted.
+    #[test]
+    fn an_awaited_parcel_keeps_voice_only_on_a_joined_channel() {
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let wanted = |region| -> Wanted {
+            Ok(Some((
+                estate(region),
+                ChannelKind::Local { parcel_local_id: None },
+                String::new(),
+                None,
+            )))
+        };
+        let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
+        let mut voice = Voice {
+            session: Some((estate(1), Link::new(vivox_session()))),
+            ..Default::default()
+        };
+        let neighbour = vivox_session();
+        neighbour.set_primary(false);
+        voice.neighbours.insert(2, Link::new(neighbour));
+        let key = |voice: &Voice| voice.session.as_ref().map(|(key, _)| key.clone());
+
+        // a region whose channel is not joined (a teleport): the parcel first
+        assert_eq!(voice.through_crossing(wanted(9), Some(&estate(1)), false).err(), waiting);
+        assert_eq!(key(&voice), Some(estate(1)), "left by the caller, not here");
+        // a crossing onto the joined neighbour: promoted at once
+        assert!(voice.through_crossing(wanted(2), Some(&estate(1)), false).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        assert!(voice.session.as_ref().is_some_and(|(_, link)| link.session.is_primary()));
+        assert!(voice.neighbours.contains_key(&1) && voice.neighbours.len() == 1);
+        // still no parcel a while later: nothing moves
+        assert!(voice.through_crossing(wanted(2), Some(&estate(2)), false).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        assert_eq!(voice.neighbours.len(), 1);
+        // with the parcel known, the channel change is the caller's
+        assert!(voice.through_crossing(wanted(9), Some(&estate(2)), true).is_ok());
+        assert_eq!(key(&voice), Some(estate(2)));
+        // a call's channel and a refusal pass through
+        let call: Wanted = Ok(Some((
+            ChannelKey::Call("c".into()),
+            ChannelKind::Local { parcel_local_id: None },
+            String::new(),
+            None,
+        )));
+        assert!(voice.through_crossing(call, Some(&estate(2)), false).is_ok());
+        assert_eq!(
+            voice.through_crossing(Err("why".into()), Some(&estate(2)), false).err(),
+            Some("why".to_owned())
+        );
         let _ = voice.close_for_exit().wait(Duration::from_secs(5));
     }
 
