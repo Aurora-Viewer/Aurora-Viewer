@@ -15,6 +15,10 @@
 set -euo pipefail
 
 REPO=https://github.com/NVIDIA/DLSS.git
+# NVIDIA's DLSS SDK at this commit (its v310.9.16 tag), never a branch: its
+# NGX core is built into libsl_ngx.so, which the viewer loads. A newer SDK
+# comes in through a pull request that changes this line, as on Windows.
+SDK_COMMIT=9981c6350dc58c0ce21f024fd65e31e851c31689
 # sl-ngx (MIT): NVIDIA Streamline's interface for Vulkan on NVIDIA NGX, the
 # library the viewer speaks to. Fetched at this commit, never a branch.
 SL_NGX_REPO=https://github.com/Aurora-Viewer/sl-ngx.git
@@ -87,12 +91,14 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 if [[ -z $sdk ]]; then
-    echo "Downloading NVIDIA's DLSS SDK from $REPO (its licence, headers and Linux files only, about 60 MB)..."
+    echo "Downloading NVIDIA's DLSS SDK ${SDK_COMMIT:0:12} from $REPO (its licence, headers and Linux files only, about 60 MB)..."
     sdk=$work/DLSS
-    git clone --quiet --depth 1 --filter=blob:none --no-checkout "$REPO" "$sdk"
+    git init --quiet "$sdk"
     git -C "$sdk" sparse-checkout set --no-cone \
         /LICENSE.txt /include/ /lib/Linux_x86_64/libnvsdk_ngx.a '/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.*'
-    git -C "$sdk" checkout --quiet
+    git -C "$sdk" fetch --quiet --depth 1 --filter=blob:none "$REPO" "$SDK_COMMIT"
+    git -C "$sdk" checkout --quiet FETCH_HEAD
+    [[ $(git -C "$sdk" rev-parse HEAD) == "$SDK_COMMIT" ]] || die "the DLSS SDK is not at $SDK_COMMIT"
 fi
 
 licence=$sdk/LICENSE.txt

@@ -28,7 +28,7 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
    ./dlss-setup.sh
    ```
 
-   It downloads the Linux files of NVIDIA's DLSS SDK from
+   It downloads the Linux files of NVIDIA's DLSS SDK at a fixed commit from
    <https://github.com/NVIDIA/DLSS> (about 60 MB) and shows you NVIDIA's
    licence. Once you type `yes`, it downloads sl-ngx at a fixed commit,
    builds it against the SDK and installs. It needs `git`, `make`, `g++` and
@@ -155,10 +155,11 @@ but whether its long-running cleanup then runs has not been checked.
 
 The version is that of NVIDIA's files, not of the viewer:
 
-- **Linux:** the setup takes the newest DLSS SDK on
-  <https://github.com/NVIDIA/DLSS> when it runs (310.9.16 on 2026-11-25).
-  The installed file's name gives it: `libnvidia-ngx-dlss.so.<version>`.
-  Run the setup again for a newer one.
+- **Linux:** the DLSS SDK commit the setup pins on
+  <https://github.com/NVIDIA/DLSS> (`SDK_COMMIT`, its v310.9.16 tag). The
+  installed file's name gives it: `libnvidia-ngx-dlss.so.<version>`. A newer
+  SDK comes with a viewer update that moves the pin; `--sdk <its folder>`
+  installs one you downloaded yourself.
 - **Windows:** the `nvngx_dlss.dll` of the Streamline release the setup
   pins (v2.14.16). Its file properties give the version.
 
