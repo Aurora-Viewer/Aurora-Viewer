@@ -1,9 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfilepicker.cpp, newview/llpreviewscript.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llviewerassetupload.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from November 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LSL script files in the importer: a `.lsl` file becomes a script item in
 //! the agent's inventory, compiled for Mono and not running.
 //!
 //! The Legacy Viewer has no bulk script upload. This is an Aurora extension
 //! built from its parts: the `.lsl` file filter (`LLFilePicker::FFLOAD_SCRIPT`,
-//! indra/llui/llfilepicker.cpp), the reading of a script file
+//! indra/newview/llfilepicker.cpp), the reading of a script file
 //! (`LLScriptEdCore::onBtnLoadFromFile` / `loadScriptFromFile`,
 //! indra/newview/llpreviewscript.cpp) and the upload of its text
 //! (`LLScriptAssetUpload`, indra/newview/llviewerassetupload.cpp), reached
