@@ -8387,6 +8387,7 @@ impl App {
             // the setting itself, not the circuits' refusal that a crossing
             // lifts: updateNeighboringRegions reads the setting
             no_neighbour_regions: self.settings.no_neighbour_regions,
+            arrived: self.world.movement_complete,
         };
         self.voice.update(inputs);
         // the call's channel: its state and participants (the demo has no
