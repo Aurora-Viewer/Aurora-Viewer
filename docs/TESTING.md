@@ -5824,6 +5824,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
+| `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
 
 ### Details
@@ -6283,6 +6284,26 @@ both open states and the selection count. Capture at frame 620.
   `photo round: constants not updated, buffer refused (AURORA_GPU_OOM_STILL)`
   once, then a count every 10 s, and no crash window follows. Before,
   wgpu's `create_buffer_init` panicked on the refused buffer.
+- **`AURORA_GPU_OOM_BLAS=<seconds>[,<after>]`** (demo or grid, with ray
+  tracing on, `AURORA_RT_SHADOWS=1`): for that long after the first
+  acceleration structure is made, or from `after` seconds, every new one
+  counts as refused by a full video memory. A bottom level is really made
+  invalid (sizes wgpu refuses), the object a full card leaves; a top level
+  is refused before it is made. The frames go on drawing: the faces whose
+  levels were refused are not traced (they cast no traced shadow), and
+  they come back as the levels are made
+  again once the time is over, the first try 2 s after a refusal, then
+  twice as long each time up to 30 s. `AURORA_GPU_OOM_BLAS=10,5` refuses
+  them from 5 s to 15 s, while avatars move and the region fills. The log
+  says `ray tracing: rt shadows face refused (out of video memory
+  (AURORA_GPU_OOM_BLAS)): what it holds is not traced until it is made`
+  (or `skeleton`, `cell`, `scene`, `skeletons`) once, then a count every
+  10 s, and no `is used before it is built` error follows. Before, one
+  refused level voided the build of all those made with it, and every
+  submit after it was rejected for good: the window kept its last image
+  (#4845). A frame rejected for a level never built or invalid, whatever
+  the cause, now makes all the levels again (`ray tracing: a frame was rejected for a
+  level never built`).
 - **`AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]`** (demo or grid): every
   allocation of `mb` megabytes or more made through
   `aurora-render/src/gpu_alloc.rs` fails as if video memory were full
