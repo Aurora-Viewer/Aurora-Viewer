@@ -972,7 +972,7 @@ mod tests {
     /// they are those of the real position.
     #[test]
     fn the_neighbours_wait_for_the_arrival_after_a_region_change() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
         let regions = grid_regions(&caps);
         let (west, middle) = (grid_handle(0, 1), grid_handle(1, 1));
