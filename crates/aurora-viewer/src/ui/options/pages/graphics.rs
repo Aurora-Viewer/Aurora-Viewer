@@ -2106,8 +2106,9 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
 }
 
 /// Preferences' line on sl-ngx's update for this viewer
-/// (`aurora_render::dlss_update`), if there is one to say.
-fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
+/// (`aurora_render::dlss_update`), if there is one to say; the dialog the
+/// update opens says it too (app.rs).
+pub(crate) fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
     use aurora_i18n::tr;
     use aurora_render::DlssUpdate;
     let script = aurora_render::DLSS_SETUP;

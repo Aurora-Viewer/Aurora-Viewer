@@ -17,6 +17,7 @@ mod saved_graphics;
 mod scale;
 
 pub(crate) use pages::aurora::{Look, set_all as set_look};
+pub(crate) use pages::graphics::dlss_update_line;
 pub use pages::privacy;
 pub(crate) use pages::sound::{ear_choice, noise_choice};
 pub(crate) use scale::keyboard as scale_keyboard;

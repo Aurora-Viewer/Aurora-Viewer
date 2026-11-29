@@ -287,23 +287,6 @@ fn install(folder: &Path, licence: &[u8], state: &Mutex<State>) -> Result<(), St
     result
 }
 
-/// A restart asked from the dialog, done as the viewer ends (main.rs).
-static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-pub fn request_restart() {
-    RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// The quit asked with the restart was turned down (unsaved work, the exit
-/// prompt): a later quit does not restart.
-pub fn cancel_restart() {
-    RESTART.store(false, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn restart_requested() -> bool {
-    RESTART.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::work_folder;

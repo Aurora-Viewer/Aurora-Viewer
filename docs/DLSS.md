@@ -141,7 +141,10 @@ the SDK's. Its output goes to `update.log` in the folder. The new
 sl-ngx is used from the next start; until then the viewer runs with the
 one it loaded. Preferences › Graphics › Anti-aliasing says it under
 **Frame generation**: being built, built (restart to use it), or why not.
-The update never shows NVIDIA's licence: when the SDK's licence differs
+Once it has finished, with DLSS chosen, a dialog says it too, once per
+run: built, with **Restart now** (the viewer quits as usual, logging out
+first in the world, and starts again) or **Later**; or not built, with
+what to run. The update never shows NVIDIA's licence: when the SDK's licence differs
 from the one you accepted, it stops with status 3, and you run
 `./dlss-setup.sh` to read it.
 

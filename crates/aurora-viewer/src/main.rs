@@ -390,6 +390,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // the browsers stop with the app; their private profiles are removed
     // while the plugins let go of their files
     let restart_vr = app.requested_vr_restart();
+    let restart = app.requested_restart();
     app.leak_session_at_exit();
     drop(app);
     media::private_profile::finish(std::time::Duration::from_secs(8));
@@ -397,18 +398,8 @@ fn run_viewer() -> anyhow::Result<()> {
     result?;
     if let Some(mode) = restart_vr {
         app::restart_with_vr(mode);
-    } else if cfg!(any(windows, target_os = "linux")) && restart_after_dlss_install() {
+    } else if restart {
         app::restart_plain();
     }
     Ok(())
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn restart_after_dlss_install() -> bool {
-    dlss_install::restart_requested()
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn restart_after_dlss_install() -> bool {
-    false
 }
