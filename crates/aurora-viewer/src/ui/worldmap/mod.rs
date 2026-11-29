@@ -1195,7 +1195,10 @@ fn map_slurl(world: &World, track: Option<&Track>) -> Option<String> {
 /// (LLFloaterWorldMap::updateLocation's mSetToUserPosition): the map's own
 /// region once it knows it, otherwise the connected region named from the
 /// world, so both layouts can show and copy it before the map metadata
-/// arrives.
+/// arrives. Difference from the Legacy Viewer, which takes the position once
+/// (mSetToUserPosition is cleared after the first updateLocation) and keeps
+/// that SLURL while we walk: here it follows our current position, like the
+/// copy_slurl tool tip ("Copies current location as SLurl").
 fn own_place(world: &World) -> Option<(f64, f64, f32, ((u32, u32), SimInfo))> {
     let (ox, oy) = world.main_origin()?;
     let p = world.agent.position;
