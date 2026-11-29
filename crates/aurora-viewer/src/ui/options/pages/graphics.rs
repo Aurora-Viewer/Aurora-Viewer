@@ -1944,7 +1944,11 @@ fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
 
 #[cfg(test)]
 mod fg_status_tests {
+    //! The lines are compared with the catalogue of the running language
+    //! (the system's: these tests pass in any), what the English messages
+    //! say with `text_in("en", …)`.
     use super::{dlss_update_line, fg_status_line};
+    use aurora_i18n::{text, text_in, tr, tr_in};
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown, DlssFgStatus, DlssUpdate};
 
     #[test]
@@ -1958,7 +1962,8 @@ mod fg_status_tests {
             shown_fps: 118.4,
         };
         let line = fg_status_line(&status);
-        assert!(line.contains("presenter"), "{line}");
+        assert_eq!(line, text("ui-options-dlss-fg-status-presenter"));
+        assert!(text_in("en", "ui-options-dlss-fg-status-presenter").contains("presenter"));
         assert!(!line.contains('\n') && !line.contains("Reflex"), "{line}");
         assert!(!line.contains("118") && !line.contains("60"), "{line}");
     }
@@ -1995,13 +2000,14 @@ mod fg_status_tests {
                 ..DlssFgStatus::default()
             })
         };
-        let small = held(DlssFgHeld::Small(64));
-        assert!(
-            small.starts_with("Not running") && small.contains("64") && !small.contains("Reflex"),
-            "{small}"
-        );
-        assert!(held(DlssFgHeld::Memory).contains("video memory"));
-        assert!(held(DlssFgHeld::NoCopy).contains("cannot be copied"));
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(held(DlssFgHeld::Small(64)), tr!("ui-options-dlss-fg-status-held-small", min = "64"));
+        assert_eq!(held(DlssFgHeld::Memory), text("ui-options-dlss-fg-status-held-memory"));
+        assert_eq!(held(DlssFgHeld::NoCopy), text("ui-options-dlss-fg-status-held-no-copy"));
+        let small_en = tr_in!("en", "ui-options-dlss-fg-status-held-small", min = "64");
+        assert!(small_en.contains("Not running") && small_en.contains("64"), "{small_en}");
+        assert!(text_in("en", "ui-options-dlss-fg-status-held-memory").contains("video memory"));
+        assert!(text_in("en", "ui-options-dlss-fg-status-held-no-copy").contains("cannot be copied"));
     }
 
     #[test]
@@ -2022,14 +2028,21 @@ mod fg_status_tests {
             reflex_failed,
             ..DlssFgStatus::default()
         };
-        let failed = fg_status_line(&status(true));
-        assert!(
-            failed.contains("presenter") && failed.contains("Reflex: off") && failed.contains("failed"),
-            "{failed}"
+        let presenter = text("ui-options-dlss-fg-status-presenter");
+        let (failed, driver) = (
+            text("ui-options-dlss-fg-status-reflex-failed"),
+            text("ui-options-dlss-fg-status-reflex-off"),
         );
-        assert!(!failed.contains("VK_NV_low_latency2"), "{failed}");
-        let driver = fg_status_line(&status(false));
-        assert!(driver.contains("VK_NV_low_latency2") && !driver.contains("failed"), "{driver}");
+        assert_eq!(fg_status_line(&status(true)), format!("{presenter} {failed}"));
+        assert_eq!(fg_status_line(&status(false)), format!("{presenter} {driver}"));
+        let failed_en = text_in("en", "ui-options-dlss-fg-status-reflex-failed");
+        assert!(failed_en.contains("Reflex: off") && failed_en.contains("failed"), "{failed_en}");
+        assert!(!failed_en.contains("VK_NV_low_latency2"), "{failed_en}");
+        let driver_en = text_in("en", "ui-options-dlss-fg-status-reflex-off");
+        assert!(
+            driver_en.contains("VK_NV_low_latency2") && !driver_en.contains("failed"),
+            "{driver_en}"
+        );
         // Windows: a failed call is said there too; the driver line is
         // the presenter's alone
         let streamline = |reflex_failed| DlssFgStatus {
@@ -2037,14 +2050,19 @@ mod fg_status_tests {
             reflex_failed,
             ..DlssFgStatus::default()
         };
-        assert!(fg_status_line(&streamline(true)).contains("failed"));
-        assert!(!fg_status_line(&streamline(false)).contains("Reflex: "));
+        let running = text("ui-options-dlss-fg-status-streamline");
+        assert_eq!(fg_status_line(&streamline(true)), format!("{running} {failed}"));
+        assert_eq!(fg_status_line(&streamline(false)), running);
     }
 
     #[test]
     fn the_update_says_nothing_once_current() {
         assert_eq!(dlss_update_line(&DlssUpdate::None), None);
-        assert!(dlss_update_line(&DlssUpdate::Done).is_some_and(|l| l.to_lowercase().contains("restart")));
+        assert_eq!(
+            dlss_update_line(&DlssUpdate::Done).as_deref(),
+            Some(text("ui-options-dlss-update-done"))
+        );
+        assert!(text_in("en", "ui-options-dlss-update-done").to_lowercase().contains("restart"));
         assert!(dlss_update_line(&DlssUpdate::Licence).is_some_and(|l| l.contains(aurora_render::DLSS_SETUP)));
     }
 }

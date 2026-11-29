@@ -2640,14 +2640,34 @@ impl Drop for Backend {
     /// (#1650). A lost device only closes the viewer, so the surface is left
     /// to the process, which releases it with the driver's objects.
     fn drop(&mut self) {
-        // sl-ngx's presenter before the surface it presents to (its ring
-        // left to it when it could not be ended: `Presenter::end`)
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
-        if let Some(mut presenter) = self.fg_presenter.take()
-            && !presenter.end()
-        {
-            std::mem::forget(self.fg.take());
+        // (Preferences' line under the switch is the window renderer's:
+        // never left showing frame generation's rates after it, through a
+        // remake or a device loss; the next renderer measures its own)
+        if self.fg_meter.take().is_some() {
+            crate::dlss_fg::set_status(None);
         }
+        // sl-ngx's presenters before the surface they present to, the
+        // running one and one a frame could not stop (`fg_presenter_left`).
+        // One that cannot be ended keeps its ring (`Presenter::end`), and
+        // its swapchain may still hold the window: the surface is then left
+        // to the process, like a lost device's, never destroyed under it
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let window_held = {
+            let mut held = false;
+            for mut presenter in [self.fg_presenter.take(), self.fg_presenter_left.take()].into_iter().flatten() {
+                if !presenter.end() {
+                    held = true;
+                    // (its drop would only wait for the lock once more)
+                    std::mem::forget(presenter);
+                }
+            }
+            if held {
+                std::mem::forget(self.fg.take());
+            }
+            held
+        };
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let window_held = false;
         if self.lost.get() {
             // (DLSS's features stay with the lost device: the flag says so
             // to dlss.rs, which never calls Streamline on it again)
@@ -2669,9 +2689,13 @@ impl Drop for Backend {
             self.taa = None;
             self.fg_hudless_drop();
         }
-        // SAFETY: dropped once, here, and never used again: the backend is
-        // being dropped.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+        if window_held {
+            log::warn!("DLSS frame generation: sl-ngx's presenter still holds the window: its surface is left to the process");
+        } else {
+            // SAFETY: dropped once, here, and never used again: the backend
+            // is being dropped.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+        }
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -9517,6 +9541,11 @@ impl Backend {
         if Arc::strong_count(&self.surface) != 1 {
             return Err(SURFACE_SHARED);
         }
+        // (its swapchain may still hold the window: `fg_presenter_left`)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if self.fg_presenter_left.is_some() {
+            return Err("sl-ngx's presenter still holds the window");
+        }
         // A panic between the take and the write below (wgpu's drop of the
         // old surface, on a device lost meanwhile) would unwind into
         // `Drop` with the field moved out: abort instead, as below.
@@ -9557,11 +9586,19 @@ impl Backend {
 
     /// The window configured at `config`, or with sl-ngx's presenter
     /// running, its swapchain sized: the window is the presenter's then,
-    /// and no swapchain of wgpu's may be made on it.
+    /// and no swapchain of wgpu's may be made on it (nor while one that
+    /// could not be stopped is left).
     fn configure_window(&self) {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if let Some(presenter) = &self.fg_presenter {
             presenter.resize(self.config.width, self.config.height);
+            return;
+        }
+        // (a presenter that could not be stopped may still hold the window:
+        // configured at `config` once a later frame stops it,
+        // `fg_presenter_left_ended`)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if self.fg_presenter_left.is_some() {
             return;
         }
         crate::present::configure(&self.surface, &self.device, &self.config);
@@ -10422,6 +10459,16 @@ impl Backend {
             if self.xr_retry.1.is_some_and(|at| std::time::Instant::now() < at) {
                 return Err(Box::new(packet));
             }
+            // (the mirror presents to the window: sl-ngx's presenter gives
+            // it back before a session is made, or the start waits for a
+            // frame that stops it)
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            if self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some()) {
+                self.stop_fg_presenter(None);
+                if !self.fg_presenter_left_ended() {
+                    return Err(Box::new(packet));
+                }
+            }
             let Some(seed) = self.xr_seed.as_ref() else {
                 return Err(Box::new(packet));
             };
@@ -10461,10 +10508,6 @@ impl Backend {
             })();
             match created {
                 Ok(world) => {
-                    // (the mirror presents to the window: sl-ngx's
-                    // presenter gives it back first)
-                    #[cfg(all(feature = "dlss", target_os = "linux"))]
-                    self.stop_fg_presenter(None);
                     self.xr_world = Some(Box::new(world));
                     self.xr_retry = (0, None);
                     log::info!("XR world: independent eye renderers initialized");
@@ -10887,16 +10930,24 @@ impl Backend {
         init.output_format = Some(self.config.format);
         init.vsync = self.vsync;
         init.scene = scene.clone();
+        // (the new one configures the window: sl-ngx's presenter, which
+        // owns it, stopped first; the new one starts its own. One that
+        // cannot be stopped yet holds the remake to a later frame, before
+        // anything is let go for it)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            self.stop_fg_presenter(None);
+            if !self.fg_presenter_left_ended() {
+                log::info!("renderer: not made again while sl-ngx's presenter still holds the window");
+                return;
+            }
+        }
         // what this one holds for a world it no longer draws is let go
         // first: a card with room for one renderer but not two would
         // otherwise refuse every try (the second camera's renderer too: it
         // is made again for the new one)
         self.drop_second_view();
         self.shed_world();
-        // (the new one configures the window: sl-ngx's presenter, which
-        // owns it, stopped first; the new one starts its own)
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
-        self.stop_fg_presenter(None);
         // (how long a try holds the frame: the render thread makes the
         // whole renderer, its pipelines included)
         let started = Instant::now();

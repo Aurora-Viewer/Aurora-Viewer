@@ -3721,6 +3721,31 @@ mod imp {
     #[cfg(target_os = "linux")]
     static SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
 
+    /// Linux: the resumes owed by pause guards that went without
+    /// Streamline's lock ([`PresenterPause`]'s drop): settled by the next
+    /// holder of the lock ([`settle_resumes`], [`pause_presenter`]), so a
+    /// busy lock never leaves the presenter paused for good.
+    #[cfg(target_os = "linux")]
+    static RESUMES_OWED: AtomicU32 = AtomicU32::new(0);
+
+    /// Linux: the owed resumes ([`RESUMES_OWED`]) taken off the pauses of
+    /// `st`'s presenter, under the lock; resumed when they were its last.
+    #[cfg(target_os = "linux")]
+    fn settle_resumes(lib: &sl::Lib, st: &mut Started) {
+        let owed = RESUMES_OWED.swap(0, Ordering::Relaxed);
+        if owed == 0 || st.presenter_pauses == 0 {
+            return;
+        }
+        st.presenter_pauses = st.presenter_pauses.saturating_sub(owed);
+        if st.presenter_pauses == 0
+            && let (Some(fns), Some(raw)) = (lib.presenter.as_ref(), st.presenter)
+        {
+            // SAFETY: under the lock (the caller holds it), the presenter
+            // live on this start
+            unsafe { (fns.resume)(raw as *mut std::ffi::c_void) };
+        }
+    }
+
     /// Linux, frame generation by sl-ngx's presenter with Reflex: Reflex's
     /// sleep, on the main thread once a frame is handed over and before the
     /// next one reads its input, Reflex's place for it (the simulation's
@@ -4008,6 +4033,7 @@ mod imp {
                 }
                 st.presenter = Some(raw as usize);
                 st.presenter_pauses = 0;
+                RESUMES_OWED.store(0, Ordering::Relaxed);
                 // Reflex in low-latency mode, without a frame limit: the
                 // presenter's Fifo already holds the rendered frames to
                 // half the refresh rate
@@ -4114,6 +4140,10 @@ mod imp {
             let r = with_started(lib, &self.device, &self.lost, false, |st| unsafe {
                 if st.start != self.start {
                     return None;
+                }
+                // (a pause guard that went without the lock resumes it here)
+                if st.presenter == Some(self.raw) {
+                    settle_resumes(lib, st);
                 }
                 Some((|| {
                     let mut token: sl::FrameToken = std::ptr::null_mut();
@@ -4344,10 +4374,14 @@ mod imp {
             // under way is waited for by its destruction, sl-ngx's gSleepers)
             *lock(&SLEEP) = None;
             *lock(&PACE) = None;
+            // (a sleep's failure is this presenter's: the next one's Reflex
+            // starts afresh)
+            *lock(&SLEEP_FAILED) = None;
             if let Some(mut held) = super::lock_within(&STARTED, END_WAIT) {
                 if let Some(st) = held.as_mut().filter(|st| st.start == self.start && st.presenter == Some(self.raw)) {
                     st.presenter = None;
                     st.presenter_pauses = 0;
+                    RESUMES_OWED.store(0, Ordering::Relaxed);
                     if let Some(fns) = self.lib.presenter.as_ref() {
                         // SAFETY: under the lock, the presenter live on
                         // its start, taken out of it above
@@ -4420,6 +4454,7 @@ mod imp {
             return PresenterPause(None, None);
         };
         let Some(mut held) = super::lock_within(&STARTED, END_WAIT) else {
+            log::warn!("DLSS frame generation: Streamline busy: the presenter is not paused around this wait");
             return PresenterPause(None, None);
         };
         let Some(st) = held.as_mut() else {
@@ -4429,7 +4464,11 @@ mod imp {
             return PresenterPause(None, None);
         };
         let mut refused = None;
-        if st.presenter_pauses == 0 {
+        // (owed resumes never ran: the presenter is still paused while
+        // they are settled, and this pause keeps it so)
+        let paused = st.presenter_pauses > 0;
+        st.presenter_pauses = st.presenter_pauses.saturating_sub(RESUMES_OWED.swap(0, Ordering::Relaxed));
+        if !paused {
             // SAFETY: under the lock, the presenter live on this start
             let r = unsafe { (fns.pause)(raw as *mut std::ffi::c_void) };
             if r != vk::Result::SUCCESS {
@@ -4447,14 +4486,22 @@ mod imp {
             let Some((start, raw)) = self.0 else {
                 return;
             };
-            let (Some(lib), Some(mut held)) = (sl::loaded(), super::lock_within(&STARTED, END_WAIT)) else {
+            let Some(lib) = sl::loaded() else {
+                return;
+            };
+            let Some(mut held) = super::lock_within(&STARTED, END_WAIT) else {
+                // (Streamline's lock not had: the resume is owed to the
+                // next holder, `settle_resumes`)
+                RESUMES_OWED.fetch_add(1, Ordering::Relaxed);
                 return;
             };
             let Some(st) = held.as_mut().filter(|st| st.start == start && st.presenter == Some(raw)) else {
                 return;
             };
-            st.presenter_pauses = st.presenter_pauses.saturating_sub(1);
-            if st.presenter_pauses == 0
+            let paused = st.presenter_pauses > 0;
+            st.presenter_pauses = st.presenter_pauses.saturating_sub(1 + RESUMES_OWED.swap(0, Ordering::Relaxed));
+            if paused
+                && st.presenter_pauses == 0
                 && let Some(fns) = lib.presenter.as_ref()
             {
                 // SAFETY: under the lock, the presenter live on this start
@@ -5020,6 +5067,9 @@ mod imp {
         /// asked on once for this viewport: asked off, without its memory
         /// kept, as the feature goes ([`Dlss::retire`])
         used: bool,
+        /// this viewport left Streamline's functions for the main thread's
+        /// sleep ([`win_reflex_sleep`]): taken back as the feature goes
+        slept: bool,
         /// a failure was logged (one line, not one a frame)
         failed: bool,
     }
@@ -6084,6 +6134,7 @@ mod imp {
                 Some(Ok((token, sleep))) => {
                     self.fg_win.token = Some(token);
                     left.fns = Some((lib.new_frame_token, sleep));
+                    self.fg_win.slept = true;
                 }
                 Some(Err(e)) => {
                     drop(left);
@@ -6658,6 +6709,13 @@ mod imp {
                 && let Err(e) = self.fg_set_off(false)
             {
                 log::error!("DLSS frame generation: off as the feature goes: {e}");
+            }
+            // (and the main thread sleeps no more for it: with DLSS off, or
+            // the renderer gone, no `fg_begin` would take its functions
+            // back; a sleep under way is waited for by `shut_down`)
+            #[cfg(windows)]
+            if self.fg_win.slept {
+                lock(&WIN_SLEEP).fns = None;
             }
             let (lib, lost, start, viewport) = (self.lib, self.lost.clone(), self.start, self.viewport);
             // (the guides too: the feature reads them until its last
