@@ -107,7 +107,7 @@ fn choice(ui: &mut egui::Ui, p: &Palette, st: &mut DownloadUi) {
             if widgets::radio(ui, p, chosen.id == model.id, name).clicked() {
                 st.choice = Some(model.id);
             }
-            let size = tr!("ui-options-translate-download-size", size = megabytes(model.size));
+            let size = tr!("ui-options-translate-download-size", size = megabytes(model.total_size()));
             ui.label(RichText::new(size).size(11.5).color(p.muted));
             if model.recommended {
                 tag(ui, p, tr!("ui-options-translate-download-recommended"), true);
@@ -146,7 +146,7 @@ fn choice(ui: &mut egui::Ui, p: &Palette, st: &mut DownloadUi) {
                 st.ask = Some(Ask::Use(chosen.id));
             }
         } else {
-            let label = tr!("ui-options-translate-download-start", size = megabytes(chosen.size));
+            let label = tr!("ui-options-translate-download-start", size = megabytes(chosen.total_size()));
             if action_button(ui, p, "download-filled", &label, ActionKind::Primary, BUTTON).clicked() {
                 st.ask = Some(Ask::Start(chosen.id));
             }

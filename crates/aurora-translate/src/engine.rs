@@ -20,9 +20,11 @@ use tokenizers::Tokenizer;
 use crate::Language;
 use crate::clean::clean_output;
 use crate::gemma3;
+use crate::hunyuan_dense;
+use crate::nllb;
 use crate::prompt::{
-    END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, IM_END, THINK, THINK_END, Template, chat_prompt_parts_with_skip, max_new_tokens,
-    prompt_parts_for, split_emote,
+    END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, HY_EOS, HY_EOS_ALT, HY_EOT, IM_END, THINK, THINK_END, Template, chat_prompt_parts_with_skip,
+    max_new_tokens, prompt_parts_for, split_emote,
 };
 use crate::spm::SpmTokenizer;
 use crate::validate::{self, Discard};
@@ -56,17 +58,29 @@ pub enum Architecture {
     Qwen3,
     /// Gemma 3 and TranslateGemma (`gemma3.rs`).
     Gemma3,
+    /// Tencent Hunyuan Dense (`hunyuan-dense`, used by Hy-MT3 / HY-MT1.5).
+    HunyuanDense,
+    /// NLLB-200 (`M2M100`, safetensors, `nllb.rs`).
+    Nllb,
 }
 
 impl Architecture {
-    pub const ALL: [Architecture; 3] = [Architecture::Qwen2, Architecture::Qwen3, Architecture::Gemma3];
+    pub const ALL: [Architecture; 5] = [
+        Architecture::Qwen2,
+        Architecture::Qwen3,
+        Architecture::Gemma3,
+        Architecture::HunyuanDense,
+        Architecture::Nllb,
+    ];
 
-    /// The value of `general.architecture`.
+    /// The value of `general.architecture` (or `"nllb"` for NLLB safetensors).
     pub fn gguf_name(self) -> &'static str {
         match self {
             Architecture::Qwen2 => "qwen2",
             Architecture::Qwen3 => "qwen3",
             Architecture::Gemma3 => "gemma3",
+            Architecture::HunyuanDense => "hunyuan-dense",
+            Architecture::Nllb => "nllb",
         }
     }
 
@@ -132,6 +146,8 @@ enum Model {
     Qwen2(quantized_qwen2::ModelWeights),
     Qwen3(quantized_qwen3::ModelWeights),
     Gemma3(gemma3::ModelWeights),
+    HunyuanDense(hunyuan_dense::ModelWeights),
+    Nllb(nllb::ModelWeights),
 }
 
 impl Model {
@@ -141,6 +157,8 @@ impl Model {
             Model::Qwen2(m) => m.forward(input, offset),
             Model::Qwen3(m) => m.forward(input, offset),
             Model::Gemma3(m) => m.forward(input, offset),
+            Model::HunyuanDense(m) => m.forward(input, offset),
+            Model::Nllb(m) => m.decode_step(input, offset),
         }
     }
 
@@ -149,6 +167,8 @@ impl Model {
             Model::Qwen2(m) => m.clear_kv_cache(),
             Model::Qwen3(m) => m.clear_kv_cache(),
             Model::Gemma3(m) => m.clear_kv_cache(),
+            Model::HunyuanDense(m) => m.clear_kv_cache(),
+            Model::Nllb(m) => m.clear_kv_cache(),
         }
     }
 }
@@ -172,7 +192,18 @@ impl TextTokenizer {
             Some("llama") => Ok(TextTokenizer::Spm(Box::new(
                 SpmTokenizer::from_gguf(content).map_err(Error::Tokenizer)?,
             ))),
-            _ => Ok(TextTokenizer::Hf(Box::new(Tokenizer::from_gguf(content)?))),
+            _ => {
+                let mut tokenizer = Tokenizer::from_gguf(content)?;
+                let pre = content
+                    .metadata
+                    .get("tokenizer.ggml.pre")
+                    .and_then(|v| v.to_string().ok())
+                    .map(|s| s.to_ascii_lowercase());
+                if pre.as_deref() == Some("hunyuan-dense") {
+                    apply_hunyuan_dense_pipeline(&mut tokenizer)?;
+                }
+                Ok(TextTokenizer::Hf(Box::new(tokenizer)))
+            }
         }
     }
 
@@ -273,6 +304,39 @@ fn tokenizer_error(e: tokenizers::Error) -> Error {
     Error::Tokenizer(e.to_string())
 }
 
+/// Replaces the fallback GPT-2 pre-tokenizer/decoder installed by
+/// `Tokenizer::from_gguf` when `tokenizer.ggml.pre == "hunyuan-dense"` with
+/// Hy-MT3's exact byte-level BPE regex pipeline (`tencent/Hy-MT3-1.8B`
+/// `tokenizer.json`).
+fn apply_hunyuan_dense_pipeline(tokenizer: &mut Tokenizer) -> Result<(), Error> {
+    use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
+    use tokenizers::pre_tokenizers::byte_level::ByteLevel as ByteLevelPre;
+    use tokenizers::pre_tokenizers::sequence::Sequence;
+    use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
+    use tokenizers::processors::byte_level::ByteLevel as ByteLevelProcessor;
+    use tokenizers::tokenizer::SplitDelimiterBehavior;
+
+    const RE_DIGITS: &str = r"\p{N}{1,3}";
+    const RE_CJK: &str = "[一-龥぀-ゟ゠-ヿ]+";
+    const RE_MAIN: &str = r##"[!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~][A-Za-z]+|[^\r\n\p{L}\p{P}\p{S}]?[\p{L}\p{M}]+| ?[\p{P}\p{S}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"##;
+
+    let split_digits =
+        Split::new(SplitPattern::Regex(RE_DIGITS.to_owned()), SplitDelimiterBehavior::Isolated, false).map_err(tokenizer_error)?;
+    let split_cjk = Split::new(SplitPattern::Regex(RE_CJK.to_owned()), SplitDelimiterBehavior::Isolated, false).map_err(tokenizer_error)?;
+    let split_main =
+        Split::new(SplitPattern::Regex(RE_MAIN.to_owned()), SplitDelimiterBehavior::Isolated, false).map_err(tokenizer_error)?;
+    let byte_pre = ByteLevelPre::new(false, true, false);
+    tokenizer.with_pre_tokenizer(Some(Sequence::new(vec![
+        split_digits.into(),
+        split_cjk.into(),
+        split_main.into(),
+        byte_pre.into(),
+    ])));
+    tokenizer.with_decoder(Some(ByteLevelDecoder::new(true, true, true)));
+    tokenizer.with_post_processor(Some(ByteLevelProcessor::new(true, false, true)));
+    Ok(())
+}
+
 /// One translated line and how long it took.
 #[derive(Clone, Debug)]
 pub struct Translation {
@@ -334,10 +398,16 @@ pub fn tokenizer_beside(model_path: &Path) -> Option<PathBuf> {
 }
 
 impl Engine {
-    /// Loads a Qwen2, Qwen3 or Gemma 3 GGUF model, with `tokenizer` or,
-    /// without one or with another model's, the tokenizer of its own
-    /// metadata. The file is read once for both.
+    /// Loads a Qwen2, Qwen3 or Gemma 3 GGUF model, or an NLLB-200 safetensors
+    /// model (`model.safetensors` with `tokenizer.json` beside it).
     pub fn load(model_path: &Path, tokenizer: Option<&Path>) -> Result<Self, Error> {
+        if model_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("safetensors"))
+        {
+            return Self::load_nllb(model_path, tokenizer);
+        }
         let device = Device::Cpu;
         let mut file = open(model_path)?;
         let mut content = gguf_file::Content::read(&mut file)?;
@@ -351,6 +421,8 @@ impl Engine {
                     Template::Gemma3
                 }
             }
+            Architecture::HunyuanDense => Template::HunyuanMt,
+            Architecture::Nllb => return Err(Error::Unsupported("nllb".to_owned())),
         };
         let (tokenizer, tokenizer_source) = match tokenizer {
             Some(path) => {
@@ -384,6 +456,12 @@ impl Engine {
                 let context = model.context();
                 (Model::Gemma3(model), context)
             }
+            Architecture::HunyuanDense => {
+                let model = hunyuan_dense::ModelWeights::from_gguf(&content, &mut file, &device)?;
+                let context = model.context();
+                (Model::HunyuanDense(model), context)
+            }
+            Architecture::Nllb => return Err(Error::Unsupported("nllb".to_owned())),
         };
         let stop = match template {
             Template::ChatMl => vec![
@@ -409,6 +487,25 @@ impl Engine {
                 }
                 ids
             }
+            Template::HunyuanMt => {
+                let mut ids = Vec::new();
+                for tok in [HY_EOS, HY_EOS_ALT, HY_EOT] {
+                    if let Some(id) = tokenizer.token_to_id(tok)
+                        && !ids.contains(&id)
+                    {
+                        ids.push(id);
+                    }
+                }
+                if let Some(id) = gguf_eos
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                if ids.is_empty() {
+                    return Err(Error::MissingToken(HY_EOS));
+                }
+                ids
+            }
         };
         let think = tokenizer.token_to_id(THINK).zip(tokenizer.token_to_id(THINK_END));
         Ok(Self {
@@ -421,6 +518,28 @@ impl Engine {
             context,
             architecture,
             tokenizer_source,
+        })
+    }
+
+    fn load_nllb(model_path: &Path, tokenizer: Option<&Path>) -> Result<Self, Error> {
+        let device = Device::Cpu;
+        let tok_path = tokenizer
+            .map(Path::to_path_buf)
+            .or_else(|| tokenizer_beside(model_path))
+            .ok_or_else(|| Error::Tokenizer("NLLB models require tokenizer.json beside the model file".to_owned()))?;
+        let json = Tokenizer::from_file(&tok_path).map_err(tokenizer_error)?;
+        let model = nllb::ModelWeights::from_safetensors(model_path, &device)?;
+        let context = model.max_positions();
+        Ok(Self {
+            model: Model::Nllb(model),
+            tokenizer: TextTokenizer::Hf(Box::new(json)),
+            device,
+            stop: vec![nllb::EOS_ID],
+            think: None,
+            template: Template::ChatMl,
+            context,
+            architecture: Architecture::Nllb,
+            tokenizer_source: TokenizerSource::File(tok_path),
         })
     }
 
@@ -455,6 +574,9 @@ impl Engine {
         skip: &[Language],
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Translation, Error> {
+        if matches!(self.model, Model::Nllb(_)) {
+            return self.translate_nllb(message, target, skip, keep_going);
+        }
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
         let (before, after) = prompt_parts_for(self.template, body, target, skip);
@@ -501,6 +623,91 @@ impl Engine {
             raw,
             verdict,
             prompt_tokens: prompt.len(),
+            generated_tokens: generated.len(),
+            hit_limit,
+            aborted,
+            first_token,
+            total: start.elapsed(),
+        })
+    }
+
+    fn translate_nllb(
+        &mut self,
+        message: &str,
+        target: Language,
+        skip: &[Language],
+        keep_going: &dyn Fn() -> bool,
+    ) -> Result<Translation, Error> {
+        let start = Instant::now();
+        let (emote, body) = split_emote(message.trim());
+        // NLLB cannot be instructed to leave a skipped language unchanged, so
+        // drop a line detected as a skipped language at moderate confidence.
+        if !skip.is_empty()
+            && let Some(d) = crate::lang::detect_among(body, &Language::ALL)
+            && d.confidence >= validate::WRONG_LANGUAGE_CONFIDENCE
+            && d.language.is_some_and(|l| skip.contains(&l))
+        {
+            return Ok(Translation {
+                text: format!("{emote}{body}"),
+                body: body.to_owned(),
+                raw: body.to_owned(),
+                verdict: Err(Discard::Unchanged),
+                prompt_tokens: 0,
+                generated_tokens: 0,
+                hit_limit: false,
+                aborted: false,
+                first_token: start.elapsed(),
+                total: start.elapsed(),
+            });
+        }
+        let src_code = crate::lang::nllb_source_code(body, target);
+        let tgt_code = target.nllb_code();
+        let src_id = self.tokenizer.token_to_id(src_code).ok_or(Error::MissingToken(src_code))?;
+        let tgt_id = self.tokenizer.token_to_id(tgt_code).ok_or(Error::MissingToken(tgt_code))?;
+        let body_ids = self.tokenizer.encode_message(body)?;
+        let mut encoder_ids = Vec::with_capacity(body_ids.len() + 2);
+        encoder_ids.push(src_id);
+        encoder_ids.extend_from_slice(&body_ids);
+        encoder_ids.push(nllb::EOS_ID);
+        if encoder_ids.len() > self.context {
+            return Err(Error::TooLong(encoder_ids.len()));
+        }
+        let budget = max_new_tokens(body_ids.len()).min(self.context.saturating_sub(2));
+
+        let Model::Nllb(model) = &mut self.model else {
+            unreachable!();
+        };
+        let enc_tensor = Tensor::new(encoder_ids.as_slice(), &self.device)?.unsqueeze(0)?;
+        model.encode(&enc_tensor)?;
+        let dec_start = Tensor::new(&[nllb::DECODER_START_ID, tgt_id], &self.device)?.unsqueeze(0)?;
+        let mut next = argmax(&model.decode_step(&dec_start, 0)?)?;
+        let first_token = start.elapsed();
+
+        let mut generated = Vec::with_capacity(budget);
+        let (mut hit_limit, mut aborted) = (false, false);
+        while !self.stop.contains(&next) {
+            generated.push(next);
+            if generated.len() >= budget {
+                hit_limit = true;
+                break;
+            }
+            if !keep_going() {
+                aborted = true;
+                break;
+            }
+            let input = Tensor::new(&[next], &self.device)?.unsqueeze(0)?;
+            next = argmax(&model.decode_step(&input, 2 + generated.len() - 1)?)?;
+        }
+        let raw = self.tokenizer.decode(&generated, false)?;
+        let answer = self.tokenizer.decode(&generated, true)?;
+        let cleaned = clean_output(&answer, body);
+        let verdict = validate::check_with_skip(body, &cleaned, target, skip, hit_limit);
+        Ok(Translation {
+            text: format!("{emote}{cleaned}"),
+            body: cleaned,
+            raw,
+            verdict,
+            prompt_tokens: encoder_ids.len(),
             generated_tokens: generated.len(),
             hit_limit,
             aborted,
@@ -572,9 +779,18 @@ mod tests {
         assert_eq!(Architecture::from_gguf_name("qwen2"), Some(Architecture::Qwen2));
         assert_eq!(Architecture::from_gguf_name("qwen3"), Some(Architecture::Qwen3));
         assert_eq!(Architecture::from_gguf_name("gemma3"), Some(Architecture::Gemma3));
+        assert_eq!(Architecture::from_gguf_name("hunyuan-dense"), Some(Architecture::HunyuanDense));
+        assert_eq!(Architecture::from_gguf_name("nllb"), Some(Architecture::Nllb));
         assert_eq!(Architecture::from_gguf_name("llama"), None);
         assert_eq!(Architecture::from_gguf_name("Qwen2"), None);
         assert_eq!(Architecture::from_gguf_name("qwen3moe"), None);
+    }
+
+    #[test]
+    fn hunyuan_dense_pretokenizer_pipeline_compiles() {
+        let bpe = tokenizers::models::bpe::BPE::default();
+        let mut tok = Tokenizer::new(bpe);
+        apply_hunyuan_dense_pipeline(&mut tok).expect("hunyuan-dense regex pipeline");
     }
 
     #[test]

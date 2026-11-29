@@ -43,7 +43,11 @@ pub fn card(ctx: &egui::Context, p: &Palette, icons: &Icons) -> Option<bool> {
             );
         });
         let model = catalog::recommended();
-        let text = aurora_i18n::tr!("ui-chat-translate-offer", name = model.name, size = download::megabytes(model.size));
+        let text = aurora_i18n::tr!(
+            "ui-chat-translate-offer",
+            name = model.name,
+            size = download::megabytes(model.total_size())
+        );
         ui.add(egui::Label::new(RichText::new(text).size(13.0).color(p.ink)).wrap());
         ui.add(
             egui::Label::new(
