@@ -620,10 +620,14 @@ impl Renderer {
         // be made) wrote millions of lines a minute: once, then a count.
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let text = error_text(&e);
+            // (a frame rejected for a ray-tracing level never built: the
+            // levels are made again, rt_levels.rs)
+            crate::rt_levels::note_gpu_error(&text);
             let line = throttle
                 .lock()
                 .ok()
-                .and_then(|mut t| t.note(&format!("wgpu error: {}", error_text(&e)), std::time::Instant::now()));
+                .and_then(|mut t| t.note(&format!("wgpu error: {text}"), std::time::Instant::now()));
             if let Some(line) = line {
                 log::error!("{line}");
             }

@@ -66,6 +66,8 @@ mod floating_text;
 pub mod fly_override;
 pub mod follow;
 pub mod fonts;
+#[cfg(test)]
+mod frame_output_guard;
 pub mod friend_prompt;
 pub mod gestures;
 pub(crate) mod give_drop;
