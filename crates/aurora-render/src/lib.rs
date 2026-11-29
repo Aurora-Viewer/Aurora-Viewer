@@ -226,9 +226,10 @@ pub fn dlss_fg_restart(setting: bool) -> bool {
 pub fn dlss_reflex_wanted(setting: DlssReflex) -> DlssReflex {
     dlss::reflex_wanted(setting)
 }
-/// Reflex runs, and its setting takes effect, in this start: Windows'
-/// Streamline with Reflex loaded and supported, Linux's sl-ngx while its
-/// frame generation presenter has the window (dlss.rs).
+/// Reflex can run, and its setting take effect, in this start: Windows'
+/// Streamline with Reflex loaded and supported; on Linux, a device whose
+/// sl-ngx presenter has `VK_NV_low_latency2` (whether the presenter runs
+/// now is `dlss_fg_status` and `dlss_reflex_alone`) (dlss.rs).
 pub fn dlss_reflex_ready() -> bool {
     dlss::reflex_ready()
 }

@@ -2582,8 +2582,11 @@ pub(crate) struct Backend {
     /// is tried again once, `FG_STALL_RETRY` later
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fg_stalls: (u32, Option<Instant>),
-    /// Linux: Reflex alone as last published (`dlss_fg::reflex_alone`)
-    reflex_alone_shown: Option<crate::dlss_fg::ReflexAlone>,
+    /// Linux: Reflex alone as last published (`dlss_fg::reflex_alone`);
+    /// None before the window's renderer first published it, which it
+    /// does at its first frame, so a renderer made anew (GPU recovery)
+    /// clears what the one before it left
+    reflex_alone_shown: Option<Option<crate::dlss_fg::ReflexAlone>>,
     /// frame generation's frames counted over a second, while it runs,
     /// for Preferences (`dlss_fg::status`)
     fg_meter: Option<crate::dlss_fg::Meter>,
@@ -9946,9 +9949,11 @@ impl Backend {
         };
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let now = None;
-        if now != self.reflex_alone_shown {
+        // (a second camera's or an outside frame's renderer publishes
+        // nothing: the line is the window's)
+        if !self.external && self.reflex_alone_shown.as_ref() != Some(&now) {
             crate::dlss_fg::set_reflex_alone(now.clone());
-            self.reflex_alone_shown = now;
+            self.reflex_alone_shown = Some(now);
         }
     }
 
@@ -11301,15 +11306,21 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
-            // Windows' frame generation: the frame's token and its first
-            // markers, before the acquire (Reflex's sleep is the main
-            // thread's, before it reads the next frame's input:
+            // Windows' frame generation, or Reflex alone: the frame's token
+            // and its first markers, before the acquire (Reflex's sleep is
+            // the main thread's, before it reads the next frame's input:
             // `MainThread::reflex_sleep`)
+            // (no DLSS drawing, nor frame generation wanted: Reflex asked
+            // off, dlss.rs `reflex_rest`; frame generation keeps it through
+            // a resize's frames without DLSS, or a DLSS set aside, as it
+            // needs it whenever it runs)
             #[cfg(windows)]
-            if !self.external
-                && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
-            {
-                dlss.fg_begin(index);
+            if !self.external {
+                match self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                    Some((dlss, _)) => dlss.fg_begin(index),
+                    None if !self.settings.frame_generation() => crate::dlss::reflex_rest(&self.device, &self.lost),
+                    None => {}
+                }
             }
         }
         // (frame generation's state is the window's own frames' alone)
@@ -16747,12 +16758,14 @@ impl Backend {
             // sl-ngx's presenter: both frames, half a frame apart
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             {
+                let real_before = self.fg.as_ref().map(|fg| fg.presented_real);
                 stats.presented = self.fg_hand_over(fg_generated);
                 // (Reflex alone, real frames only: the presenter's numbers
-                // at the first frame and each 600th, as frame generation's)
+                // at the first frame and each 600th, as frame generation's,
+                // once each: a frame not taken leaves the count where it was)
                 if !fg_on
                     && let Some(fg) = &self.fg
-                    && (fg.presented_real == 1 || fg.presented_real.is_multiple_of(600))
+                    && reflex_alone_logs(real_before, fg.presented_real)
                     && let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line())
                 {
                     log::info!(
@@ -17032,9 +17045,32 @@ impl Backend {
     }
 }
 
+/// Linux, Reflex alone: the presenter's numbers go to the log at the
+/// first real frame it took and each 600th, once each: only a frame that
+/// moved the count (`before` is None without frame generation's state yet).
+#[cfg(any(test, all(feature = "dlss", target_os = "linux")))]
+fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
+    before != Some(now) && (now == 1 || (now > 0 && now.is_multiple_of(600)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflex_alone_logs_once_at_the_first_real_frame_and_each_600th() {
+        // the first frame taken, and each 600th
+        assert!(reflex_alone_logs(Some(0), 1));
+        assert!(reflex_alone_logs(None, 1));
+        assert!(reflex_alone_logs(Some(599), 600));
+        assert!(reflex_alone_logs(Some(1199), 1200));
+        // none before a frame was taken, nor again while the count stays
+        assert!(!reflex_alone_logs(Some(0), 0));
+        assert!(!reflex_alone_logs(None, 0));
+        assert!(!reflex_alone_logs(Some(1), 1));
+        assert!(!reflex_alone_logs(Some(600), 600));
+        assert!(!reflex_alone_logs(Some(1), 2));
+    }
 
     #[test]
     fn the_gbuffer_keeps_8_bits_or_16_on_every_device() {

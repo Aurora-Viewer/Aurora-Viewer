@@ -1469,7 +1469,10 @@ fn image(cx: &mut Cx) {
         // runs under `AURORA_DLSS_REFLEX`, as the frame generation switch
         // does; a pick saves the setting, which the variable still overrides.
         // While frame generation runs with Reflex, the list shows On for Off
-        // and greys Off, the reason on hover (`reflex_shown`)
+        // and greys Off, the reason on hover (`reflex_shown`); not on Linux
+        // while frame generation presents without it (the fallback, or its
+        // call failed: `fg_runs_reflex`). A click on the On it shows saves
+        // On (`reflex_pick`)
         cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
             let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
             let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready();
@@ -1483,6 +1486,7 @@ fn image(cx: &mut Cx) {
             words.push("DLSS");
             cx.keywords(&words.join(" "));
             let ready = aurora_render::dlss_reflex_ready();
+            let fg_reflex = fg_runs_reflex(&aurora_render::dlss_fg_status(), cfg!(windows));
             let off_why = tr!("ui-options-dlss-reflex-kept-on");
             cx.experimental().row(
                 tr!("ui-options-dlss-reflex"),
@@ -1490,17 +1494,20 @@ fn image(cx: &mut Cx) {
                 &field!(dlss_reflex),
                 |ui, s| {
                     let wanted = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(s.dlss_reflex));
-                    let (shown, off_blocked) = reflex_shown(wanted, fg, ready);
+                    let (shown, off_blocked) = reflex_shown(wanted, fg, ready && fg_reflex);
                     let mut v = shown.index();
                     let list: Vec<(u8, &str, Option<&str>)> = choices
                         .iter()
                         .map(|(i, l)| (*i, *l, (off_blocked && *i == 0).then_some(off_why)))
                         .collect();
-                    let changed = crate::ui::options::combo_blocked(ui, &mut v, &list);
-                    if changed {
-                        s.dlss_reflex = v;
+                    let picked = crate::ui::options::combo_blocked_pick(ui, &mut v, &list);
+                    match reflex_pick(s.dlss_reflex, picked) {
+                        Some(v) => {
+                            s.dlss_reflex = v;
+                            true
+                        }
+                        None => false,
                     }
-                    changed
                 },
             );
             match reflex_note(chosen, fg, ready, aurora_render::dlss_reflex_restart(chosen)) {
@@ -1928,6 +1935,22 @@ fn reflex_shown(wanted: aurora_render::DlssReflex, fg: bool, ready: bool) -> (au
     (wanted.with_fg(forced), forced)
 }
 
+/// Frame generation, as it runs (`status`), runs Reflex with it: always on
+/// Windows (Streamline's, loaded with it); on Linux only on sl-ngx's
+/// presenter, its Reflex call not failed. The fallback presents without
+/// it, and its line says Reflex is off: the Reflex list then keeps Off.
+fn fg_runs_reflex(status: &aurora_render::DlssFgStatus, windows: bool) -> bool {
+    windows || status.reflex
+}
+
+/// The setting a click in the Reflex list saves: the choice clicked
+/// (`picked`), even the one shown, when it is not the setting `saved`
+/// already. Frame generation shows On for a saved Off: a click on that On
+/// saves On, which stays once frame generation is off.
+fn reflex_pick(saved: u8, picked: Option<u8>) -> Option<u8> {
+    picked.filter(|v| *v != saved)
+}
+
 /// The note under the Reflex list, from the mode `chosen` (the setting, or
 /// `AURORA_DLSS_REFLEX`), whether frame generation is on and can run
 /// (`fg`), Reflex can run in this start (`ready`) and the choice waits
@@ -2190,7 +2213,7 @@ mod fg_status_tests {
 
 #[cfg(test)]
 mod reflex_note_tests {
-    use super::{ReflexNote, reflex_alone_line, reflex_note, reflex_shown};
+    use super::{ReflexNote, fg_runs_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
     use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
 
     #[test]
@@ -2220,6 +2243,46 @@ mod reflex_note_tests {
             // list keeps the choice and the note says Reflex is not here
             assert_eq!(reflex_shown(mode, true, false), (mode, false));
         }
+    }
+
+    #[test]
+    fn linux_frame_generation_without_reflex_leaves_off_free() {
+        use aurora_render::{DlssFgRefusal, DlssFgShown, DlssFgStatus};
+        // the presenter with Reflex running: Off greyed, On shown
+        let running = DlssFgStatus {
+            shown: DlssFgShown::Presenter,
+            reflex: true,
+            ..DlssFgStatus::default()
+        };
+        assert!(fg_runs_reflex(&running, false));
+        assert_eq!(reflex_shown(R::Off, true, fg_runs_reflex(&running, false)), (R::On, true));
+        // the fallback, and the presenter whose Reflex call failed: Reflex
+        // is off, so the list keeps Off free and shows what was chosen
+        let fallback = DlssFgStatus {
+            shown: DlssFgShown::TwoPresents(Some(DlssFgRefusal::SecondCamera)),
+            ..DlssFgStatus::default()
+        };
+        let failed = DlssFgStatus {
+            shown: DlssFgShown::Presenter,
+            reflex_failed: true,
+            ..DlssFgStatus::default()
+        };
+        for status in [&fallback, &failed] {
+            assert!(!fg_runs_reflex(status, false));
+            assert_eq!(reflex_shown(R::Off, true, fg_runs_reflex(status, false)), (R::Off, false));
+        }
+        // Windows: Streamline's frame generation runs it whatever the status
+        assert!(fg_runs_reflex(&fallback, true));
+    }
+
+    #[test]
+    fn a_click_on_the_on_shown_for_off_saves_on() {
+        // frame generation shows On for a saved Off: clicking On saves it
+        assert_eq!(reflex_pick(0, Some(1)), Some(1));
+        assert_eq!(reflex_pick(0, Some(2)), Some(2));
+        // the setting's own value clicked, or nothing: nothing to save
+        assert_eq!(reflex_pick(1, Some(1)), None);
+        assert_eq!(reflex_pick(2, None), None);
     }
 
     #[test]

@@ -1996,7 +1996,13 @@ mod imp {
     /// sl-ngx always has it, and applies it to its presenter's swapchain).
     /// Err with the call's error, the mode then given again next time.
     fn apply_reflex(lib: &sl::Lib, floor: crate::DlssReflex) -> Result<(), String> {
-        let mode = REFLEX_WANTED.load(Ordering::Relaxed).max(floor.sl_mode());
+        set_reflex_mode(lib, REFLEX_WANTED.load(Ordering::Relaxed).max(floor.sl_mode()))
+    }
+
+    /// `slReflexSetOptions` with `mode` (an `sl::ReflexMode`), unless the
+    /// start in effect has it already ([`REFLEX_APPLIED`]). Under the lock,
+    /// after `slInit`, with Reflex loaded.
+    fn set_reflex_mode(lib: &sl::Lib, mode: u32) -> Result<(), String> {
         if REFLEX_APPLIED.load(Ordering::Relaxed) == mode {
             return Ok(());
         }
@@ -2055,6 +2061,34 @@ mod imp {
         {
             let _ = setting;
             false
+        }
+    }
+
+    /// Windows: Reflex asked off while the window's renderer has no DLSS
+    /// drawing (another anti-aliasing chosen, or FSR standing in) and
+    /// frame generation is not wanted, once:
+    /// Streamline stays started with the mode last given, and On + Boost
+    /// kept the card's clocks up with no frame of DLSS's to pace. The next
+    /// frame DLSS draws gives the mode again ([`apply_reflex`]). The main
+    /// thread sleeps no more meanwhile ([`win_reflex_sleep`]): no frame
+    /// start names its tokens, until [`Dlss::fg_begin`] leaves them again.
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(device: &wgpu::Device, lost: &DeviceLost) {
+        lock(&WIN_SLEEP).fns = None;
+        let applied = REFLEX_APPLIED.load(Ordering::Relaxed);
+        if applied == REFLEX_NONE || applied == crate::DlssReflex::Off.sl_mode() || !REFLEX_LOADED.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(lib) = sl::loaded() else {
+            return;
+        };
+        match with_started(lib, device, lost, false, |_| set_reflex_mode(lib, crate::DlssReflex::Off.sl_mode())) {
+            Some(Err(e)) => log::warn!("DLSS: Reflex off without DLSS drawing: {e}"),
+            // (Streamline not started on this device: nothing of it to ask
+            // off, and the lock not taken again each frame; its next start
+            // gives the mode afresh)
+            None => REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed),
+            Some(Ok(())) => {}
         }
     }
 
@@ -5170,6 +5204,9 @@ mod imp {
         /// the options asked for the frame's present: frames generated
         /// per frame drawn, 0 for off
         asked: u32,
+        /// a Reflex mode Streamline refused, logged once (the sleep and
+        /// the markers go on without it)
+        reflex_refused: bool,
         /// presents with frame generation asked, and the state's last
         /// status, for the log
         presents: u64,
@@ -6269,21 +6306,41 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                Some((|| {
-                    apply_reflex(lib, crate::DlssReflex::Off)?;
-                    let f = lib.latency()?;
-                    let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
-                        sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
-                    }
-                    Ok::<_, String>((token as usize, f.reflex_sleep))
-                })())
+                // (at least On while frame generation was last asked on,
+                // until its present asks it off: DLSS-G guide, Reflex on
+                // whenever it runs; a mode refused leaves the frame's
+                // token, markers and the main thread's sleep to go on)
+                let floor = if self.fg_win.asked != 0 {
+                    crate::DlssReflex::On
+                } else {
+                    crate::DlssReflex::Off
+                };
+                let reflex = apply_reflex(lib, floor);
+                Some((
+                    reflex,
+                    (|| {
+                        let f = lib.latency()?;
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                            sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                        }
+                        Ok::<_, String>((token as usize, f.reflex_sleep))
+                    })(),
+                ))
             })
             .flatten();
+            match r.as_ref().map(|(reflex, _)| reflex) {
+                Some(Err(e)) if !self.fg_win.reflex_refused => {
+                    self.fg_win.reflex_refused = true;
+                    log::error!("DLSS: {e}");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.fg_win.reflex_refused = false,
+            }
             let mut left = lock(&WIN_SLEEP);
             left.fns = None;
-            match r {
+            match r.map(|(_, r)| r) {
                 Some(Ok((token, sleep))) => {
                     self.fg_win.token = Some(token);
                     left.fns = Some((lib.new_frame_token, sleep));
@@ -6983,6 +7040,9 @@ mod imp {
         false
     }
 
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(_: &wgpu::Device, _: &crate::device_lost::DeviceLost) {}
+
     pub(crate) fn reflex_ready() -> bool {
         false
     }
@@ -7294,7 +7354,7 @@ pub(crate) use imp::{
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, xr_entry};
+pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 

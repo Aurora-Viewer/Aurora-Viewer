@@ -391,12 +391,17 @@ from queueing frames ahead of the processor, so input reaches the screen
 sooner; Boost also keeps the card's clocks up while the processor holds it
 back, for more power. Frame generation keeps Reflex at least On, as NVIDIA
 requires: while frame generation runs with Reflex, Off chosen gives On, and
-Preferences shows On with Off greyed (the reason on hover). Every frame
-while Streamline has Reflex loaded, the viewer calls its sleep and its PCL
-markers whatever the mode (NVIDIA's Reflex guide asks
-for them even when Reflex is off), and gives Streamline the mode when it
-changes (`slReflexSetOptions`; the log's `DLSS: Reflex off`, `on` or
-`on + boost`). No frame limit is set through Reflex: the viewer's own
+Preferences shows On with Off greyed (the reason on hover; a click on
+that On saves On). Where frame generation presents without Reflex
+(Linux's fallback, below), Off stays free. Every frame DLSS draws where
+Reflex runs (on Windows, Streamline with Reflex loaded and supported; on
+Linux, sl-ngx's presenter), the viewer calls its sleep and its PCL markers
+whatever the mode (NVIDIA's Reflex guide asks for them even when Reflex is
+off), and gives Streamline the mode when it changes (`slReflexSetOptions`;
+the log's `DLSS: Reflex off`, `on` or `on + boost`); a mode Streamline
+refuses is logged once and asked again each frame, the sleep and markers
+going on. While frame generation was last asked on, Reflex stays at least
+On until it is asked off. No frame limit is set through Reflex: the viewer's own
 frame rate limit applies.
 
 - **Windows:** Streamline loads Reflex and PCL at its start when Reflex is
@@ -405,9 +410,13 @@ frame rate limit applies.
   and between On and On + Boost, or back to Off, it changes at once.
   Without frame generation the frame's token, sleep and markers are
   Reflex's alone: nothing is tagged or presented through frame generation.
-  The log says `DLSS: Reflex supported here` (or why not) at the start;
-  where it is not, Preferences says Reflex is not available. Not yet run
-  on Windows.
+  With another anti-aliasing chosen, or FSR standing in, and frame
+  generation not wanted, Reflex is asked off once, as no frame of DLSS's
+  paces it (On + Boost kept the card's
+  clocks up). The log says `DLSS: Reflex supported here` (or why not) at
+  the start; where it is not, Preferences says Reflex is not available
+  (an NVIDIA card or driver without it, or a DLSS folder without
+  `sl.reflex.dll`, `sl.pcl.dll` and `NvLowLatencyVk.dll`). Not yet run on Windows.
 - **Linux:** sl-ngx applies Reflex through `VK_NV_low_latency2` on the
   swapchain of its presenter (*Frame generation (Linux)*, above), and only
   there. So with Reflex On or On + Boost and frame generation off, the
@@ -425,13 +434,17 @@ frame rate limit applies.
     while the viewer's window is in front and DLSS draws the world;
     otherwise the window presents itself, without Reflex.
   - **Where the presenter refuses, Reflex is off**, and Preferences says
-    why under the list: the second camera holding the
+    why under the list: X11 (the presenter runs on Wayland only), the
+    second camera holding the
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
     or the presenter stopped: a frame not released within 1 s, a pause
     refused, or the video memory refusing its ring. Each refusal holds
-    until Reflex and frame generation are both off. A Reflex call that
+    while Reflex or frame generation runs, and is tried again once neither
+    does: both off, the window behind another, or DLSS not drawing (as
+    for frame generation, a presenter that stopped can then wait up to 1 s
+    again before it refuses). A Reflex call that
     fails turns Reflex off on the running presenter (the log says which).
   Where Reflex cannot run at all (an sl-ngx older than its presenter, a
   device without its second queue, or a driver without
