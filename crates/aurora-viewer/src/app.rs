@@ -8349,6 +8349,17 @@ impl App {
             _ => "agni",
         };
         let transmit = self.talking();
+        let regions: Vec<_> = self
+            .world
+            .regions
+            .values()
+            .map(|r| crate::voice::VoiceRegion {
+                handle: r.handle,
+                size: (r.heightmap.size_x, r.heightmap.size_y),
+                caps: &r.caps,
+                voice_server: &r.voice_server,
+            })
+            .collect();
         let inputs = crate::voice::VoiceInputs {
             enabled: self.settings.audio.voice_enabled,
             in_world: self.in_world(),
@@ -8372,6 +8383,10 @@ impl App {
             avatar: (global(self.world.agent.position), self.world.agent.body_rotation()),
             listener: (global(self.camera.position), cam_rot),
             call: self.world.calls.active.as_ref().and_then(|c| c.channel.as_ref()),
+            regions: &regions,
+            // the setting itself, not the circuits' refusal that a crossing
+            // lifts: updateNeighboringRegions reads the setting
+            no_neighbour_regions: self.settings.no_neighbour_regions,
         };
         self.voice.update(inputs);
         // the call's channel: its state and participants (the demo has no

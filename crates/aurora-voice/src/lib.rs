@@ -233,6 +233,11 @@ impl VoiceSession {
         *self.shared.tx.mic.lock() = mic;
     }
 
+    /// Whether a microphone is attached ([`VoiceSession::set_mic`]).
+    pub fn has_mic(&self) -> bool {
+        self.shared.tx.mic.lock().is_some()
+    }
+
     /// Starts / stops transmitting the microphone (push-to-talk or toggle,
     /// driven by the application; off by default). When off, the track sends
     /// silence frames exactly like libwebrtc's muted track; switching ramps
@@ -269,6 +274,25 @@ impl VoiceSession {
     /// [`SPEAKING_AUDIO_LEVEL`].
     pub fn own_speaking(&self) -> bool {
         self.own_level() > SPEAKING_AUDIO_LEVEL
+    }
+
+    /// Whether this spatial connection is to the agent's own region, the
+    /// primary one (true from the start). Only the primary connection
+    /// carries our voice: a neighbour region's is joined listen-only, so
+    /// that nobody hears us twice. A change is told to the server with the
+    /// join message again (`{"j":{"p":true}}` or `{"j":{}}`) at the next
+    /// update, as LLVoiceWebRTCConnection::connectionStateMachine
+    /// (VOICE_STATE_SESSION_UP) calls sendJoin when `mPrimary` changes; the
+    /// server passes it to the other participants. The application keeps
+    /// the microphone on the primary connection alone
+    /// (LLVoiceWebRTCSpatialConnection::setMuteMic). Unused on a call.
+    pub fn set_primary(&self, primary: bool) {
+        self.shared.primary.store(primary, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the connection is the primary one ([`VoiceSession::set_primary`]).
+    pub fn is_primary(&self) -> bool {
+        self.shared.primary.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Updates the spatial coordinates (global metres; rotations in the
@@ -435,7 +459,7 @@ mod tests {
         s.shared
             .participants
             .lock()
-            .apply(&updates, &state::LocalPrefs::default(), true, me);
+            .apply(&updates, &state::LocalPrefs::default(), true, true, me);
         s.shared.tx.set_level(0.5);
         let p = &s.participants()[0];
         assert_eq!(p.agent_id, me);
