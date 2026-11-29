@@ -70,12 +70,21 @@ pub enum State {
     /// The licence is being fetched to be shown.
     Fetching,
     /// NVIDIA's licence, waiting for Accept or Cancel.
-    Licence(String),
+    Licence(Arc<Licence>),
     /// Downloading or building: which step, and how far (0..1).
     Working(Step, f32),
     /// The files are in place: a restart turns DLSS on.
     Done,
     Failed(String),
+}
+
+/// NVIDIA's licence: as shown, and as fetched (its bytes go in the folder
+/// unchanged, so that `dlss-setup.sh --update` finds the same file as its
+/// own download).
+#[derive(Debug)]
+pub struct Licence {
+    pub shown: String,
+    bytes: Vec<u8>,
 }
 
 #[derive(Default)]
@@ -85,16 +94,21 @@ pub struct Installer {
 
 impl Installer {
     pub fn state(&self) -> State {
-        self.state.lock().map(|s| s.clone()).unwrap_or_default()
+        lock(&self.state).clone()
     }
 
     pub fn active(&self) -> bool {
         !matches!(self.state(), State::Idle)
     }
 
+    /// The dialog closed. While fetching or working the dialog stays (each
+    /// request gives up on a stalled connection, `Net::new`).
     pub fn close(&self) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = lock(&self.state);
         if !matches!(*s, State::Working(..) | State::Fetching) {
+            // what the licence was read from, kept for Accept (a part of
+            // it after a failed download)
+            platform::forget();
             *s = State::Idle;
         }
     }
@@ -105,8 +119,9 @@ impl Installer {
         let state = self.state.clone();
         spawn(
             move || {
-                let text = platform::licence(&Net::new()?)?.replace('\r', "");
-                *state.lock().unwrap() = State::Licence(text);
+                let bytes = platform::licence(&Net::new()?)?;
+                let shown = String::from_utf8_lossy(&bytes).replace('\r', "");
+                *lock(&state) = State::Licence(Arc::new(Licence { shown, bytes }));
                 Ok(())
             },
             self.state.clone(),
@@ -116,15 +131,15 @@ impl Installer {
     /// "Accept and install": downloads, checks and installs into `folder`.
     pub fn install(&self, folder: PathBuf) {
         let licence = match self.state() {
-            State::Licence(text) => text,
+            State::Licence(l) => l,
             _ => return,
         };
         self.set(State::Working(Step::Starting, 0.0));
         let state = self.state.clone();
         spawn(
             move || {
-                install(&folder, &licence, &state)?;
-                *state.lock().unwrap() = State::Done;
+                install(&folder, &licence.bytes, &state)?;
+                *lock(&state) = State::Done;
                 log::info!("DLSS: installed in {}", folder.display());
                 Ok(())
             },
@@ -132,21 +147,48 @@ impl Installer {
         );
     }
 
+    /// Accept with nowhere to install (the renderer gave no folder).
+    pub fn fail(&self, why: &str) {
+        log::warn!("DLSS install: {why}");
+        platform::forget();
+        self.set(State::Failed(why.to_owned()));
+    }
+
     fn set(&self, s: State) {
-        *self.state.lock().unwrap() = s;
+        *lock(&self.state) = s;
     }
 }
 
+impl Drop for Installer {
+    /// The viewer quit on the licence: its zip is not kept for later.
+    fn drop(&mut self) {
+        if matches!(*lock(&self.state), State::Licence(_)) {
+            platform::forget();
+        }
+    }
+}
+
+/// (a worker that panicked holds no lock: the state is still whole)
+fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn spawn(work: impl FnOnce() -> Result<(), String> + Send + 'static, state: Arc<Mutex<State>>) {
-    std::thread::Builder::new()
-        .name("dlss-install".into())
-        .spawn(move || {
-            if let Err(e) = work() {
-                log::warn!("DLSS install: {e}");
-                *state.lock().unwrap() = State::Failed(e);
-            }
-        })
-        .expect("thread");
+    let thread = state.clone();
+    let started = std::thread::Builder::new().name("dlss-install".into()).spawn(move || {
+        // a panic fails the step instead of leaving the dialog on it
+        let e = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+            Ok(Ok(())) => return,
+            Ok(Err(e)) => e,
+            Err(_) => String::from("the installer stopped unexpectedly"),
+        };
+        log::warn!("DLSS install: {e}");
+        *lock(&thread) = State::Failed(e);
+    });
+    if let Err(e) = started {
+        log::warn!("DLSS install: no thread: {e}");
+        *lock(&state) = State::Failed(e.to_string());
+    }
 }
 
 /// The installer thread's HTTP client, on a runtime of its own.
@@ -161,9 +203,15 @@ impl Net {
             .enable_all()
             .build()
             .map_err(|e| e.to_string())?;
-        // through the user's proxy setting, like every request of the viewer
-        let client =
-            aurora_proxy::http_client(|b| b.user_agent(concat!("AuroraViewer/", env!("CARGO_PKG_VERSION")))).map_err(|e| e.to_string())?;
+        // through the user's proxy setting, like every request of the viewer;
+        // a stalled connection fails the step instead of holding the dialog
+        // (no limit on the whole download: a slow link still gets there)
+        let client = aurora_proxy::http_client(|b| {
+            b.user_agent(aurora_version::user_agent())
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .read_timeout(std::time::Duration::from_secs(60))
+        })
+        .map_err(|e| e.to_string())?;
         Ok(Self { rt, client })
     }
 
@@ -205,10 +253,18 @@ fn sha256(bytes: &[u8]) -> String {
 /// What the platform's steps report: the step, and how far (0..1).
 type Report<'a> = &'a dyn Fn(Step, f32);
 
-fn install(folder: &Path, licence: &str, state: &Mutex<State>) -> Result<(), String> {
-    let report = |step: Step, f: f32| *state.lock().unwrap() = State::Working(step, f);
-    // (beside the folder, on its filesystem: each file then moves in one step)
-    let work = folder.with_extension("installing");
+/// The work folder, inside the folder (on its filesystem: each file then
+/// moves in one step). Never the folder itself, nor a folder beside it
+/// that is not the installer's: `AURORA_DLSS_DIR` may be `.`, `..` or a
+/// drive's root, where a name derived from the folder's would be the
+/// folder itself or one of the user's.
+fn work_folder(folder: &Path) -> PathBuf {
+    folder.join(".aurora-dlss-installing")
+}
+
+fn install(folder: &Path, licence: &[u8], state: &Mutex<State>) -> Result<(), String> {
+    let report = |step: Step, f: f32| *lock(state) = State::Working(step, f);
+    let work = work_folder(folder);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let result = (|| {
@@ -216,10 +272,10 @@ fn install(folder: &Path, licence: &str, state: &Mutex<State>) -> Result<(), Str
         std::fs::write(work.join(LICENCE_NAME), licence).map_err(|e| format!("{LICENCE_NAME}: {e}"))?;
 
         report(Step::Installing, 0.98);
-        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        // (a rename replaces the file there, on Windows as on Linux: an
+        // earlier install stays whole until its file is replaced)
         for name in platform::INSTALLED.into_iter().chain([LICENCE_NAME]) {
             let to = folder.join(name);
-            let _ = std::fs::remove_file(&to);
             std::fs::rename(work.join(name), &to).map_err(|e| format!("{}: {e}", to.display()))?;
         }
         // what an earlier setup left in the folder in their place
@@ -227,6 +283,7 @@ fn install(folder: &Path, licence: &str, state: &Mutex<State>) -> Result<(), Str
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
+    platform::forget();
     result
 }
 
@@ -237,6 +294,31 @@ pub fn request_restart() {
     RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The quit asked with the restart was turned down (unsaved work, the exit
+/// prompt): a later quit does not restart.
+pub fn cancel_restart() {
+    RESTART.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn restart_requested() -> bool {
     RESTART.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::work_folder;
+    use std::path::Path;
+
+    #[test]
+    fn the_work_folder_is_never_the_folder_nor_beside_it() {
+        // `AURORA_DLSS_DIR` as `.`, `..`, a drive's root or a name with a
+        // dot: the work folder, removed whole, is the installer's own
+        for folder in [".", "..", "/", "C:\\", "dlss", "my.dlss", "a/b/"] {
+            let folder = Path::new(folder);
+            let work = work_folder(folder);
+            assert_ne!(work, folder);
+            assert_eq!(work.parent(), Some(folder), "{} is not inside {}", work.display(), folder.display());
+            assert_eq!(work.file_name().and_then(|n| n.to_str()), Some(".aurora-dlss-installing"));
+        }
+    }
 }

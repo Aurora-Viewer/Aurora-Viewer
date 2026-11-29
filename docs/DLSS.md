@@ -22,6 +22,23 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
 
 ## Install
 
+**From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
+› Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…** under its
+note). The viewer shows NVIDIA's licence; **Accept and install** downloads
+the same files as the setup scripts below, from the same pinned releases
+and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
+signature on each DLL), and puts them in the folder (*What is installed,
+and where*). On Windows only the files the viewer uses are read out of
+NVIDIA's Streamline zip, about 58 MB; a proxy that refuses range requests
+gets the whole zip (276 MB), kept in the temporary folder until the
+install ends or the licence is turned down. On Linux the viewer builds
+sl-ngx itself and needs only `g++` (or the compiler `CXX` names) and the
+Vulkan loader, about 118 MB of downloads. A download that stalls for a
+minute fails, and the dialog says why. Then **Restart now** starts the
+viewer again with DLSS chosen.
+
+**With the setup script**, on Linux:
+
 1. Run, in a terminal, from the viewer's folder:
 
    ```bash
@@ -277,6 +294,8 @@ DLSS on Windows (64-bit, NVIDIA RTX) works the same way, from a build with
 the `dlss` feature, with NVIDIA's signed Streamline release. Nothing is
 built. Run on Windows by a contributor (RTX 4090, 2026-11-24): DLSS drew
 at each mode and model, through a resize, fullscreen and an overlay.
+
+Install it from the viewer (*Install*, above), or with the setup script:
 
 1. Close the viewer (it holds the DLSS files open while it runs), then run,
    in PowerShell, from the viewer's folder:

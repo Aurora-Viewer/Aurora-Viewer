@@ -11,7 +11,9 @@ use super::{Net, Remote, Report, Step, remote};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16";
+/// NVIDIA's DLSS SDK at the commit scripts/dlss-setup.sh fetches
+/// (`SDK_COMMIT`, tag v310.9.16; a test keeps them the same).
+const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689";
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
 /// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
 /// which a test keeps the same).
@@ -421,17 +423,35 @@ const SL_NGX_FILES: [Remote; 21] = [
     ),
 ];
 
-/// NVIDIA's DLSS SDK licence.
-pub fn licence(net: &Net) -> Result<String, String> {
-    Ok(String::from_utf8_lossy(&net.download(SDK, &LICENCE, |_| {})?).into_owned())
+/// NVIDIA's DLSS SDK licence, as the SDK has it.
+pub fn licence(net: &Net) -> Result<Vec<u8>, String> {
+    net.download(SDK, &LICENCE, |_| {})
+}
+
+/// (nothing is kept between the licence and the install on Linux)
+pub fn forget() {}
+
+/// The C++ compiler: `CXX` as make reads it (a program and its
+/// arguments, `ccache g++` or `g++-13 -fuse-ld=gold`), else `g++`.
+fn compiler(cxx: Option<&str>) -> (PathBuf, Vec<String>) {
+    let mut words = cxx.unwrap_or("").split_whitespace();
+    match words.next() {
+        Some(program) => (PathBuf::from(program), words.map(str::to_owned).collect()),
+        None => (PathBuf::from("g++"), Vec::new()),
+    }
 }
 
 /// The files of [`INSTALLED`] in `work`: downloaded, checked, and sl-ngx
 /// built.
 pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // before downloading anything: the one tool the build needs
-    let cxx = std::env::var_os("CXX").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("g++"));
-    if !Command::new(&cxx).arg("--version").output().is_ok_and(|o| o.status.success()) {
+    let (cxx, cxx_args) = compiler(std::env::var("CXX").ok().as_deref());
+    if !Command::new(&cxx)
+        .args(&cxx_args)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
         return Err(aurora_i18n::tr!("ui-options-dlss-install-needs-gxx").to_string());
     }
     let vulkan = system_library("libvulkan.so.1").ok_or("the Vulkan loader libvulkan.so.1 was not found")?;
@@ -460,6 +480,7 @@ pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
     // its unversioned name comes only with a development package)
     report(Step::Building, 0.9);
     let out = Command::new(&cxx)
+        .args(&cxx_args)
         .current_dir(work)
         .args([
             "-O2",
@@ -543,7 +564,8 @@ fn system_library(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SL_NGX, SL_NGX_LIB};
+    use super::{SDK, SL_NGX, SL_NGX_LIB, compiler};
+    use std::path::PathBuf;
 
     #[test]
     fn the_installer_builds_the_sl_ngx_of_the_setup_script() {
@@ -556,5 +578,26 @@ mod tests {
             .expect("the script names its sl-ngx commit");
         assert!(SL_NGX.ends_with(&format!("/{commit}")), "{SL_NGX} is not at {commit}");
         assert_eq!(SL_NGX_LIB, format!("libsl_ngx.{}.so", &commit[..12]));
+    }
+
+    #[test]
+    fn the_installer_fetches_the_sdk_of_the_setup_script() {
+        let script = include_str!("../../../../scripts/dlss-setup.sh");
+        let commit = script
+            .lines()
+            .find_map(|l| l.strip_prefix("SDK_COMMIT="))
+            .expect("the script names its SDK commit");
+        assert!(SDK.ends_with(&format!("/{commit}")), "{SDK} is not at {commit}");
+    }
+
+    #[test]
+    fn cxx_is_a_program_and_its_arguments() {
+        assert_eq!(compiler(None), (PathBuf::from("g++"), vec![]));
+        assert_eq!(compiler(Some("  ")), (PathBuf::from("g++"), vec![]));
+        assert_eq!(compiler(Some("clang++")), (PathBuf::from("clang++"), vec![]));
+        assert_eq!(
+            compiler(Some("ccache g++ -m64")),
+            (PathBuf::from("ccache"), vec!["g++".to_owned(), "-m64".to_owned()])
+        );
     }
 }

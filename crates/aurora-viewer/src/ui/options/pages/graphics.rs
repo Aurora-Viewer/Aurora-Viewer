@@ -2162,7 +2162,7 @@ pub(in crate::ui::options) fn dlss_install_modal(
                 widgets::surface(ui, p, |ui| {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new(text.as_str()).small());
+                        ui.label(RichText::new(text.shown.as_str()).small());
                     });
                 });
                 ui.add_space(8.0);
@@ -2206,7 +2206,8 @@ pub(in crate::ui::options) fn dlss_install_modal(
     if accept {
         match folder {
             Some(folder) => st.dlss_install.install(folder),
-            None => log::warn!("DLSS install: no folder for the files"),
+            // (said, instead of an Accept that does nothing)
+            None => st.dlss_install.fail("the viewer has no folder for NVIDIA's files"),
         }
     }
     if matches!(state, State::Done) && (restart || cancel) {

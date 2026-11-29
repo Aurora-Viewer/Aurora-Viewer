@@ -141,18 +141,28 @@ pub const INSTALLED: [&str; FILES.len()] = {
     names
 };
 
-/// NVIDIA's DLSS licence, from the release.
-pub fn licence(net: &Net) -> Result<String, String> {
-    let mut zip = open(net, None, &|_| {})?;
-    let bytes = read(&mut zip, &LICENCE)?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+/// The compressed size of [`FILES`]: what the ranges fetch, for the
+/// progress bar.
+const PACKED: u64 = {
+    let mut sum = 0;
+    let mut i = 0;
+    while i < FILES.len() {
+        sum += FILES[i].packed;
+        i += 1;
+    }
+    sum
+};
+
+/// NVIDIA's DLSS licence, from the release, as it is in the zip.
+pub fn licence(net: &Net) -> Result<Vec<u8>, String> {
+    let mut zip = open(net, &|_| {})?;
+    read(&mut zip, &LICENCE)
 }
 
 /// The files of [`INSTALLED`], checked, in `work`.
 pub fn prepare(net: &Net, work: &Path, report: Report) -> Result<(), String> {
-    let total: u64 = FILES.iter().map(|f| f.packed).sum();
-    let fetched = |got: u64| report(Step::Downloading, 0.95 * (got.min(total) as f32 / total as f32));
-    let mut zip = open(net, Some(work), &fetched)?;
+    let fetched = |got: u64| report(Step::Downloading, 0.95 * (got.min(PACKED) as f32 / PACKED as f32));
+    let mut zip = open(net, &fetched)?;
     for f in &FILES {
         let bytes = read(&mut zip, f)?;
         let path = work.join(f.name);
@@ -169,17 +179,58 @@ pub fn remove_old(folder: &Path) {
     let _ = std::fs::remove_file(folder.join("nvsdk_ngx.dll"));
 }
 
+/// The whole zip of a server that does not answer ranges: downloaded once
+/// to show the licence, read again by Accept, and removed after the
+/// install or when the licence is turned down (mod.rs, `forget`).
+fn kept() -> std::path::PathBuf {
+    std::env::temp_dir().join("aurora-streamline-sdk-v2.14.16.zip")
+}
+
+/// The kept zip is not needed any more.
+pub fn forget() {
+    let _ = std::fs::remove_file(kept());
+}
+
 /// The release's zip: read by ranges where the server allows it, else
-/// downloaded whole into `work` (when given) and checked.
-fn open<'a>(net: &'a Net, work: Option<&Path>, fetched: &'a dyn Fn(u64)) -> Result<zip::ZipArchive<Source<'a>>, String> {
+/// downloaded whole (or the one kept from the licence) and checked.
+fn open<'a>(net: &'a Net, fetched: &'a dyn Fn(u64)) -> Result<zip::ZipArchive<Source<'a>>, String> {
     let source = match Ranges::new(net, fetched)? {
         Some(r) => Source::Ranges(r),
         None => {
-            let dir = work.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-            Source::File(whole(net, &dir, fetched)?)
+            let path = kept();
+            match checked(&path) {
+                Some(file) => {
+                    fetched(PACKED);
+                    Source::File(file)
+                }
+                None => Source::File(whole(net, &path, fetched)?),
+            }
         }
     };
     zip::ZipArchive::new(source).map_err(|e| format!("NVIDIA's Streamline zip: {e}"))
+}
+
+/// The zip at `path`, when it is NVIDIA's (its size and SHA-256).
+fn checked(path: &Path) -> Option<std::fs::File> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() != ZIP_SIZE {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        match file.read(&mut buf).ok()? {
+            0 => break,
+            n => hash.update(&buf[..n]),
+        }
+    }
+    let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if hash != ZIP_SHA256 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(0)).ok()?;
+    Some(file)
 }
 
 fn read(zip: &mut zip::ZipArchive<Source>, e: &Entry) -> Result<Vec<u8>, String> {
@@ -196,16 +247,15 @@ fn read(zip: &mut zip::ZipArchive<Source>, e: &Entry) -> Result<Vec<u8>, String>
 }
 
 /// The whole zip, for a server that does not answer ranges.
-fn whole(net: &Net, dir: &Path, fetched: &dyn Fn(u64)) -> Result<std::fs::File, String> {
+fn whole(net: &Net, path: &Path, fetched: &dyn Fn(u64)) -> Result<std::fs::File, String> {
     use sha2::{Digest, Sha256};
     use std::io::Write;
-    let path = dir.join("streamline.zip");
     let mut file = std::fs::File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(true)
-        .open(&path)
+        .open(path)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut hash = Sha256::new();
     let mut got = 0u64;
@@ -224,8 +274,9 @@ fn whole(net: &Net, dir: &Path, fetched: &dyn Fn(u64)) -> Result<std::fs::File, 
             }
             hash.update(&chunk);
             file.write_all(&chunk).map_err(|e| format!("{}: {e}", path.display()))?;
-            // (the bar counts the entries' share of the zip)
-            fetched(got * 32 / 276);
+            // (the bar counts the entries' share of the zip, what the
+            // ranges would fetch)
+            fetched(got * PACKED / ZIP_SIZE);
         }
         Ok::<_, String>(())
     })?;

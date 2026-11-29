@@ -19009,6 +19009,11 @@ impl App {
         if res.restart_for_dlss {
             crate::dlss_install::request_restart();
             self.confirm_exit(ui::exit::Action::Quit);
+            // a quit turned down (unsaved work) leaves no restart for a
+            // later quit
+            if !self.exit_prompt.quitting() {
+                crate::dlss_install::cancel_restart();
+            }
         }
         if res.open_chat_logs
             && let Some(dir) = self.world.chat_log.dir()
