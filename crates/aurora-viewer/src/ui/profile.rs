@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloaterprofile.cpp,
+//   newview/llfloaterprofile.h, newview/llfloaterprofiletexture.cpp,
+//   newview/llfloaterprofiletexture.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llpanelprofile.cpp,
+//   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar profile windows, one per avatar, laid out like Firestorm's
 //! LLFloaterProfile (`newview/llfloaterprofile.cpp`, `llpanelprofile.cpp`,
 //! `llpanelprofilepicks.cpp`, `llpanelprofileclassifieds.cpp`,
@@ -114,6 +141,11 @@ const TAB_PICKS: usize = 2;
 const TAB_CLASSIFIEDS: usize = 3;
 const TAB_RL: usize = 4;
 const TAB_NOTES: usize = 5;
+/// The classic window's favorite: its description's least height (the
+/// fixed one it had), and what the rows under it are taken to need before
+/// they are first measured (#4986).
+const PICK_DESC_MIN_H: f32 = 80.0;
+const PICK_BELOW_GUESS: f32 = 110.0;
 
 /// Left column of the labels ("Name:", "Key:", "Info:"...), right-aligned.
 const LABEL_W: f32 = 60.0;
@@ -1141,13 +1173,9 @@ fn loading(ui: &mut egui::Ui, p: &Palette) {
 
 /// Text with emoji and clickable links, line by line.
 fn rich(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, world: &World, want_names: &mut HashSet<Uuid>, text: &str) {
-    for line in text.lines() {
-        if line.is_empty() {
-            ui.add_space(6.0);
-        } else {
-            super::chat::chat_text(ui, p, emoji, world, want_names, line, 12.5, p.ink, false);
-        }
-    }
+    super::chat::select::document(ui, p, "profile-rich-text", text, |ui, line| {
+        super::chat::chat_text(ui, p, emoji, world, want_names, line, 12.5, p.ink, false);
+    });
 }
 
 /// Bordered text: read with links, or edited (own profile).
@@ -1705,8 +1733,20 @@ fn action_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, w: &Window, is_
             } else {
                 aurora_i18n::tr!("ui-profile-add-friend")
             };
-            ui.add_enabled(false, egui::Button::new(friend_label).min_size(size))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-coming-soon"));
+            // LLPanelProfileSecondLife::onCommitMenu, "add_friend" and
+            // "remove_friend" (indra/newview/llpanelprofile.cpp): both open
+            // their confirmation (LLAvatarActions::requestFriendshipDialog,
+            // removeFriendDialog); updateButtons shows one or the other and
+            // never disables it
+            if ui.add(egui::Button::new(friend_label).min_size(size)).clicked() {
+                use super::context::CtxAction;
+                let action = if is_friend {
+                    CtxAction::RemoveFriend(id)
+                } else {
+                    CtxAction::AddFriend(id)
+                };
+                super::context::request(ui.ctx(), action);
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let bw = Vec2::new(col_w - 34.0, 20.0);
@@ -2147,7 +2187,11 @@ fn pick_detail(
     if own && let Some(i) = info {
         w.follow_pick(i);
     }
-    let width = (ui.available_width() - 8.0).min(300.0);
+    // panel_profile_pick.xml: the name, the description and the location
+    // follow the window's width (follows left|right), the picture keeps its
+    // size (follows left|top); every field stopped at 300 px (#4986)
+    let width = (ui.available_width() - 8.0).max(0.0);
+    let picture_w = width.min(300.0);
     ui.set_max_width(width);
     let (snapshot, pos, name, desc) = match (&w.pick_edit, info) {
         (Some((e, _)), _) if own => (e.snapshot, e.pos, e.name.clone(), e.desc.clone()),
@@ -2164,7 +2208,7 @@ fn pick_detail(
         ui,
         p,
         c.images.get(&snapshot),
-        Vec2::new(width, width * 179.0 / 290.0),
+        Vec2::new(picture_w, picture_w * 179.0 / 290.0),
         "user-filled",
         "",
     )
@@ -2188,8 +2232,15 @@ fn pick_detail(
             .strong()
             .color(p.ink),
     );
-    // a fixed height: sizes taken from the space left would grow the window
-    let desc_h = 80.0;
+    // The description takes the height the pane has left (follows all),
+    // 80 px at the least: the pane's bottom is the bottom of the scroll
+    // area it is shown in, less what the rows under the description took
+    // at the frame before. The page is then as tall as the pane, never
+    // more, so the window does not grow from it (#4986).
+    let below_id = ui.scope_id().with(("pick_below", sel));
+    let below = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(PICK_BELOW_GUESS);
+    let room = ui.clip_rect().bottom() - ui.cursor().top() - below;
+    let desc_h = room.max(PICK_DESC_MIN_H).floor();
     if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
         egui::ScrollArea::vertical()
             .id_salt(("pick_desc", sel))
@@ -2212,6 +2263,7 @@ fn pick_detail(
                 .show(ui, |ui| rich(ui, p, emoji, world, want_names, &desc));
         });
     }
+    let below_top = ui.cursor().top();
     ui.label(
         RichText::new(aurora_i18n::tr!("ui-profile-location-2"))
             .size(12.0)
@@ -2290,6 +2342,13 @@ fn pick_detail(
                 }
             }
         });
+    }
+    // what the rows under the description took, for its height at the next
+    // frame; a change is drawn again at once
+    let taken = (ui.cursor().top() - below_top).max(0.0).ceil();
+    if (taken - below).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(below_id, taken));
+        ui.ctx().request_discard("pick rows measured");
     }
     if save {
         w.save_pick(actions);
@@ -2606,6 +2665,63 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_rich_text_copies_colour_emoji() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, Key, Modifiers, PointerButton};
+
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let mut emoji = super::super::emoji::Emoji::load();
+        assert!(emoji.has('😀') && emoji.has('🐺'), "the colour emoji font is loaded");
+        for text in ["Before 😀 after 🐺 end", "Before 😀 after\n\nAnother 🐺 line"] {
+            let mut frames = Frames::new();
+            let mut names = HashSet::new();
+            let mut draw = |ui: &mut egui::Ui| rich(ui, &p, &mut emoji, &world, &mut names, text);
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let at = texts
+                .iter()
+                .find(|t| t.source.starts_with("Before"))
+                .expect("profile text")
+                .rect
+                .center();
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        Event::PointerMoved(at),
+                        Event::PointerButton {
+                            pos: at,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    &mut draw,
+                );
+            }
+            frames.run(
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                &mut draw,
+            );
+            let (_, output) = frames.run_with_output(vec![Event::Copy], &mut draw);
+            assert!(
+                output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == text)),
+                "copy must retain the entire profile including emoji and paragraph breaks: {text:?}, got {:?}",
+                output.commands
+            );
+        }
+    }
 
     /// New with picks already listed: the draft is listed in the same
     /// frame, so the selection stays on it instead of going back to the
@@ -3065,6 +3181,54 @@ mod tests {
                 "restricted {restricted}: {} request(s)",
                 requests.len()
             );
+            assert!(actions.is_empty());
+        }
+    }
+
+    /// LLPanelProfileSecondLife::onCommitMenu (indra/newview/llpanelprofile.cpp):
+    /// the button asks for the friendship of a stranger and for the removal
+    /// of a friend; both go through the shared actions, which confirm first.
+    #[test]
+    fn classic_profile_friend_button_adds_a_stranger_and_removes_a_friend() {
+        use crate::ui::context::{CtxAction, take_requests};
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        let w = Window::new(id);
+        let mut actions = Vec::new();
+        let mut frames = Frames::new();
+        for is_friend in [false, true] {
+            let label = if is_friend {
+                aurora_i18n::tr!("ui-profile-remove-friend")
+            } else {
+                aurora_i18n::tr!("ui-profile-add-friend")
+            };
+            let mut point = egui::Pos2::ZERO;
+            for _ in 0..2 {
+                let texts = frames.run(Vec::new(), |ui| action_buttons(ui, &p, &world, &w, is_friend, &mut actions));
+                point = painted(&texts, label).rect.center();
+            }
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    |ui| action_buttons(ui, &p, &world, &w, is_friend, &mut actions),
+                );
+            }
+            let requests = take_requests(&frames.ctx);
+            match requests.as_slice() {
+                [CtxAction::RemoveFriend(target)] if is_friend => assert_eq!(*target, id),
+                [CtxAction::AddFriend(target)] if !is_friend => assert_eq!(*target, id),
+                other => panic!("friend {is_friend}: {} request(s)", other.len()),
+            }
             assert!(actions.is_empty());
         }
     }

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llhudtext.cpp, newview/llhudtext.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Guided replacement using LLSelectMgr::sendLink / sendDelink and
 //! LLViewerObject::moveInventory / saveScript (Firestorm, LGPL 2.1).
 //! Object contents go through agent inventory: direct world-to-world drops

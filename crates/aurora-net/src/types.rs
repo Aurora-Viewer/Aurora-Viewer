@@ -1,3 +1,73 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llappviewer.cpp, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
+//   llmessage/llcorehttputil.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, newview/llfloaterbuycurrency.cpp,
+//   newview/llfloaterbuycurrency.h, newview/llfloatergodtools.cpp,
+//   newview/llfloatergodtools.h, newview/llfloaterlandholdings.cpp,
+//   newview/llfloaterlandholdings.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, llmessage/llfollowcamparams.h,
+//   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
+//   newview/llgltfmateriallist.cpp, newview/llgltfmateriallist.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectpointat.cpp, newview/llhudeffectpointat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llhudeffecttrail.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h,
+//   llinventory/llinventorysettings.cpp, llinventory/llinventorysettings.h,
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmarketplacefunctions.h,
+//   newview/llmutelist.cpp, newview/llmutelist.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelplaceinfo.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, llinventory/llparcelflags.h,
+//   newview/llparcelselection.cpp, newview/llparcelselection.h,
+//   llmessage/llregionflags.h, newview/llspeakers.cpp, newview/llspeakers.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/lltoolcomp.cpp,
+//   newview/lltoolcomp.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/llworldmap.cpp, newview/llworldmap.h,
+//   llmessage/mean_collision_data.h, llmath/xform.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloateravataralign.cpp, newview/fsfloateravataralign.h
+//     Copyright (C) 2026, Ayane Lyla
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llfloaterscriptrecover.cpp, newview/llfloaterscriptrecover.h
+//     Copyright (c) 2011-2012, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Events emitted by the network layer and commands it accepts.
 
 use crate::login::{LoginRequest, LoginResponse};
@@ -1120,6 +1190,12 @@ pub enum NetEvent {
     /// Members of a group: one GroupMembersReply packet, or the whole list
     /// of the GroupMemberData capability.
     GroupMembers(Box<crate::groups::MembersPage>),
+    /// A GroupMemberData request that failed or came back empty
+    /// (groupMembersRequestCoro clears `mMemberRequestInFlight` whatever the
+    /// outcome), so that the next queued request can go out.
+    GroupMembersFailed {
+        request: uuid::Uuid,
+    },
     /// Roles of a group (GroupRoleDataReply, one packet).
     GroupRoles(Box<crate::groups::RolesPage>),
     /// Role / member pairs of a group (GroupRoleMembersReply, one packet).
@@ -1443,7 +1519,11 @@ pub enum NetEvent {
     InventoryItems(Vec<crate::inventory::InvItem>),
     /// Original records requested to recover simulator-arrived attachments.
     /// Keep the creation context even if the object detaches before readback.
-    AttachmentInventoryItems(Vec<crate::inventory::InvItem>),
+    AttachmentInventoryItems {
+        items: Vec<crate::inventory::InvItem>,
+        /// The same read also satisfied ordinary inventory demand.
+        coalesced: bool,
+    },
     InventoryOrphansFetched {
         request: u64,
         owner: Uuid,
@@ -1455,11 +1535,14 @@ pub enum NetEvent {
         items: Vec<Uuid>,
         /// Read for a worn attachment (`FetchAttachmentItems`).
         attachment: bool,
+        /// The same AIS read also satisfied the other delivery kind.
+        coalesced: bool,
     },
     /// Items the server answered do not exist: broken links' originals.
     InventoryItemsMissing {
         items: Vec<Uuid>,
         attachment: bool,
+        coalesced: bool,
     },
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
@@ -2330,6 +2413,11 @@ pub enum NetCommand {
         folders: Vec<Uuid>,
         owner: Uuid,
         library: bool,
+    },
+    /// Internal acknowledgement after model validation of inventory records.
+    InventoryItemsKnown {
+        items: Vec<Uuid>,
+        owner: Uuid,
     },
     /// Fetch items by id (FetchInventory2).
     FetchItems {

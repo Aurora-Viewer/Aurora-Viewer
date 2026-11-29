@@ -699,6 +699,7 @@ impl Thunder {
                     color: [core_rgb[0], core_rgb[1], core_rgb[2], (lit.min(1.0) * 255.0) as u8],
                     axis: axis.to_array(),
                     glow: 2.0 * lit,
+                    ..Default::default()
                 };
                 // and a wide violet-blue halo around it
                 let halo = ParticleInstance {

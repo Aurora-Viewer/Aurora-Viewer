@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h, llmath/llvolume.cpp,
+//   llmath/llvolume.h,
+//   newview/app_settings/shaders/class1/deferred/materialV.glsl
+//     Copyright (C) 2007-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Background work (rayon) and its results.
 
 use super::GeomKey;

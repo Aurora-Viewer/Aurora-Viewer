@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2007-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Ray-traced shadows of the local point lights (rt_shadows.rs `Lights`):
 //
 // `cs_lights`, a pixel of the depth prepass at a time: the light it traces,
@@ -118,6 +131,9 @@ struct Params {
     // the ray tracing quality's candidates and neighbours (`candidates`,
     // `neighbours`).
     tuning: vec4<f32>,
+    // x: the most frames the history averages, 0 for HISTORY's (1 under
+    // DLSS Ray Reconstruction's raw passes, which average them itself)
+    history: vec4<f32>,
 };
 
 // Candidates a pixel draws among the lights reaching it, at most, and
@@ -963,6 +979,9 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         if (light_changed(world)) {
             kept = min(kept, params.changes.z);
+        }
+        if (params.history.x > 0.0) {
+            kept = min(kept, params.history.x);
         }
         frames = min(h.a + 1.0, kept);
         var was_share = h.r;

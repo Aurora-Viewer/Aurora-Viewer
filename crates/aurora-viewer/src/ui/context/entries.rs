@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llviewermenu.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared world menu entries and permissions, following Legacy Viewer menu_*.xml.
 
 use super::{CtxAction, Facts, Target};
@@ -852,7 +880,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         |ui| {
             ui.item_if(
                 "zoom-scan-filled",
-                aurora_i18n::tr!("ui-context-inspect-all-attachments"),
+                aurora_i18n::tr!("ui-context-inspect-avatar"),
                 f.worn,
                 CtxAction::InspectAvatar(id),
             );
@@ -1188,7 +1216,9 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
 
 /// "Add to contact set" (Avatar.AddToContactSet): the sets of
 /// FSFloaterAddToContactSet's list in a submenu, then its "+"
-/// (AddNewContactSet), as `contact_set_submenu` of the lists.
+/// (AddNewContactSet), as `contact_set_submenu` of the lists
+/// (fsfloateraddtocontactset.cpp, originally under the Boost Software
+/// License: see NOTICE.md).
 fn contact_set_entries(ui: &mut Builder, f: &Facts, id: Uuid) {
     // Avatar.AddToContactSet: RLV.CanShowName. Its handler
     // (FSAddToContactSet) opens nothing while `@shownames` is set, for an
@@ -1791,7 +1821,7 @@ mod tests {
             attachment: None,
         };
         // "Inspect" lists what the avatar wears: greyed when it wears nothing in view
-        let inspect = |f: &Facts| find(world_menu(&on_avatar, f, Vec3::ZERO), "ui-context-inspect-all-attachments", false);
+        let inspect = |f: &Facts| find(world_menu(&on_avatar, f, Vec3::ZERO), "ui-context-inspect-avatar", false);
         assert!(!inspect(&Facts::default()).enabled);
         let wearing = Facts {
             worn: true,

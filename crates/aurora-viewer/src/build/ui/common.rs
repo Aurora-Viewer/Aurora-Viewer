@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llcolorswatch.h, llui/lllineeditor.cpp,
+//   llui/lllineeditor.h, llmath/llmath.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Small building blocks of the build floater: labels, Firestorm-style
 //! spinners (LLSpinCtrl: drag or type, commit on release / Enter), three-
 //! state check boxes, combo boxes, texture and color swatches.
