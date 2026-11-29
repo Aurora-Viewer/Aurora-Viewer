@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltexturectrl.cpp, newview/lltoolpipette.cpp,
+//   newview/lltoolpipette.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterTexturePicker::onPipetteSelect and LLToolPipette
 //! (indra/newview/lltexturectrl.cpp, lltoolpipette.cpp, originally LGPL 2.1).
 //! A session belongs to the picker that armed it, regardless of its caller.
@@ -30,7 +42,7 @@ fn store(ctx: &Context, state: State) {
 
 pub(crate) fn owner(ctx: &Context) -> Option<Id> {
     let (id, frame, _) = load(ctx).owner?;
-    (ctx.cumulative_frame_nr() <= frame + 1).then_some(id)
+    (ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) <= frame + 1).then_some(id)
 }
 
 pub(crate) fn armed(ctx: &Context) -> bool {
@@ -43,7 +55,7 @@ fn arm(ctx: &Context, id: Id, materials: bool) {
         state = State::default();
         super::super::widgets::color::pipette::release(ctx);
     }
-    state.owner = Some((id, ctx.cumulative_frame_nr(), materials));
+    state.owner = Some((id, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT), materials));
     store(ctx, state);
 }
 

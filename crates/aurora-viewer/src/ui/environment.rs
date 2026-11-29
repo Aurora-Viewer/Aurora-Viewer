@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h, llmath/llmath.h,
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   llui/llvirtualtrackball.cpp, llui/llvirtualtrackball.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/quickprefs.cpp
+//     Copyright (C) 2011, WoLf Loonie @ Second Life
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     Copyright (C) 2013, Ansariel Hiller @ Second Life
+//     Copyright (C) 2013, Cinder Biscuits @ Me too
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Environment" window and "Personal lighting".
 //!
 //! The selector is Firestorm's quick preferences environment block
@@ -30,6 +50,20 @@ pub enum EnvAction {
     Shared,
     /// A time of day preset (1..=4).
     Preset(u8),
+    /// Keep the local environment for the parcel under the agent.
+    SaveParcel,
+    /// Forget what is kept for that parcel.
+    ForgetParcel,
+}
+
+/// What can be done for the parcel under the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ParcelChoice {
+    /// No local environment to keep, or no parcel yet.
+    #[default]
+    Nothing,
+    Save,
+    Saved,
 }
 
 /// LLFloaterEnvironmentAdjust slider scales.
@@ -123,6 +157,8 @@ pub struct EnvironmentUi {
     pub night: Option<NightSkyPick>,
     /// The Aurora Weather window is open (from the Environment window).
     pub weather_open: bool,
+    /// The parcel button (kept by the app).
+    pub parcel_choice: ParcelChoice,
     /// Open this list's drop-down on the next frame (demo captures).
     pub open_list: Option<SettingsKind>,
     /// Type this into an open list's search field (demo captures).
@@ -222,17 +258,9 @@ impl EnvironmentUi {
         }
         let screen = ctx.content_rect();
         // left of the Environment window, which it opens beside
-        let left = screen.right() - 750.0 - super::weather_window::WINDOW_W;
+        let left = screen.right() - 750.0 - super::weather_window::WINDOW_SIZE.x;
         let pos = egui::pos2(left.max(screen.left() + 10.0), screen.top() + 90.0);
-        let actions = Floater::new(
-            "aurora_weather",
-            aurora_i18n::tr!("ui-weather-aurora"),
-            pos,
-            Vec2::new(super::weather_window::WINDOW_W, 300.0),
-        )
-        .auto_height()
-        .help(aurora_i18n::tr!("ui-weather-window-help"))
-        .show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather));
+        let actions = super::weather_window::floater(pos).show(ctx, p, open, |ui| super::weather_window::body(ui, p, weather));
         if let Some(actions) = actions {
             self.weather_clean |= actions.clean;
             self.weather_fill |= actions.fill;
@@ -300,7 +328,7 @@ impl EnvironmentUi {
                     .on_hover_text(aurora_i18n::tr!("ui-environment-adjust-the-current-sky-for-your-view-only"))
                     .clicked()
                 {
-                    *lighting = !*lighting;
+                    widgets::toggle_floater(ui.ctx(), "personal_lighting", lighting);
                 }
             });
             // each arrow right after its own button: this one the sky's,
@@ -313,6 +341,27 @@ impl EnvironmentUi {
                 free,
             ) {
                 out.push(EnvAction::Shared);
+            }
+            // the parcel pin beside it: it keeps or forgets this same
+            // sky, water and day cycle for the parcel; greyed while RLVa
+            // holds the environment, like the lists
+            if self.parcel_choice == ParcelChoice::Saved {
+                let forget = ui
+                    .add_enabled_ui(free, |ui| {
+                        widgets::icon_toggle(ui, p, "map-pin-filled", aurora_i18n::tr!("parcel-environment-forget"), true)
+                    })
+                    .inner;
+                if forget && free {
+                    out.push(EnvAction::ForgetParcel);
+                }
+            } else if widgets::icon_button(
+                ui,
+                p,
+                "map-pin-filled",
+                aurora_i18n::tr!("parcel-environment-save"),
+                free && self.parcel_choice == ParcelChoice::Save,
+            ) {
+                out.push(EnvAction::SaveParcel);
             }
             // Aurora Weather after them ("Aurora" in the aurora gradient):
             // this viewer's own weather, nothing for a region to set
@@ -328,7 +377,7 @@ impl EnvironmentUi {
                     .on_hover_text(aurora_i18n::tr!("ui-weather-window-tip"))
                     .clicked()
                 {
-                    *open = !*open;
+                    widgets::toggle_floater(ui.ctx(), "aurora_weather", open);
                 }
             }
         });

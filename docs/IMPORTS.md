@@ -74,11 +74,12 @@ Sources: `llfloaterimagepreview.cpp`, `floater_image_preview.xml`,
   restarts the current audition with that result.
 - Optional maximum piece length creates consecutive `_01`, `_02`, … inventory
   sound assets from the selected interval. Boundaries use sample indices, with
-  no gaps or duplicated samples; the last piece can be shorter. The confirmation
-  includes every piece's fee. Each verified receipt is kept, so restoring a
-  failed split draft does not upload its acknowledged pieces again.
-- Long sources up to 600 seconds and 16 MiB can be decoded for editing;
-  sources above the grid limit automatically enable splitting. Each resulting
+  no gaps or duplicated samples; the last piece can be shorter. Quick and
+  advanced confirmations show how many audio clips the price covers. Each
+  verified receipt is kept, so restoring a failed split draft does not upload
+  its acknowledged pieces again.
+- Long sources up to 600 seconds and 32 MiB per WAV file can be decoded for
+  editing. Sources above the grid limit automatically enable splitting. Each resulting
   asset retains the grid's 30-second (SL) or 60-second limit. WAV format,
   mono conversion and Vorbis codec rules are unchanged.
 

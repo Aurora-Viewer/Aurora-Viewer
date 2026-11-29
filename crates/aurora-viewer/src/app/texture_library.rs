@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Library lifecycle and world drops. Behaviour follows Firestorm
 //! LLToolDragAndDrop::{dad3dApplyToObject,handleDropMaterialProtections,
 //! dropTextureOneFace,dropMaterialOneFace} (LGPL 2.1): Shift all faces,
@@ -1315,14 +1328,13 @@ impl App {
         true
     }
 
+    /// The resource joins the library's recent ones. Nothing is posted: like
+    /// LLToolDragAndDrop::dropTextureOneFace / dropMaterialOneFace, only a
+    /// refusal or the no-copy confirmation speaks (ApplyInventoryToObject).
     fn texture_resource_applied(&mut self, id: Uuid) {
         self.settings.texture_library.activate(self.world.agent_id);
         self.settings.texture_library.record(id);
         self.settings.save();
-        self.world.system_notice(
-            aurora_i18n::tr!("texture-library-applied"),
-            crate::world::notice_topics::Topic::Items,
-        );
     }
 }
 

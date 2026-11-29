@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, newview/llpanelland.cpp,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h, newview/lltoolbrush.cpp,
+//   newview/lltoolbrush.h, newview/lltoolselectland.cpp,
+//   newview/lltoolselectland.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Terraforming (LLToolBrushLand) and land selection (LLToolSelectLand).
 //!
 //! The brush sends one ModifyLand per frame and per region under it while

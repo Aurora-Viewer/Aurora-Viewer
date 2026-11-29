@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What a paste does in the outfit folders: port of the outfit branches of
 //! LLFolderBridge::pasteFromClipboard, with can_move_to_outfit,
 //! can_move_to_my_outfits_as_outfit, can_move_to_my_outfits_as_subfolder,
@@ -36,7 +50,7 @@ pub enum Paste {
     /// Not an outfit folder: the inventory's own rules apply.
     Inventory,
     Edit(Mutation),
-    /// The originals to wear, in clipboard order.
+    /// The inventory entries to wear, in clipboard order.
     Wear(Vec<Uuid>),
 }
 
@@ -108,14 +122,15 @@ pub fn plan(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &Hash
     match target {
         Target::Current => {
             let mut wear = Vec::new();
+            let mut seen = HashSet::new();
             for id in ids {
                 let original = actions::original(inv, id).ok_or(aurora_i18n::tr!("common-the-link-is-broken"))?;
                 if !wearable(inv, original, false) {
                     return Err(refused());
                 }
                 // Already worn: skipped, where the Legacy Viewer warns.
-                if !worn_in(inv, original) && !wear.contains(&original) {
-                    wear.push(original);
+                if !worn_in(inv, original) && seen.insert(original) {
+                    wear.push(super::appearance::wear_entry(inv, id, original));
                 }
             }
             if wear.is_empty() {

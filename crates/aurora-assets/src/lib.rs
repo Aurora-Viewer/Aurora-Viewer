@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llprimitive/llgltfmaterial.cpp,
+//   newview/llgltfmateriallist.cpp, llimage/llimagej2c.cpp,
+//   llimagej2coj/llimagej2coj.cpp, llcharacter/lljoint.cpp,
+//   newview/llmeshrepository.cpp, llprimitive/llmodel.cpp,
+//   llappearance/llpolymesh.cpp, llappearance/llpolymorph.cpp,
+//   llmath/llvolume.cpp
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Asset decoders for the Aurora viewer.
 //!
 //! Ports of the Second Life / Firestorm viewer asset formats (originally LGPL 2.1):
@@ -56,6 +72,8 @@ pub enum AssetError {
     /// The input declares (or decompresses to) a size beyond our safety limits.
     #[error("asset exceeds size limit: {0}")]
     TooLarge(&'static str),
+    #[error("WAV file exceeds the size limit of {limit} bytes")]
+    WavFileSize { limit: u64 },
     /// TinyGLTF's per-file limit for an external glTF buffer or image.
     #[error("external glTF resource is {bytes} bytes; maximum is {limit} bytes")]
     GltfResourceSize { bytes: u64, limit: u64 },

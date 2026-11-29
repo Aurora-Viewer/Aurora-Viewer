@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The lines of a conversation as a messenger shows them: bubbles on either
 //! side, grouped by sender, the day between days and the notices of the
 //! viewer in a pill of their own.
@@ -244,7 +259,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
             let r = ui.add(
                 super::super::widgets::elided_label(
                     ui,
-                    emphasis.rich_text(ui.ctx(), &name, chat_size(ui.ctx(), 11.5), col).strong(),
+                    emphasis
+                        .rich_text(
+                            ui.ctx(),
+                            super::chat_header_name(world, line, &name),
+                            chat_size(ui.ctx(), 11.5),
+                            col,
+                        )
+                        .strong(),
                     max_bubble,
                 )
                 .sense(egui::Sense::click()),
@@ -308,19 +330,42 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
             }
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                 if !visible.is_empty() {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        text_color,
-                        emphasis,
-                        mark,
-                    );
+                    if let Some(action) = super::emote_action(line) {
+                        let action = super::previews::text(env.previews.as_deref(), line, action, width);
+                        super::emote_text_marked(
+                            ui,
+                            p,
+                            env.emoji,
+                            world,
+                            line.wording(env.names),
+                            env.want_names,
+                            super::EmoteName {
+                                name: &name,
+                                line,
+                                names: env.names,
+                                menu: env.menu,
+                            },
+                            &action,
+                            size,
+                            text_color,
+                            emphasis,
+                            mark,
+                        );
+                    } else {
+                        chat_text_marked(
+                            ui,
+                            p,
+                            env.emoji,
+                            world,
+                            line.wording(env.names),
+                            env.want_names,
+                            &visible,
+                            size,
+                            text_color,
+                            emphasis,
+                            mark,
+                        );
+                    }
                 }
                 super::previews::cards(ui, env, line, &text);
             });
@@ -457,6 +502,7 @@ mod tests {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         };
         let day = 86_400;
         // yesterday's two lines, then today's
@@ -507,6 +553,7 @@ mod tests {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         };
         let mut list_top = 0.0;
         let mut output = ctx.run_ui(

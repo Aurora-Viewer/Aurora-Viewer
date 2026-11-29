@@ -1,3 +1,73 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//     Copyright (C) 2012 Katharine Berry
+//     originally LGPL 2.1 only
+//   newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llavatarlistitem.cpp,
+//   newview/llavatarlistitem.h, newview/llfloaterdisplayname.cpp,
+//   newview/llfloaterdisplayname.h, newview/llfloaterimcontainer.cpp,
+//   newview/llfloaterimcontainer.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llgrouplist.cpp, newview/llgrouplist.h,
+//   newview/llinspectavatar.cpp, newview/llinspectavatar.h,
+//   newview/llmutelist.cpp, newview/llmutelist.h, llui/llnotifications.cpp,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/llpanelpeoplemenus.cpp, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llweb.cpp, newview/llweb.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
+//   newview/fsscrolllistctrl.cpp
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
+//     Copyright (c) 2015 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
+//   newview/fsradarmenu.h, llui/fsregistrarutils.cpp, llui/fsregistrarutils.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/piemenu.cpp, newview/piemenu.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menus with Firestorm's entries and order: the world (land,
 //! objects, our attachments, other avatars, our avatar: menu_land.xml,
 //! menu_object.xml, menu_attachment_self.xml, menu_avatar_other.xml,
@@ -233,9 +303,10 @@ pub struct Facts {
     pub pay_blocked: bool,
     pub hover_height: bool,
     pub worn_shape: Option<Uuid>,
-    /// Appearance > Export shape XML: the worn shape may be written to a
-    /// file (`actions::appearance_xml_export_allowed`) and no export runs.
-    pub shape_xml_export: bool,
+    /// Appearance > Export my appearance XML…: our whole appearance can be
+    /// written (`appearance_xml::ready`) and no outfit change or export runs,
+    /// the condition of the Appearance window's gear menu entry.
+    pub appearance_xml_export: bool,
     pub object: ObjectFacts,
     /// Avatar: (complexity, shown as a silhouette).
     pub complexity: Option<(u32, bool)>,
@@ -354,9 +425,9 @@ pub enum CtxAction {
     /// handle_attachment_edit).
     TouchWorn(Uuid),
     EditWorn(Uuid),
-    /// Appearance > Export shape XML: the worn shape, by inventory item,
-    /// to an appearance XML file (`shape_editor::xml_export`).
-    ExportShapeXml(Uuid),
+    /// Appearance > Export my appearance XML…: the whole avatar, the same
+    /// export as the Appearance window's gear menu (`world::appearance_xml`).
+    ExportAppearanceXml,
     /// "New physics" of the outfit gallery: created, worn and edited
     /// (LLAgentWearables::createWearable).
     NewPhysics,
@@ -663,7 +734,10 @@ pub enum CtxAction {
 
 /// "Add to contact set": one entry per set, then "New contact set…"
 /// (menu_fs_contacts_friends.xml, LLAvatarActions::addToContactSet: the
-/// sets of FSFloaterAddToContactSet's list and its "+", AddNewContactSet).
+/// sets of FSFloaterAddToContactSet's list and its "+", AddNewContactSet;
+/// fsfloateraddtocontactset.cpp, originally under the Boost Software License,
+/// Copyright (C) 2013 Cinder Roxley: its notice is at the top of
+/// `ui/people/sets.rs` and in NOTICE.md).
 pub fn contact_set_submenu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid], label: &str) {
     let sets = world.contact_sets.set_names();
     menu::submenu(ui, p, "users-group", label, !ids.is_empty(), |ui| {
@@ -1464,7 +1538,7 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
 /// Which rows of a group link's menu ([`group_link_menu`]) are enabled.
 /// Port of the group cases of FSCommon::checkIsActionEnabled
 /// (indra/newview/fscommon.cpp, the `FSRegistrarUtils::checkIsEnabled`
-/// callbacks of menu_url_group.xml).
+/// callbacks of menu_url_group.xml; originally LGPL 2.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GroupLinkItems {
     /// FS_RGSTR_CHK_GROUP_NOT_ACTIVE: one of ours, not the active one, and
@@ -1835,6 +1909,40 @@ pub fn suitcase_confirm(
         answer = Some(false);
     }
     answer
+}
+
+/// A teleport the simulator refused or could not finish
+/// (`world::teleport_failure`): the Legacy Viewer's `CouldNotTeleportReason`
+/// alert, "Teleport failed." and the reason, with the line that explains an
+/// OpenSim Hypergrid refusal under it. True once closed.
+pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: &str, hint: Option<&str>) -> bool {
+    use egui::RichText;
+    let mut closed = false;
+    let modal = crate::ui::widgets::Modal::new(egui::Id::unique("teleport_failed")).show(ctx, |ui| {
+        ui.set_width(400.0);
+        ui.horizontal(|ui| {
+            super::widgets::glyph(ui, "alert-triangle-filled", p.amber, 20.0);
+            ui.label(
+                RichText::new(aurora_i18n::tr!("teleport-failed-title"))
+                    .size(15.0)
+                    .strong()
+                    .color(p.ink),
+            );
+        });
+        ui.add_space(6.0);
+        // its links clickable, as the alert's text parses them (the Skill
+        // Gaming FAQ of RegionTPSpecialUsageBlocked)
+        super::chat::text_with_links(ui, p, world, NameScope::World.into(), reason, &[], 12.5, p.ink);
+        if let Some(hint) = hint {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(p.muted)).wrap());
+        }
+        ui.add_space(10.0);
+        if super::widgets::default_button(super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-ok"))).clicked() {
+            closed = true;
+        }
+    });
+    closed || modal.should_close()
 }
 
 /// Warning before opening a web link outside the trusted domains (phishing,

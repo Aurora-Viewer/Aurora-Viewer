@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cloud.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatars still loading, after LLVOAvatar::updateIsFullyLoaded /
 //! getRezzedStatus / processFullyLoadedChange of the Second Life / Firestorm
 //! viewer (originally LGPL 2.1, Copyright (C) 2001-2024 Linden Research, Inc. and the
@@ -521,10 +536,11 @@ impl Scene {
             let id = o.full_id;
             seen.push(id);
             let s = loading.states.entry(id).or_insert_with(|| State::new(now));
-            // the animation editor's mirror of us is made of what is already
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // made of what is already
             // loaded: it shows as soon as its copies are built, with no
             // settling delay
-            s.copy = world.is_mirror(&id);
+            s.copy = world.is_local_copy(&id);
             // shown once, an avatar is never a cloud again: nothing below
             // would be used, and what it wears was looked up here every
             // frame (a club crowd wears hundreds of prims each)
@@ -544,8 +560,8 @@ impl Scene {
                 .count()
                 + world.avatar_cache.standing_in(&id);
             // (ours is not compared with the simulator's list: `!isSelf()`,
-            // nor the animation editor's mirror of us, which has no HUDs)
-            let announced = if own || world.is_mirror(&id) {
+            // nor the copies of us, mirror and mannequins, which have no HUDs)
+            let announced = if own || world.is_local_copy(&id) {
                 0
             } else {
                 world.announced_attachments(&id)

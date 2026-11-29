@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llgltfmaterial.cpp, llprimitive/llgltfmaterial.h,
+//   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewertexture.h, newview/llvlcomposition.cpp, newview/pipeline.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Four-layer terrain, following LLTerrainMaterials and LLDrawPoolTerrain
 //! (indra/newview/llvlcomposition.cpp, lldrawpoolterrain.cpp, LGPL 2.1).
 //! Geometry survives material edits: only the region's shared layer records

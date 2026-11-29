@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llavatarlist.cpp,
+//   newview/llavatarlist.h, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llblocklist.cpp,
+//   newview/llblocklist.h, llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llconversationloglist.cpp, newview/llconversationloglist.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterinspect.cpp,
+//   newview/llfloaterinspect.h, newview/llimprocessing.cpp,
+//   newview/llinspectobject.cpp, newview/llinspectobject.h,
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llpanelgrouproles.cpp,
+//   newview/llpanelpermissions.cpp, newview/llpanelpermissions.h,
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, llui/llurlentry.cpp,
+//   newview/llviewermessage.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2001-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar display names, ported from LLAvatarName / LLAvatarNameCache
 //! (Second Life viewer and Firestorm, originally LGPL 2.1, Linden Research, Inc.):
 //! People API names through the GetDisplayNames capability, legacy names
@@ -285,6 +324,17 @@ impl AvatarName {
         }
     }
 
+    /// `name`, a legacy name ("Jane Doe", "Jane Resident", "Jane"), is this
+    /// resident's user name, whatever its case, with a "Resident" last name
+    /// written out or not: the test LLAvatarNameCache::findIdByName finds a
+    /// transcript's sender by (`AvatarNames::find_id_by_name`, on the
+    /// `build_legacy_name` of what the file wrote).
+    pub fn has_user_name(&self, name: &str) -> bool {
+        let name = name.trim();
+        let bare = name.strip_suffix(" Resident").unwrap_or(name);
+        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
+    }
+
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name
     /// whatever it is ("Resident" too), the display name without either.
     pub fn legacy_name(&self) -> String {
@@ -359,7 +409,14 @@ impl AvatarName {
     /// Username shown after the display name in chat headers
     /// (FSChatHistoryHeader: " - username" when a display name was chosen).
     pub fn chat_username(&self, o: &NameOptions) -> Option<String> {
-        (o.use_display_names && o.show_usernames && !self.is_default).then(|| self.user_name_for_display(o))
+        if !o.use_display_names || !o.show_usernames || self.is_default {
+            return None;
+        }
+        if self.legacy_first.is_empty() && self.legacy_last.is_empty() {
+            // A People API reply can supply only the account and display names.
+            return (!self.username.is_empty()).then(|| self.username.clone());
+        }
+        Some(self.user_name_for_display(o))
     }
 
     fn to_llsd(&self) -> Llsd {
@@ -479,6 +536,21 @@ impl AvatarNames {
         }
     }
 
+    /// A number that changes with what `shows` answers (RLVa's
+    /// `@shownames`, its exceptions, the residents around), for the views
+    /// that keep names a while (the inventory's creator column).
+    pub fn privacy_key(&self) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        if !self.rlva_private {
+            return 0;
+        }
+        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        // order-free: the sum of each id's hash
+        let sum = |ids: &HashSet<Uuid>| ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)));
+        1u64.wrapping_add(sum(&self.rlva_allowed))
+            .wrapping_add(sum(&self.rlva_nearby).rotate_left(29))
+    }
+
     /// `scope` shows the real name of `id` (see `NameScope`).
     pub fn shows(&self, scope: NameScope, id: &Uuid) -> bool {
         !self.rlva_private || scope.shows(id, self.rlva_allowed.contains(id), || self.rlva_nearby.contains(id))
@@ -586,15 +658,10 @@ impl AvatarNames {
     /// what a transcript wrote in lower case, and user names are unique
     /// whatever their case). Queues nothing: a name not cached stays unknown.
     pub fn find_id_by_name(&self, name: &str) -> Option<Uuid> {
-        let name = name.trim();
-        if name.is_empty() {
+        if name.trim().is_empty() {
             return None;
         }
-        let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        self.cache
-            .iter()
-            .find(|(_, n)| n.user_name().eq_ignore_ascii_case(bare))
-            .map(|(id, _)| *id)
+        self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
     }
 
     /// Complete name ("Jane Doe (janedoe)") if known.

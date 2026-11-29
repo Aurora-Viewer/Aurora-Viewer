@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/m3math.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 #[test]
@@ -81,6 +96,38 @@ pub(super) fn projector(point: Vec3) -> Projector {
         ppp: 1.0,
     }
 }
+#[test]
+fn poser_face_position_press_keeps_the_value_and_drag_moves_in_tenths_of_a_millimetre() {
+    use crate::ui::widgets::elide_tests::{Frames, painted};
+    let mut editor = Editor::default();
+    editor.poser.transform = 1;
+    let p = crate::theme::Theme::default().palette();
+    for (delta, initial) in [(false, 1.637), (true, -0.016)] {
+        editor.poser.delta = delta;
+        let mut frames = Frames::new();
+        let mut value = Vec3::splat(initial);
+        let draw = |ui: &mut egui::Ui, value: &mut Vec3| {
+            ui.set_width(320.0);
+            editor.axis_sliders(ui, &p, value, Some(Vec3::splat(1.63)), "mFaceLipCornerLeft");
+        };
+        let rows = frames.run(Vec::new(), |ui| draw(ui, &mut value));
+        let at = painted(&rows, "X").rect.right_center() + egui::vec2(60.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frames.run(vec![egui::Event::PointerMoved(at), button(at, true)], |ui| draw(ui, &mut value));
+        assert_eq!(value, Vec3::splat(initial), "pressing away from the center leaves the pose alone");
+        let end = at + egui::vec2(20.0, 0.0);
+        frames.run(vec![egui::Event::PointerMoved(end)], |ui| draw(ui, &mut value));
+        frames.run(vec![button(end, false)], |ui| draw(ui, &mut value));
+        assert!((value.x - initial - 0.002).abs() < 0.00011, "{value:?}");
+        assert_eq!((value.y, value.z), (initial, initial));
+    }
+}
+
 #[test]
 fn poser_tabs_replace_visible_joints_and_selection_without_editing_the_pose() {
     use crate::ui::widgets::elide_tests::{Frames, painted};
@@ -462,6 +509,237 @@ fn poser_moving_wrists_fingers_and_ankles_preserves_the_complete_shaped_hierarch
 }
 
 #[test]
+fn poser_shoulder_chains_stop_before_the_spine_and_joint_only_moves_no_other_joint() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let mut chain_pose = (*base).clone();
+    for name in ["mShoulderLeft", "mShoulderRight"] {
+        let shoulder = rig.names[name];
+        let collar = rig.parent[shoulder].unwrap();
+        let before = chain_pose.clone();
+        let world_pose = chain_pose.matrices(rig, Mat4::IDENTITY);
+        let target = world_pose[shoulder].w_axis.truncate() + Vec3::new(0.05, 0.03, -0.02);
+        assert!(chain_pose.move_joint(rig, shoulder, target, false));
+        for ancestor in ["mChest", "mTorso", "mSpine1", "mSpine2", "mSpine3", "mSpine4"] {
+            if let Some(&bone) = rig.names.get(ancestor) {
+                assert_eq!(chain_pose.rotations[bone], before.rotations[bone], "{ancestor} rotated for {name}");
+            }
+        }
+        assert_ne!(
+            chain_pose.rotations[collar], before.rotations[collar],
+            "the collar should bend for {name}"
+        );
+    }
+
+    let shoulder = rig.names["mShoulderLeft"];
+    let before = (*base).clone();
+    let matrices = before.matrices(rig, Mat4::IDENTITY);
+    let target = matrices[shoulder].w_axis.truncate() + Vec3::new(0.08, -0.04, 0.02);
+    let mut direct = before.clone();
+    assert!(direct.move_joint(rig, shoulder, target, true));
+    assert_eq!(direct.rotations, before.rotations);
+    for bone in 0..rig.len() {
+        if bone != shoulder {
+            assert_eq!(
+                direct.positions[bone], before.positions[bone],
+                "{} position changed",
+                rig.canonical_names[bone]
+            );
+        }
+    }
+    assert_ne!(direct.positions[shoulder], before.positions[shoulder]);
+
+    editor.symmetry = true;
+    editor.poser.move_joint_only = true;
+    let frame = editor.editor_frame(&world).unwrap();
+    editor.select(shoulder, rig, &frame);
+    editor.position = frame.model.inverse().transform_point3(frame.joints[shoulder].w_axis.truncate()) + Vec3::new(0.1, 0.0, 0.0);
+    assert!(editor.commit_poser_manipulation(rig, &frame, false));
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    let right = rig.names["mShoulderRight"];
+    assert_ne!(pose.positions[shoulder], base.positions[shoulder]);
+    assert_ne!(pose.positions[right], base.positions[right], "mirror mode moves the opposite joint");
+    assert_eq!(pose.rotations, base.rotations);
+}
+
+/// Both shoulders selected, the switch on: Mirror must not replace the
+/// follower's own move with the reflection of the leader.
+#[test]
+fn poser_joint_only_does_not_mirror_over_a_selected_follower() {
+    let run = |symmetry: bool| {
+        let (world, mut editor) = fixture();
+        let rig = &world.avatar_lib.rig;
+        let frame = editor.editor_frame(&world).unwrap();
+        let left = rig.names["mShoulderLeft"];
+        let right = rig.names["mShoulderRight"];
+        editor.symmetry = symmetry;
+        editor.poser.move_joint_only = true;
+        editor.select(left, rig, &frame);
+        editor.click_pose_bone(right, rig, &frame, true);
+        assert_eq!(editor.followers(), vec![right]);
+        let base = editor.poser.sessions[&world.agent_id].base.clone();
+        // A Y component: the mirror reflection flips Y, so it cannot match
+        // the follower's own offset.
+        editor.position = frame.model.inverse().transform_point3(frame.joints[left].w_axis.truncate()) + Vec3::new(0.05, 0.04, -0.02);
+        assert!(editor.commit_poser_manipulation(rig, &frame, false));
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        assert_eq!(pose.rotations[rig.parent[left].unwrap()], base.rotations[rig.parent[left].unwrap()]);
+        assert_eq!(
+            pose.rotations[rig.parent[right].unwrap()],
+            base.rotations[rig.parent[right].unwrap()]
+        );
+        (
+            pose.positions[left] - base.positions[left],
+            pose.positions[right] - base.positions[right],
+        )
+    };
+    let (off_left, off_right) = run(false);
+    let (on_left, on_right) = run(true);
+    let reflected = crate::ik_edit::rig_controls::reflect(on_left);
+    assert!(on_left.distance(off_left) < 1e-4, "leader {on_left} vs {off_left}");
+    assert!(
+        on_right.distance(off_right) < 1e-4,
+        "follower was replaced: {on_right} vs {off_right}"
+    );
+    assert!(
+        on_right.distance(reflected) > 1e-3,
+        "mirror wrote the reflection {reflected} over the follower {on_right}"
+    );
+}
+
+/// A joint whose parent is a spine joint moves directly even with the switch
+/// off: Mirror must still reflect its move onto the opposite joint.
+#[test]
+fn poser_mirror_reflects_a_joint_that_moves_directly_with_the_switch_off() {
+    let (world, mut editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let frame = editor.editor_frame(&world).unwrap();
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let (left, right) = (rig.names["mCollarLeft"], rig.names["mCollarRight"]);
+    editor.symmetry = true;
+    editor.poser.move_joint_only = false;
+    editor.select(left, rig, &frame);
+    editor.position = frame.model.inverse().transform_point3(frame.joints[left].w_axis.truncate()) + Vec3::new(0.02, 0.03, 0.04);
+    assert!(editor.commit_poser_manipulation(rig, &frame, false));
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    let moved = pose.positions[left] - base.positions[left];
+    assert!(moved.length() > 1e-3, "the collar should move directly");
+    let mirrored = pose.positions[right] - base.positions[right];
+    let expected = crate::ik_edit::rig_controls::reflect(moved);
+    assert!(mirrored.distance(expected) < 1e-5, "{mirrored} instead of {expected}");
+    assert_eq!(pose.rotations, base.rotations, "a direct move turns no joint");
+}
+
+/// Shoulder and elbow selected together, the switch on: every joint the drag
+/// moved is reflected (whichever leads), and a selected opposite joint keeps
+/// its own move.
+#[test]
+fn poser_mirror_reflects_every_follower_moved_with_the_switch_on() {
+    let run = |symmetry: bool, lead: &str, others: &[&str]| {
+        let (world, mut editor) = fixture();
+        let rig = &world.avatar_lib.rig;
+        let frame = editor.editor_frame(&world).unwrap();
+        let lead = rig.names[lead];
+        editor.symmetry = symmetry;
+        editor.poser.move_joint_only = true;
+        editor.select(lead, rig, &frame);
+        for name in others {
+            editor.click_pose_bone(rig.names[*name], rig, &frame, true);
+        }
+        let base = editor.poser.sessions[&world.agent_id].base.clone();
+        editor.position = frame.model.inverse().transform_point3(frame.joints[lead].w_axis.truncate()) + Vec3::new(0.05, 0.04, -0.02);
+        assert!(editor.commit_poser_manipulation(rig, &frame, false));
+        let pose = editor.poser.sessions[&world.agent_id].pose.clone();
+        let delta = |name: &str| pose.positions[rig.names[name]] - base.positions[rig.names[name]];
+        ["mShoulderLeft", "mElbowLeft", "mShoulderRight", "mElbowRight"].map(delta)
+    };
+    let reflect = crate::ik_edit::rig_controls::reflect;
+    for (lead, others) in [("mShoulderLeft", ["mElbowLeft"]), ("mElbowLeft", ["mShoulderLeft"])] {
+        let [shoulder, elbow, shoulder_r, elbow_r] = run(true, lead, &others);
+        assert!(shoulder.length() > 1e-3 || elbow.length() > 1e-3, "{lead} should move");
+        assert!(
+            shoulder_r.distance(reflect(shoulder)) < 1e-5,
+            "{lead}: right shoulder {shoulder_r} vs {}",
+            reflect(shoulder)
+        );
+        assert!(
+            elbow_r.distance(reflect(elbow)) < 1e-5,
+            "{lead}: right elbow {elbow_r} vs {}",
+            reflect(elbow)
+        );
+    }
+    // the right elbow selected too: it keeps its own move, not the reflection
+    let others = ["mShoulderLeft", "mElbowRight"];
+    let [_, off_elbow, _, off_elbow_r] = run(false, "mElbowLeft", &others);
+    let [_, on_elbow, shoulder, on_elbow_r] = run(true, "mElbowLeft", &others);
+    assert!(on_elbow.distance(off_elbow) < 1e-5);
+    assert!(on_elbow_r.distance(off_elbow_r) < 1e-5, "{on_elbow_r} vs {off_elbow_r}");
+    assert!(
+        on_elbow_r.distance(reflect(on_elbow)) > 1e-3,
+        "mirror wrote over the selected right elbow"
+    );
+    // its unselected parent still mirrors the left shoulder
+    assert!(shoulder.length() > 1e-3);
+}
+
+/// A direct position move keeps the joint's stored rotation bit for bit, so
+/// the rotation mirror does not take it for a turn.
+#[test]
+fn a_direct_position_move_keeps_the_stored_rotation() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let mut pose = (*editor.poser.sessions[&world.agent_id].base).clone();
+    let (chest, collar) = (rig.names["mChest"], rig.names["mCollarLeft"]);
+    pose.rotations[chest] = (pose.rotations[chest] * Quat::from_euler(EulerRot::ZYX, 0.31, -0.23, 0.17)).normalize();
+    pose.rotations[collar] = (pose.rotations[collar] * Quat::from_euler(EulerRot::ZYX, -0.41, 0.27, 0.13)).normalize();
+    let placed = pose.matrices(rig, Mat4::IDENTITY);
+    for only in [false, true] {
+        let mut moved = pose.clone();
+        assert!(moved.move_joint(rig, collar, placed[collar].w_axis.truncate() + Vec3::new(0.03, -0.02, 0.05), only));
+        assert_ne!(moved.positions[collar], pose.positions[collar]);
+        assert_eq!(moved.rotations, pose.rotations, "only = {only}");
+    }
+}
+
+#[test]
+fn a_head_position_drag_bends_the_neck_and_the_neck_itself_moves_directly() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let base = editor.poser.sessions[&world.agent_id].base.clone();
+    let head = rig.names["mHead"];
+    let neck = rig.names["mNeck"];
+    let chest = rig.names["mChest"];
+    let mut pose = (*base).clone();
+    let before = pose.clone();
+    let placed = pose.matrices(rig, Mat4::IDENTITY);
+    assert!(pose.move_joint(rig, head, placed[head].w_axis.truncate() + Vec3::new(0.04, 0.02, 0.03), false));
+    assert_ne!(pose.rotations[neck], before.rotations[neck], "a head drag should bend the neck");
+    assert_eq!(
+        pose.rotations[chest], before.rotations[chest],
+        "a head drag should stop at the neck"
+    );
+    let mut pose = before.clone();
+    assert!(pose.move_joint(rig, neck, placed[neck].w_axis.truncate() + Vec3::new(0.03, -0.02, 0.02), false));
+    assert_ne!(pose.positions[neck], before.positions[neck], "the neck itself moves directly");
+    assert_eq!(pose.rotations[neck], before.rotations[neck]);
+    assert_eq!(pose.rotations[chest], before.rotations[chest]);
+}
+
+#[test]
+fn poser_joint_only_setting_defaults_off_and_persists() {
+    let default = Config::default();
+    assert!(!default.move_joint_only);
+    let mut enabled = default;
+    enabled.move_joint_only = true;
+    let encoded = serde_json::to_vec(&enabled).unwrap();
+    let decoded: Config = serde_json::from_slice(&encoded).unwrap();
+    assert!(decoded.move_joint_only);
+    let old: Config = serde_json::from_str("{}").unwrap();
+    assert!(!old.move_joint_only, "older saved preferences default the new option off");
+}
+
+#[test]
 fn poser_rotating_the_pelvis_moves_the_body_as_one_attached_hierarchy() {
     let (world, mut editor) = fixture();
     let rig = &world.avatar_lib.rig;
@@ -537,7 +815,7 @@ fn poser_world_pins_and_imported_translations_cannot_detach_children() {
     let wrist = rig.names["mWristLeft"];
     let before = pose.matrices(rig, Mat4::IDENTITY);
     let target = before[wrist].w_axis.truncate() + Vec3::new(0.1, -0.15, -0.2);
-    assert!(pose.move_joint(rig, wrist, target));
+    assert!(pose.move_joint(rig, wrist, target, false));
     let pinned = pose.matrices(rig, Mat4::IDENTITY)[wrist];
     pose.locks.insert(wrist, pinned);
     for model in [Mat4::IDENTITY, Mat4::from_translation(Vec3::splat(10.0))] {
@@ -605,12 +883,35 @@ fn poser_mirror_undo_hand_presets_reset_and_native_export_use_real_bento_channel
     editor.hand_preset(&rig, Some(true));
     let session = &editor.poser.sessions[&world.agent_id];
     assert!(session.edited(rig.names["mHandIndex1Left"]));
-    let native = storage::native(&rig, &session.pose, &[], "Pose".into(), 4).unwrap();
+    let native = storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).unwrap();
     assert!(native.animation.looping);
     assert_eq!(native.animation.base_priority, 4);
     assert!(native.animation.joints.iter().any(|j| j.joint_name == "mHandIndex1Left"));
     editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
     assert!((0..rig.len()).all(|b| !editor.poser.sessions[&world.agent_id].edited(b)));
+}
+#[test]
+fn poser_native_export_only_keys_the_channels_the_user_changed() {
+    let (world, mut editor, left, _, _) = captured_animation();
+    let rig = &world.avatar_lib.rig;
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[left] *= Quat::from_rotation_y(0.07);
+    pose.positions[rig.pelvis].z += 0.125;
+    let lip = rig.names["mFaceLipCornerLeft"];
+    pose.positions[lip].y += 0.002;
+    let authored = session.authored(rig, Mat4::IDENTITY).unwrap();
+    let upload = storage::native(rig, &authored, "Pose".into(), 4).unwrap();
+    let tracks = &upload.animation.joints;
+    assert_eq!(tracks.len(), 3, "untouched joints are available to attachments");
+    let elbow = tracks.iter().find(|j| j.joint_name == "mElbowLeft").unwrap();
+    assert!(near(elbow.rot_keys[0].rotation, authored.rotations[left]));
+    assert!(elbow.pos_keys.is_empty());
+    for (name, expected) in [("mPelvis", Vec3::Z * 0.125), ("mFaceLipCornerLeft", authored.positions[lip])] {
+        let joint = tracks.iter().find(|j| j.joint_name == name).unwrap();
+        assert!(joint.rot_keys.is_empty());
+        assert!(joint.pos_keys[0].position.abs_diff_eq(expected, 0.0002));
+    }
 }
 #[test]
 fn poser_bvh_export_round_trips_axis_order_and_pelvis_unlock_through_the_real_importer() {
@@ -1730,10 +2031,7 @@ fn poser_poses_and_exports_a_shape_that_leaves_a_joint_almost_flat() {
     let authored = session.authored(rig, frame.model).expect("the export has a pose");
     let moved = authored.rotations[rig.names["mHead"]].dot(rig.local_rot[rig.names["mHead"]]).abs();
     assert!(moved < 0.999, "the edit is exported");
-    assert!(
-        storage::native(rig, &authored, &[], "Flat".into(), 4).is_ok(),
-        "the upload is prepared"
-    );
+    assert!(storage::native(rig, &authored, "Flat".into(), 4).is_ok(), "the upload is prepared");
     assert!(
         document::Document::capture(rig, session, "Flat".into(), 4).valid(rig),
         "the pose can be saved"
@@ -1818,6 +2116,67 @@ fn near(a: Quat, b: Quat) -> bool {
     a.dot(b).abs() > 0.9999
 }
 #[test]
+fn poser_upload_exports_an_explicit_t_pose_in_full_and_undo_restores_sparse_export() {
+    let (world, mut editor, left, _, _) = captured_animation();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    let export = |session: &data::Session| storage::native(rig, &session.authored(rig, frame.model).unwrap(), "Pose".into(), 4);
+    assert!(export(&editor.poser.sessions[&world.agent_id]).is_err());
+    editor.pose_operation(rig, &frame, controls::Operation::TPose);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    let expected = rig.canonical_names.iter().filter(|name| name.starts_with('m')).count();
+    let neutral = export(session).expect("an explicit neutral pose has rotation tracks");
+    assert_eq!(neutral.animation.joints.len(), expected);
+    for track in &neutral.animation.joints {
+        assert!(near(track.rot_keys[0].rotation, rig.local_rot[rig.names[&track.joint_name]]));
+        if track.joint_name == "mPelvis" {
+            assert!(track.pos_keys[0].position.abs_diff_eq(Vec3::ZERO, 0.0002));
+        } else {
+            assert!(track.pos_keys.is_empty());
+        }
+    }
+    session.checkpoint();
+    Arc::make_mut(&mut session.pose).rotations[left] = Quat::from_rotation_y(0.5);
+    let built = export(session).unwrap();
+    assert_eq!(built.animation.joints.len(), expected, "the other bones keep the T-pose");
+    let elbow = built
+        .animation
+        .joints
+        .iter()
+        .find(|track| track.joint_name == "mElbowLeft")
+        .unwrap();
+    assert!(near(elbow.rot_keys[0].rotation, Quat::from_rotation_y(0.5)));
+    session.history(false);
+    session.history(false);
+    assert!(export(session).is_err(), "undoing T-pose restores the captured baseline");
+    session.history(true);
+    assert_eq!(export(session).unwrap().animation.joints.len(), expected);
+    editor.pose_operation(rig, &frame, controls::Operation::ResetAll);
+    assert!(export(&editor.poser.sessions[&world.agent_id]).is_err());
+}
+
+#[test]
+fn poser_saved_t_pose_round_trips_neutral_keys_and_released_joints() {
+    let (world, mut editor, left, _, _) = captured_animation();
+    let rig = &world.avatar_lib.rig;
+    let frame = Frame::new(&world).unwrap();
+    editor.select(left, rig, &frame);
+    editor.pose_operation(rig, &frame, controls::Operation::TPose);
+    editor.pose_operation(rig, &frame, controls::Operation::ResetJoint);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let document = document::Document::capture(rig, session, "T-pose".into(), 4);
+    let saved = serde_json::to_vec(&document).unwrap();
+    let reopened: document::Document = serde_json::from_slice(&saved).unwrap();
+    let mut fresh = data::Session::new((*session.base).clone());
+    assert!(reopened.apply(rig, &mut fresh, document::LoadMode::All, frame.model));
+    let upload = storage::native(rig, &fresh.authored(rig, frame.model).unwrap(), "T-pose".into(), 4).unwrap();
+    let names: std::collections::HashSet<_> = upload.animation.joints.iter().map(|j| j.joint_name.as_str()).collect();
+    for (bone, name) in rig.canonical_names.iter().enumerate().filter(|(_, name)| name.starts_with('m')) {
+        assert_eq!(names.contains(name.as_str()), bone != left, "{name}");
+    }
+}
+
+#[test]
 fn poser_exports_nothing_of_a_captured_animation_through_any_format() {
     let (world, editor, left, _, played) = captured_animation();
     let rig = &world.avatar_lib.rig;
@@ -1828,11 +2187,10 @@ fn poser_exports_nothing_of_a_captured_animation_through_any_format() {
         assert!(near(authored.rotations[bone], rig.local_rot[bone]), "{}", rig.canonical_names[bone]);
         assert!(authored.positions[bone].abs_diff_eq(rig.local_pos[bone], 1e-5));
     }
-    let native = storage::native(rig, &authored, &[], "Pose".into(), 4).unwrap();
-    let track = native.animation.joints.iter().find(|j| j.joint_name == "mElbowLeft").unwrap();
-    assert!(near(track.rot_keys[0].rotation, rig.local_rot[left]));
-    let pelvis = native.animation.joints.iter().find(|j| j.joint_name == "mPelvis").unwrap();
-    assert!(pelvis.pos_keys[0].position.abs_diff_eq(Vec3::ZERO, 1e-4));
+    assert!(
+        storage::native(rig, &authored, "Pose".into(), 4).is_err(),
+        "there is no authored channel to upload"
+    );
     let bvh = bvh::encode(rig, &authored, true).unwrap();
     assert!(
         aurora_assets::import_animation::parse_bvh(bvh.as_bytes(), world.avatar_lib.skeleton.as_ref().unwrap()).is_err(),
@@ -1847,12 +2205,14 @@ fn poser_exports_nothing_of_a_captured_animation_through_any_format() {
         scales: rig.scale.clone(),
         locks: Default::default(),
         origin: rig.local_rot.clone(),
+        hold_rotation: vec![false; rig.len()],
     });
     assert!(decoded.apply(rig, &mut other, document::LoadMode::All, Mat4::IDENTITY));
     assert!(
         (0..rig.len()).all(|b| near(other.pose.rotations[b], rig.local_rot[b])),
         "a saved file brings none of it to another avatar"
     );
+    assert!(storage::native(rig, &other.authored(rig, Mat4::IDENTITY).unwrap(), "Pose".into(), 4).is_err());
 }
 #[test]
 fn poser_touching_or_mirroring_joints_exports_the_change_and_not_the_captured_rotation() {
