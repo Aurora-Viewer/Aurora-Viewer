@@ -306,7 +306,11 @@ pub fn draw_hitboxes(ctx: &egui::Context, world: &World, scene: &Scene, proj: &P
     };
     let range_squared = scene.draw_distance * scene.draw_distance;
     for (idx, o) in world.objects.avatars() {
-        if scene.gpu.get(idx).is_none() {
+        if !scene
+            .gpu
+            .get(idx)
+            .is_some_and(|gpu| gpu.is_avatar && !gpu.hidden && !gpu.unseen && !gpu.parcel_hidden && !gpu.rlva_hidden)
+        {
             continue;
         }
         // The Legacy Viewer draws the box at the simulator's object position
@@ -315,7 +319,7 @@ pub fn draw_hitboxes(ctx: &egui::Context, world: &World, scene: &Scene, proj: &P
         let Some((pp, _, _)) = Scene::object_transform_unshifted(world, idx, now) else {
             continue;
         };
-        if !pp.is_finite() || pp.distance_squared(eye) > range_squared {
+        if !pp.is_finite() || pp.distance_squared(eye) > range_squared || !world.parcel_object_visible(idx) {
             continue;
         }
         let Some(rot) = hitbox_rotation(world, o, now) else {
@@ -770,6 +774,54 @@ mod tests {
         world.agent_id = uuid::Uuid::nil();
         let standing = hitbox_rotation(&world, world.objects.get(idx).expect("avatar"), now).expect("standing rotation");
         assert!(standing.abs_diff_eq(reported, 1e-6), "{standing:?}");
+    }
+
+    #[test]
+    fn hitboxes_follow_draw_distance_and_scene_visibility() {
+        let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        let mut avatar = crate::demo::action_avatar(false);
+        avatar.position = Vec3::ZERO;
+        avatar.scale = Vec3::splat(0.5);
+        let id = avatar.full_id;
+        world.apply(aurora_net::NetEvent::MainRegionChanged { handle: 1 });
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![avatar],
+        });
+        let idx = world.objects.index_of_uuid(&id).expect("avatar");
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib);
+        scene.gpu.resize_with(idx + 1, Default::default);
+        scene.gpu[idx].is_avatar = true;
+        let dv = DebugView {
+            avatar_hitboxes: true,
+            ..Default::default()
+        };
+        let paints_box = |scene: &Scene| {
+            let ctx = egui::Context::default();
+            let proj = Projector {
+                view_proj: Mat4::IDENTITY,
+                width: 800.0,
+                height: 600.0,
+                ppp: 1.0,
+            };
+            let mut output = ctx.run_ui(Default::default(), |_| {
+                draw_hitboxes(&ctx, &world, scene, &proj, Vec3::X * 40.0, &dv);
+            });
+            output.textures_delta.clear();
+            ctx.tessellate(output.shapes, output.pixels_per_point)
+                .into_iter()
+                .any(|p| matches!(p.primitive, egui::epaint::Primitive::Mesh(_)))
+        };
+        scene.draw_distance = 32.0;
+        assert!(!paints_box(&scene));
+        scene.draw_distance = 64.0;
+        assert!(paints_box(&scene));
+        scene.gpu[idx].parcel_hidden = true;
+        assert!(!paints_box(&scene));
+        scene.gpu[idx].parcel_hidden = false;
+        scene.gpu[idx].hidden = true;
+        assert!(!paints_box(&scene));
     }
 
     /// The hitbox stays on the simulator's object position when hover height
