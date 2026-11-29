@@ -3755,6 +3755,7 @@ const PART_ADDITIVE: u32 = 2u;
 const PART_AXIS: u32 = 4u;
 const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
+const PART_RIBBON: u32 = 32u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -3764,6 +3765,11 @@ struct PartIn {
     @location(4) color: vec4<f32>,
     @location(5) axis: vec3<f32>,
     @location(6) glow: f32,
+    // PART_RIBBON: the parent's end of the segment
+    @location(7) prev_pos: vec3<f32>,
+    @location(8) prev_glow: f32,
+    @location(9) prev_axis: vec3<f32>,
+    @location(10) prev_color: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 };
 
@@ -3786,7 +3792,26 @@ fn vs_particle(in: PartIn) -> PartOut {
     var up = frame.cam_up.xyz;
     var offset: vec3<f32>;
     var uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-    if ((in.flags & PART_FOLLOW_VELOCITY) != 0u) {
+    var color = in.color;
+    var glow = in.glow;
+    if ((in.flags & PART_RIBBON) != 0u) {
+        // LLVOPartGroup::getGeometry: a ribbon's segment is flat in the
+        // world, from its particle (c.y = -1) to the parent (c.y = 1), each
+        // end as wide as its own axis says, with its own colour and glow. It
+        // does not turn to the camera: skid marks lie on the road, a blade's
+        // trail follows the blade. The corners are mirrored across the width
+        // so that the two triangles share the diagonal LL's do (the parent's
+        // - corner to the particle's + corner), which shows on a twisted
+        // segment. The texture runs along the segment as in LL: u from the
+        // parent's end to the particle's, v across the width (#1924).
+        let parent = c.y > 0.0;
+        let side = -c.x;
+        offset = select(vec3<f32>(0.0), in.prev_pos - in.pos, parent)
+               + select(in.axis, in.prev_axis, parent) * side * 0.5;
+        uv = vec2<f32>(select(1.0, 0.0, parent), 0.5 - side * 0.5);
+        color = select(in.color, in.prev_color, parent);
+        glow = select(in.glow, in.prev_glow, parent);
+    } else if ((in.flags & PART_FOLLOW_VELOCITY) != 0u) {
         // LLVOPartGroup::getGeometry projects velocity into the billboard
         // plane, then rotates it without shortening the requested scale.
         // A world-space velocity axis can otherwise turn a long, thin
@@ -3806,16 +3831,13 @@ fn vs_particle(in: PartIn) -> PartOut {
         }
         offset = right * c.x * in.size.x * 0.5 + up * c.y * in.size.y * 0.5;
     } else if ((in.flags & PART_AXIS) != 0u && dot(in.axis, in.axis) > 1e-8) {
-        // Ribbon segments retain their world-space endpoints.
+        // A line's segment retains its world-space endpoints, and turns
+        // its width to the camera.
         let to_cam = normalize(frame.camera_pos.xyz - in.pos);
         up = in.axis * 0.5;
         let side = cross(to_cam, normalize(in.axis));
         right = select(frame.cam_right.xyz, normalize(side), dot(side, side) > 1e-6);
         offset = right * c.x * in.size.x * 0.5 + up * c.y;
-        // LLVOPartGroup lays the texture along the segment: u from the
-        // parent end (c.y = 1) to this particle, v across the width. With
-        // the billboard mapping a leash's lengthwise texture turned into a
-        // crossbar on every link, a dashed line (#1924).
         uv = vec2<f32>(0.5 - c.y * 0.5, 0.5 - c.x * 0.5);
     } else {
         offset = right * c.x * in.size.x * 0.5 + up * c.y * in.size.y * 0.5;
@@ -3824,9 +3846,9 @@ fn vs_particle(in: PartIn) -> PartOut {
     var out: PartOut;
     out.clip = world_clip(wp);
     out.uv = uv;
-    out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    out.color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
     // glow brightens the particle (no bloom pass)
-    out.color = vec4<f32>(out.color.rgb * (1.0 + in.glow * 2.0), out.color.a);
+    out.color = vec4<f32>(out.color.rgb * (1.0 + glow * 2.0), out.color.a);
     out.texture = in.texture;
     out.flags = in.flags;
     out.world_pos = wp;
@@ -3855,9 +3877,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }
-    // soft particles: fade where they cut into the scene
+    // soft particles: fade where they cut into the scene. Not a ribbon: it
+    // is laid in the world where its script wants it, on a road as skid
+    // marks or along a wall, and would fade out whole there.
     let d = scene_depth_at(screen_uv(in.clip.xy));
-    if (d > 0.0) {
+    if (d > 0.0 && (in.flags & PART_RIBBON) == 0u) {
         let sp = world_from_depth(screen_uv(in.clip.xy), d);
         let gap = distance(sp, frame.camera_pos.xyz) - distance(in.world_pos, frame.camera_pos.xyz);
         alpha *= clamp(gap / max(frame.cam_right.w, 0.01), 0.0, 1.0);
