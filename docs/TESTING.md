@@ -13999,6 +13999,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_MASK_DEPTH_WRITE=1` | Without MSAA, the masked faces of the scene pass write depth again, as before (A/B of their early depth test) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
@@ -15745,6 +15746,15 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_MASK_DEPTH_WRITE=1`**: without MSAA (SMAA, FXAA, TAA, none),
+  scene pass A starts from the single-sample prepass, which already holds the
+  depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
+  `fs_mask`), so their pipelines test that depth without writing it: a shader
+  that can discard and writes depth is depth-tested after it runs, and every
+  layer of grass or hair behind the nearest one was shaded in full. This
+  variable puts the write back, to compare the two on the same scene
+  (`AURORA_DEMO_ALPHA_MASK_AB=planes:64:mask`, `AURORA_PROFILE=1`, the
+  `g_objects` time). With MSAA the masked faces write depth as before.
 - **`AURORA_MSAA_PREPASS=0|alt`**: with MSAA, the scene pass has its own
   multisampled depth and cannot reuse that of the single-sample prepass. By
   default, a second prepass fills this depth just before (terrain and

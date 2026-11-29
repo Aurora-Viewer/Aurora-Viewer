@@ -1939,6 +1939,13 @@ fn profile_frames() -> bool {
     *ON.get_or_init(|| std::env::var_os("AURORA_PROFILE_FRAMES").is_some())
 }
 
+/// AURORA_MASK_DEPTH_WRITE=1: the masked faces of scene pass A write depth
+/// without MSAA too, as before (the A/B of the scene's mask pipelines).
+fn mask_depth_write_forced() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_MASK_DEPTH_WRITE").is_ok_and(|v| v.trim() == "1"))
+}
+
 /// AURORA_MSAA_PREPASS: what the scene pass starts from with MSAA.
 #[derive(Clone, Copy, PartialEq)]
 enum MsaaPrepass {
@@ -6244,8 +6251,20 @@ impl Backend {
             albedo,
             ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
         });
+        // Without MSAA, scene pass A starts from the single-sample prepass,
+        // which already holds the masked faces' depth (fs_depth_mask, the
+        // same alpha test): writing it again only turns the early depth test
+        // off, a fragment shader that can discard and writes depth being
+        // tested after it runs. Without the write, the layers hidden behind
+        // a nearer leaf or strand are rejected before eval_material and the
+        // lights, instead of each one being shaded in turn (#1696, #3442).
+        // With MSAA the masked faces are not in that depth (alpha to
+        // coverage) and write it as before. AURORA_MASK_DEPTH_WRITE=1 keeps
+        // the write, for A/B.
+        let mask_depth_write = samples > 1 || mask_depth_write_forced();
         let mask = pipe(PipeDesc {
             a2c: samples > 1,
+            depth_write: mask_depth_write,
             gbuf,
             albedo,
             constants: &a2c,
@@ -6253,6 +6272,7 @@ impl Backend {
         });
         let mask_2s = pipe(PipeDesc {
             a2c: samples > 1,
+            depth_write: mask_depth_write,
             cull: None,
             gbuf,
             albedo,
