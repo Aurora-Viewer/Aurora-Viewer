@@ -1340,7 +1340,7 @@ fn demo_media_url(raw: &str) -> Option<&str> {
     if raw.len() > 2048 || raw.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         return None;
     }
-    let url = url::Url::parse(raw).ok()?;
+    let url = reqwest::Url::parse(raw).ok()?;
     let domain = url.domain()?;
     (url.scheme() == "https" && domain.contains('.') && url.username().is_empty() && url.password().is_none() && url.port().is_none())
         .then_some(raw)
