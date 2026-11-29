@@ -69,6 +69,9 @@ pub enum SearchAction {
     Select(Tab, Key),
     /// A column header was clicked.
     Sort(Tab, usize),
+    PlacesSort(crate::world::search::web_places::Sort),
+    WebPlaceTeleport(Key),
+    WebPlaceMap(Key),
     /// onBtnTeleport: teleportViaLocation + trackLocation, then
     /// FSLegacySearchActionOnTeleport.
     Teleport(DVec3),
@@ -203,6 +206,108 @@ fn place_categories() -> [(i8, &'static str); 15] {
         (13, aurora_i18n::tr!("search-place-other")),
         (14, aurora_i18n::tr!("search-place-rental")),
     ]
+}
+
+fn web_sort_combo(ui: &mut egui::Ui, id: &str, search: &crate::world::search::Search, actions: &mut Vec<SearchAction>) {
+    use crate::world::search::web_places::Sort;
+    let fallback = search.web_places_fell_back();
+    let mut sort = if fallback {
+        Sort::TrafficDescending
+    } else {
+        search.web_places_sort()
+    };
+    let items = [
+        (Sort::Relevance, aurora_i18n::tr!("search-places-relevance")),
+        (Sort::TrafficDescending, aurora_i18n::tr!("search-places-traffic-desc")),
+        (Sort::NameAscending, aurora_i18n::tr!("search-places-name-asc")),
+        (Sort::NameDescending, aurora_i18n::tr!("search-places-name-desc")),
+    ];
+    ui.add_enabled_ui(!fallback, |ui| {
+        if combo(ui, id, &mut sort, &items, 170.0) {
+            actions.push(SearchAction::PlacesSort(sort));
+        }
+    });
+}
+
+fn web_place_rating(place: &crate::world::search::web_places::Place) -> &'static str {
+    match place.maturity {
+        'a' => aurora_i18n::tr!("common-adult"),
+        'm' => aurora_i18n::tr!("common-moderate"),
+        _ => aurora_i18n::tr!("common-general"),
+    }
+}
+
+fn web_place_location(world: &crate::world::World, place: &crate::world::search::web_places::Place) -> String {
+    let Some(location) = crate::slurl::parse(&place.teleport) else {
+        return String::new();
+    };
+    if world.rlva_hides_region(&location.region) {
+        return aurora_i18n::tr!("rlva-hidden-region").to_owned();
+    }
+    format!(
+        "{} ({:.0}, {:.0}, {:.0})",
+        location.region, location.pos.x, location.pos.y, location.pos.z
+    )
+}
+
+fn web_place_details(ui: &mut egui::Ui, c: &mut Ctx, key: Key, actions: &mut Vec<SearchAction>) -> bool {
+    let Some(place) = c.world.search.list(Tab::Places).and_then(|list| list.web_results.get(&key)) else {
+        return false;
+    };
+    let p = c.p;
+    ui.horizontal_wrapped(|ui| {
+        if widgets::action_button(
+            ui,
+            p,
+            "location-filled",
+            aurora_i18n::tr!("common-teleport"),
+            ActionKind::Primary,
+            Vec2::new(0.0, 26.0),
+        )
+        .clicked()
+        {
+            actions.push(SearchAction::WebPlaceTeleport(key));
+        }
+        if widgets::action_button_if(
+            ui,
+            p,
+            "map",
+            aurora_i18n::tr!("common-map"),
+            ActionKind::Flat,
+            Vec2::new(0.0, 26.0),
+            !c.world.rlva.has("showworldmap"),
+        )
+        .clicked()
+        {
+            actions.push(SearchAction::WebPlaceMap(key));
+        }
+    });
+    egui::ScrollArea::vertical()
+        .id_salt(("web-place-details", key))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if let Key::Id(id) = key
+                && let Some(snapshot) = c.world.profiles.parcels.get(&id).map(|d| d.snapshot).filter(|id| !id.is_nil())
+            {
+                c.wanted_images.insert(snapshot);
+                let width = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(width, width * 0.56), Sense::hover());
+                super::place_card::picture(ui, p, c.images.get(&snapshot), rect, 36.0);
+            }
+            ui.label(RichText::new(&place.name).size(18.0).color(p.ink));
+            ui.label(RichText::new(web_place_location(c.world, place)).color(p.muted));
+            ui.horizontal(|ui| {
+                widgets::maturity_badge(ui, p, web_place_rating(place), 16.0);
+                ui.label(web_place_rating(place));
+            });
+            if let Some(traffic) = place.traffic {
+                ui.label(format!("{}: {}", aurora_i18n::tr!("search-col-traffic"), traffic));
+            }
+            if let Some(description) = &place.description {
+                ui.label(description);
+            }
+        });
+    true
 }
 
 /// "events_category" of panel_fs_search_legacy_events.xml (value, label).
@@ -343,7 +448,9 @@ fn zoned_date_text(unix: i64, offset: i64, zone: &str) -> String {
 
 /// "> 100 found" when a next page exists, else the number of rows.
 fn count_text(list: &List) -> String {
-    if list.has_next {
+    if let Some(total) = list.web_total {
+        aurora_i18n::tr!("search-found", count = total as i64)
+    } else if list.has_next {
         aurora_i18n::tr!("search-found-more", count = list.rows.len() as i64)
     } else {
         aurora_i18n::tr!("search-found", count = list.rows.len() as i64)
@@ -728,6 +835,8 @@ impl SearchUi {
                 });
             }
             Tab::Places => {
+                let web = c.world.search.web_places_enabled();
+                let categories = place_categories();
                 let (category, boxes) = (&mut self.places_category, &mut settings.places);
                 find |= field_row(ui, p, &mut self.texts[i], hint, &mut self.focus, |ui| {
                     let mut go = find_button(ui, p);
@@ -735,8 +844,13 @@ impl SearchUi {
                         saved = true;
                         go = true;
                     }
-                    go | combo(ui, "search-place-category", category, &place_categories(), 170.0)
+                    go | combo(ui, "search-place-category", category, &categories, 170.0)
                 });
+                if web {
+                    ui.horizontal_wrapped(|ui| {
+                        web_sort_combo(ui, "classic-places-sort", &c.world.search, actions);
+                    });
+                }
             }
             Tab::Classifieds => {
                 let cats = c.world.classified_categories();
@@ -971,6 +1085,13 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
             .collect()
     };
     let font = egui::FontId::proportional(12.0);
+    if list.web_fallback {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("search-places-traffic-fallback"))
+                .size(12.0)
+                .color(p.muted),
+        );
+    }
     // header
     // the columns over those of the rows, left of the list's scroll bar
     let rows_list = ui.scope_id().with(("search-rows", tab.index()));
