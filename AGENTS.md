@@ -67,8 +67,8 @@ else's work.
 
 ## 2. Reference behaviour: Firestorm
 
-In everything you write from now on, this viewer is called the **Legacy
-Viewer** (section 10); the rules below keep their older wording.
+Viewers are called by their names (section 10). Where the rules below, or
+older text, say "Legacy Viewer", read Firestorm.
 
 Firestorm is the reference for **what the user sees and does**, not for how
 it is done:
@@ -837,24 +837,16 @@ The link goes both ways: the issue shows its PR, the PR names its issue.
   `user.email`.
 - **No mention of AI**: no "Co-Authored-By: Claude/Codex", no "Generated
   with…", no "AI-assisted" in commits, PRs or comments.
-- **Never name Firestorm in anything new: say Legacy Viewer.** The viewer
-  we compare with and port from (section 2) is the **Legacy Viewer** in
-  everything written from now on: PR titles, descriptions and reviews,
-  commit messages, code comments, `TASKS.md`, the docs, issue comments, and
-  the interface (new labels, tooltips and settings say "Legacy"; new
-  identifiers use `legacy`, for example `legacy_movement`). What is already
-  written stays as it is: do not rewrite old commits, PRs, comments, labels
-  or identifiers only to rename them. A line you change for another reason
-  takes the new name in its new wording. Source references name files and
-  functions, not a viewer (`LLAgent::setFlying`, indra/newview/llagent.cpp),
-  and the folder of the sources stays `../phoenix-firestorm`: a path, not a
-  mention.
-- **Credits and licence notices keep the real names.**
-  [NOTICE.md](NOTICE.md), the licence and notice files, the notices kept at
-  the top of ported files, and the README's credit, licence and
-  non-affiliation lines say "Firestorm" and "the Second Life viewer", with
-  their repositories: a credit that says "Legacy Viewer" names nobody.
-  Everything else follows the rule above.
+- **Name the viewers.** Write "Firestorm", "the Second Life viewer" and any
+  other viewer by their names, in everything: PR titles, descriptions and
+  reviews, commit messages, code comments, `TASKS.md`, the docs, issue
+  comments and the interface. Credits and licence notices name them with
+  their repositories. Older text says "Legacy Viewer" for the C++ viewer we
+  compare with and port from: do not rewrite it only to rename it; a line
+  you change for another reason takes the real name. Some names stay as they
+  are, because tools or settings read them: the "Legacy" interface style,
+  the identifiers that say `legacy`, the PR template's "Legacy Viewer
+  origin" heading and the review table's "Legacy Viewer fidelity" row.
 - Commit messages in English, in the imperative, clear:
   `Add the fade-out of stopped animations`.
 
