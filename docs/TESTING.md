@@ -8856,8 +8856,8 @@ failure. Grid validation and any paid upload are performed by the human.
   `sky_open` and the feet's `ground_gap`) and when our avatar shows. To look
   for: our avatar is never seen before the door opens, never undressed, and
   a walk key pressed during the fall shows it at once while the pod goes on.
-  With `AURORA_CAPTURE` the effect's clock steps 1/30 s a frame (a
-  capture takes longer than a frame), so the frames captured are evenly
+  With `AURORA_CAPTURE` the effect's clock steps 1/30 s for each picture
+  written (a capture takes longer than a frame), so the pictures are evenly
   spaced in it: `AURORA_CAPTURE_FRAMES` 700 to 815, every frame, make a
   30 fps clip. Capture around frames 725 (the fall), 740 (the impact),
   760 (the open door).

@@ -17,28 +17,31 @@ pub(super) struct ArrivalState {
     pub(super) moved: bool,
     /// What the effect shows this frame.
     show: Option<Show>,
-    /// AURORA_DEMO_DROP_POD with AURORA_CAPTURE: the effect's clock, a
-    /// frame and the time it stood for (`effect_now`).
-    capture_clock: Option<(u64, Instant)>,
+    /// AURORA_DEMO_DROP_POD with AURORA_CAPTURE: the effect's clock, the
+    /// captures still to take when it started and its time then
+    /// (`effect_now`).
+    capture_clock: Option<(usize, Instant)>,
 }
 
-/// The step of the effect's clock a frame while the demo captures.
+/// The step of the effect's clock a capture while the demo captures.
 const CAPTURE_STEP: f64 = 1.0 / 30.0;
 
 impl App {
     /// The effect's time this frame: the clock's, except in the demo's
     /// captures (AURORA_DEMO_DROP_POD with AURORA_CAPTURE), where it steps
-    /// `CAPTURE_STEP` a frame whatever a frame takes, so that the frames
-    /// captured are evenly spaced in the effect (writing one takes much
-    /// longer than a frame).
+    /// `CAPTURE_STEP` for each picture written, whatever the frames take:
+    /// a picture is read back a frame or two after it is asked for, and
+    /// written to the next file of the list, so the pictures are evenly
+    /// spaced in the effect only on a clock of their own. Before the first
+    /// capture the clock stands still.
     fn effect_now(&mut self) -> Instant {
         let now = Instant::now();
-        if !(self.demo && crate::demo::drop_pod::mode().is_some() && std::env::var_os("AURORA_CAPTURE").is_some()) {
-            return now;
-        }
-        let frame = self.frame_count;
-        let (base_frame, base) = *self.arrival.capture_clock.get_or_insert((frame, now));
-        base + Duration::from_secs_f64(frame.saturating_sub(base_frame) as f64 * CAPTURE_STEP)
+        let left = match &self.capture {
+            Some((files, _)) if self.demo && crate::demo::drop_pod::mode().is_some() => files.len(),
+            _ => return now,
+        };
+        let (at_start, base) = *self.arrival.capture_clock.get_or_insert((left, now));
+        base + Duration::from_secs_f64(at_start.saturating_sub(left) as f64 * CAPTURE_STEP)
     }
 
     /// Once a frame, after the controls: a new teleport arrival starts the

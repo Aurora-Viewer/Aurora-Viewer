@@ -319,11 +319,13 @@ pub fn particles(out: &mut Vec<ParticleInstance>, frame: &Frame, accent: [u8; 3]
             let fade = (1.0 - a) * pose.trail;
             out.push(ParticleInstance {
                 pos: ((p0 + p1) * 0.5).to_array(),
-                size: [0.5 * (1.0 - a) + 0.08, (p1 - p0).length()],
+                size: [0.9 * (1.0 - a) + 0.15, (p1 - p0).length()],
                 flags: particle_flags::EMISSIVE | particle_flags::ADDITIVE | particle_flags::AXIS | particle_flags::LINE,
-                color: [255, (190.0 - 90.0 * a) as u8, (120.0 - 100.0 * a) as u8, (fade * 230.0) as u8],
-                axis: (p1 - p0).normalize_or(Vec3::Z).to_array(),
-                glow: fade,
+                color: [255, (200.0 - 90.0 * a) as u8, (130.0 - 100.0 * a) as u8, (fade * 255.0) as u8],
+                // (the whole segment, a little longer so that neighbours
+                // meet: the shader takes its length from the axis)
+                axis: ((p1 - p0) * 1.03).to_array(),
+                glow: fade * 1.5,
                 ..Default::default()
             });
         }
