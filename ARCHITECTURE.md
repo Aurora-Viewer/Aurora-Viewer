@@ -4092,8 +4092,14 @@ focused Delete/Ctrl+A before world shortcuts, and shares the existing batch
 transfer and inventory-drop rules. `app/contents_copy.rs` rechecks mutations
 against the current object before dispatch and refreshes the contents after drops.
 Copies also observe the destination's received records, matching names/types
-with multiplicity despite the server assigning new IDs. Folder creation and
-content arrival have bounded waits; late creation replies cannot start a timed-out
+with multiplicity despite the server assigning new IDs. Folder copies run one
+at a time, with at most 16 requested items awaiting confirmation. Each next
+batch rechecks the source and permissions. A stalled batch requests a fresh
+folder snapshot; only confirmed records release the next batch, never UDP
+acknowledgements. Sixty seconds without progress ends the transfer with the
+received and requested counts; ambiguous items are not resent. No-copy source
+records are refreshed from the simulator rather than removed optimistically.
+Folder creation has its own bounded wait; late creation replies cannot start a timed-out
 transfer. Inventory feedback changes from pending to success/error, then expires
 after five seconds; request IDs keep older copies from replacing newer feedback.
 `app/inventory.rs` checks the permissions again before the

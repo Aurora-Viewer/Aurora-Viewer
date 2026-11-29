@@ -10546,7 +10546,6 @@ contents-copy-complete = { $count ->
     [many] Skopiowano zawartość do „{ $folder }”: otrzymano { $count } przedmiotów.
    *[other] Skopiowano zawartość do „{ $folder }”: otrzymano { $count } przedmiotu.
     }
-contents-copy-timeout = Nie udało się potwierdzić kopiowania do „{ $folder }” w ciągu 60 sekund. Otrzymane przedmioty: { $received }/{ $count }. Sprawdź zawartość folderu.
 contents-copy-unavailable = Nie udało się potwierdzić kopiowania do „{ $folder }”: brak folderu docelowego lub nie udało się go wczytać.
 contents-copy-wear-busy = Skopiowano zawartość do „{ $folder }”, ale nie udało się zmienić stroju, bo trwała inna zmiana stroju. Załóż folder z szafy.
 contents-copy-failed = Nie udało się utworzyć folderu na zawartość obiektu: { $reason }

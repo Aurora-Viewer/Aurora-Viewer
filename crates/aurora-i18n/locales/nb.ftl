@@ -10358,7 +10358,6 @@ contents-copy-complete = { $count ->
     [one] Innholdet er kopiert til «{ $folder }»: { $count } gjenstand mottatt.
    *[other] Innholdet er kopiert til «{ $folder }»: { $count } gjenstander mottatt.
     }
-contents-copy-timeout = Kopieringen til «{ $folder }» kunne ikke bekreftes innen 60 sekunder. Mottatte gjenstander: { $received }/{ $count }. Kontroller innholdet i mappen.
 contents-copy-unavailable = Kopieringen til «{ $folder }» kunne ikke bekreftes: målmappen mangler eller kunne ikke lastes inn.
 contents-copy-wear-busy = Innholdet er kopiert til «{ $folder }», men antrekket ditt kunne ikke endres mens en annen antrekksendring pågikk. Ta på mappen fra beholdningen din.
 contents-copy-failed = Mappen for innholdet i objektet kunne ikke opprettes: { $reason }

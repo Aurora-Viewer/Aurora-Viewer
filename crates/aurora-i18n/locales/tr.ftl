@@ -10372,7 +10372,6 @@ contents-copy-complete = { $count ->
     [one] İçerik "{ $folder }" klasörüne kopyalandı: { $count } öğe alındı.
    *[other] İçerik "{ $folder }" klasörüne kopyalandı: { $count } öğe alındı.
     }
-contents-copy-timeout = "{ $folder }" klasörüne kopyalama 60 saniye içinde onaylanamadı. Alınan öğeler: { $received }/{ $count }. Klasörün içeriğini kontrol edin.
 contents-copy-unavailable = "{ $folder }" klasörüne kopyalama onaylanamadı: hedef klasör yok veya yüklenemedi.
 contents-copy-wear-busy = İçerik "{ $folder }" klasörüne kopyalandı, ancak başka bir dış görünüm değişikliği beklediği için dış görünümünüz değiştirilemedi. Klasörü envanterinizden giyin.
 contents-copy-failed = Nesnenin içeriği için klasör oluşturulamadı: { $reason }

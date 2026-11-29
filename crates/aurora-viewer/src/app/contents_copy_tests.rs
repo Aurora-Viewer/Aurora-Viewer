@@ -128,7 +128,10 @@ fn fixture(wear: bool) -> (PendingCopy, Inventory, Instant) {
         },
         wear: wear.then_some(WearMode::Append),
     };
-    let copy = PendingCopy::new(Uuid::from_u128(102), folder, &request, now);
+    let mut copy = PendingCopy::new(Uuid::from_u128(102), folder, &request, now);
+    copy.activate(now);
+    let batch = copy.batch().unwrap();
+    copy.record_batch(&batch, now);
     let mut inv = Inventory::default();
     inv.folders.insert(
         folder,
@@ -189,6 +192,7 @@ fn contents_copy_never_confirms_unloaded_missing_or_failed_folders_and_times_out
         .items
         .extend([Uuid::from_u128(202), Uuid::from_u128(203)]);
     inv.generation += 1;
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
     assert_eq!(copy.poll(&inv, now + COPY_TIMEOUT - Duration::from_millis(1)), CopyState::Pending);
     let mut copies = ContentsCopies::default();
     copies.copies.push(copy.clone());
@@ -271,4 +275,110 @@ fn an_unanswered_folder_creation_reports_timeout_once_and_retains_ownership_of_a
         copies.folders.remove(&id).unwrap().timed_out,
         "a late folder reply must not start transferring contents"
     );
+}
+
+fn large_copy(count: usize) -> (PendingCopy, Inventory, Instant) {
+    let (small, inv, now) = fixture(false);
+    let mut source = small.source;
+    source.items = (0..count)
+        .map(|i| TaskItem {
+            item_id: Uuid::from_u128(1000 + i as u128),
+            name: format!("Item {i}"),
+            asset_type: 7,
+            inv_type: 7,
+            ..Default::default()
+        })
+        .collect();
+    let mut copy = PendingCopy::new(small.request, small.folder, &source, now);
+    copy.activate(now);
+    (copy, inv, now)
+}
+
+#[test]
+fn a_large_contents_copy_dispatches_at_most_one_window_and_progress_extends_the_deadline() {
+    let (mut copy, mut inv, now) = large_copy(534);
+    let mut dispatched = HashSet::new();
+    let mut time = now;
+    while let Some(batch) = copy.batch() {
+        assert!(batch.items.len() <= COPY_WINDOW);
+        let previous = copy.sent;
+        copy.record_batch(&batch, time);
+        assert!(copy.batch().is_none());
+        for (i, item) in batch.items.iter().enumerate() {
+            assert!(dispatched.insert(item.item_id));
+            receive(&mut inv, copy.folder, 10000 + (previous + i) as u128, &item.name, 7, 7);
+        }
+        time += Duration::from_secs(3);
+        let state = copy.poll(&inv, time);
+        assert_eq!(copy.arrived, copy.sent);
+        assert_eq!(
+            state,
+            if copy.sent == 534 {
+                CopyState::Complete
+            } else {
+                CopyState::Pending
+            }
+        );
+    }
+    assert!(time.duration_since(now) > COPY_TIMEOUT);
+    assert_eq!(dispatched.len(), 534);
+    assert_eq!(copy.arrived, 534);
+}
+
+#[test]
+fn a_stalled_window_is_reconciled_without_resending_or_counting_unsent_items() {
+    let (mut copy, mut inv, now) = large_copy(32);
+    let batch = copy.batch().unwrap();
+    copy.record_batch(&batch, now);
+    receive(&mut inv, copy.folder, 20000, "Item 31", 7, 7);
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+    assert_eq!(copy.arrived, 0);
+    assert!(!copy.reconcile_due(now + COPY_RECONCILE - Duration::from_millis(1)));
+    assert!(copy.reconcile_due(now + COPY_RECONCILE));
+    assert!(copy.batch().is_none());
+    copy.last_read = Some(now + COPY_RECONCILE);
+    assert!(!copy.reconcile_due(now + COPY_RECONCILE));
+    inv.mark_unread([copy.folder]);
+    inv.request(copy.folder);
+    assert_eq!(inv.queue, [(copy.folder, false)]);
+    let items = batch
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| InvItem {
+            id: Uuid::from_u128(30000 + i as u128),
+            parent: copy.folder,
+            name: item.name.clone(),
+            asset_type: 7,
+            inv_type: 7,
+            ..Default::default()
+        })
+        .collect();
+    inv.apply(vec![aurora_net::inventory::FolderContents {
+        folder_id: copy.folder,
+        owner_id: Uuid::nil(),
+        version: 1,
+        folders: Vec::new(),
+        items,
+    }]);
+    assert_eq!(copy.poll(&inv, now + COPY_RECONCILE), CopyState::Pending);
+    assert_eq!(copy.arrived, COPY_WINDOW);
+    let next = copy.batch().unwrap();
+    assert_eq!(next.items[0].item_id, Uuid::from_u128(1016));
+    copy.record_batch(&next, now + COPY_RECONCILE);
+    assert_eq!(copy.poll(&inv, now + COPY_RECONCILE + COPY_TIMEOUT), CopyState::Timeout);
+    assert_eq!(copy.arrived, COPY_WINDOW);
+    assert!(copy.batch().is_none());
+}
+
+#[test]
+fn a_queued_copy_has_no_transfer_deadline_until_it_is_activated() {
+    let (mut copy, inv, now) = large_copy(32);
+    copy.active = false;
+    let later = now + COPY_TIMEOUT * 2;
+    assert_eq!(copy.poll(&inv, later), CopyState::Pending);
+    assert!(copy.batch().is_none());
+    copy.activate(later);
+    assert!(copy.batch().is_some());
+    assert_eq!(copy.poll(&inv, later), CopyState::Pending);
 }

@@ -40,6 +40,15 @@ impl InventoryUi {
         });
     }
 
+    pub fn update_contents_copy(&mut self, request: Uuid, text: String) {
+        if let Some(notice) = &mut self.contents_notice
+            && notice.request == request
+            && notice.result.is_none()
+        {
+            notice.text = text;
+        }
+    }
+
     pub fn finish_contents_copy(&mut self, request: Uuid, text: String, success: bool, now: Instant) {
         if let Some(notice) = &mut self.contents_notice
             && notice.request == request

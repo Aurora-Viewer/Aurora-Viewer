@@ -10987,7 +10987,10 @@ contents-copy-complete = { $count ->
     [one] Contents copied to "{ $folder }": { $count } item received.
    *[other] Contents copied to "{ $folder }": { $count } items received.
     }
-contents-copy-timeout = Copy to "{ $folder }" could not be confirmed within 60 seconds. Items received: { $received }/{ $count }. Check the folder's contents.
+contents-copy-stalled = No transfer progress for 60 seconds.
+contents-copy-incomplete = Copy to "{ $folder }" not completed. Items received: { $received }/{ $count }; requests sent: { $sent }. { $reason } Check both inventories before trying again.
+contents-copy-progress = Copy to "{ $folder }": { $received }/{ $count } items received.
+contents-copy-already-pending = A copy from this object is already pending.
 contents-copy-unavailable = Copy to "{ $folder }" could not be confirmed: the destination folder is missing or could not be loaded.
 contents-copy-wear-busy = Contents copied to "{ $folder }", but your outfit could not be changed while another outfit change was pending. Wear the folder from your inventory.
 contents-copy-failed = The folder for the object's contents could not be created: { $reason }
