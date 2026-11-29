@@ -2312,7 +2312,11 @@ mod reflex_note_tests {
             refused.contains("Reflex") && refused.contains("slngxPresenterCreate: -3"),
             "{refused}"
         );
+        // (the running language's catalogue, any system language; what
+        // the English message says, with `text_in`)
         let camera = reflex_alone_line(Some(&A::Refused(DlssFgRefusal::SecondCamera))).unwrap_or_default();
-        assert!(camera.contains("second camera"), "{camera}");
+        let why = aurora_i18n::text("ui-options-dlss-fg-why-second-camera");
+        assert_eq!(camera, aurora_i18n::tr!("ui-options-dlss-reflex-refused", why = why));
+        assert!(aurora_i18n::text_in("en", "ui-options-dlss-fg-why-second-camera").contains("second camera"));
     }
 }
