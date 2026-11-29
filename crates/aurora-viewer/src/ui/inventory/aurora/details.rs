@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llpreviewsound.cpp, newview/llpreviewsound.h,
+//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What Aurora's inventory window says of its selection: a card at the
 //! bottom of the narrow and medium widths (picture, name, type and
 //! creator, your rights and the next owner's, the main actions) and the

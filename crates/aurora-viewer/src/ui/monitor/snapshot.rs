@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h,
+//   newview/llfloaterperformance.cpp, newview/llfloaterperformance.h
+//     Copyright (C) 2021, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the resource monitor draws, gathered by the app every half second
 //! (`app/monitor.rs`) and kept for a minute: the latest snapshot whole,
 //! the history as the few numbers the graphs need.

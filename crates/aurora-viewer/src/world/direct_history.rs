@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llconversationlog.cpp, newview/llconversationlog.h,
+//   newview/llfloaterconversationpreview.cpp,
+//   newview/llfloaterconversationpreview.h, newview/llfloaterimsession.cpp,
+//   newview/llfloaterimsession.h, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp, newview/llmutelist.cpp,
+//   newview/llmutelist.h, llcommon/lltimer.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's direct-IM history in the World: the manager's
 //! inputs (login, region, gates, answers), its side effects (requests,
 //! files, names, conversation log, deletion) and the history of every

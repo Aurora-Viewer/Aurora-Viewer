@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
+//   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
+//   llprimitive/llprimitive.h, llprimitive/material_codes.h,
+//   llrender/llglstates.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/llagent.cpp, newview/llagent.h, newview/lldrawable.cpp,
+//   newview/lldrawable.h, newview/lldrawpool.h, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/lldrawpooltree.cpp,
+//   newview/lldrawpooltree.h, newview/llface.cpp, newview/llface.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llspatialpartition.cpp, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertexture.cpp,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/pipeline.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! GPU scene synchronisation: geometry cache, per-face draw records,
 //! texture/mesh/material streaming, culling and draw-list building.
 

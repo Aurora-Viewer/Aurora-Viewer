@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
+//     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
+//     LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, llcommon/llassettype.cpp,
+//   llcommon/llassettype.h, newview/llgiveinventory.cpp,
+//   newview/llgiveinventory.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llpanelgroupnotices.cpp, newview/llpanelgroupnotices.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Notices tab (LLPanelGroupNotices, indra/newview/llpanelgroupnotices.cpp,
 //! panel_group_notices.xml, originally LGPL 2.1): the group's notices of
 //! the last 14 days (GroupNoticesListRequest), the one chosen read in full

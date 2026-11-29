@@ -1,3 +1,117 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/alfloaterregiontracker.cpp
+//     Copyright (C) 2014, Alchemy Viewer Project
+//     LGPL 2.1 only
+//   newview/animationexplorer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     LGPL 2.1 only
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentaccess.cpp,
+//   newview/llagentaccess.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llcallingcard.cpp, llui/llchat.h,
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llexperiencelog.cpp, newview/llexperiencelog.h,
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llfloaterbvhpreview.cpp, newview/llfloaterbvhpreview.h,
+//   newview/llfloaterhoverheight.cpp, newview/llfloaterhoverheight.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, newview/llfollowcam.cpp,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp,
+//   llmessage/llinstantmessage.h, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llnotificationscripthandler.cpp,
+//   newview/llnotificationtiphandler.cpp, newview/llpanelgroupcreate.cpp,
+//   newview/llpanelgroupcreate.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llrecentpeople.cpp,
+//   newview/llrecentpeople.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llslurl.cpp, newview/llslurl.h,
+//   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, newview/llteleporthistory.cpp,
+//   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
+//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
+//   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
+//   newview/llviewerchat.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/llworldmap.cpp
+//     Copyright (C) 2001-2026, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h,
+//   newview/fskeywords.cpp, newview/fskeywords.h, newview/fslslbridge.cpp,
+//   newview/fslslbridge.h
+//     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
+//     LGPL 2.1 only
+//   newview/fsslurl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     LGPL 2.1 only
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     LGPL 2.1 or later
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     LGPL 2.1 only
+//   newview/app_settings/growl_notifications.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/teleport_strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Viewer-side world model fed by network events.
 
 pub mod animation_log;

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   llfilesystem/lldir.cpp, llfilesystem/lldir.h, newview/llimview.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llstartup.cpp,
+//   newview/llstartup.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bring a Legacy Viewer's transcripts into Aurora, one way: its files are
 //! only read. The text of a line and the name of a file are the same on
 //! both sides (`format`, `names`), so a line is kept as written; what differs

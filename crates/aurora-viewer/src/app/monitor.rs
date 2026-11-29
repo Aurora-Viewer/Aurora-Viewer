@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h,
+//   newview/llagentui.cpp, newview/llagentui.h, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h
+//     Copyright (C) 2010-2021, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The resource monitor's snapshots (ui/monitor): while Performance shows
 //! its full view, the frame profile, the network probes and the system
 //! sampler measure without a log line, and every half second the app

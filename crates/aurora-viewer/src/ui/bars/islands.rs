@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llpanelpresetscamerapulldown.cpp,
+//   newview/llpanelpresetscamerapulldown.h,
+//   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
+//   llui/llstatgraph.cpp, llui/llstatgraph.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's top bar: glass islands laid over the world instead of a
 //! full-width band (variant A of the bars mockup the human validated). From
 //! the left: the Aurora menu, the bug report (when shown), the place

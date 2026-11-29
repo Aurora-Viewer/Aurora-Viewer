@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/daeexport.cpp
+//     Copyright (C) 2013 Latif Khalifa
+//     Authors: Latif Khalifa, Cinder Biscuits
+//     LGPL 2.1 or later
+//   newview/fsexportperms.cpp
+//     Copyright (C) 2013 Cinder Biscuits
+//     Authors: Cinder Biscuits
+//     LGPL 2.1 or later
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The selection's prims for an export: which ones (the menu's selection,
 //! ColladaExportFloater::addSelectedObjects), what the rights read of each
 //! (`rights::PrimFacts`), and their geometry, copied on the frame thread

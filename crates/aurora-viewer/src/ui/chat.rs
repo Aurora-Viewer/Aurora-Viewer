@@ -1,3 +1,51 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   llcharacter/llanimationstates.cpp, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llchathistory.cpp,
+//   newview/llchathistory.h, llui/llconsole.cpp, llui/llconsole.h,
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterimnearbychat.cpp,
+//   newview/llfloaterimnearbychat.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llimprocessing.cpp, llui/llmultifloater.cpp,
+//   llui/llmultifloater.h, llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, newview/lltoastnotifypanel.cpp,
+//   newview/lltoastnotifypanel.h, llui/llurlentry.cpp, llui/llurlregistry.cpp,
+//   llui/llurlregistry.h, newview/llviewerchat.cpp, newview/llviewerchat.h,
+//   newview/llviewerinput.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2009-2018, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     LGPL 2.1 only
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     Copyright (c) 2011 Arrehn Oberlander
+//     Copyright (c) 2015 Ansariel Hiller
+//     LGPL 2.1 only
+//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Local chat window (nearby chat + instant messages).
 
 mod action_marker;

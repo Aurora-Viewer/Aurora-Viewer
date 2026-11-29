@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl,
+//   newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llface.cpp, newview/llface.h, llprimitive/llmaterial.cpp,
+//   llprimitive/llmaterial.h, llprimitive/llmodel.cpp, llprimitive/llmodel.h,
+//   llprimitive/llprimitive.cpp, llprimitive/llprimitive.h,
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h, llmath/llvolume.cpp,
+//   llmath/llvolume.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/app_settings/shaders/class1/avatar/objectSkinV.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyV.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2005-2022, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Plain data shared between the world and the renderer.
 
 use crate::HudView;

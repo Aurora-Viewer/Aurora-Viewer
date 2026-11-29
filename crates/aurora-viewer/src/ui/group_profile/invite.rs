@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloatergroupinvite.cpp, newview/llfloatergroupinvite.h,
+//   newview/llpanelgroupinvite.cpp, newview/llpanelgroupinvite.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Invite to the group" (LLFloaterGroupInvite / LLPanelGroupInvite,
 //! indra/newview/llpanelgroupinvite.cpp, panel_group_invite.xml, originally
 //! LGPL 2.1): residents chosen with the resident picker, the role they are

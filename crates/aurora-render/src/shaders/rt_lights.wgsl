@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2007-2022, Linden Research, Inc.
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Ray-traced shadows of the local point lights (rt_shadows.rs `Lights`):
 //
 // `cs_lights`, a pixel of the depth prepass at a time: the light it traces,

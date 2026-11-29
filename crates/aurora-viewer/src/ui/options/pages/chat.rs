@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llchathistory.cpp, newview/llchathistory.h, llui/llconsole.cpp,
+//   llui/llconsole.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_preferences_general.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat: nearby chat and conversations, the notifications
 //! of messages (Legacy Viewer: Chat › Notifications, Notifications), the
 //! keyword alerts (panel_preferences_chat.xml, "ChatKeywordAlerts"), the

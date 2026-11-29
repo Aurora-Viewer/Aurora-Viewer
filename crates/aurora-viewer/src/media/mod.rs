@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, llprimitive/llmediaentry.cpp,
+//   llprimitive/llmediaentry.h, newview/llmimetypes.cpp,
+//   newview/llmimetypes.h, newview/llpanelprimmediacontrols.cpp,
+//   newview/llpanelprimmediacontrols.h, llplugin/llpluginclassmedia.cpp,
+//   llplugin/llpluginclassmedia.h, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewermedia.cpp, newview/llviewermedia.h,
+//   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
+//   newview/llviewerparcelmedia.cpp, newview/llviewerparcelmedia.h,
+//   newview/llviewerparcelmediaautoplay.cpp,
+//   newview/llviewerparcelmediaautoplay.h, newview/llvovolume.cpp,
+//   newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel media and media on a prim (shared media), as in Firestorm:
 //!
 //! * LLViewerParcelMedia / LLViewerParcelMediaAutoPlay: the parcel's media

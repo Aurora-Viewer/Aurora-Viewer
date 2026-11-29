@@ -1,3 +1,38 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+//   llcommon/llcriticaldamp.cpp, llmath/llcamera.cpp, llmath/llcamera.h,
+//   llprimitive/object_flags.h, newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llpanelprimmediacontrols.cpp, newview/llpanelprimmediacontrols.h,
+//   newview/lltoolcomp.cpp, newview/lltoolcomp.h, newview/lltoolfocus.cpp,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerinput.cpp,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
+//   newview/llviewermenu.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerwindow.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvmodifiers.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The camera: third person behind the avatar, alt-camera on a point or an
 //! object, sit camera, mouselook, and the animated transitions between them.
 //!
@@ -1113,7 +1148,9 @@ impl Camera {
     }
 
     /// `pstcampos` chat command (cmdline_apply_camera): unlockView, then
-    /// setCameraPosAndFocusGlobal.
+    /// setCameraPosAndFocusGlobal. (indra/newview/chatbar_as_cmdline.cpp,
+    /// originally BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice
+    /// is at the top of `cmdline/mod.rs` and in NOTICE.md.)
     pub fn set_view(&mut self, camera: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
         self.unlock_view(agent, s);
         self.set_camera_pos_and_focus(camera, focus, None, s);

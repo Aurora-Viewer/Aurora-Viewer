@@ -1,3 +1,69 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h,
+//   newview/llavatarrenderinfoaccountant.cpp,
+//   newview/llavatarrenderinfoaccountant.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, llmessage/llcircuit.cpp, llmessage/llcircuit.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h, newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h,
+//   newview/llfloatertos.cpp, newview/llfloatertos.h, newview/llhudeffect.cpp,
+//   newview/llhudeffect.h, newview/llhudeffectlookat.cpp,
+//   newview/llhudeffectlookat.h, newview/llhudeffectresetskeleton.cpp,
+//   newview/llhudeffectresetskeleton.h, newview/llhudeffecttrail.cpp,
+//   newview/llhudeffecttrail.h, newview/llhudobject.cpp,
+//   newview/llhudobject.h, newview/llimview.cpp, newview/llimview.h,
+//   newview/llinventorymodel.cpp, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, newview/lllogininstance.cpp,
+//   newview/lllogininstance.h, newview/llmarketplacefunctions.cpp,
+//   newview/llmarketplacefunctions.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h, newview/llregioninfomodel.cpp,
+//   newview/llregioninfomodel.h, newview/llremoteparcelrequest.cpp,
+//   newview/llremoteparcelrequest.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   llinventory/lltransactionflags.cpp, llinventory/lltransactionflags.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplayname.cpp, newview/llviewerdisplayname.h,
+//   newview/llviewergenericmessage.cpp, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h, newview/llviewerthrottle.cpp,
+//   newview/llviewerthrottle.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
+//   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
+//   llmessage/net.cpp
+//     Copyright (C) 2002-2026, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session task: owns the UDP socket and all simulator circuits,
 //! drives login, capabilities, the event queue and agent updates.
 //!

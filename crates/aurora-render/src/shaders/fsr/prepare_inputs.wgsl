@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 // FSR 3.1 prepare inputs (ffx_fsr3upscaler_prepare_inputs.h): nearest depth
 // of the 3x3 and its motion, the previous frame's depth reconstructed by
 // pushing the nearest depth to where it was, the farthest depth in meters

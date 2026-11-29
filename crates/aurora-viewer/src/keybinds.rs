@@ -1,3 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     LGPL 2.1 only
+//   llui/llchatentry.cpp, llui/llchatentry.h, llui/llmenugl.cpp,
+//   llwindow/llkeyboard.cpp, llwindow/llkeyboard.h,
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llfloaterimcontainer.cpp, newview/llfloaterimcontainer.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermenu.cpp, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+//   newview/app_settings/key_bindings.xml,
+//   newview/skins/default/xui/en/menu_edit.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rebindable controls (Firestorm "Controls > Shortcuts"): each action
 //! has up to two bindings, a keyboard key or a mouse button (middle, back,
 //! forward, others) with optional modifiers. Keys are stored by their winit

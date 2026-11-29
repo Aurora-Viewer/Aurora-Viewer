@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   newview/llchathistory.cpp, newview/llchathistory.h,
+//   newview/llconversationlog.cpp, newview/llconversationlog.h,
+//   newview/llconversationloglist.cpp, newview/llconversationloglist.h,
+//   newview/llimview.cpp, newview/llnotificationhandlerutil.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The conversations and their transcripts: what is written when a line
 //! enters a conversation, and the history put back when it opens, after
 //! Firestorm (LLIMModel::addMessage / logToFile, LLIMSession::loadHistory /

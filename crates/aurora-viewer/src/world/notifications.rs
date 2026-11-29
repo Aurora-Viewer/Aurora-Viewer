@@ -1,3 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llimprocessing.cpp,
+//   newview/llimview.cpp, llmessage/llinstantmessage.h,
+//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llscriptruntimeperms.h,
+//   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, newview/lltoastgroupnotifypanel.cpp,
+//   newview/lltoastgroupnotifypanel.h, newview/lltoastscripttextbox.cpp,
+//   newview/lltoastscripttextbox.h, llui/llurlentry.cpp,
+//   newview/llviewermessage.cpp, llwindow/llwindowwin32.cpp,
+//   llwindow/llwindowwin32.h
+//     Copyright (C) 2009-2018, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_notify_textbox.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notification center: simulator alerts, offers (teleport, friendship,
 //! inventory, group) and script requests (llDialog / llTextBox,
 //! permissions, llLoadURL), with the answers SL expects

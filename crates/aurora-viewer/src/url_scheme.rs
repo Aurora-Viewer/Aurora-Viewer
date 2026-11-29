@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/installers/windows/installer_template.nsi
+//     Copyright 2004-2015, Linden Research, Inc.
+//     LGPL 2.1 only
+//   newview/linux_tools/register_secondlifeprotocol.sh
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The system's `secondlife:` link handler: whether links of web pages open
 //! in this viewer, and the choice to make them so. The Legacy Viewer's
 //! installer asks and writes the class (CreateUrlRegistryEntries,

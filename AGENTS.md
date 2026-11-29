@@ -136,6 +136,56 @@ best implementation for Aurora.
   (parts of some shaders), or the LGPL 2.1 "or (at your option) any later
   version" (`daeexport.cpp`: `originally LGPL 2.1 or later`). A file with
   no licence in its header falls under the sources' `LICENSE` (LGPL 2.1).
+- **The copyright notices travel with the code.** Attributions must be
+  beyond reproach: a ported file names who wrote what it follows, in the file
+  itself, and [NOTICE.md](NOTICE.md) alone is not enough. A `.rs` or `.wgsl`
+  file of `crates/` that ports or follows those sources opens, before its
+  module documentation and followed by a blank line, with this block:
+
+  ```rust
+  // Original copyright notices of the code this file ports or follows, from the
+  // Second Life viewer and Firestorm sources (indra/):
+  //   newview/fsradar.cpp, newview/fsradarentry.cpp
+  //     Copyright (c) 2013 Ansariel Hiller @ Second Life
+  //     LGPL 2.1 only
+  //   newview/llworld.cpp
+  //     Copyright (C) 2010, Linden Research, Inc.
+  //     LGPL 2.1 only
+  // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+  // Project, Inc. Translated to Rust and modified by the Aurora Viewer
+  // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+  // is distributed here under GPL-3.0-or-later.
+  // See NOTICE.md.
+  ```
+
+  - **Every source**, not only the one the module comment names: the files
+    behind a class, a function or a shader you follow, the XUI, settings and
+    data files you take values or texts from, and third-party code carried
+    inside a source (a shader's own author, a library fragment).
+  - **Every holder**, copied from each source's header: all the copyright
+    lines, the "Portions Copyright" ones and their continuation lines, the
+    "wrote this file" of a Beer-Ware notice. No e-mail address in the block.
+    A source without a copyright line is said to have none: never invent a
+    holder, a year or a licence.
+  - **The licence of that header.** The Boost licence text never names
+    itself and reads like MIT: check for "Boost Software License". A header
+    holding two notices (LGPL with an MIT part) states both.
+  - **The right file.** A shader name exists in several `class1` to `class3`
+    folders: name the one you followed, not its stub.
+  - A source added to a file adds its notice in the same PR, and a source no
+    longer followed leaves the block. When in doubt, credit.
+  - A test of `check.ps1` (`ui/about/notice.rs`) fails on a file that names a
+    source (an `indra` path, or `originally LGPL`) without the block. It
+    cannot see a port that names nothing, a missing source or a wrong
+    licence: those are yours to check.
+  - The same care applies outside those two languages (the Maya and Blender
+    plug-ins, scripts, assets). The LSL scripts uploaded to the grid change
+    only with your human's decision, a comment included.
+- **The website lists the same people.** A new author, project, library,
+  asset or licence in [NOTICE.md](NOTICE.md) also goes on the Attributions
+  page of aurora-viewer.org (repository Aurora-Viewer/Aurora-Viewer-Website),
+  in its own PR there, once the viewer's PR is merged. Tell your human if you
+  cannot open it.
 - **Credit the authors of what you port, in the same PR.** Open the header
   of the source file you follow: when its copyright names someone other than
   Linden Research or The Phoenix Firestorm Project (a resident, another
@@ -897,7 +947,7 @@ them):
 | Legacy Viewer fidelity | ✅ files checked: … |
 | Creators' permissions | ✅ same as the Legacy Viewer or stricter, both interface styles |
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
-| Credits | ✅ authors of the ported files in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
+| Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
 | Docs (README, ARCHITECTURE, TASKS) | ✅ |
 
