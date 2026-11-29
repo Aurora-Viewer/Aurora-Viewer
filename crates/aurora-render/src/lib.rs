@@ -25,7 +25,33 @@ mod cutout;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
-pub use device_lost::{GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_poll, is_loss_panic, loss_details};
+mod dlss;
+/// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
+pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
+/// Whether DLSS draws now: Preferences reads it each frame, since Streamline can
+/// refuse after the device opened for it (`DlssSupport::Failed`). Cheap
+/// once the device is open.
+pub fn dlss_support() -> DlssSupport {
+    dlss::support()
+}
+/// Tries DLSS again after Streamline refused it (Preferences' button,
+/// `DlssSupport::Failed`, or under Ray Reconstruction once refused):
+/// Streamline's start is asked again, Ray Reconstruction too, and each
+/// renderer makes its DLSS anew at its next frame. Preferences shows Ready again
+/// only once a feature is made.
+pub fn dlss_retry() {
+    dlss::retry();
+}
+/// DLSS draws in FSR's place: the setting (`RenderSettings::dlss`), unless
+/// `AURORA_DLSS` overrides it for this launch (dlss.rs). Preferences asks
+/// it too, so that its page names what draws.
+pub fn dlss_wanted(setting: bool) -> bool {
+    dlss::wanted(setting)
+}
+pub use device_lost::{
+    GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
+    is_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+};
 mod dof;
 mod drawn_pick;
 mod equirect;
@@ -33,6 +59,7 @@ mod exposure;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
+mod fog;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
@@ -47,6 +74,7 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod motion_blur;
 mod motion_debug;
 mod motion_history;
 mod occlusion;
@@ -62,7 +90,10 @@ pub mod pipeline_cache;
 mod portal_tests;
 pub mod present;
 pub mod preview;
+mod preview_blend;
 mod preview_mesh;
+mod preview_mips;
+mod preview_veil;
 pub mod probes;
 pub mod projector_shadows;
 mod readback;
@@ -73,12 +104,14 @@ mod rlva;
 mod rt_flags_tests;
 mod rt_gi_counts;
 mod rt_gi_probes;
+mod rt_levels;
 mod rt_light_changes;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
 pub mod shadow_cull;
 mod shadow_merge;
+mod shutter;
 mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
@@ -86,6 +119,7 @@ pub mod spirv_fix;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
+mod sun_shafts;
 #[cfg(test)]
 mod terrain_tests;
 #[cfg(test)]
@@ -145,14 +179,41 @@ pub use contact_shadows::tile_reach as contact_tile_reach;
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};
-pub use film_readback::{FilmFrame, FilmRequest, overlay_rect};
+pub use film_readback::{FilmFrame, FilmRequest, Shutter, overlay_rect};
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
 pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
 pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
+/// The window's settings trace nothing for DLSS Ray Reconstruction
+/// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
+/// chosen and ready.
+pub use renderer::rr_untraced as dlss_rr_untraced;
 pub use renderer::{CASCADES, RenderError};
+
+/// DLSS Ray Reconstruction can be chosen: the device was opened with its
+/// extensions and Streamline did not refuse it (dlss.rs).
+pub fn dlss_rr_ready() -> bool {
+    dlss::rr_ready()
+}
+/// The device was opened with DLSS Ray Reconstruction's extensions
+/// (dlss.rs).
+pub fn dlss_rr_device() -> bool {
+    dlss::rr_device()
+}
+/// Streamline offered DLSS Ray Reconstruction on this device, then refused it (its
+/// feature, or the video memory): [`dlss_retry`] asks again. Unlike Streamline
+/// saying it is not available there, which no retry changes (dlss.rs).
+pub fn dlss_rr_refused() -> bool {
+    dlss::rr_refused_here()
+}
+/// DLSS Ray Reconstruction refused for a photo or film frame on this device:
+/// the captures draw super resolution, the window keeps it, until
+/// [`dlss_retry`], another model or the next device (dlss.rs).
+pub fn dlss_rr_snapshot_refused() -> bool {
+    dlss::snapshot_rr_refused_here()
+}
 // What a tile of a photo draws around what it keeps for the soft shadows.
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
 pub use textures::{MASK_CUTOFF, MipLevel, alpha_coverage, build_mips, build_mips_alpha_weighted, preserve_alpha_coverage};
@@ -306,6 +367,8 @@ mod shader_tests {
     #[test]
     fn asset_preview_shader_is_valid() {
         validate(include_str!("shaders/preview.wgsl"));
+        validate(include_str!("shaders/preview_outline.wgsl"));
+        validate(include_str!("shaders/preview_mips.wgsl"));
     }
 
     #[test]

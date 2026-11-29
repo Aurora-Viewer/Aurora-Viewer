@@ -485,7 +485,7 @@ pub(crate) struct WaterGpu {
     pub view: wgpu::TextureView,
     pub caustics_view: wgpu::TextureView,
     wake: crate::water_wake::WakeGpu,
-    /// The wind sea's finer maps (frame group binding 33).
+    /// The wind sea's finer maps (frame group binding 36).
     ocean_gpu: crate::water_ocean_gpu::OceanGpu,
     event_count: u32,
     caustics_pipeline: wgpu::RenderPipeline,
@@ -1097,7 +1097,7 @@ impl WaterGpu {
         resized
     }
 
-    /// The wind sea's finer maps (frame group binding 33).
+    /// The wind sea's finer maps (frame group binding 36).
     pub fn ocean_view(&self) -> &wgpu::TextureView {
         &self.ocean_gpu.view
     }

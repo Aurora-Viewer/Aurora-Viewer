@@ -3,7 +3,8 @@
 //! text in the chat, and ban them. Port of FSParticipantList's menu
 //! (indra/newview/fsparticipantlist.cpp: isGroupModerator, hasAbilityToBan,
 //! canBanSelectedMember, menu_participant_list.xml) and
-//! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp).
+//! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp), both
+//! originally LGPL 2.1.
 //!
 //! The voice items of the Legacy Viewer's submenu are not here: Aurora's
 //! group calls have no moderator controls yet.

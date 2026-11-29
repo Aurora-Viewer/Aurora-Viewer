@@ -1310,6 +1310,57 @@ fn blender_live_transport_handshake_errors_reconnect_and_latest_slot() {
     drop(owner);
 }
 
+/// While the GPU device is replaced the add-on is asked to send again, and the
+/// same revision is taken once the new device is there (without a GPU here:
+/// the images are not staged).
+#[test]
+fn blender_live_transport_asks_again_while_the_gpu_device_is_replaced() {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("port");
+    let port = listener.local_addr().expect("address").port();
+    let (shared, thread) = transport::start_listener(
+        listener,
+        TEST_KEY.to_owned(),
+        supported(),
+        Default::default(),
+        egui::Context::default(),
+        None,
+    )
+    .expect("server");
+    let mut live = Live {
+        server: Some(Server {
+            shared: shared.clone(),
+            thread: Some(thread),
+            _token: None,
+        }),
+        ..Default::default()
+    };
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connect");
+    stream.set_read_timeout(Some(Duration::from_secs(5))).expect("timeout");
+    stream.write_all(&greeting()).expect("magic");
+    let mut reader = BufReader::new(stream.try_clone().expect("reader"));
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("hello");
+    let mut send = |revision: u64| -> serde_json::Value {
+        let mut value = triangle();
+        value["revision"] = revision.into();
+        let bytes = serde_json::to_vec(&value).expect("snapshot");
+        stream.write_all(&(bytes.len() as u32).to_le_bytes()).expect("length");
+        stream.write_all(&bytes).expect("data");
+        line.clear();
+        reader.read_line(&mut line).expect("reply");
+        serde_json::from_str(&line).expect("JSON reply")
+    };
+    assert_eq!(send(1)["ok"], true);
+    live.forget_gpu();
+    let refused = send(2);
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["retry"], true);
+    assert_eq!(shared.latest.lock().as_ref().expect("kept").revision, 1);
+    live.gpu_reset(None);
+    assert_eq!(send(2)["ok"], true);
+    assert_eq!(live.take_latest().expect("latest").revision, 2);
+}
+
 /// The listener thread shares the GPU's staging memory: the viewer's exit
 /// waits for it, an add-on connected or not, and whatever the thread held is
 /// released when the wait is over.
@@ -1664,6 +1715,36 @@ fn blender_live_change_times_follow_each_source() {
     assert!(live.changed[&ids[1]].1 > first[1].1, "and a new time");
     live.stop();
     assert!(live.changed.is_empty() && live.received_at.is_none(), "Stop forgets the times");
+}
+
+/// A texture repaint or a material change refreshes the card (its thumbnail
+/// and its time), though the geometry and the surface colour stay the same.
+#[test]
+fn blender_live_digest_follows_materials_and_textures() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let digest = |value: &serde_json::Value| prepare(value).expect("snapshot").sources[0].digest;
+    let mut value = static_triangle();
+    value["images"] = serde_json::json!([{"width":1,"height":1,"rgba":STANDARD.encode([255, 0, 0, 255])}]);
+    value["meshes"][0]["faces"][0]["color"] = serde_json::json!([1.0, 1.0, 1.0, 1.0]);
+    value["meshes"][0]["faces"][0]["material"] = serde_json::json!({
+        "metallic":0.0,"roughness":0.5,"emissive":[0,0,0],"double_sided":false,
+        "alpha_mode":"OPAQUE","textures":[0,null,null,null]
+    });
+    let first = digest(&value);
+    assert_eq!(digest(&value), first, "the same snapshot keeps its digest");
+    let mut painted = value.clone();
+    painted["images"][0]["rgba"] = STANDARD.encode([0, 0, 255, 255]).into();
+    assert_ne!(digest(&painted), first, "a repainted texture");
+    let mut rougher = value.clone();
+    rougher["meshes"][0]["faces"][0]["material"]["roughness"] = 0.9.into();
+    assert_ne!(digest(&rougher), first, "a PBR factor");
+    let mut moved = value.clone();
+    moved["meshes"][0]["faces"][0]["material"]["transforms"] =
+        serde_json::json!([[0.5, 0, 1, 1, 0], [0, 0, 1, 1, 0], [0, 0, 1, 1, 0], [0, 0, 1, 1, 0]]);
+    assert_ne!(digest(&moved), first, "a texture transform");
+    let mut plain = value.clone();
+    plain["meshes"][0]["faces"][0]["material"] = serde_json::Value::Null;
+    assert_ne!(digest(&plain), first, "a material removed");
 }
 
 #[test]

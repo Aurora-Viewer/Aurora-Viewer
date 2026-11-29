@@ -932,6 +932,21 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
 }
 
+// What a blended face opaque to the eye adds to the encoded normal's y in
+// Ray Reconstruction's copy of the motion (dlss_guides.wgsl holds the same
+// value): the encoded normal itself lies within 0 and 1.
+const NORMAL_RR_FACE: f32 = 2.0;
+
+// fs_depth_contact_normal with the normal marked (renderer.rs `RrInputs`,
+// `rr_blend`): the guides take this face's normal there.
+@fragment
+fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    _ = depth_contact(in.record, in.uv, in.world_pos);
+    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
+    return n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0);
+}
+
 // Within how far of the solid surface behind it a fading blended texel
 // rises out of that surface in the occlusion's depth (m); not at all from
 // twice that.
@@ -2197,6 +2212,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     col = rez_apply(rec, in, m.n, col);
     if (!hazed || water_fogs_source(in.world_pos)) {
         col = apply_fog(col, in.world_pos);
+    } else {
+        // a classic sky's haze is ll_haze's: the weather's fog over it
+        col = weather_fog(col, in.world_pos);
     }
     var s: Shaded;
     col = debug_view(col, in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
@@ -2231,6 +2249,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     }
     s.roughness = mix(s.roughness, 1.0, white);
     s.metallic *= 1.0 - white;
+    g_albedo = mix(m.color.rgb, vec3<f32>(1.0), white);
     return s;
 }
 
@@ -2290,7 +2309,13 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
 struct GOut {
     @location(0) color: vec4<f32>,
     @location(1) gbuf: vec4<f32>,
+    // the base colour, for DLSS Ray Reconstruction's albedo guides: its
+    // target is there only when that asks for it (AURORA_DLSS_RR)
+    @location(2) albedo: vec4<f32>,
 };
+
+// The base colour the shading took, kept for GOut.albedo.
+var<private> g_albedo: vec3<f32> = vec3<f32>(0.0);
 
 // Variants writing normal / roughness / metallic for screen-space reflections.
 @fragment
@@ -2299,6 +2324,7 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, 1.0);
     o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -2312,6 +2338,7 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, alpha);
     o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -4153,6 +4180,39 @@ fn fs_shore(in: ShadowOut, @builtin(front_facing) front: bool) -> @location(0) v
     return vec2<f32>(in.world_pos.z - bitcast<f32>(shadow_params.kind.y), select(0.0, 1.0, front));
 }
 
+// ------------------------------------------------------ the fog's walls
+// Aurora Weather's fog flows (fog.rs `Flow`): the solid cells of a grid
+// around the camera, drawn with `vs_shadow` from above and from two sides
+// (each face is seen edge on from one of them at most): every texel of a
+// face marks its cell with this drawing's stamp (times two, plus 1 for an
+// opaque face: what stops the local lights' light in the fog too), so that
+// no clear is needed between two of them. A texel transparent enough to let
+// the light through lets the fog through; glass does not, but lets the
+// light through.
+struct FogVoxelGrid {
+    origin: vec4<f32>,  // xyz the grid's corner (m), w a cell's side (m)
+    dims: vec4<u32>,    // cells x, y, z; w this drawing's stamp
+};
+
+@group(3) @binding(2) var fog_voxels: texture_storage_3d<r32uint, write>;
+@group(3) @binding(3) var<uniform> fog_voxel_grid: FogVoxelGrid;
+
+@fragment
+fn fs_fog_voxel(in: ShadowOut) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    portal_clip(rec, in.world_pos);
+    let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && alpha < 0.02) { discard; }
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < rec.params.w) { discard; }
+    let c = (in.world_pos - fog_voxel_grid.origin.xyz) / fog_voxel_grid.origin.w;
+    let dims = vec3<f32>(fog_voxel_grid.dims.xyz);
+    if (any(c < vec3<f32>(0.0)) || any(c >= dims)) { discard; }
+    let opaque = (rec.flags.x & FLAG_ALPHA_BLEND) == 0u || alpha >= 0.9;
+    textureStore(fog_voxels, vec3<i32>(floor(c)), vec4<u32>(fog_voxel_grid.dims.w * 2u + select(0u, 1u, opaque), 0u, 0u, 0u));
+    // (the target is a stand-in, discarded with the pass)
+    return vec4<f32>(0.0);
+}
+
 // --------------------------------------------------------------- particles
 
 const PART_EMISSIVE: u32 = 1u;
@@ -4267,11 +4327,16 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         let gap = distance(sp, frame.camera_pos.xyz) - distance(in.world_pos, frame.camera_pos.xyz);
         alpha *= clamp(gap / max(frame.cam_right.w, 0.01), 0.0, 1.0);
     }
-    col = apply_fog(col, in.world_pos);
+    let additive = (in.flags & PART_ADDITIVE) != 0u;
+    if (additive) {
+        col = apply_fog_additive(col, in.world_pos);
+    } else {
+        col = apply_fog(col, in.world_pos);
+    }
     if (alpha < 0.002) {
         discard;
     }
-    if ((in.flags & PART_ADDITIVE) != 0u) {
+    if (additive) {
         // premultiplied blend with zero alpha = additive
         return vec4<f32>(col * alpha, 0.0);
     }
@@ -4364,6 +4429,7 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
     if(!is_classic_sky() || water_fogs_source(in.world_pos)){col=apply_fog(col,in.world_pos);}
+    else{col=weather_fog(col,in.world_pos);}
     return vec4<f32>(col, 1.0);
 }
 
@@ -4373,6 +4439,18 @@ fn fs_impostor_depth(in: SpriteOut) {
     if (impostor_sample(in).a < 0.5) {
         discard;
     }
+}
+
+// No motion and no normal of its own where the card is drawn (Ray
+// Reconstruction's copy of the motion): the pixel reads as one the prepass
+// left, which is moved by the camera through the card's depth
+// (dlss_motion.wgsl), not by the motion of what lies behind the card.
+@fragment
+fn fs_impostor_still(in: SpriteOut) -> @location(0) vec4<f32> {
+    if (impostor_sample(in).a < 0.5) {
+        discard;
+    }
+    return vec4<f32>(0.0);
 }
 
 @fragment
@@ -4386,6 +4464,8 @@ fn fs_impostor_g(in: SpriteOut) -> GOut {
     o.color = impostor_color(in);
     // matte, not metallic: no screen-space reflection on the card
     o.gbuf = vec4<f32>(oct_encode(in.normal), 1.0, 0.0);
+    // (the picture was taken lit: its colour stands for the albedo)
+    o.albedo = vec4<f32>(min(o.color.rgb, vec3<f32>(1.0)), 1.0);
     return o;
 }
 

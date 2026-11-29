@@ -66,19 +66,33 @@ fn normal_at(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let dr2 = depth_at(pixel + vec2<i32>(2, 0));
     let du2 = depth_at(pixel - vec2<i32>(0, 2));
     let dd2 = depth_at(pixel + vec2<i32>(0, 2));
+    // A neighbour in the sky (reversed depth: 0) is infinitely far, its
+    // place a division by zero: the other side is taken, and a pixel with
+    // the sky on both sides (a strand of hair, the tip of a leaf one pixel
+    // wide against the sky) faces the eye. A NaN normal there reaches the
+    // denoiser's guide, the suspect for the black blocks on an RX 9070 XT
+    // (#5173).
     var dx: vec3<f32>;
-    if (abs(2.0 * dr - dr2 - depth) < abs(2.0 * dl - dl2 - depth)) {
+    if (dl <= 0.0 || (dr > 0.0 && abs(2.0 * dr - dr2 - depth) < abs(2.0 * dl - dl2 - depth))) {
         dx = from_eye(pixel + vec2<i32>(1, 0), dr) - here;
     } else {
         dx = here - from_eye(pixel - vec2<i32>(1, 0), dl);
     }
     var dy: vec3<f32>;
-    if (abs(2.0 * dd - dd2 - depth) < abs(2.0 * du - du2 - depth)) {
+    if (du <= 0.0 || (dd > 0.0 && abs(2.0 * dd - dd2 - depth) < abs(2.0 * du - du2 - depth))) {
         dy = from_eye(pixel + vec2<i32>(0, 1), dd) - here;
     } else {
         dy = here - from_eye(pixel - vec2<i32>(0, 1), du);
     }
-    var n = normalize(cross(dy, dx));
+    let c = cross(dy, dx);
+    // The sky on both sides of an axis leaves no surface to follow: the
+    // pixel faces the eye. Decided on the depths, not by testing the
+    // normal for a NaN, which a driver may fold away (object.wgsl
+    // `blend_nan`).
+    var n = -normalize(here);
+    if ((dl > 0.0 || dr > 0.0) && (du > 0.0 || dd > 0.0) && dot(c, c) > 0.0) {
+        n = normalize(c);
+    }
     if (dot(n, here) > 0.0) {
         n = -n;
     }
