@@ -561,7 +561,8 @@ pub(super) fn home_menu(resp: &egui::Response, p: &Palette, can_set_home: bool) 
 /// "Show the L$ balance" alone. The Legacy Viewer keeps it in the status
 /// bar's right click (menu_hide_navbar.xml), which is still there once the
 /// balance is hidden; here the online status block's right click carries it
-/// too, since a hidden balance block is not drawn and has no right click.
+/// too (its left click a toggle of its own, `islands::account_part`), since
+/// a hidden balance block is not drawn and has no right click.
 pub(super) fn balance_switch(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
     let shown = st.show_balance;
     if menu::check(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), shown, true) {
