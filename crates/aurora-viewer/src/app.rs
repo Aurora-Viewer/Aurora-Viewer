@@ -23588,6 +23588,14 @@ impl ApplicationHandler for App {
                 if value == "avatars/1:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;
                 }
+                // the first arrival effect chosen: its help and the
+                // local-only warning under the drop-down
+                if value == "fun:arrival" {
+                    self.settings.arrival_effect = crate::arrival::EFFECTS
+                        .first()
+                        .and_then(|e| crate::arrival::Effect::named(e.id))
+                        .unwrap_or_default();
+                }
                 if value == "inventory:recent-period" {
                     self.settings.inventory.recent_hours = 7 * 24;
                 }

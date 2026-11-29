@@ -8861,6 +8861,9 @@ failure. Grid validation and any paid upload are performed by the human.
   spaced in it: `AURORA_CAPTURE_FRAMES` 700 to 815, every frame, make a
   30 fps clip. Capture around frames 725 (the fall), 740 (the impact),
   760 (the open door).
+- **`AURORA_DEMO_OPTIONS=fun:arrival`**: Preferences › Just for fun with
+  the first arrival effect chosen (in the demo's settings only): its help
+  and the amber "Only you see it" warning show under the drop-down.
 - **`AURORA_DEMO_DELIVERY=1|several|open|history`**: the Marketplace inbox
   (Received items) appears at frame 600 with an earlier purchase, which is
   not announced; at 700 a new delivery lands in it the way the server's

@@ -7911,6 +7911,7 @@ ui-options-fun-arrival-effect-help = 自分のアバターがテレポートで�
 ui-options-fun-arrival-none = なし
 ui-options-fun-arrival-drop-pod = 降下ポッド
 ui-options-fun-arrival-drop-pod-help = ポッドが空から降ってきて立っている場所に着地し、扉を開けてあなたを出したあと、地面に沈んで消えます。頭上が開けた空である必要があります。
+ui-options-fun-arrival-local-only = あなたにしか見えません：エフェクトはあなたの画面だけで再生されます。ほかの住人には、どのビューアーでも、いつもどおりにアバターが到着するように見えます。
 ui-options-fun-arrival-reduced-motion = 「アニメーションを減らす」がオンです：エフェクトは画面を揺らさずに再生されます。
 ui-fun-cat-warning-title = 点滅する光にご注意ください
 ui-fun-cat-warning-body = この先は点滅します。音楽に合わせて、画面全体の色と明るさがとてもすばやく変わります。光過敏性てんかんのある方は、これまで発作がなくても、発作を起こすおそれがあります。

@@ -8023,6 +8023,7 @@ ui-options-fun-arrival-effect-help = L’allure des arrivées de votre propre av
 ui-options-fun-arrival-none = Aucun
 ui-options-fun-arrival-drop-pod = Capsule
 ui-options-fun-arrival-drop-pod-help = Une capsule tombe du ciel, se pose là où vous êtes, ouvre sa porte et vous laisse sortir, puis s’enfonce dans le sol. Il lui faut le ciel libre au-dessus de vous.
+ui-options-fun-arrival-local-only = Vous seul le voyez : l’effet ne se joue que sur votre écran. Les autres résidents, quel que soit leur viewer, voient votre avatar arriver comme d’habitude.
 ui-options-fun-arrival-reduced-motion = « Réduire les animations » est activé : les effets se jouent sans secouer la vue.
 ui-fun-cat-warning-title = Attention : lumières clignotantes
 ui-fun-cat-warning-body = La suite clignote : toute la vue change de couleur et de luminosité très vite, au rythme d’une musique. Cela peut déclencher des crises chez les personnes atteintes d’épilepsie photosensible, même sans aucun antécédent.

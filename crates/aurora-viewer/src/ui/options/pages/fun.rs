@@ -51,6 +51,8 @@ pub fn page(cx: &mut Cx) {
         );
         if let Some(e) = cx.s.arrival_effect.entry() {
             cx.note((e.help)());
+            // drawn here only: say so plainly, so nobody counts on others seeing it
+            cx.warning(tr!("ui-options-fun-arrival-local-only"));
         }
     });
 }

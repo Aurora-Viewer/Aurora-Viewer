@@ -8015,6 +8015,7 @@ ui-options-fun-arrival-effect-help = What your own avatar's teleport arrivals lo
 ui-options-fun-arrival-none = None
 ui-options-fun-arrival-drop-pod = Drop pod
 ui-options-fun-arrival-drop-pod-help = A pod streaks down from the sky, lands where you stand, opens its door and lets you out, then sinks into the ground. It needs open sky above you.
+ui-options-fun-arrival-local-only = Only you see it: the effect plays on your screen alone. Other residents, in any viewer, see your avatar arrive as usual.
 ui-options-fun-arrival-reduced-motion = "Reduce animations" is on: the effects play without shaking the view.
 ui-fun-cat-warning-title = Flashing lights ahead
 ui-fun-cat-warning-body = What comes next flashes: the whole view changes color and brightness very quickly, in time with music. It can trigger seizures in people with photosensitive epilepsy, even in someone who never had one.
