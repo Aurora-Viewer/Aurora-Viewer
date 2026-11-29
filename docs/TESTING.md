@@ -16202,7 +16202,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_LOD_FADE=0` or `1` | Overrides the "Smooth detail changes" setting (Graphics › Quality): 0 swaps the levels of detail at once, as the other viewers do |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
-| `AURORA_ARRIVAL_EFFECT=none\|drop-pod` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
+| `AURORA_ARRIVAL_EFFECT=none\|<effect>` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
@@ -16985,11 +16985,13 @@ What the inventory must show with these scenarios:
   AURORA_CAPTURE_FRAMES=600,1100`: the sky is tinted in the second capture
   only; break `object.wgsl` too and the second capture keeps the first's
   look, with the error in chat.
-- **`AURORA_ARRIVAL_EFFECT=none|drop-pod`** (`crate::arrival::Effect::for_launch`):
+- **`AURORA_ARRIVAL_EFFECT=none|<effect>`** (`crate::arrival::Effect::for_launch`):
   the teleport arrival effect of this launch only, whatever the setting
-  says, so that a test does not change the shared settings. `drop-pod` (or
-  `pod`) plays the drop pod after each teleport of our own avatar on a grid
-  or in the demo; `none` turns it off. Any other value leaves the setting.
+  says, so that a test does not change the shared settings. `<effect>` is
+  an effect's name in `arrival::EFFECTS` (case, dashes and spaces aside)
+  or one of its aliases, and plays after each teleport of our own avatar
+  on a grid or in the demo: today `drop-pod` (or `pod`); `1` the first
+  effect; `none` turns it off. Any other value leaves the setting.
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer
   statistics to the region's `ViewerStats` capability once the agent has
