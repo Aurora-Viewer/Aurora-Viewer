@@ -401,7 +401,8 @@ pub fn search_text_edit_with_margin(
 /// into it, whose drag selects nothing else. A second click, into the field
 /// that holds the keyboard, places the caret, and its drag selects.
 /// Port of LLLineEditor's `mSelectAllonFocusReceived`
-/// (indra/llui/lllineeditor.cpp: `setFocus` selects all, `handleMouseDown`
+/// (indra/llui/lllineeditor.cpp, originally LGPL 2.1: `setFocus` selects all,
+/// `handleMouseDown`
 /// skips the caret placement and the mouse capture while the field does not
 /// hold the keyboard),
 /// which the Legacy Viewer's search and filter fields set

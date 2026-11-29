@@ -82,7 +82,8 @@ impl Radio {
 }
 
 /// Port of LLViewerAudio's stream fading (indra/newview/llvieweraudio.cpp,
-/// FSFadeAudioStream, FSAudioMusicFadeIn / FSAudioMusicFadeOut): a station
+/// originally LGPL 2.1; FSFadeAudioStream, FSAudioMusicFadeIn /
+/// FSAudioMusicFadeOut): a station
 /// that changes fades out, then the next one fades in. Stopping by hand,
 /// turning the Music channel off or logging out cuts at once
 /// (stopInternetStreamWithAutoFade); starting a station, by hand or with

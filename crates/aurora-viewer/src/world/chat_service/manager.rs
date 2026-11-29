@@ -1,6 +1,7 @@
 //! The manager's state, its inputs and queries, and the manager loop.
 //! Port of LLChatServiceHistory's runtime and of its `manager` coroutine
-//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5).
+//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5, originally LGPL
+//! 2.1).
 
 use super::sync::Pass;
 use super::{

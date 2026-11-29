@@ -7042,8 +7042,41 @@ impl App {
         self.rain_sound_dt = Instant::now();
     }
 
-    /// StreamTitleDisplay::checkMetadata (streamtitledisplay.cpp): the title
-    /// in nearby chat or in a notice, and on a script channel when asked.
+    // ----------------------------------------------------------------------------
+    // Notice of indra/newview/streamtitledisplay.cpp, kept as its licence asks:
+    //
+    // Copyright (c) 2010 Katharine Berry All rights reserved.
+    // Copyright (c) 2013 Cinder Roxley <cinder.roxley@phoenixviewer.com>
+    //
+    // Redistribution and use in source and binary forms, with or
+    // without modification, are permitted provided that the following
+    // conditions are met:
+    //
+    //   1. Redistributions of source code must retain the above copyright
+    //      notice, this list of conditions and the following disclaimer.
+    //   2. Redistributions in binary form must reproduce the above
+    //      copyright notice, this list of conditions and the following
+    //      disclaimer in the documentation and/or other materials provided
+    //      with the distribution.
+    //   3. Neither the name Katharine Berry nor the names of any contributors
+    //      may be used to endorse or promote products derived from this
+    //      software without specific prior written permission.
+    //
+    // THIS SOFTWARE IS PROVIDED BY KATHARINE BERRY AND CONTRIBUTORS "AS IS"
+    // AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+    // THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+    // PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL KATHARINE BERRY OR CONTRIBUTORS
+    // BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+    // CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+    // SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+    // INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+    // CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+    // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+    // THE POSSIBILITY OF SUCH DAMAGE.
+    // ----------------------------------------------------------------------------
+    /// StreamTitleDisplay::checkMetadata (streamtitledisplay.cpp, originally
+    /// BSD-3-Clause: its notice is above and in NOTICE.md): the title in
+    /// nearby chat or in a notice, and on a script channel when asked.
     fn tell_stream_title(&mut self, title: &str) {
         let a = &self.settings.audio;
         match a.stream_title {
@@ -13167,6 +13200,14 @@ impl App {
             env.sun_dir = sun;
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
+        // DLSS that Streamline refused after the device opened for it: FSR draws,
+        // and Preferences says so (the other states are fixed at the start)
+        if matches!(
+            self.options_ui.dlss,
+            aurora_render::DlssSupport::Ready | aurora_render::DlssSupport::Failed
+        ) {
+            self.options_ui.dlss = aurora_render::dlss_support();
+        }
         if in_world {
             // what the sky source is: region, day cycle, altitude track, preset
             let key = {

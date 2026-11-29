@@ -7,8 +7,9 @@
 //!
 //! Port of the multi-selection of FSFloaterPoser's joint lists
 //! (FSFloaterPoser::getUiSelectedPoserJoints, setSelectedJointsRotation and
-//! setSelectedJointsPosition, indra/newview/fsfloaterposer.cpp), which the
-//! pose editor already follows; the Legacy Viewer has no animation editor.
+//! setSelectedJointsPosition, indra/newview/fsfloaterposer.cpp, originally
+//! LGPL 2.1), which the pose editor already follows; the Legacy Viewer has
+//! no animation editor.
 use super::*;
 
 impl Editor {

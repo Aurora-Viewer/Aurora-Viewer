@@ -3,7 +3,7 @@
 //! confirmBanFromAllGroups, callbackBanFromAllGroups and
 //! banFromAllGroupsCoro (indra/newview/llgroupactions.cpp), with the
 //! muting of the server's ejection alerts of process_alert_core
-//! (indra/newview/llviewermessage.cpp).
+//! (indra/newview/llviewermessage.cpp), both originally LGPL 2.1.
 //!
 //! The network sends one group after the other (`NetCommand::BanInGroups`);
 //! each answer comes back here, which keeps our copy of the group's bans,

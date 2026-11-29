@@ -2,7 +2,8 @@
 //! see what is behind them or find what costs the frame (Advanced ›
 //! Rendering types). Port of the render types of the Legacy Viewer's
 //! Develop menu (LLPipeline::toggleRenderTypeControl, render_type_from_string
-//! in indra/newview/llviewermenu.cpp): not saved, all drawn again at each
+//! in indra/newview/llviewermenu.cpp, originally LGPL 2.1): not saved, all
+//! drawn again at each
 //! launch, as there.
 //!
 //! Each object falls in one kind, as the Legacy Viewer's drawables do:
