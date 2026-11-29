@@ -46,7 +46,8 @@ The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
 the Second Life viewer sources (originally LGPL 2.1).
 The `character/bake/` subdirectory contains the same sources' TGA skin,
-clothing and visibility masks, used by the local wearable preview.
+clothing and visibility masks, used by the local wearable preview (see
+"Second Life viewer artwork" below for these images and the avatar meshes).
 The Maya plug-in's ZIP bundles the same `avatar_skeleton.xml`, as does the
 Blender extension, which retains its
 provenance in `blender/aurora_live/SKELETON-NOTICE.txt`.
@@ -55,7 +56,8 @@ The terrain alpha ramp (`crates/aurora-render/src/terrain_alpha_ramp.r8`) is the
 decoded 256-square linear grayscale image from Firestorm's
 `indra/newview/skins/default/textures/alpha_gradient_2d.j2c` (source revision
 `003e22b6`), Copyright Linden Research, Inc., originally LGPL 2.1 and distributed
-here under GPL-3.0-or-later as described above. Rows are retained top-down.
+here under GPL-3.0-or-later as described above, or as "Second Life viewer
+artwork" below says. Rows are retained top-down.
 
 The RLVa command parser, restriction rules, inventory conventions and camera
 behaviors in `crates/aurora-viewer/src/world/rlva/` and `world/rlva.rs` follow
@@ -66,6 +68,49 @@ Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`, and
 (`indra/newview/llviewerinventory.cpp`) and `RlvPredIsEqualOrLinkedItem`
 (`rlvcommon.cpp`): Copyright © 2009-2020 Kitty Barnett, originally LGPL 2.1, distributed here under
 GPL-3.0-or-later as described above.
+
+## Second Life viewer artwork
+
+A few files taken from the Second Life viewer sources are images, meshes and
+animations rather than source code:
+
+- the avatar meshes (`*.llm`) of `crates/aurora-viewer/assets/character/` and
+  the TGA skin, clothing and visibility masks of its `bake/` folder, unchanged;
+- the four walk and run animations of
+  `crates/aurora-viewer/assets/animations/locomotion/`, unchanged;
+- the terrain alpha ramp `crates/aurora-render/src/terrain_alpha_ramp.r8`:
+  the image `alpha_gradient_2d.j2c` decoded to raw 8-bit rows, top-down.
+
+They carry no notice of their own. The sources hold two: the LGPL 2.1 for the
+source code (`LICENSE`, `doc/LICENSE-source.txt`), under which this file
+credits them, and the one below for the viewer's artwork
+(`doc/LICENSE-logos.txt`). Where it is this second notice that governs one of
+these files, that file is distributed here under the Creative Commons licence
+the notice names, not under the GPL, and the notice is reproduced as it asks:
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Second Life(TM) Viewer Artwork.  Copyright (C) 2008 Linden Research, Inc.
+
+Linden Research, Inc. ("Linden Lab") licenses the Second Life viewer
+artwork and other works in the files distributed with this Notice under
+the Creative Commons Attribution-Share Alike 3.0 License, available at
+http://creativecommons.org/licenses/by-sa/3.0/legalcode.  For the license
+summary, see http://creativecommons.org/licenses/by-sa/3.0/.
+
+Notwithstanding the foregoing, all of Linden Lab's trademarks, including
+but not limited to the Second Life brand name and Second Life Eye-in-Hand
+logo, are subject to our trademark policy at
+http://secondlife.com/corporate/brand/trademark/.
+
+If you distribute any copies or adaptations of the Second Life viewer
+artwork or any other works in these files, you must include this Notice
+and clearly identify any changes made to the original works.  Include
+this Notice and information where copyright notices are usually included,
+for example, after your own copyright notice acknowledging your use of
+the Second Life viewer artwork, in a text file distributed with your
+program, in your application's About window, or on a credits page for
+your work.
 
 ## Authors of the ported code
 
@@ -149,7 +194,7 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | Tycho-2 Catalogue — Høg E. et al. 2000 (A&A 355, L27; https://archive.eso.org/ASTROM/TYC-2/data/, CDS I/259); the naked-eye stars and a map of the fainter ones, made by `scripts/generate-star-catalog.py`, with V and B-V for its 50 brightest or colourless stars from the Hipparcos Catalogue (ESA 1997, ESA SP-1200) (built into the executable; origin and changes in [README.md](assets/stars/README.md)) | `assets/stars/stars.bin`, `assets/stars/milky_way.bin` | BSD-2-Clause, agreed by its lead author in 2015 ([LICENSE-TYCHO2.md](assets/stars/LICENSE-TYCHO2.md)) |
 | Cloud noise textures (128^3 base, 32^3 detail, 2D curl), made by `crates/aurora-render/examples/generate_cloud_noise.rs`, a CPU port of the noise generators of `clouds.wgsl` that follows the octaves and weights of sebh/TileableVolumeNoise (Copyright (c) 2017 Sébastien Hillaire, MIT; https://github.com/sebh/TileableVolumeNoise) (built into the executable) | `assets/clouds/cloud_noise.bin` | Generated by Aurora Viewer code: GPL-3.0-or-later; the recipe's MIT notice: section "Tileable volume noise by Sébastien Hillaire" below |
 | Aurora wolf logo and silhouette | `assets/branding/` | Part of Aurora Viewer, GPL-3.0-or-later |
-| Four modern native walk/run animations, Copyright Linden Research, Inc., unmodified from Firestorm's `indra/newview/app_settings/static_assets/` at revision `f9401764e4e98aa3800749044a152cb4dcf75437` (provenance in the directory's README) | `crates/aurora-viewer/assets/animations/locomotion/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| Four modern native walk/run animations, Copyright Linden Research, Inc., unmodified from Firestorm's `indra/newview/app_settings/static_assets/` at revision `f9401764e4e98aa3800749044a152cb4dcf75437` (provenance in the directory's README) | `crates/aurora-viewer/assets/animations/locomotion/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above, or as "Second Life viewer artwork" above says |
 | Photo filters of the Second Life viewer `indra/newview/app_settings/filters` (the 30 XML files unchanged, from Firestorm's sources at commit `8ffe7065`), made by Linden Lab | `crates/aurora-render/src/looks/legacy/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | Photo LUTs by Czar Fenris (20 looks made in Adobe Premiere Pro and DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/czar-fenris.bin` | Shared with the viewer and its users by their creator, Czar Fenris, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by Nanner Pudding (45 looks made in DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/nanner-pudding.bin` | Shared with the viewer and its users by their creator, Nanner Pudding, who remains their author (agreed on 2026-11-10) |

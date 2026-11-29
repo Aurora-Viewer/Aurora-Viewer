@@ -92,6 +92,11 @@ pub struct NetStats {
     /// TEXTURE_NETWORK_DATA_RECEIVED and LLMeshRepository::sBytesReceived).
     pub texture_bytes: AtomicU64,
     pub mesh_bytes: AtomicU64,
+    /// Bytes of the object update packets, and of the terrain, wind and
+    /// cloud layer packets, as received (the statistics' gTotalObjectData
+    /// and gTotalWorldData; `viewer_stats::Download`).
+    pub object_bytes: AtomicU64,
+    pub world_bytes: AtomicU64,
     /// Oldest change of the control flags not sent yet (`note_controls`).
     control_changed: Mutex<Option<Instant>>,
     /// Longest wait of a control change before its AgentUpdate, and longest

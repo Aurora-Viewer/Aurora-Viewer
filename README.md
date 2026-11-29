@@ -1439,7 +1439,7 @@ openly.
   sent to an AI service.
 - **AI never sees your password**: the AI tools run only on the developers'
   computers while they write code. Your password goes from your computer to
-  Linden Lab, and nowhere else.
+  the grid you log in to (Linden Lab, for Second Life), and nowhere else.
 - **[AGENTS.md](AGENTS.md) is not part of the viewer**: it holds the
   guidelines for contributors who use AI, so that those tools follow strict
   rules. Its first rule forbids them to connect to Second Life or to handle
