@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::outside::{Asked, demo};
+use crate::window_display;
 
 /// Where an event of the system goes once the windows outside have seen it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +27,14 @@ impl App {
 
     /// Before the interface's pass: what the render thread answered, the
     /// windows to open (the pass only draws in windows that exist) and to
-    /// let go of, and the scenario's scripted pointer. `own`: the viewer's
-    /// own window.
-    pub(super) fn outside_frame_start(&mut self, event_loop: &ActiveEventLoop, own: &Window, renderer: &mut Renderer) {
+    /// let go of, and the scenario's scripted pointer. Returns the release
+    /// to send to the viewer when a drag moves to a native window.
+    pub(super) fn outside_frame_start(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        own: &Window,
+        renderer: &mut Renderer,
+    ) -> Option<egui::Event> {
         let own_id = own.id();
         self.carry.keep(|id| id == own_id || self.outside.size_of(id).is_some());
         if self.carry.frame_start(&self.egui_ctx) {
@@ -46,33 +52,77 @@ impl App {
         }
         let zoom = self.egui_ctx.zoom_factor();
         let icon = self.window_icon.clone();
+        let display_recovery = self.settings.window_display_recovery;
+        let placements = &mut self.settings.outside_window_placements;
+        let egui_ctx = &self.egui_ctx;
         // (where the system tells a program where its window is: not Wayland)
         let origin = own.inner_position().ok().map(|at| (at, own.scale_factor()));
-        self.outside.reconcile(event_loop, own, renderer, &self.egui_ctx, |ask, was| {
-            let attributes = crate::cli::with_desktop_id(Window::default_attributes())
-                .with_title(ask.title.clone())
-                .with_inner_size(logical(ask.rect.size(), zoom))
-                .with_min_inner_size(logical(if ask.content_sized { ask.rect.size() } else { ask.min_size }, zoom))
-                .with_window_icon(icon.clone())
-                // (the one a recovery replaces does not take the focus
-                // from the window that had it)
-                .with_active(was.is_none_or(|was| was.focused));
-            // (a window sized by its content: the user does not resize it)
-            let attributes = if ask.content_sized {
-                attributes.with_max_inner_size(logical(ask.rect.size(), zoom))
-            } else {
-                attributes
-            };
-            match opens_at(was.and_then(|was| was.at), origin, ask.rect.min, zoom) {
-                Some(at) => attributes.with_position(at),
-                None => attributes,
-            }
-        });
+        let displays = std::cell::OnceCell::new();
+        let home = std::cell::OnceCell::new();
+        let release = self.outside.reconcile(
+            event_loop,
+            own,
+            renderer,
+            egui_ctx,
+            display_recovery,
+            placements,
+            |ask, was, saved| {
+                let attributes = crate::cli::with_desktop_id(Window::default_attributes())
+                    .with_title(ask.title.clone())
+                    .with_inner_size(logical(ask.rect.size(), zoom))
+                    .with_min_inner_size(logical(if ask.content_sized { ask.rect.size() } else { ask.min_size }, zoom))
+                    .with_window_icon(icon.clone())
+                    // (the one a recovery replaces does not take the focus
+                    // from the window that had it)
+                    .with_active(was.is_none_or(|was| was.focused));
+                // (a window sized by its content: the user does not resize it)
+                let attributes = if ask.content_sized {
+                    attributes.with_max_inner_size(logical(ask.rect.size(), zoom))
+                } else {
+                    attributes
+                };
+                let was_at = was.and_then(|was| was.at).filter(|_| ask.tearoff.is_none());
+                let saved = saved.filter(|_| ask.tearoff.is_none());
+                let saved_position = was_at.map(|at| (at.x, at.y)).or_else(|| saved.and_then(|p| p.position));
+                let asked = opens_at(was_at, origin, ask.rect.min, zoom);
+                let position = asked.map(|asked| {
+                    let screens = displays.get_or_init(|| {
+                        event_loop
+                            .available_monitors()
+                            .map(|monitor| window_display::Display::from(&monitor))
+                            .collect::<Vec<_>>()
+                    });
+                    if !display_recovery {
+                        return saved_position
+                            .and_then(|at| window_display::reachable_placement(screens, at))
+                            .map_or(asked, |placement| placement.position);
+                    }
+                    let home_index = *home.get_or_init(|| {
+                        let home = own.current_monitor().or_else(|| event_loop.primary_monitor());
+                        window_display::monitor_index(home.as_ref(), screens).unwrap_or(0)
+                    });
+                    let logical_size = logical(ask.rect.size(), zoom);
+                    window_display::restore_placement(
+                        saved.and_then(|p| p.display.as_ref()),
+                        saved_position,
+                        Some((asked.x, asked.y)),
+                        (logical_size.width.round() as u32, logical_size.height.round() as u32),
+                        screens,
+                        home_index,
+                    )
+                    .map_or(asked, |placement| placement.position)
+                });
+                match position {
+                    Some(at) => attributes.with_position(at),
+                    None => attributes,
+                }
+            },
+        );
         let Some(scenario) = self.outside_demo.as_ref().map(|demo| demo.scenario) else {
-            return;
+            return release;
         };
         if self.frame_count < demo::OPENS_AT {
-            return;
+            return release;
         }
         if !self.outside.is_open(demo::id()) {
             let attributes = crate::cli::with_desktop_id(Window::default_attributes())
@@ -86,12 +136,13 @@ impl App {
                 log::warn!("AURORA_DEMO_OUTSIDE: the window could not be opened: {e}");
                 self.outside_demo = None;
             }
-            return;
+            return release;
         }
         let step = self.outside_demo.as_ref().and_then(|demo| demo.scripted(self.frame_count));
         if let Some(step) = step {
             self.outside_scripted(step);
         }
+        release
     }
 
     /// A step of the scenario's pointer, by the way the system's events
@@ -347,6 +398,13 @@ impl App {
         let Some(asked) = self.outside.window_event(id, event) else {
             return Went::Own;
         };
+        if matches!(
+            event,
+            WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_)
+        ) {
+            self.outside
+                .remember_window_placement(&mut self.settings.outside_window_placements, &self.egui_ctx, id);
+        }
         match event {
             // the keyboard is where the focus is: a field of the viewer's
             // own window lets go of it, as when a window inside is clicked
