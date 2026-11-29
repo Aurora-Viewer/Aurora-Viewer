@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/NACLfloaterexploresounds.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! NACLFloaterExploreSounds (indra/newview/NACLfloaterexploresounds.cpp):
 //! live/paused log, selection, local preview, camera and blacklist actions.
 use super::widgets::{self, Floater};

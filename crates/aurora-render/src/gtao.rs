@@ -1,3 +1,7 @@
+// Constants and settings of Intel's XeGTAO, ported here.
+// Copyright (C) 2016-2021, Intel Corporation. MIT License: its text is at the
+// top of shaders/gtao.wgsl.
+
 //! Ground-truth ambient occlusion (GTAO), the option beside the Legacy
 //! Viewer's screen-space occlusion (shaders/ssao.wgsl): Intel's XeGTAO
 //! (MIT licence, see NOTICE.md) in compute steps from the depth prepass —

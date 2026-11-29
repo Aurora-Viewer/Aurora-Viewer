@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbanduration.cpp, newview/llfloaterbanduration.h,
+//   newview/llfloaterexperiencepicker.cpp,
+//   newview/llfloaterexperiencepicker.h, newview/llfloaterland.cpp,
+//   newview/llfloaterland.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloatersellland.cpp,
+//   newview/llfloatersellland.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   newview/llpanelenvironment.cpp, newview/llpanellandaudio.cpp,
+//   newview/llpanellandmedia.cpp, llui/llresmgr.cpp, llui/llresmgr.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "About Land", laid out like Firestorm's LLFloaterLand
 //! (newview/llfloaterland.cpp, llpanellandaudio.cpp, llpanellandmedia.cpp,
 //! llpanelenvironment.cpp, floater_about_land.xml, originally LGPL 2.1):

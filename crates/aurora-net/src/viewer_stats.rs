@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, llcommon/llframetimer.cpp, llcommon/llframetimer.h,
+//   llrender/llgl.cpp, llrender/llgl.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llcommon/llmemory.cpp, llcommon/llmemory.h,
+//   llcommon/llsys.cpp, llcommon/llsys.h, newview/lltranslate.cpp,
+//   newview/lltranslate.h, llui/llui.cpp, llui/llui.h, llcommon/lluuid.cpp,
+//   llcommon/lluuid.h, newview/llversioninfo.cpp, newview/llversioninfo.h,
+//   newview/llviewermessage.cpp, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h, newview/llvlmanager.cpp, newview/llvlmanager.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, llmessage/message.cpp,
+//   llmessage/message.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Linden Lab's viewer statistics: the LLSD posted to the agent region's
 //! `ViewerStats` capability once the agent has arrived, every five minutes
 //! after that and at logout. The Third Party Viewer Policy asks viewers not

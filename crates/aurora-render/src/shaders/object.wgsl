@@ -1,3 +1,53 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/avatarAlphaShadowF.glsl,
+//   newview/app_settings/shaders/class1/deferred/emissiveF.glsl,
+//   newview/app_settings/shaders/class1/deferred/fullbrightF.glsl,
+//   newview/app_settings/shaders/class1/interface/highlightF.glsl,
+//   newview/lldrawpool.cpp, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/llface.cpp, newview/llface.h,
+//   newview/llfetchedgltfmaterial.cpp, newview/llfetchedgltfmaterial.h,
+//   llrender/llglstates.h, newview/llheroprobemanager.cpp,
+//   newview/llheroprobemanager.h, llrender/llimagegl.cpp,
+//   llrender/llimagegl.h, llprimitive/llmaterial.cpp,
+//   llprimitive/llmaterial.h, newview/llskinningutil.cpp,
+//   newview/llskinningutil.h, newview/lltoolfocus.cpp, newview/lltoolfocus.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerdisplay.h, newview/llviewerparceloverlay.cpp,
+//   newview/llviewerparceloverlay.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, newview/llvopartgroup.cpp,
+//   newview/llvopartgroup.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/app_settings/shaders/class1/deferred/materialV.glsl,
+//   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl,
+//   newview/app_settings/shaders/class2/deferred/pbralphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrglowF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueV.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrShadowAlphaBlendF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowUtil.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl,
+//   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
+//     Copyright (C) 2005-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Object (prim / mesh / avatar) shading. Concatenated after common.wgsl.
 
 // Alpha-masked faces use alpha-to-coverage with MSAA, an alpha test otherwise.

@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llavatarjoint.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, llcharacter/llheadrotmotion.cpp,
+//   llcharacter/llheadrotmotion.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotion.cpp,
+//   llcharacter/llmotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h, llcharacter/llpose.cpp,
+//   llcharacter/llpose.h, llcommon/llcriticaldamp.cpp, llmath/llmath.h,
+//   llmath/llquaternion.cpp, llmath/xform.h, newview/llcontrolavatar.cpp,
+//   newview/llcontrolavatar.h, newview/llemote.cpp, newview/llemote.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skeletal animation: rig built from `avatar_skeleton.xml` (base + Bento
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).

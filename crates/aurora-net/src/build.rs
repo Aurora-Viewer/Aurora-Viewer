@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   llinventory/llinventorytype.cpp, llinventory/llinventorytype.h,
+//   llinventory/llpermissionsflags.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, llmath/llquaternion.cpp, llmath/llquaternion.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/lltoolbrush.cpp,
+//   newview/lltoolbrush.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Building and land editing: the commands of the build tools (selection,
 //! moves, new prims, links, terraforming) and the object properties the
 //! simulator sends back for selected objects.

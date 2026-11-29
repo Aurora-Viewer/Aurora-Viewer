@@ -1,3 +1,176 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsconsoleutils.cpp, newview/fsconsoleutils.h,
+//   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
+//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llaisapi.cpp, newview/llaisapi.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llavatariconctrl.cpp,
+//   newview/llavatariconctrl.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, newview/llconversationlog.cpp,
+//   newview/llconversationlog.h, llfilesystem/lldir.cpp, llfilesystem/lldir.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfavoritesbar.cpp, newview/llfavoritesbar.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloaterabout.cpp, newview/llfloaterabout.h,
+//   newview/llfloateravatarwelcomepack.cpp,
+//   newview/llfloateravatarwelcomepack.h, newview/llfloaterbuycurrency.cpp,
+//   newview/llfloaterbuycurrency.h, newview/llfloaterbuyland.cpp,
+//   newview/llfloaterbuyland.h, newview/llfloatercamera.cpp,
+//   newview/llfloatercamera.h, newview/llfloaterconversationpreview.cpp,
+//   newview/llfloaterconversationpreview.h,
+//   newview/llfloatercreatelandmark.cpp, newview/llfloatercreatelandmark.h,
+//   newview/llfloaterdestinations.cpp, newview/llfloaterdestinations.h,
+//   newview/llfloaterdisplayname.cpp, newview/llfloaterdisplayname.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h,
+//   newview/llfloaterfixedenvironment.cpp,
+//   newview/llfloaterfixedenvironment.h, newview/llfloatergridstatus.cpp,
+//   newview/llfloatergridstatus.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterjoin.cpp, newview/llfloaterjoin.h,
+//   newview/llfloatermarketplace.cpp, newview/llfloatermarketplace.h,
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudobject.cpp, newview/llhudobject.h,
+//   newview/llimprocessing.cpp, newview/llimview.cpp, newview/llimview.h,
+//   newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h,
+//   llwindow/llkeyboard.cpp, llwindow/llkeyboard.h,
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/lllandmarkactions.cpp, newview/lllandmarkactions.h,
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/lllogininstance.cpp, newview/lllogininstance.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmarketplacefunctions.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h,
+//   llprimitive/llmediaentry.cpp, llprimitive/llmediaentry.h,
+//   newview/llmoveview.cpp, newview/llmoveview.h, newview/llnavigationbar.cpp,
+//   newview/llnavigationbar.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llnotificationofferhandler.cpp, newview/llpanelgroupbulkban.cpp,
+//   newview/llpanelgroupbulkban.h, newview/llpanelgroupexperiences.cpp,
+//   newview/llpanelgroupexperiences.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpanelgroupinvite.cpp,
+//   newview/llpanelgroupinvite.h, newview/llpanelgrouplandmoney.cpp,
+//   newview/llpanelgrouplandmoney.h, newview/llpanelgrouproles.cpp,
+//   newview/llpanelgrouproles.h, newview/llpanelland.cpp,
+//   newview/llpanelland.h, newview/llpanelpresetspulldown.cpp,
+//   newview/llpanelpresetspulldown.h, newview/llpanelprimmediacontrols.cpp,
+//   newview/llpanelprimmediacontrols.h, newview/llpanelprofile.cpp,
+//   newview/llpanelprofile.h, newview/llperfstats.cpp,
+//   newview/llprogressview.cpp, newview/llprogressview.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llslurl.cpp,
+//   newview/llslurl.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llteleporthistory.cpp, newview/llteleporthistory.h,
+//   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h,
+//   llprimitive/lltextureentry.cpp, llprimitive/lltextureentry.h,
+//   newview/lltool.cpp, newview/lltool.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h, newview/lltoolcomp.cpp, newview/lltoolface.cpp,
+//   newview/lltoolface.h, newview/lltoolfocus.cpp, newview/lltoolgun.cpp,
+//   newview/lltoolgun.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/lltoolobjpicker.cpp, newview/lltoolobjpicker.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/lltracker.cpp, newview/lltracker.h,
+//   llui/llui.cpp, llui/llui.h, newview/llurlfloaterdispatchhandler.cpp,
+//   newview/llurlfloaterdispatchhandler.h, newview/llvieweraudio.cpp,
+//   newview/llvieweraudio.h, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewercontrol.cpp,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplayname.cpp,
+//   newview/llviewerdisplayname.h, newview/llviewerinput.cpp,
+//   newview/llviewerinventory.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermediafocus.cpp,
+//   newview/llviewermediafocus.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerparcelmedia.cpp,
+//   newview/llviewerparcelmedia.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h,
+//   newview/llvoicewebrtc.cpp, newview/llvoicewebrtc.h, newview/llweb.cpp,
+//   newview/llweb.h, newview/llworldmapmessage.cpp,
+//   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
+//     Copyright (C) 2001-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposestand.cpp, newview/fsfloaterposestand.h
+//     by Cinder Roxley
+//     Beer-Ware Licence (Revision 42)
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/fsfloaterstreamtitle.cpp
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/omnifilterengine.cpp, newview/omnifilterengine.h
+//     Copyright (C) 2025, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/piemenu.cpp, newview/piemenu.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h, newview/rlvenvironment.cpp, newview/rlvenvironment.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/streamtitledisplay.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     Copyright (c) 2013 Cinder Roxley
+//     3-clause BSD
+//   newview/app_settings/key_bindings.xml,
+//   newview/skins/default/xui/en/menu_login.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml,
+//   newview/skins/default/xui/en/panel_preferences_move.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application: window, event loop, screens (login / loading / world).
 
 use crate::agent::MoveInput;

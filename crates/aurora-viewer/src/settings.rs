@@ -1,3 +1,49 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcrashlogger/llcrashlogger.cpp, llwebrtc/llwebrtc.cpp,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llmoveview.h, newview/llmutelist.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpaneleditwearable.cpp,
+//   newview/llpanelvoicedevicesettings.cpp,
+//   newview/llpanelvoicedevicesettings.h, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llvieweraudio.cpp,
+//   newview/llviewerinput.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2001-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml, newview/skins/default/colors.xml,
+//   newview/skins/default/toolbars.xml,
+//   newview/skins/default/xui/en/floater_camera.xml,
+//   newview/skins/default/xui/en/floater_fs_money_tracker.xml,
+//   newview/skins/default/xui/en/floater_moveview.xml,
+//   newview/skins/default/xui/en/floater_pay.xml,
+//   newview/skins/default/xui/en/floater_preferences_proxy.xml,
+//   newview/skins/default/xui/en/floater_region_restarting.xml,
+//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/menu_conversation_log_view.xml,
+//   newview/skins/default/xui/en/menu_hide_navbar.xml,
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml,
+//   newview/skins/default/xui/en/panel_preferences_sound.xml,
+//   newview/skins/default/xui/en/panel_volume_pulldown.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Persistent user settings (JSON in the platform config directory).
 //! Passwords are never stored.
 

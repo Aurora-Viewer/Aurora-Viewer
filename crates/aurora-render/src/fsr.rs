@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 //! AMD FidelityFX Super Resolution 3.1, the upscaler, ported to WGSL
 //! (`shaders/fsr/`) from the FidelityFX SDK 1.1.4 (MIT licence, see
 //! NOTICE.md). The host side here follows ffx_fsr3upscaler.cpp

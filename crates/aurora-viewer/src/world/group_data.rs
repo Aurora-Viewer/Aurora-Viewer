@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatergroupinvite.cpp, newview/llfloatergroupinvite.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   llmessage/llinstantmessage.h, newview/llpanelgroup.cpp,
+//   newview/llpanelgroup.h, newview/llpanelgroupbulkban.cpp,
+//   newview/llpanelgroupbulkban.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpanelgroupinvite.cpp,
+//   newview/llpanelgroupinvite.h, newview/llpanelgroupnotices.cpp,
+//   newview/llpanelgroupnotices.h, newview/llpanelgrouproles.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the viewer knows of the groups whose profile is open, as LLGroupMgr
 //! keeps it (indra/newview/llgroupmgr.cpp, originally LGPL 2.1): the member
 //! list, the roles, which member has which role, the titles we can wear and

@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/bumpF.glsl,
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
+//   llimage/llimage.h, llrender/llimagegl.cpp, llrender/llimagegl.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h,
+//   newview/lltexturecache.cpp, newview/lltexturecache.h,
+//   newview/lltexturefetch.cpp, newview/lltexturefetch.h,
+//   newview/llviewerdisplay.cpp, newview/llviewermenu.cpp,
+//   newview/llviewertexture.cpp, newview/llviewertexture.h,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvovolume.cpp
+//     Copyright (C) 2007-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture streaming: progressive JPEG2000 fetch by byte ranges, disk cache,
 //! parallel decode at the discard level matching on-screen size, bindless
 //! slot management and GPU upload budgeting.

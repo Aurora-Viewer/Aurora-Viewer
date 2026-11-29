@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, llinventory/llsettingssky.cpp
+//     Copyright (C) 2011-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvenvironment.cpp, newview/rlvenvironment.h,
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RlvEnvironment sky commands. Values use the protocol's slider scales,
 //! including legacy colour components and intensity-preserving edits.
 use super::{

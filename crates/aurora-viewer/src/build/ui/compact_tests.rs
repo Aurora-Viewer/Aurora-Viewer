@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llbutton.cpp, llui/llbutton.h, newview/llfloatertools.cpp,
+//   newview/llfloatertools.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h, newview/lltool.cpp,
+//   newview/lltool.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native presentation regressions: actual panel content and pointer selection.
 use super::*;
 use aurora_net::build::{ObjectProps, perm};

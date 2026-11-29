@@ -1,3 +1,58 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterimport.cpp
+//     Copyright (c) 2013 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fsfloaterimport.h
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
+//   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llreflectionmap.cpp,
+//   newview/llreflectionmap.h, llmessage/llregionflags.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llspinctrl.cpp,
+//   llui/llspinctrl.h, newview/lltoolbrush.cpp, newview/lltoolbrush.h,
+//   newview/lltoolcomp.cpp, newview/lltoolcomp.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/lltoolface.cpp, newview/lltoolface.h, newview/lltoolfocus.cpp,
+//   newview/lltoolfocus.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectland.cpp, newview/lltoolselectland.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/llworld.cpp, newview/llworld.h, newview/pipeline.cpp,
+//   newview/pipeline.h, llmath/xform.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Build tools: selecting objects, moving / rotating / stretching them with
 //! the manipulators, creating prims and terraforming, as in Firestorm
 //! (LLToolMgr, LLSelectMgr, LLManipTranslate / Rotate / Scale, LLToolPlacer,
