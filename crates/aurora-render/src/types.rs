@@ -1464,6 +1464,62 @@ impl DlssRrModel {
     }
 }
 
+/// NVIDIA Reflex with DLSS (`RenderSettings::dlss_reflex`; `sl::ReflexMode`
+/// in sl_reflex.h): the renderer waits before it reads the input so that
+/// the GPU's queue stays short, Boost also keeps the GPU's clocks up. Frame
+/// generation needs at least On, which it runs whatever this says
+/// ([`DlssReflex::with_fg`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DlssReflex {
+    #[default]
+    Off,
+    On,
+    Boost,
+}
+
+impl DlssReflex {
+    /// What runs: frame generation running raises Off to On (NVIDIA's
+    /// DLSS-G guide: Reflex in low-latency mode whenever frame generation
+    /// is on); On and Boost stay as chosen.
+    pub fn with_fg(self, fg: bool) -> Self {
+        if fg { self.max(DlssReflex::On) } else { self }
+    }
+
+    /// Its `sl::ReflexMode` value: eOff, eLowLatency, eLowLatencyWithBoost.
+    pub fn sl_mode(self) -> u32 {
+        match self {
+            DlssReflex::Off => 0,
+            DlssReflex::On => 1,
+            DlssReflex::Boost => 2,
+        }
+    }
+
+    /// The viewer's setting for the mode ([`DlssReflex::from_index`]'s).
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The viewer's setting (0 Off, 1 On, 2 On + Boost); anything else Off.
+    pub fn from_index(i: u8) -> Self {
+        match i {
+            1 => DlssReflex::On,
+            2 => DlssReflex::Boost,
+            _ => DlssReflex::Off,
+        }
+    }
+
+    /// `AURORA_DLSS_REFLEX`'s value: `0`/`off`, `1`/`on`, `2`/`boost`
+    /// (any case); None for anything else, empty included.
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(DlssReflex::Off),
+            "1" | "on" => Some(DlssReflex::On),
+            "2" | "boost" => Some(DlssReflex::Boost),
+            _ => None,
+        }
+    }
+}
+
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
 /// DLSS is in builds with the `dlss` feature only, from files the user
 /// adds (`dlss.rs`).
@@ -1561,6 +1617,9 @@ pub struct RenderSettings {
     /// With DLSS: its frame generation shows a frame made between each two
     /// drawn, paced by the screen ([`Self::frame_generation`]).
     pub dlss_fg: bool,
+    /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
+    /// ([`DlssReflex::with_fg`]).
+    pub dlss_reflex: DlssReflex,
     /// The model DLSS draws with.
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
@@ -1678,6 +1737,7 @@ impl Default for RenderSettings {
             dlss: false,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             tonemapper: Tonemapper::KhronosNeutral,
@@ -2667,6 +2727,36 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation raises Reflex Off to On and leaves the user's On or
+    /// Boost; without it the choice holds, Off included.
+    #[test]
+    fn frame_generation_runs_reflex_at_least_on() {
+        use super::DlssReflex::{Boost, Off, On};
+        assert_eq!(super::DlssReflex::default(), Off);
+        assert_eq!(Off.with_fg(true), On);
+        assert_eq!(On.with_fg(true), On);
+        assert_eq!(Boost.with_fg(true), Boost);
+        for mode in [Off, On, Boost] {
+            assert_eq!(mode.with_fg(false), mode);
+        }
+        // sl::ReflexMode's values, in the setting's order
+        assert_eq!([Off, On, Boost].map(super::DlssReflex::sl_mode), [0, 1, 2]);
+        assert_eq!([0, 1, 2, 3, 255].map(super::DlssReflex::from_index), [Off, On, Boost, Off, Off]);
+    }
+
+    /// `AURORA_DLSS_REFLEX` takes the numbers and the names, in any case;
+    /// anything else (empty included) leaves the setting alone.
+    #[test]
+    fn the_reflex_override_reads_numbers_and_names() {
+        use super::DlssReflex::{Boost, Off, On};
+        for (v, mode) in [("0", Off), ("off", Off), ("1", On), (" On ", On), ("2", Boost), ("BOOST", Boost)] {
+            assert_eq!(super::DlssReflex::parse(v), Some(mode), "{v}");
+        }
+        for v in ["", " ", "3", "low", "on+boost"] {
+            assert_eq!(super::DlssReflex::parse(v), None, "{v}");
+        }
+    }
+
     #[test]
     fn the_normals_keep_16_bits_for_the_reflections_that_show_it() {
         use super::NormalPrecision::{Auto, High, Standard};

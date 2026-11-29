@@ -332,6 +332,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "occlusion" => row(Page::Graphics, 1, tr!("ui-options-screen-indirect-light")),
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
+        "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -1083,6 +1084,33 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
             }
         });
     changed
+}
+
+/// `combo_blocked` that says which choice was clicked, even the one
+/// already shown (a list that shows another value than the setting's,
+/// graphics.rs `reflex_shown`, saves a click on what it shows).
+pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, Option<&str>)]) -> Option<T> {
+    let shown = choices.iter().find(|(v, _, _)| v == value).map_or("", |(_, l, _)| *l);
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(ui.scope_id().with("combo"))
+        .width(COMBO_W)
+        .selected_text(shown)
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (v, label, blocked) in choices {
+                let r = ui
+                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .inner;
+                match blocked {
+                    Some(why) => {
+                        r.on_disabled_hover_text(*why);
+                    }
+                    None if r.clicked() => picked = Some(*v),
+                    None => {}
+                }
+            }
+        });
+    picked
 }
 
 /// A choice among a few options side by side: `widgets::segmented` over a

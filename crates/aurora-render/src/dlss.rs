@@ -490,13 +490,8 @@ mod sl {
         }
     }
 
-    /// `sl::ReflexMode::eLowLatency`
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub const REFLEX_LOW_LATENCY: u32 = 1;
-
     /// `sl::ReflexOptions` (sl_reflex.h, version 1)
     #[repr(C)]
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub struct ReflexOptions {
         pub base: Base,
         pub mode: u32,
@@ -506,8 +501,9 @@ mod sl {
         pub id_thread: u32,
     }
 
-    #[cfg_attr(not(windows), allow(dead_code))]
     impl ReflexOptions {
+        /// `mode` an `sl::ReflexMode` ([`crate::DlssReflex::sl_mode`]),
+        /// without a frame limit
         pub fn new(mode: u32) -> Self {
             Self {
                 base: base(REFLEX_OPTIONS),
@@ -521,7 +517,6 @@ mod sl {
     }
 
     /// `sl::PCLMarker`: the frame's stages, each told with its token.
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub mod pcl {
         pub const SIMULATION_START: u32 = 0;
         pub const SIMULATION_END: u32 = 1;
@@ -1281,23 +1276,20 @@ mod sl {
         pub set_options: unsafe extern "C" fn(*const ViewportHandle, *const DlssdOptions) -> i32,
     }
 
-    /// Windows' frame generation and the Reflex and PCL functions it runs
-    /// with, from `slGetFeatureFunction` (sl_dlss_g.h, sl_reflex.h,
-    /// sl_pcl.h; a `const FrameToken&` is the token's address, as for
-    /// `slSetConstants`).
+    /// Windows' frame generation, from `slGetFeatureFunction`
+    /// (sl_dlss_g.h); the Reflex and PCL it runs with are [`Latency`].
     #[cfg_attr(not(windows), allow(dead_code))]
     pub struct Dlssg {
         pub set_options: unsafe extern "C" fn(*const ViewportHandle, *const DlssgOptions) -> i32,
         pub get_state: unsafe extern "C" fn(*const ViewportHandle, *mut DlssgState, *const DlssgOptions) -> i32,
-        pub reflex_set_options: unsafe extern "C" fn(*const ReflexOptions) -> i32,
-        pub reflex_sleep: unsafe extern "C" fn(FrameToken) -> i32,
-        pub pcl_set_marker: unsafe extern "C" fn(u32, FrameToken) -> i32,
     }
 
-    /// Linux: Reflex's and PCL's functions alone, from `slGetFeatureFunction`
-    /// (sl-ngx has no `slDLSSG*`: its frame generation is evaluated, and
-    /// shown by its presenter, [`present`]).
-    #[cfg(target_os = "linux")]
+    /// Reflex's and PCL's functions alone, from `slGetFeatureFunction`
+    /// (sl_reflex.h, sl_pcl.h; a `const FrameToken&` is the token's
+    /// address, as for `slSetConstants`):
+    /// Linux's sl-ngx has no `slDLSSG*` (its frame generation is evaluated,
+    /// and shown by its presenter, [`present`]), and Windows' Streamline
+    /// may have loaded Reflex without frame generation.
     pub struct Latency {
         pub reflex_set_options: unsafe extern "C" fn(*const ReflexOptions) -> i32,
         pub reflex_sleep: unsafe extern "C" fn(FrameToken) -> i32,
@@ -1627,31 +1619,26 @@ mod sl {
             }
         }
 
-        /// Windows' frame generation functions, with Reflex's and PCL's,
-        /// as [`Lib::dlss`].
+        /// Windows' frame generation functions, as [`Lib::dlss`].
         ///
         /// # Safety
         /// As [`Lib::dlss`].
         #[cfg_attr(not(windows), allow(dead_code))]
         pub unsafe fn dlssg(&self) -> Result<Dlssg, String> {
-            // SAFETY: the types the three headers give these names; the
+            // SAFETY: the types sl_dlss_g.h gives these names; the
             // caller's contract
             unsafe {
                 Ok(Dlssg {
                     set_options: self.function(FEATURE_DLSS_G, c"slDLSSGSetOptions")?,
                     get_state: self.function(FEATURE_DLSS_G, c"slDLSSGGetState")?,
-                    reflex_set_options: self.function(FEATURE_REFLEX, c"slReflexSetOptions")?,
-                    reflex_sleep: self.function(FEATURE_REFLEX, c"slReflexSleep")?,
-                    pcl_set_marker: self.function(FEATURE_PCL, c"slPCLSetMarker")?,
                 })
             }
         }
 
-        /// Linux: Reflex's and PCL's functions, as [`Lib::dlss`].
+        /// Reflex's and PCL's functions, as [`Lib::dlss`].
         ///
         /// # Safety
         /// As [`Lib::dlss`].
-        #[cfg(target_os = "linux")]
         pub unsafe fn latency(&self) -> Result<Latency, String> {
             // SAFETY: the types sl_reflex.h and sl_pcl.h give these
             // names; the caller's contract
@@ -1970,6 +1957,159 @@ mod imp {
             let v = v.trim();
             (!v.is_empty()).then_some(!matches!(v, "0" | "off"))
         })
+    }
+
+    /// `AURORA_DLSS_REFLEX` for a test: `0`/`off`, `1`/`on` or `2`/`boost`
+    /// whatever the setting ([`crate::DlssReflex::parse`]); unset, empty or
+    /// anything else, None.
+    fn reflex_forced() -> Option<crate::DlssReflex> {
+        static MODE: std::sync::OnceLock<Option<crate::DlssReflex>> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| crate::DlssReflex::parse(&std::env::var("AURORA_DLSS_REFLEX").ok()?))
+    }
+
+    /// The Reflex mode chosen (`RenderSettings::dlss_reflex`), unless
+    /// `AURORA_DLSS_REFLEX` says otherwise; before frame generation's own
+    /// need ([`crate::DlssReflex::with_fg`]).
+    pub(crate) fn reflex_wanted(setting: crate::DlssReflex) -> crate::DlssReflex {
+        reflex_forced().unwrap_or(setting)
+    }
+
+    /// The Reflex mode the renderer asks for (an `sl::ReflexMode`,
+    /// [`set_reflex`]), given to Streamline at the next frame's start that
+    /// runs Reflex's sleep ([`apply_reflex`]).
+    static REFLEX_WANTED: AtomicU32 = AtomicU32::new(0);
+    /// The mode the start in effect last took (`slReflexSetOptions`);
+    /// [`REFLEX_NONE`] after `slInit`. A refused mode leaves it as it was
+    /// (Streamline still runs that one) and is asked again at the next
+    /// frame.
+    static REFLEX_APPLIED: AtomicU32 = AtomicU32::new(REFLEX_NONE);
+    const REFLEX_NONE: u32 = u32::MAX;
+
+    /// The Reflex mode for the window's next frames: the setting's, raised
+    /// to On while frame generation runs (renderer.rs, each frame).
+    pub(crate) fn set_reflex(mode: crate::DlssReflex) {
+        REFLEX_WANTED.store(mode.sl_mode(), Ordering::Relaxed);
+    }
+
+    /// The mode the renderer asks for, given to Streamline when the start
+    /// in effect has another ([`REFLEX_APPLIED`]), at least `floor`. Under
+    /// the lock, after `slInit`, with Reflex loaded (Windows: [`REFLEX_LOADED`];
+    /// sl-ngx always has it, and applies it to its presenter's swapchain).
+    /// Err with the call's error, the mode then given again next time.
+    fn apply_reflex(lib: &sl::Lib, floor: crate::DlssReflex) -> Result<(), String> {
+        set_reflex_mode(lib, REFLEX_WANTED.load(Ordering::Relaxed).max(floor.sl_mode()))
+    }
+
+    /// `slReflexSetOptions` with `mode` (an `sl::ReflexMode`), unless the
+    /// start in effect has it already ([`REFLEX_APPLIED`]). Under the lock,
+    /// after `slInit`, with Reflex loaded.
+    fn set_reflex_mode(lib: &sl::Lib, mode: u32) -> Result<(), String> {
+        if REFLEX_APPLIED.load(Ordering::Relaxed) == mode {
+            return Ok(());
+        }
+        let options = sl::ReflexOptions::new(mode);
+        // SAFETY: under the lock, after slInit (the caller's); `options`
+        // lives through the call
+        let r = unsafe { lib.latency().and_then(|f| sl::check((f.reflex_set_options)(&options))) };
+        match r {
+            Ok(()) => {
+                REFLEX_APPLIED.store(mode, Ordering::Relaxed);
+                log::info!("DLSS: Reflex {}", ["off", "on", "on + boost"].get(mode as usize).unwrap_or(&"?"));
+                Ok(())
+            }
+            // (the mode Streamline last took stays recorded: it still runs
+            // it, and `reflex_rest` asks it off once DLSS goes, Boost's
+            // clocks included; the refused one is asked again next frame)
+            Err(e) => Err(format!("slReflexSetOptions: {e}")),
+        }
+    }
+
+    /// Windows: Reflex is wanted at the next `slInit` (the setting as the
+    /// renderer is made, [`set_reflex_at_start`]): Streamline loads its
+    /// plugin, with PCL's, then or not at all. Frame generation loads them
+    /// too ([`FG_AT_START`]).
+    #[cfg(windows)]
+    static REFLEX_AT_START: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: the `slInit` in effect loaded Reflex and PCL.
+    #[cfg(windows)]
+    static REFLEX_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: Streamline, started on this device with Reflex loaded,
+    /// said it is supported there (`slIsFeatureSupported` for Reflex and
+    /// PCL). Asked at each start, forgotten with the device.
+    #[cfg(windows)]
+    static REFLEX_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
+    /// The Reflex setting as the renderer is made: on Windows, whether
+    /// Streamline loads Reflex at its start.
+    pub(crate) fn set_reflex_at_start(setting: crate::DlssReflex) {
+        #[cfg(windows)]
+        REFLEX_AT_START.store(reflex_wanted(setting) != crate::DlssReflex::Off, Ordering::Relaxed);
+        #[cfg(not(windows))]
+        let _ = setting;
+    }
+
+    /// The Reflex setting `setting` asks for what only a restart gives: on
+    /// Windows, Reflex on while the start in effect did not load it. Off
+    /// needs none (Reflex stays loaded, asked off).
+    pub(crate) fn reflex_restart(setting: crate::DlssReflex) -> bool {
+        #[cfg(windows)]
+        {
+            INITED.load(Ordering::Relaxed) && reflex_wanted(setting) != crate::DlssReflex::Off && !REFLEX_LOADED.load(Ordering::Relaxed)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = setting;
+            false
+        }
+    }
+
+    /// Windows: Reflex asked off while the window's renderer has no DLSS
+    /// drawing (another anti-aliasing chosen, or FSR standing in) and
+    /// frame generation is not wanted, once:
+    /// Streamline stays started with the mode last given, and On + Boost
+    /// kept the card's clocks up with no frame of DLSS's to pace. The next
+    /// frame DLSS draws gives the mode again ([`apply_reflex`]). The main
+    /// thread sleeps no more meanwhile ([`win_reflex_sleep`]): no frame
+    /// start names its tokens, until [`Dlss::fg_begin`] leaves them again.
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(device: &wgpu::Device, lost: &DeviceLost) {
+        lock(&WIN_SLEEP).fns = None;
+        let applied = REFLEX_APPLIED.load(Ordering::Relaxed);
+        if applied == REFLEX_NONE || applied == crate::DlssReflex::Off.sl_mode() || !REFLEX_LOADED.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(lib) = sl::loaded() else {
+            return;
+        };
+        match with_started(lib, device, lost, false, |_| set_reflex_mode(lib, crate::DlssReflex::Off.sl_mode())) {
+            // (said once: not asked again each frame)
+            Some(Err(e)) => {
+                log::warn!("DLSS: Reflex off without DLSS drawing: {e}");
+                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
+            }
+            // (Streamline not started on this device: nothing of it to ask
+            // off, and the lock not taken again each frame; its next start
+            // gives the mode afresh)
+            None => REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed),
+            Some(Ok(())) => {}
+        }
+    }
+
+    /// Reflex can run on the device DLSS started on. Windows: Streamline
+    /// loaded it and said it is supported there. Linux: the device has
+    /// `VK_NV_low_latency2` for sl-ngx's presenter, the only swapchain it
+    /// runs on (frame generation's).
+    pub(crate) fn reflex_ready() -> bool {
+        #[cfg(windows)]
+        {
+            REFLEX_SUPPORTED.load(Ordering::Relaxed)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            presenter_device().is_some_and(|bits| bits & PRESENTER_LOW_LATENCY2 != 0)
+        }
     }
 
     /// Streamline, started on this device, said frame generation is
@@ -2457,24 +2597,27 @@ mod imp {
         // Ray Reconstruction's plugin too: Streamline loads what it finds
         // (on Windows `sl.dlss_d.dll`, which the user may not have copied),
         // and says per feature whether it runs ([`start`])
-        // Windows: frame generation's too, with the Reflex and PCL it
-        // needs, only when it is wanted at the start ([`FG_AT_START`])
+        // Windows: Reflex's and PCL's when Reflex is wanted at the start
+        // ([`REFLEX_AT_START`]), and frame generation's, which needs them,
+        // only when it is wanted then ([`FG_AT_START`])
         let all = [
             sl::FEATURE_DLSS,
             sl::FEATURE_DLSS_RR,
-            sl::FEATURE_DLSS_G,
             sl::FEATURE_REFLEX,
             sl::FEATURE_PCL,
+            sl::FEATURE_DLSS_G,
         ];
         #[cfg(windows)]
-        let fg = {
+        let (fg, reflex) = {
             let fg = FG_AT_START.load(Ordering::Relaxed);
+            let reflex = fg || REFLEX_AT_START.load(Ordering::Relaxed);
             FG_LOADED.store(fg, Ordering::Relaxed);
-            fg
+            REFLEX_LOADED.store(reflex, Ordering::Relaxed);
+            (fg, reflex)
         };
         #[cfg(not(windows))]
-        let fg = false;
-        let features = &all[..if fg { all.len() } else { 2 }];
+        let (fg, reflex) = (false, false);
+        let features = &all[..super::features_loaded(fg, reflex)];
         let mut p = sl::Preferences::new();
         p.paths_to_plugins = dirs.as_ptr();
         p.num_paths_to_plugins = 1;
@@ -2497,6 +2640,7 @@ mod imp {
         // the call, and the library copies what it keeps
         sl::check(unsafe { (lib.init)(&p, sl::SDK_VERSION) }).map_err(|e| format!("slInit: {e}"))?;
         INITED.store(true, Ordering::Relaxed);
+        REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
         Ok(())
     }
 
@@ -2812,6 +2956,8 @@ mod imp {
         RR_REFUSED.store(false, Ordering::Relaxed);
         FG_SUPPORTED.store(false, Ordering::Relaxed);
         FG_REFUSED.store(sl::OK, Ordering::Relaxed);
+        #[cfg(windows)]
+        REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
         SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         REFUSAL.store(false, Ordering::Relaxed);
@@ -3441,6 +3587,30 @@ mod imp {
         // SAFETY: as sl.h declares it; `adapter` lives through the call
         let r = unsafe { (lib.is_feature_supported)(sl::FEATURE_DLSS, &adapter) };
         if r == sl::OK {
+            // Windows: Reflex and PCL, when Streamline loaded them
+            // ([`REFLEX_AT_START`]); the mode is given at the next frame
+            // ([`apply_reflex`]), and at once for frame generation below
+            #[cfg(windows)]
+            if REFLEX_LOADED.load(Ordering::Relaxed) {
+                // SAFETY: as below
+                let (reflex, pcl) = unsafe {
+                    (
+                        (lib.is_feature_supported)(sl::FEATURE_REFLEX, &adapter),
+                        (lib.is_feature_supported)(sl::FEATURE_PCL, &adapter),
+                    )
+                };
+                let ok = reflex == sl::OK && pcl == sl::OK;
+                REFLEX_SUPPORTED.store(ok, Ordering::Relaxed);
+                if ok {
+                    log::info!("DLSS: Reflex supported here");
+                } else {
+                    log::info!(
+                        "DLSS: no Reflex here (Reflex {}, PCL {})",
+                        sl::result_name(reflex),
+                        sl::result_name(pcl)
+                    );
+                }
+            }
             // frame generation: Linux's sl-ngx, and Windows' Streamline
             // when it loaded the plugin ([`FG_AT_START`])
             #[cfg(windows)]
@@ -3457,17 +3627,14 @@ mod imp {
                 if !ok {
                     log::info!("DLSS: no frame generation here ({})", sl::result_name(fg));
                 }
-                // Windows: Reflex in low-latency mode, which frame
-                // generation needs
+                // Windows: Reflex at least on, which frame generation
+                // needs (the next frame gives the mode chosen)
                 #[cfg(windows)]
                 if ok {
-                    // SAFETY: under the lock, after slInit; `options`
-                    // lives through the call
-                    let reflex = unsafe {
-                        lib.dlssg().and_then(|f| {
-                            let options = sl::ReflexOptions::new(sl::REFLEX_LOW_LATENCY);
-                            sl::check((f.reflex_set_options)(&options)).map_err(|e| format!("slReflexSetOptions: {e}"))
-                        })
+                    let reflex = if REFLEX_SUPPORTED.load(Ordering::Relaxed) {
+                        apply_reflex(lib, crate::DlssReflex::On)
+                    } else {
+                        Err(String::from("Reflex is not supported here"))
                     };
                     if let Err(e) = reflex {
                         log::error!("DLSS: no frame generation here: {e}");
@@ -3746,8 +3913,8 @@ mod imp {
         }
     }
 
-    /// Linux, frame generation by sl-ngx's presenter with Reflex: Reflex's
-    /// sleep, on the main thread once a frame is handed over and before the
+    /// Linux, sl-ngx's presenter with Reflex (frame generation, or Reflex
+    /// alone): Reflex's sleep, on the main thread once a frame is handed over and before the
     /// next one reads its input, Reflex's place for it (the simulation's
     /// start; on the render thread it came after the input was read, and
     /// added to its latency). False when the presenter runs no Reflex.
@@ -3776,8 +3943,8 @@ mod imp {
 
     /// Windows: Reflex's sleep for the main thread ([`win_reflex_sleep`]):
     /// Streamline's token and sleep functions, left by [`Dlss::fg_begin`]
-    /// while frame generation runs, and the main thread's calls under way,
-    /// which [`shut_down`] waits for before slShutdown.
+    /// while frame generation or Reflex alone runs, and the main thread's
+    /// calls under way, which [`shut_down`] waits for before slShutdown.
     #[cfg(windows)]
     struct WinSleep {
         fns: Option<(
@@ -3797,13 +3964,13 @@ mod imp {
     #[cfg(windows)]
     static WIN_SLEEP_FAILED: Mutex<Option<String>> = Mutex::new(None);
 
-    /// Windows, frame generation by Streamline: Reflex's sleep, on the main
-    /// thread before the frame `frame` (its packet's index) reads its
-    /// input, Reflex's place for it (the simulation's start); on the
-    /// render thread, at the frame's start, it came after the input was
-    /// read and added to its latency. The token is asked with `frame` as
-    /// its value, as [`Dlss::fg_begin`] asks it again for the markers:
-    /// both name one frame. False when frame generation is not running.
+    /// Windows, Streamline's frame generation or Reflex alone: Reflex's
+    /// sleep, on the main thread before the frame `frame` (its packet's
+    /// index) reads its input, Reflex's place for it (the simulation's
+    /// start); on the render thread, at the frame's start, it came after
+    /// the input was read and added to its latency. The token is asked
+    /// with `frame` as its value, as [`Dlss::fg_begin`] asks it again for
+    /// the markers: both name one frame. False when neither runs.
     ///
     /// Outside Streamline's lock: slGetNewFrameToken and slReflexSleep are
     /// thread safe (sl.h, sl_reflex.h), and [`shut_down`] waits for a call
@@ -3873,7 +4040,7 @@ mod imp {
         })
     }
 
-    /// Linux, frame generation by sl-ngx's presenter: the presenter's pace,
+    /// Linux, sl-ngx's presenter (frame generation, or Reflex alone): its pace,
     /// on the main thread before the frame `frame` reads its input. When
     /// the viewer renders faster than the presenter shows, each hand-over
     /// waited for the presenter to take the frame before it, after the
@@ -3944,6 +4111,10 @@ mod imp {
         token: Option<(usize, u32)>,
         /// a Reflex or PCL call failed: said once, then they stop
         latency_failed: bool,
+        /// the mode was refused (`slReflexSetOptions`): said once, asked
+        /// again each frame; the sleep and the markers go on, as on
+        /// Windows (`fg_win.reflex_refused`)
+        mode_refused: bool,
     }
 
     #[cfg(target_os = "linux")]
@@ -4034,21 +4205,23 @@ mod imp {
                 st.presenter = Some(raw as usize);
                 st.presenter_pauses = 0;
                 RESUMES_OWED.store(0, Ordering::Relaxed);
-                // Reflex in low-latency mode, without a frame limit: the
-                // presenter's Fifo already holds the rendered frames to
-                // half the refresh rate
-                let reflex = reflex_wanted
-                    && lib
-                        .latency()
-                        .and_then(|f| {
-                            let options = sl::ReflexOptions::new(sl::REFLEX_LOW_LATENCY);
-                            sl::check((f.reflex_set_options)(&options)).map_err(|e| format!("slReflexSetOptions: {e}"))
-                        })
-                        .map_err(|e| log::error!("DLSS frame generation: Reflex stays off: {e}"))
-                        .is_ok();
-                Ok((raw as usize, st.start, reflex))
+                // Reflex as the setting asks, at least On (frame generation
+                // runs; NVIDIA requires it), without a frame limit: the
+                // presenter's Fifo already holds the rendered frames to half
+                // the refresh rate. sl-ngx gives the mode to this
+                // presenter's swapchain now and whenever it changes
+                // (presenter.cpp `applySleepMode`): given again here
+                REFLEX_APPLIED.store(REFLEX_NONE, Ordering::Relaxed);
+                // (a mode refused leaves Reflex's sleep and markers to go
+                // on, the mode asked again each frame: `begin`)
+                let reflex = reflex_wanted && lib.latency().is_ok();
+                let mode_refused = reflex
+                    && apply_reflex(lib, crate::DlssReflex::On)
+                        .map_err(|e| log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again"))
+                        .is_err();
+                Ok((raw as usize, st.start, reflex, mode_refused))
             });
-            let (raw, start, reflex) = match made {
+            let (raw, start, reflex, mode_refused) = match made {
                 Some(Ok(made)) => made,
                 other => {
                     // SAFETY: never handed to the presenter
@@ -4090,6 +4263,7 @@ mod imp {
                 end_refused: false,
                 token: None,
                 latency_failed: false,
+                mode_refused,
             })
         }
 
@@ -4145,21 +4319,37 @@ mod imp {
                 if st.presenter == Some(self.raw) {
                     settle_resumes(lib, st);
                 }
-                Some((|| {
-                    let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    let mut sleep = None;
-                    if reflex {
-                        let f = lib.latency()?;
-                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
-                            sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                // (the mode apart: one refused leaves the frame's token,
+                // markers and the main thread's sleep to go on, as on
+                // Windows, `Dlss::fg_begin`)
+                let mode = reflex.then(|| apply_reflex(lib, crate::DlssReflex::On));
+                Some((
+                    mode,
+                    (|| {
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        let mut sleep = None;
+                        if reflex {
+                            let f = lib.latency()?;
+                            for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                                sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                            }
+                            sleep = Some(f.reflex_sleep);
                         }
-                        sleep = Some(f.reflex_sleep);
-                    }
-                    Ok::<_, String>((token as usize, sleep))
-                })())
+                        Ok::<_, String>((token as usize, sleep))
+                    })(),
+                ))
             })
             .flatten();
+            match r.as_ref().and_then(|(mode, _)| mode.as_ref()) {
+                Some(Err(e)) if !self.mode_refused => {
+                    self.mode_refused = true;
+                    log::error!("DLSS: {e}: Reflex's sleep and markers go on, the mode asked again");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.mode_refused = false,
+            }
+            let r = r.map(|(_, r)| r);
             // (the pace, for the main thread, while this presenter takes
             // frames on its start)
             *lock(&PACE) = self
@@ -4328,6 +4518,27 @@ mod imp {
         /// let go ([`pause_presenter`] does the same for the device).
         pub(crate) fn pause(&self) -> PresenterPause {
             pause_presenter()
+        }
+
+        /// The presenter's own numbers, for the log.
+        pub(crate) fn stats_line(&self) -> Option<String> {
+            let st = self.stats()?;
+            Some(format!(
+                "the presenter took {}, skipped {}, presented {} generated and {} real, {} swapchains at {}x{}, copies {:.2} ms \
+                 on the GPU, {:.1} ms between frames, {:.1} ms between the two presents, low latency {}, last error {}",
+                st.frames_accepted,
+                st.frames_skipped,
+                st.generated_presented,
+                st.real_presented,
+                st.swapchains_made,
+                st.width,
+                st.height,
+                st.copy_gpu_ms,
+                st.interval_ms,
+                st.present_half_ms,
+                st.low_latency != 0,
+                st.last_error
+            ))
         }
 
         /// The presenter's numbers, None once it is gone.
@@ -5021,6 +5232,9 @@ mod imp {
         /// the options asked for the frame's present: frames generated
         /// per frame drawn, 0 for off
         asked: u32,
+        /// a Reflex mode Streamline refused, logged once (the sleep and
+        /// the markers go on without it)
+        reflex_refused: bool,
         /// presents with frame generation asked, and the state's last
         /// status, for the log
         presents: u64,
@@ -6089,9 +6303,12 @@ mod imp {
             self.frame_token = token;
         }
 
-        /// Every frame while Streamline has frame generation loaded
-        /// ([`fg_ready`]), on or off: its markers name the frame each
-        /// present shows, and `evaluate` uses the token.
+        /// Every frame while Streamline has Reflex running ([`reflex_ready`]:
+        /// the Reflex setting at the start, or frame generation, on or off):
+        /// the Reflex mode asked for when it changed ([`apply_reflex`]), the
+        /// token and the markers whatever the mode (Reflex guide §4: called
+        /// even with Reflex off); the markers name the frame each present
+        /// shows, and `evaluate` uses the token.
         ///
         /// Reflex's sleep is not here: this frame's input was read on the
         /// main thread before the frame was handed over, so a sleep here
@@ -6105,7 +6322,7 @@ mod imp {
             if let Some(e) = lock(&WIN_SLEEP_FAILED).take() {
                 self.fg_failed(&e);
             }
-            if !fg_ready() || !self.on() || self.lost.get() {
+            if !reflex_ready() || !self.on() || self.lost.get() {
                 lock(&WIN_SLEEP).fns = None;
                 return;
             }
@@ -6117,20 +6334,41 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                Some((|| {
-                    let f = lib.dlssg()?;
-                    let mut token: sl::FrameToken = std::ptr::null_mut();
-                    sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
-                    for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
-                        sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
-                    }
-                    Ok::<_, String>((token as usize, f.reflex_sleep))
-                })())
+                // (at least On while frame generation was last asked on,
+                // until its present asks it off: DLSS-G guide, Reflex on
+                // whenever it runs; a mode refused leaves the frame's
+                // token, markers and the main thread's sleep to go on)
+                let floor = if self.fg_win.asked != 0 {
+                    crate::DlssReflex::On
+                } else {
+                    crate::DlssReflex::Off
+                };
+                let reflex = apply_reflex(lib, floor);
+                Some((
+                    reflex,
+                    (|| {
+                        let f = lib.latency()?;
+                        let mut token: sl::FrameToken = std::ptr::null_mut();
+                        sl::check((lib.new_frame_token)(&mut token, &frame)).map_err(|e| format!("slGetNewFrameToken: {e}"))?;
+                        for marker in [sl::pcl::SIMULATION_START, sl::pcl::SIMULATION_END, sl::pcl::RENDER_SUBMIT_START] {
+                            sl::check((f.pcl_set_marker)(marker, token)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))?;
+                        }
+                        Ok::<_, String>((token as usize, f.reflex_sleep))
+                    })(),
+                ))
             })
             .flatten();
+            match r.as_ref().map(|(reflex, _)| reflex) {
+                Some(Err(e)) if !self.fg_win.reflex_refused => {
+                    self.fg_win.reflex_refused = true;
+                    log::error!("DLSS: {e}");
+                }
+                Some(Err(_)) | None => {}
+                Some(Ok(())) => self.fg_win.reflex_refused = false,
+            }
             let mut left = lock(&WIN_SLEEP);
             left.fns = None;
-            match r {
+            match r.map(|(_, r)| r) {
                 Some(Ok((token, sleep))) => {
                     self.fg_win.token = Some(token);
                     left.fns = Some((lib.new_frame_token, sleep));
@@ -6153,7 +6391,8 @@ mod imp {
         /// off for this DLSS.
         #[cfg(windows)]
         fn fg_copy_inputs(&mut self, encoder: &mut wgpu::CommandEncoder) {
-            if self.fg_win.token.is_none() || self.fg_win.inputs_held.is_some() {
+            // (a token without frame generation loaded is Reflex's alone)
+            if self.fg_win.token.is_none() || !fg_ready() || self.fg_win.inputs_held.is_some() {
                 return;
             }
             let (depth, motion) = (self.depth.texture(), self.motion.texture());
@@ -6222,7 +6461,7 @@ mod imp {
             ui: Option<&wgpu::TextureView>,
             keep: bool,
         ) -> Option<wgpu::CommandBuffer> {
-            let token = self.fg_win.token?;
+            let token = self.fg_win.token.filter(|_| fg_ready())?;
             // a frame DLSS drew, its inputs copied: `evaluate` set its
             // constants with the token
             let drew = self.fg_win.inputs.is_some() && self.fg_frame.as_ref().is_some_and(|(t, _)| *t == token);
@@ -6514,7 +6753,7 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
-                Some(lib.dlssg().and_then(|f| {
+                Some(lib.latency().and_then(|f| {
                     sl::check((f.pcl_set_marker)(marker, token as sl::FrameToken)).map_err(|e| format!("slPCLSetMarker({marker}): {e}"))
                 }))
             })
@@ -6817,6 +7056,25 @@ mod imp {
         false
     }
 
+    pub(crate) fn reflex_wanted(_: crate::DlssReflex) -> crate::DlssReflex {
+        crate::DlssReflex::Off
+    }
+
+    pub(crate) fn set_reflex(_: crate::DlssReflex) {}
+
+    pub(crate) fn set_reflex_at_start(_: crate::DlssReflex) {}
+
+    pub(crate) fn reflex_restart(_: crate::DlssReflex) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn reflex_rest(_: &wgpu::Device, _: &crate::device_lost::DeviceLost) {}
+
+    pub(crate) fn reflex_ready() -> bool {
+        false
+    }
+
     pub(crate) fn wanted(_: bool) -> bool {
         false
     }
@@ -7095,18 +7353,36 @@ fn fg_retry_due(since: Option<std::time::Instant>, retried: bool, now: std::time
     !retried && since.is_some_and(|since| now.saturating_duration_since(since) >= FG_RETRY)
 }
 
+/// How many of `slInit`'s features (DLSS, Ray Reconstruction, Reflex,
+/// PCL, frame generation, in that order) Windows' Streamline loads: frame
+/// generation (`fg`) with the Reflex and PCL it needs, Reflex and PCL alone
+/// for the Reflex setting (`reflex`), else DLSS and Ray Reconstruction.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn features_loaded(fg: bool, reflex: bool) -> usize {
+    if fg {
+        5
+    } else if reflex {
+        4
+    } else {
+        2
+    }
+}
+
 #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
 pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, refused_here,
-    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support,
-    support_on, wanted,
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, reflex_ready,
+    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
+    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start,
+    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, xr_entry};
+pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 
@@ -7156,8 +7432,19 @@ pub(crate) fn render_size(display: (u32, u32), ratio: f32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answers, FG_RETRY, SL_NGX_COMMIT, fg_retry_due, lock_within, refused, render_size, unavailable_of};
+    use super::{Answers, FG_RETRY, SL_NGX_COMMIT, features_loaded, fg_retry_due, lock_within, refused, render_size, unavailable_of};
     use crate::DlssFgUnavailable as U;
+
+    /// Windows' Streamline loads Reflex and PCL for the Reflex setting
+    /// alone, and with frame generation whatever it says (frame generation
+    /// needs them); neither, DLSS and Ray Reconstruction only.
+    #[test]
+    fn reflex_loads_without_frame_generation_and_with_it_always() {
+        assert_eq!(features_loaded(false, false), 2);
+        assert_eq!(features_loaded(false, true), 4);
+        assert_eq!(features_loaded(true, false), 5);
+        assert_eq!(features_loaded(true, true), 5);
+    }
 
     #[test]
     fn streamlines_no_to_frame_generation_names_what_the_user_can_change() {

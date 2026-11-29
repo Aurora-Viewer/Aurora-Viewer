@@ -1817,6 +1817,8 @@ fn the_demo_opens_the_page_asked() {
     demo(&mut st, "0:tonemap");
     assert_eq!(st.page, Page::Graphics);
     assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
+    demo(&mut st, "graphics/4:reflex");
+    assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
     demo(&mut st, "graphics:search=ombre");
     assert_eq!(st.query, "ombre");
     demo(&mut st, "7:voice");

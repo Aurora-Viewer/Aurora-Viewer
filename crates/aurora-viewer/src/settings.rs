@@ -1840,6 +1840,11 @@ pub struct Settings {
     /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
     /// this computer's.
     pub dlss_fg: bool,
+    /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
+    /// (`aurora_render::DlssReflex`; off by default; frame generation runs
+    /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
+    /// `dlss`, this computer's.
+    pub dlss_reflex: u8,
     /// The model Ray Reconstruction draws with: 0 NVIDIA's choice, 1 D,
     /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
     /// computer's.
@@ -3034,6 +3039,7 @@ impl Default for Settings {
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_reflex: 0,
             dlss_rr_model: 0,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
@@ -4064,6 +4070,9 @@ impl Settings {
         if self.dlss_rr_model > 3 {
             self.dlss_rr_model = 0;
         }
+        if self.dlss_reflex > 2 {
+            self.dlss_reflex = 0;
+        }
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
@@ -4440,6 +4449,7 @@ impl Settings {
             dlss: self.dlss,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
+            dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,
                 2 => aurora_render::DlssModel::L,

@@ -14784,10 +14784,10 @@ impl App {
                 wait_until(self.frame_start + target);
             }
         }
-        // DLSS frame generation: sl-ngx's presenter's pace (Linux), then
-        // Reflex's sleep (Linux and Windows), last before the next frame
-        // reads its input, as Reflex wants it; outside Autotune's frame
-        // time, waits like the limiter's
+        // DLSS, with or without frame generation: sl-ngx's presenter's pace
+        // (Linux), then Reflex's sleep (Linux and Windows), last before the
+        // next frame reads its input, as Reflex wants it; outside Autotune's
+        // frame time, waits like the limiter's
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
