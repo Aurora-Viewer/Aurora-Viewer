@@ -98,7 +98,17 @@ impl ThumbnailUi {
             return;
         }
         let asset = image(&world.inventory, item);
-        let ready = self.pending.is_none() && !mutation_pending && rules::mutable(&world.inventory, item);
+        let ready = self.pending.is_none() && !mutation_pending && can_update(&world.inventory, item);
+        // The automatic picture lives here, after Image on the item's menu:
+        // only an attachable object or a system wearable can be photographed
+        // (the same rule the session enforces when it opens).
+        let auto_ok = ready
+            && world
+                .inventory
+                .items
+                .get(&item)
+                .is_some_and(|it| crate::app::inventory_auto_image::auto_image_eligible(it.asset_type));
+        let folder_ok = ready && world.inventory.folders.contains_key(&item);
         let position = ctx.content_rect().center() - egui::vec2(360.0, 200.0);
         let mut open = true;
         let mut caption = String::new();
@@ -140,6 +150,28 @@ impl ThumbnailUi {
                 ) {
                     self.photo_open = true;
                     self.request(item, Input::Capture, actions);
+                }
+                if toolbar_button(
+                    ui,
+                    p,
+                    "wand",
+                    aurora_i18n::tr!("ui-inventory-auto-image-command"),
+                    auto_ok,
+                    &mut caption,
+                ) {
+                    actions.push(InvAction::AutoImage(item));
+                }
+                if folder_ok
+                    && toolbar_button(
+                        ui,
+                        p,
+                        "wand",
+                        aurora_i18n::tr!("ui-inventory-auto-image-folder"),
+                        ready,
+                        &mut caption,
+                    )
+                {
+                    actions.push(InvAction::FolderImage(item));
                 }
                 if toolbar_button(
                     ui,
@@ -397,6 +429,13 @@ pub(super) fn image(inv: &Inventory, item: Uuid) -> Uuid {
         .or_else(|| inv.folders.get(&item).map(|f| f.info.thumbnail))
         .unwrap_or_default()
 }
+
+/// Whether the inventory location permits updating this picture. Item image
+/// metadata is editable without the item's Modify permission.
+pub(crate) fn can_update(inv: &Inventory, id: Uuid) -> bool {
+    rules::mutable(inv, id)
+}
+
 /// The picture an entry shows in the gallery and its tooltip: its own image,
 /// a link's original's (LLViewerInventoryItem::getThumbnailUUID), or for an
 /// outfit folder without one its only direct texture
@@ -786,6 +825,42 @@ mod tests {
             assert_eq!(usable(&inv, &it), allowed, "{what}");
             assert_eq!(image_source_allowed(&inv, &it.asset_id, false, false), allowed, "{what} (by id)");
         }
+    }
+
+    #[test]
+    fn changing_an_item_picture_does_not_require_modify() {
+        let me = Uuid::from_u128(0xA1);
+        let item = Uuid::from_u128(0xA2);
+        let root = Uuid::from_u128(0xA0);
+        let mut inv = Inventory {
+            owner: me,
+            root,
+            ..Default::default()
+        };
+        inv.folders.insert(
+            root,
+            crate::world::inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: root,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![item],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        inv.items.insert(
+            item,
+            aurora_net::inventory::InvItem {
+                id: item,
+                parent: root,
+                owner: me,
+                owner_mask: rules::COPY | rules::TRANSFER,
+                ..Default::default()
+            },
+        );
+        assert!(can_update(&inv, item));
     }
 
     #[test]
