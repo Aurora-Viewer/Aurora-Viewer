@@ -3697,9 +3697,9 @@ fn separate_chrome_controls_keep_their_native_actions_on_every_edge() {
 }
 
 /// The balance hidden, its block is not drawn outside the bars' edit mode
-/// and has no right click left: the online status block's right click
-/// shows it again, as the Legacy Viewer's status bar menu does, instead of
-/// Preferences only.
+/// and has no right click left: the online status block's right and left
+/// clicks show it again, as the Legacy Viewer's status bar menu does,
+/// instead of Preferences only.
 #[test]
 fn a_hidden_balance_is_shown_again_from_the_status_block() {
     for classic in [false, true] {
@@ -3755,6 +3755,29 @@ fn a_hidden_balance_is_shown_again_from_the_status_block() {
         assert!(
             matches!(bench.action, bars::BarAction::ShowBalance(true)),
             "the switch shows the balance again, classic={classic}"
+        );
+        // the left click's status menu has it too
+        bench.action = bars::BarAction::None;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        bench.pointer(point, Some(true));
+        bench.pointer(point, Some(false));
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        let switch = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("ui-bars-show-balance"))
+            .unwrap_or_else(|| panic!("Show the L$ balance in the status block's left click, classic={classic}"))
+            .1
+            .center();
+        bench.pointer(switch, Some(true));
+        bench.pointer(switch, Some(false));
+        assert!(
+            matches!(bench.action, bars::BarAction::ShowBalance(true)),
+            "the left click's switch shows the balance again, classic={classic}"
         );
     }
 }
