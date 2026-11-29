@@ -1406,6 +1406,59 @@ fn image(cx: &mut Cx) {
                 ],
             );
         });
+        // Frame generation (dlss_fg.rs, dlss.rs), experimental, off by
+        // default: Linux's sl-ngx, Windows' Streamline. Greyed while off
+        // and not supported (an sl-ngx without it, or DLSS not started
+        // yet); on, it can always be turned off, and why it does not run
+        // is said below it. On Windows Streamline loads it at its start:
+        // a change says it waits for a restart, and frame generation not
+        // loaded is no reason to grey it (turned on, it would load at the
+        // restart: `dlss_fg_restart(true)`)
+        cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
+            let p = cx.p;
+            // (`AURORA_DLSS_FG` for a test overrides the setting: the notes
+            // and the status follow what runs, as RenderSettings does)
+            let on = aurora_render::dlss_fg_wanted(cx.s.dlss_fg);
+            let ready = aurora_render::dlss_fg_ready();
+            let restart = aurora_render::dlss_fg_restart(on);
+            // (why it cannot: Streamline's reason when it gave one)
+            let unavailable = || fg_unavailable_text(aurora_render::dlss_fg_unavailable());
+            let blocked = (!ready && !restart).then(unavailable);
+            let greyed = (!on && !ready && !aurora_render::dlss_fg_restart(true)).then(unavailable);
+            let help = if cfg!(windows) {
+                tr!("ui-options-dlss-fg-help-windows")
+            } else {
+                tr!("ui-options-dlss-fg-help")
+            };
+            cx.experimental().row(tr!("ui-options-dlss-fg"), help, &field!(dlss_fg), |ui, s| {
+                // (the switch shows what runs under `AURORA_DLSS_FG`, as
+                // the anti-aliasing list does under `AURORA_DLSS`; a click
+                // saves the setting, which the variable still overrides)
+                let mut shown = aurora_render::dlss_fg_wanted(s.dlss_fg);
+                let r = ui.add_enabled_ui(greyed.is_none(), |ui| toggle(ui, &p, &mut shown));
+                if let Some(why) = &greyed {
+                    r.response.on_disabled_hover_text(why.as_str());
+                }
+                if r.inner {
+                    s.dlss_fg = shown;
+                }
+                r.inner
+            });
+            if let Some(why) = blocked.filter(|_| on) {
+                cx.note(&why);
+            }
+            if restart {
+                cx.note(tr!("ui-options-dlss-fg-restart"));
+            }
+            // what runs once it is on, in a line (`fg_status_line`)
+            if on && ready && !restart {
+                cx.note(&fg_status_line(&aurora_render::dlss_fg_status()));
+                cx.ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            if let Some(line) = dlss_update_line(&aurora_render::dlss_update()) {
+                cx.note(&line);
+            }
+        });
         // FSR's sharpening, hidden under DLSS, which the CAS below
         // sharpens instead
         cx.conditional(!dlss, |cx| {
@@ -1795,4 +1848,221 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
             }
         });
     remove
+}
+
+/// Why DLSS frame generation cannot be chosen: what Streamline said when
+/// the user can act on it (Windows' GPU scheduling or version, the driver,
+/// the DLSS folder) or its answer by name, else the general reason (no
+/// reason given, or the card has none).
+fn fg_unavailable_text(reason: Option<aurora_render::DlssFgUnavailable>) -> String {
+    use aurora_i18n::tr;
+    use aurora_render::DlssFgUnavailable as U;
+    match reason {
+        Some(U::GpuSchedulingOff) => tr!("ui-options-dlss-fg-unavailable-gpu-scheduling").to_owned(),
+        Some(U::WindowsOutOfDate) => tr!("ui-options-dlss-fg-unavailable-windows").to_owned(),
+        Some(U::DriverOutOfDate) => tr!("ui-options-dlss-fg-unavailable-driver").to_owned(),
+        Some(U::FilesMissing) => tr!("ui-options-dlss-fg-unavailable-files").to_owned(),
+        Some(U::Other(name)) => tr!("ui-options-dlss-fg-unavailable-other", reason = name),
+        Some(U::Card) | None => tr!("ui-options-dlss-fg-unavailable").to_owned(),
+    }
+}
+
+/// Preferences' line under the frame generation switch, from what runs
+/// (`aurora_render::dlss_fg_status`): what shows the frames (the fallback:
+/// why and what it costs), and Reflex only when it is not running. The
+/// frame rates are the top bar's and the Resource monitor's.
+fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
+    use aurora_i18n::tr;
+    use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
+    let line = match &status.shown {
+        DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
+        DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
+        DlssFgShown::Streamline(Some(status)) => {
+            return tr!("ui-options-dlss-fg-status-streamline-off", status = status.as_str());
+        }
+        // (Windows: the viewer asked it off)
+        DlssFgShown::StreamlineHeld(held) => {
+            return match held {
+                DlssFgHeld::Small(min) => {
+                    let min = min.to_string();
+                    tr!("ui-options-dlss-fg-status-held-small", min = min.as_str())
+                }
+                DlssFgHeld::Memory => tr!("ui-options-dlss-fg-status-held-memory").to_owned(),
+                DlssFgHeld::NoCopy => tr!("ui-options-dlss-fg-status-held-no-copy").to_owned(),
+            };
+        }
+        DlssFgShown::TwoPresents(why) => {
+            let why = match why {
+                // (a forced mode is not paced at half the refresh rate:
+                // a line of its own, not the fallback's)
+                Some(DlssFgRefusal::PresentMode) => None,
+                Some(DlssFgRefusal::OldSlNgx) => Some(tr!("ui-options-dlss-fg-why-old-sl-ngx").to_owned()),
+                Some(DlssFgRefusal::NoQueue) => Some(tr!("ui-options-dlss-fg-why-no-queue").to_owned()),
+                Some(DlssFgRefusal::SecondCamera) => Some(tr!("ui-options-dlss-fg-why-second-camera").to_owned()),
+                Some(DlssFgRefusal::Stalled) => Some(tr!("ui-options-dlss-fg-why-stalled").to_owned()),
+                Some(DlssFgRefusal::Failed(detail)) => Some(tr!("ui-options-dlss-fg-why-failed", detail = detail.as_str())),
+                None => Some(tr!("ui-options-dlss-fg-why-none").to_owned()),
+            };
+            // (the fallback's line already says Reflex is off)
+            return match why {
+                Some(why) => tr!("ui-options-dlss-fg-status-fallback", why = why.as_str()),
+                None => tr!("ui-options-dlss-fg-status-present-mode").to_owned(),
+            };
+        }
+    };
+    // Reflex running is what is expected: said only when it is not
+    let reflex = if status.reflex {
+        None
+    } else if status.reflex_failed {
+        Some(tr!("ui-options-dlss-fg-status-reflex-failed"))
+    } else if status.shown == DlssFgShown::Presenter {
+        Some(tr!("ui-options-dlss-fg-status-reflex-off"))
+    } else {
+        None
+    };
+    match reflex {
+        Some(reflex) => format!("{line} {reflex}"),
+        None => line,
+    }
+}
+
+/// Preferences' line on sl-ngx's update for this viewer
+/// (`aurora_render::dlss_update`), if there is one to say.
+fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
+    use aurora_i18n::tr;
+    use aurora_render::DlssUpdate;
+    let script = aurora_render::DLSS_SETUP;
+    Some(match update {
+        DlssUpdate::None => return None,
+        DlssUpdate::Running => tr!("ui-options-dlss-update-running").to_owned(),
+        DlssUpdate::Done => tr!("ui-options-dlss-update-done").to_owned(),
+        DlssUpdate::Licence => tr!("ui-options-dlss-update-licence", script = script),
+        DlssUpdate::Failed(why) => tr!("ui-options-dlss-update-failed", why = why.as_str(), script = script),
+    })
+}
+
+#[cfg(test)]
+mod fg_status_tests {
+    //! The lines are compared with the catalogue of the running language
+    //! (the system's: these tests pass in any), what the English messages
+    //! say with `text_in("en", …)`.
+    use super::{dlss_update_line, fg_status_line};
+    use aurora_i18n::{text, text_in, tr, tr_in};
+    use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown, DlssFgStatus, DlssUpdate};
+
+    #[test]
+    fn the_presenter_says_what_shows_the_frames_in_one_line_without_the_rates() {
+        let status = DlssFgStatus {
+            shown: DlssFgShown::Presenter,
+            reflex: true,
+            reflex_failed: false,
+            per_drawn: 1.98,
+            drawn_fps: 59.6,
+            shown_fps: 118.4,
+        };
+        let line = fg_status_line(&status);
+        assert_eq!(line, text("ui-options-dlss-fg-status-presenter"));
+        assert!(text_in("en", "ui-options-dlss-fg-status-presenter").contains("presenter"));
+        assert!(!line.contains('\n') && !line.contains("Reflex"), "{line}");
+        assert!(!line.contains("118") && !line.contains("60"), "{line}");
+    }
+
+    #[test]
+    fn the_fallback_says_why_and_nothing_of_reflex_beyond_it() {
+        let status = DlssFgStatus {
+            shown: DlssFgShown::TwoPresents(Some(DlssFgRefusal::Failed(String::from("VK_ERROR_SURFACE_LOST_KHR")))),
+            reflex_failed: true,
+            ..DlssFgStatus::default()
+        };
+        let line = fg_status_line(&status);
+        assert!(line.contains("VK_ERROR_SURFACE_LOST_KHR"), "{line}");
+        assert!(!line.contains("Reflex: "), "{line}");
+    }
+
+    #[test]
+    fn streamline_off_at_this_size_says_only_that() {
+        let status = DlssFgStatus {
+            shown: DlssFgShown::Streamline(Some(String::from("eFailResolutionTooLow"))),
+            reflex_failed: true,
+            ..DlssFgStatus::default()
+        };
+        let line = fg_status_line(&status);
+        assert!(line.contains("eFailResolutionTooLow") && !line.contains("Reflex"), "{line}");
+    }
+
+    #[test]
+    fn frame_generation_held_by_the_viewer_says_why_alone() {
+        let held = |held| {
+            fg_status_line(&DlssFgStatus {
+                shown: DlssFgShown::StreamlineHeld(held),
+                reflex_failed: true,
+                ..DlssFgStatus::default()
+            })
+        };
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(held(DlssFgHeld::Small(64)), tr!("ui-options-dlss-fg-status-held-small", min = "64"));
+        assert_eq!(held(DlssFgHeld::Memory), text("ui-options-dlss-fg-status-held-memory"));
+        assert_eq!(held(DlssFgHeld::NoCopy), text("ui-options-dlss-fg-status-held-no-copy"));
+        let small_en = tr_in!("en", "ui-options-dlss-fg-status-held-small", min = "64");
+        assert!(small_en.contains("Not running") && small_en.contains("64"), "{small_en}");
+        assert!(text_in("en", "ui-options-dlss-fg-status-held-memory").contains("video memory"));
+        assert!(text_in("en", "ui-options-dlss-fg-status-held-no-copy").contains("cannot be copied"));
+    }
+
+    #[test]
+    fn a_forced_present_mode_says_so_not_half_the_refresh_rate() {
+        let status = DlssFgStatus {
+            shown: DlssFgShown::TwoPresents(Some(DlssFgRefusal::PresentMode)),
+            ..DlssFgStatus::default()
+        };
+        let line = fg_status_line(&status);
+        assert!(line.contains("AURORA_PRESENT_MODE"), "{line}");
+        assert!(!line.contains("half") && !line.contains("Reflex: "), "{line}");
+    }
+
+    #[test]
+    fn reflex_says_a_failed_call_apart_from_a_driver_without_it() {
+        let status = |reflex_failed| DlssFgStatus {
+            shown: DlssFgShown::Presenter,
+            reflex_failed,
+            ..DlssFgStatus::default()
+        };
+        let presenter = text("ui-options-dlss-fg-status-presenter");
+        let (failed, driver) = (
+            text("ui-options-dlss-fg-status-reflex-failed"),
+            text("ui-options-dlss-fg-status-reflex-off"),
+        );
+        assert_eq!(fg_status_line(&status(true)), format!("{presenter} {failed}"));
+        assert_eq!(fg_status_line(&status(false)), format!("{presenter} {driver}"));
+        let failed_en = text_in("en", "ui-options-dlss-fg-status-reflex-failed");
+        assert!(failed_en.contains("Reflex: off") && failed_en.contains("failed"), "{failed_en}");
+        assert!(!failed_en.contains("VK_NV_low_latency2"), "{failed_en}");
+        let driver_en = text_in("en", "ui-options-dlss-fg-status-reflex-off");
+        assert!(
+            driver_en.contains("VK_NV_low_latency2") && !driver_en.contains("failed"),
+            "{driver_en}"
+        );
+        // Windows: a failed call is said there too; the driver line is
+        // the presenter's alone
+        let streamline = |reflex_failed| DlssFgStatus {
+            shown: DlssFgShown::Streamline(None),
+            reflex_failed,
+            ..DlssFgStatus::default()
+        };
+        let running = text("ui-options-dlss-fg-status-streamline");
+        assert_eq!(fg_status_line(&streamline(true)), format!("{running} {failed}"));
+        assert_eq!(fg_status_line(&streamline(false)), running);
+    }
+
+    #[test]
+    fn the_update_says_nothing_once_current() {
+        assert_eq!(dlss_update_line(&DlssUpdate::None), None);
+        assert_eq!(
+            dlss_update_line(&DlssUpdate::Done).as_deref(),
+            Some(text("ui-options-dlss-update-done"))
+        );
+        assert!(text_in("en", "ui-options-dlss-update-done").to_lowercase().contains("restart"));
+        assert!(dlss_update_line(&DlssUpdate::Licence).is_some_and(|l| l.contains(aurora_render::DLSS_SETUP)));
+    }
 }

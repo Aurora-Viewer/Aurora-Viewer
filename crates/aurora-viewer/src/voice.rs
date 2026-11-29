@@ -77,6 +77,11 @@ pub struct VoiceInputs<'a> {
     /// Legacy Viewer's FSDisableNeighbourRegionConnections): no neighbour's
     /// voice either.
     pub no_neighbour_regions: bool,
+    /// The agent's position belongs to its main region: false from a
+    /// crossing's or a teleport's region change until AgentMovementComplete,
+    /// while the position is still the one in the region left
+    /// (`World::movement_complete`).
+    pub arrived: bool,
 }
 
 /// A region the viewer is connected to, for its voice channel.
@@ -219,14 +224,8 @@ impl Voice {
     /// others; none off the region-wide channel
     /// (estateSessionState::processConnectionStates).
     fn update_neighbours(&mut self, v: &VoiceInputs, engine: &AudioEngine) {
-        let wanted: HashSet<u64> = match &self.session {
-            Some((ChannelKey::Local { region, parcel: None }, _)) => {
-                neighbour_regions(v.avatar.0, *region, v.regions, v.no_neighbour_regions)
-                    .into_iter()
-                    .filter(|h| v.regions.iter().any(|r| r.handle == *h && joinable(r)))
-                    .collect()
-            }
-            _ => HashSet::new(),
+        let Some(wanted) = wanted_neighbours(self.session.as_ref().map(|(k, _)| k), v) else {
+            return;
         };
         let gone: Vec<u64> = self.neighbours.keys().filter(|h| !wanted.contains(h)).copied().collect();
         if !gone.is_empty() {
@@ -689,6 +688,31 @@ fn neighbour_regions(avatar: DVec3, current: u64, regions: &[VoiceRegion], no_ne
     found
 }
 
+/// The neighbouring regions whose channel is wanted for the primary channel
+/// `current`: none off the region-wide channel; `None` to keep the ones
+/// joined, between a region change and the arrival (#5273). Then the main
+/// region is already the new one but the agent's position is still the one
+/// in the region left, and together they would name the wrong neighbours
+/// (seen after a teleport next to a border: the real neighbour left and a
+/// region two away joined, then the reverse at the arrival). The Legacy
+/// Viewer has no such window: it changes the agent's region and the
+/// avatar's position together, in process_agent_movement_complete
+/// (indra/newview/llviewermessage.cpp; the region change in
+/// process_teleport_finish is commented out), so its neighbours stay those
+/// of the old position until then.
+fn wanted_neighbours(current: Option<&ChannelKey>, v: &VoiceInputs) -> Option<HashSet<u64>> {
+    match current {
+        Some(ChannelKey::Local { parcel: None, .. }) if !v.arrived => None,
+        Some(ChannelKey::Local { region, parcel: None }) => Some(
+            neighbour_regions(v.avatar.0, *region, v.regions, v.no_neighbour_regions)
+                .into_iter()
+                .filter(|h| v.regions.iter().any(|r| r.handle == *h && joinable(r)))
+                .collect(),
+        ),
+        _ => Some(HashSet::new()),
+    }
+}
+
 /// A neighbour whose channel can be joined: a WebRTC voice region
 /// (LLWebRTCVoiceClient::isRegionWebRTCEnabled) with its provisioning
 /// capability. One whose SimulatorFeatures or capabilities are not there yet
@@ -977,7 +1001,56 @@ mod tests {
             call: None,
             regions: &[],
             no_neighbour_regions: false,
+            arrived: true,
         }
+    }
+
+    /// A teleport next to a border, as in the grid log: standing at x 5 in
+    /// the middle region, the west region joined as a neighbour, then
+    /// teleported to (247, 128) in the west one. Between TeleportFinish and
+    /// the arrival, the main region is the west one but the position is
+    /// still the old local one, which on the west region's origin lies by
+    /// its own west edge: the neighbours are kept as they are. Once arrived,
+    /// they are those of the real position.
+    #[test]
+    fn the_neighbours_wait_for_the_arrival_after_a_region_change() {
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
+        let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
+        let regions = grid_regions(&caps);
+        let (west, middle) = (grid_handle(0, 1), grid_handle(1, 1));
+        let origin = |h: u64| DVec3::new((h >> 32) as f64, (h & 0xffff_ffff) as f64, 0.0);
+        let estate = |region| ChannelKey::Local { region, parcel: None };
+        let mut v = inputs(&http);
+        v.regions = &regions;
+
+        // in the middle region by its west edge: the west region joined
+        v.avatar = (origin(middle) + DVec3::new(5.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(wanted_neighbours(Some(&estate(middle)), &v), Some(HashSet::from([west])));
+
+        // TeleportFinish: the west region is the main one, the position
+        // still (5, 128) local, so by the west region's own west edge
+        v.arrived = false;
+        v.avatar = (origin(west) + DVec3::new(5.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(
+            wanted_neighbours(Some(&estate(west)), &v),
+            None,
+            "the neighbours are kept until the arrival, not those of the old position on the new region"
+        );
+
+        // AgentMovementComplete: the real position, by the west region's east edge
+        v.arrived = true;
+        v.avatar = (origin(west) + DVec3::new(247.0, 128.0, 25.0), Quat::IDENTITY);
+        assert_eq!(wanted_neighbours(Some(&estate(west)), &v), Some(HashSet::from([middle])));
+
+        // off the region-wide channel there are never neighbours, arrived or not
+        v.arrived = false;
+        let parcel = ChannelKey::Local {
+            region: west,
+            parcel: Some(3),
+        };
+        assert_eq!(wanted_neighbours(Some(&parcel), &v), Some(HashSet::new()));
+        assert_eq!(wanted_neighbours(Some(&ChannelKey::Call("c".into())), &v), Some(HashSet::new()));
+        assert_eq!(wanted_neighbours(None, &v), Some(HashSet::new()));
     }
 
     /// A handle of the 3 × 3 regions around (1000, 1000) on the grid map.

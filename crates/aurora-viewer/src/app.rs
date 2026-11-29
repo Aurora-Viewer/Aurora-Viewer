@@ -3944,6 +3944,7 @@ impl App {
         // the search window's browser and its page, opened with the session
         // that ends here
         self.search_ui = Default::default();
+        self.world.search.set_web_places_session(None);
         self.panels.search = false;
         // Voice controls: closed, and its list (the last session's nearby
         // participants) forgotten
@@ -7852,7 +7853,7 @@ impl App {
     /// Remember the normal (not maximized / minimized) window size and
     /// position, 300 ms after the last move / resize: while maximizing,
     /// Windows reports the new geometry before the window reads as maximized.
-    fn record_window_geometry(&mut self) {
+    fn record_window_geometry(&mut self, event_loop: &ActiveEventLoop) {
         let Some(t) = self.geom_changed else {
             return;
         };
@@ -7871,11 +7872,48 @@ impl App {
             return;
         }
         let sf = g.window.scale_factor();
-        self.settings.window_width = (s.width as f64 / sf) as u32;
-        self.settings.window_height = (s.height as f64 / sf) as u32;
-        if let Ok(p) = g.window.outer_position() {
-            self.settings.window_x = Some(p.x);
-            self.settings.window_y = Some(p.y);
+        let logical_size = ((s.width as f64 / sf) as u32, (s.height as f64 / sf) as u32);
+        let mut position = g.window.outer_position().ok().map(|p| (p.x, p.y));
+        let mut display = g
+            .window
+            .current_monitor()
+            .as_ref()
+            .map(crate::window_display::SavedDisplay::from_monitor);
+        if self.settings.window_display_recovery
+            && let Some(current) = position
+        {
+            let monitors: Vec<_> = event_loop.available_monitors().collect();
+            let displays: Vec<_> = monitors.iter().map(crate::window_display::Display::from).collect();
+            if !displays
+                .iter()
+                .any(|d| crate::window_display::titlebar_reachable(d, current.0, current.1))
+            {
+                let home_monitor = g.window.current_monitor().or_else(|| event_loop.primary_monitor());
+                let home = crate::window_display::monitor_index(home_monitor.as_ref(), &displays).unwrap_or(0);
+                if let Some(placement) = crate::window_display::restore_placement(
+                    self.settings.window_display.as_ref(),
+                    self.settings.window_x.zip(self.settings.window_y),
+                    Some(current),
+                    logical_size,
+                    &displays,
+                    home,
+                ) {
+                    if (placement.position.x, placement.position.y) != current {
+                        g.window.set_outer_position(placement.position);
+                        position = Some((placement.position.x, placement.position.y));
+                    }
+                    display = displays.get(placement.monitor_index).map(crate::window_display::Display::saved);
+                }
+            }
+        }
+        self.settings.window_width = logical_size.0;
+        self.settings.window_height = logical_size.1;
+        if let Some((x, y)) = position {
+            self.settings.window_x = Some(x);
+            self.settings.window_y = Some(y);
+        }
+        if let Some(display) = display {
+            self.settings.window_display = Some(display);
         }
     }
 
@@ -8390,6 +8428,7 @@ impl App {
             // the setting itself, not the circuits' refusal that a crossing
             // lifts: updateNeighboringRegions reads the setting
             no_neighbour_regions: self.settings.no_neighbour_regions,
+            arrived: self.world.movement_complete,
         };
         self.voice.update(inputs);
         // the call's channel: its state and participants (the demo has no
@@ -10783,6 +10822,9 @@ impl App {
     /// assets and region handles, folders and group names asked by the
     /// lists, region names resolved, parcel requests.
     fn update_places(&mut self) {
+        self.configure_native_places();
+        let cookie = self.media.openid.cookie();
+        self.world.search.poll_web_places(self.net.runtime(), cookie.as_ref());
         let now = Instant::now();
         if self.world.movement_complete
             && let Some(source) = self.demo_place.take()
@@ -13704,8 +13746,12 @@ impl App {
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
         }
         ui::fonts::preview::release_unused(&self.egui_ctx);
-        self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
+        let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
         let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        if let Some(release) = tearoff_release {
+            // End the old press before processing any new pointer input.
+            raw.events.splice(..0, [release, egui::Event::PointerGone]);
+        }
         raw.events.extend(self.alt_text.drain(..).map(egui::Event::Text));
         self.carry_own_input(&mut raw);
         self.demo_script_input(&mut raw);
@@ -14691,6 +14737,8 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
+        gfx.renderer
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed));
         let cap = frame_cap(
             &self.settings,
             self.in_front(),
@@ -14731,6 +14779,11 @@ impl App {
                 wait_until(self.frame_start + target);
             }
         }
+        // DLSS frame generation: sl-ngx's presenter's pace (Linux), then
+        // Reflex's sleep (Linux and Windows), last before the next frame
+        // reads its input, as Reflex wants it; outside Autotune's frame
+        // time, waits like the limiter's
+        gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
         let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
@@ -18319,9 +18372,19 @@ impl App {
         self.world.login.as_ref().map(|l| l.session_id).filter(|id| !id.is_nil())
     }
 
+    fn configure_native_places(&mut self) {
+        let session = if self.in_world() && self.search_grid() == crate::world::search::SearchGrid::Main {
+            self.search_session()
+        } else {
+            None
+        };
+        self.world.search.set_web_places_session(session);
+    }
+
     /// What the search window asked for.
     fn apply_search_actions(&mut self, ctx: &egui::Context, actions: Vec<ui::search::SearchAction>) {
         use ui::search::SearchAction;
+        self.configure_native_places();
         let mut save = false;
         for a in actions {
             match a {
@@ -18332,8 +18395,40 @@ impl App {
                 SearchAction::Page(tab, forward) => self.world.search.turn_page(tab, forward),
                 SearchAction::Select(tab, key) => self.world.search.select(tab, key),
                 SearchAction::Sort(tab, column) => {
-                    if let Some(list) = self.world.search.list_mut(tab) {
+                    if tab == crate::world::search::Tab::Places && self.world.search.web_places_enabled() {
+                        self.world.search.sort_web_column(column);
+                    } else if let Some(list) = self.world.search.list_mut(tab) {
                         list.sort_by(column);
+                    }
+                }
+                SearchAction::PlacesSort(sort) => self.world.search.sort_web_places(sort),
+                SearchAction::WebPlaceMap(key) => {
+                    if !self.world.rlva.has("showworldmap")
+                        && let Some(location) = self
+                            .world
+                            .search
+                            .list(crate::world::search::Tab::Places)
+                            .and_then(|list| list.web_results.get(&key))
+                            .and_then(|place| crate::slurl::parse(&place.teleport))
+                    {
+                        self.world.map.show_region(&location.region, location.pos);
+                        self.show_world_map();
+                    }
+                }
+                SearchAction::WebPlaceTeleport(key) => {
+                    if let Some(location) = self
+                        .world
+                        .search
+                        .list(crate::world::search::Tab::Places)
+                        .and_then(|list| list.web_results.get(&key))
+                        .and_then(|place| crate::slurl::parse(&place.teleport))
+                        && self.teleport_to_location(location.region, location.pos)
+                    {
+                        match self.settings.search.teleport_action {
+                            1 => self.panels.search = false,
+                            2 => ui::widgets::minimize_floater(ctx, ui::search::WINDOW),
+                            _ => {}
+                        }
                     }
                 }
                 SearchAction::RefreshGroup(id) => self.send(NetCommand::GroupProfileRequest(id)),
@@ -18988,6 +19083,8 @@ impl App {
         }
         if res.reset_windows {
             ui::widgets::reset_windows(ctx);
+            self.settings.outside_window_placements.clear();
+            self.settings.save();
             ui::layout::save(ctx);
         }
         if let Some(layout) = res.restore_layout
@@ -19735,6 +19832,7 @@ impl App {
                     maturity,
                     position: self.world.agent.position,
                     fps: self.perf.fps,
+                    fg_rates: ui::perf::fg_rates(),
                     flying: self.world.agent.flying,
                     seated: self.world.agent.is_sitting(),
                     clouds_paused: self.photo_clouds_paused() && !self.panels.snapshot,
@@ -22821,16 +22919,25 @@ impl ApplicationHandler for App {
         let capture = capture || forced.is_some();
         let mut pos = None;
         let mut monitor = event_loop.primary_monitor();
-        // last position, only if it is still on a connected screen
-        if let (Some(x), Some(y), false) = (self.settings.window_x, self.settings.window_y, capture) {
-            let on = event_loop.available_monitors().find(|m| {
-                let (p, s) = (m.position(), m.size());
-                // the title bar (top-left corner area) must be reachable
-                x + 40 >= p.x && x + 40 < p.x + s.width as i32 && y + 10 >= p.y && y + 10 < p.y + s.height as i32
-            });
-            if on.is_some() {
-                pos = Some((x, y));
-                monitor = on;
+        if !capture && let Some(saved_position) = self.settings.window_x.zip(self.settings.window_y) {
+            let monitors: Vec<_> = event_loop.available_monitors().collect();
+            let displays: Vec<_> = monitors.iter().map(crate::window_display::Display::from).collect();
+            let home = crate::window_display::monitor_index(monitor.as_ref(), &displays).unwrap_or(0);
+            let placement = if self.settings.window_display_recovery {
+                crate::window_display::restore_placement(
+                    self.settings.window_display.as_ref(),
+                    Some(saved_position),
+                    None,
+                    (w, h),
+                    &displays,
+                    home,
+                )
+            } else {
+                crate::window_display::reachable_placement(&displays, saved_position)
+            };
+            if let Some(placement) = placement {
+                pos = Some((placement.position.x, placement.position.y));
+                monitor = monitors.get(placement.monitor_index).cloned();
             }
         }
         // a "normal" size covering the whole screen is a maximized window
@@ -27081,7 +27188,7 @@ impl ApplicationHandler for App {
         if self.settings.window_fullscreen != self.fullscreen_applied {
             self.apply_fullscreen_setting();
         }
-        self.record_window_geometry();
+        self.record_window_geometry(event_loop);
         self.attention_window();
         self.external_links();
         self.game_control_dispatch(event_loop);
@@ -27132,12 +27239,54 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
+    frame_cap_paced(
+        s,
+        aurora_render::dlss_fg_running(),
+        focused,
+        headset_engaged,
+        in_world,
+        monitor_hz,
+        timed,
+        fps_limit,
+    )
+}
+
+/// DLSS frame generation runs only while the viewer is in front (its window
+/// or one of its windows outside has the focus), or for a timed run (a
+/// capture, `AURORA_PROFILE`), which may stand behind. Left running behind
+/// another workspace, under Fifo, the window's first images once it was in
+/// front again waited up to 1 s each: the window froze for up to 11 s on
+/// 4 of 10 returns, against 0 of 13 with it stopped behind.
+fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
+    in_front || timed
+}
+
+/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
+#[allow(clippy::too_many_arguments)]
+fn frame_cap_paced(
+    s: &Settings,
+    fg_paced: bool,
+    focused: bool,
+    headset_engaged: bool,
+    in_world: bool,
+    monitor_hz: f32,
+    timed: bool,
+    fps_limit: Option<u32>,
+) -> f32 {
     // The OpenXR frame waiter paces VR. Desktop foreground/background limits
     // must not throttle simulation while the headset is presenting.
     if headset_engaged {
         return fps_limit.map_or(0.0, |limit| limit as f32);
     }
-    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    // DLSS frame generation presents two frames for each drawn, under
+    // Fifo: the screen paces them, and the user's limit would only break
+    // the pairs (aurora-render dlss_fg.rs). The background, test and
+    // out-of-world limits still apply.
+    let mut cap = if s.fps_cap && !fg_paced {
+        s.fps_limit as f32
+    } else {
+        f32::INFINITY
+    };
     if let Some(limit) = fps_limit {
         cap = cap.min(limit as f32);
     }
@@ -27348,7 +27497,8 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
+        frame_generation_allowed, fullscreen_shortcut,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -27959,6 +28109,31 @@ mod tests {
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, None), 0.0);
         assert_eq!(frame_cap(&settings, false, false, true, 60.0, false, None), 15.0);
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, Some(120)), 120.0);
+    }
+
+    #[test]
+    fn frame_generation_waits_for_the_window_in_front() {
+        assert!(frame_generation_allowed(true, false));
+        assert!(!frame_generation_allowed(false, false), "behind: stopped");
+        assert!(frame_generation_allowed(false, true), "a timed run behind keeps it");
+    }
+
+    #[test]
+    fn frame_generation_sets_the_user_cap_aside() {
+        let capped = Settings {
+            fps_cap: true,
+            fps_limit: 90,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // in front, in world: the screen paces the pairs, no cap
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
+        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
+        // the background, out-of-world and process caps stay
+        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
     }
 
     #[test]
