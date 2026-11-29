@@ -14736,6 +14736,8 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
+        gfx.renderer
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed));
         let cap = frame_cap(
             &self.settings,
             self.in_front(),
@@ -14776,6 +14778,11 @@ impl App {
                 wait_until(self.frame_start + target);
             }
         }
+        // DLSS frame generation: sl-ngx's presenter's pace (Linux), then
+        // Reflex's sleep (Linux and Windows), last before the next frame
+        // reads its input, as Reflex wants it; outside Autotune's frame
+        // time, waits like the limiter's
+        gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
         let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
@@ -19824,6 +19831,7 @@ impl App {
                     maturity,
                     position: self.world.agent.position,
                     fps: self.perf.fps,
+                    fg_rates: ui::perf::fg_rates(),
                     flying: self.world.agent.flying,
                     seated: self.world.agent.is_sitting(),
                     clouds_paused: self.photo_clouds_paused() && !self.panels.snapshot,
@@ -27230,12 +27238,54 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
+    frame_cap_paced(
+        s,
+        aurora_render::dlss_fg_running(),
+        focused,
+        headset_engaged,
+        in_world,
+        monitor_hz,
+        timed,
+        fps_limit,
+    )
+}
+
+/// DLSS frame generation runs only while the viewer is in front (its window
+/// or one of its windows outside has the focus), or for a timed run (a
+/// capture, `AURORA_PROFILE`), which may stand behind. Left running behind
+/// another workspace, under Fifo, the window's first images once it was in
+/// front again waited up to 1 s each: the window froze for up to 11 s on
+/// 4 of 10 returns, against 0 of 13 with it stopped behind.
+fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
+    in_front || timed
+}
+
+/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
+#[allow(clippy::too_many_arguments)]
+fn frame_cap_paced(
+    s: &Settings,
+    fg_paced: bool,
+    focused: bool,
+    headset_engaged: bool,
+    in_world: bool,
+    monitor_hz: f32,
+    timed: bool,
+    fps_limit: Option<u32>,
+) -> f32 {
     // The OpenXR frame waiter paces VR. Desktop foreground/background limits
     // must not throttle simulation while the headset is presenting.
     if headset_engaged {
         return fps_limit.map_or(0.0, |limit| limit as f32);
     }
-    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    // DLSS frame generation presents two frames for each drawn, under
+    // Fifo: the screen paces them, and the user's limit would only break
+    // the pairs (aurora-render dlss_fg.rs). The background, test and
+    // out-of-world limits still apply.
+    let mut cap = if s.fps_cap && !fg_paced {
+        s.fps_limit as f32
+    } else {
+        f32::INFINITY
+    };
     if let Some(limit) = fps_limit {
         cap = cap.min(limit as f32);
     }
@@ -27446,7 +27496,8 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
+        frame_generation_allowed, fullscreen_shortcut,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -28057,6 +28108,31 @@ mod tests {
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, None), 0.0);
         assert_eq!(frame_cap(&settings, false, false, true, 60.0, false, None), 15.0);
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, Some(120)), 120.0);
+    }
+
+    #[test]
+    fn frame_generation_waits_for_the_window_in_front() {
+        assert!(frame_generation_allowed(true, false));
+        assert!(!frame_generation_allowed(false, false), "behind: stopped");
+        assert!(frame_generation_allowed(false, true), "a timed run behind keeps it");
+    }
+
+    #[test]
+    fn frame_generation_sets_the_user_cap_aside() {
+        let capped = Settings {
+            fps_cap: true,
+            fps_limit: 90,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // in front, in world: the screen paces the pairs, no cap
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
+        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
+        // the background, out-of-world and process caps stay
+        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
     }
 
     #[test]

@@ -1493,11 +1493,36 @@ pub enum DlssSupport {
     /// a call that had not returned, and is not called beside it; or a
     /// render thread was left behind in a GPU call, its DLSS kept (for the
     /// rest of the run). FSR draws until the viewer restarts (or, after a
-    /// loss, another device opens).
+    /// loss, another device opens). On Windows also after a loss that left
+    /// Streamline started on the lost device: the next device opens with the
+    /// extensions, but DLSS stays off until the viewer restarts.
     Busy,
     /// A build without the `dlss` feature.
     #[default]
     NotBuilt,
+}
+
+/// Why Streamline said DLSS frame generation cannot run on this device
+/// (`slIsFeatureSupported`, and on Windows Reflex): what Preferences says
+/// under the setting in place of a reason it cannot know
+/// ([`crate::dlss_fg_unavailable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssFgUnavailable {
+    /// Windows' hardware-accelerated GPU scheduling is off
+    /// (`eErrorOSDisabledHWS`).
+    GpuSchedulingOff,
+    /// Windows is older than 10 20H1 (`eErrorOSOutOfDate`).
+    WindowsOutOfDate,
+    /// The NVIDIA driver is too old for it (`eErrorDriverOutOfDate`).
+    DriverOutOfDate,
+    /// The DLSS folder has no frame generation library, or it would not
+    /// load (`eErrorFeatureMissing`, `eErrorFeatureFailedToLoad`).
+    FilesMissing,
+    /// The graphics card has no frame generation
+    /// (`eErrorAdapterNotSupported`, `eErrorFeatureNotSupported`).
+    Card,
+    /// Any other answer: its `sl::Result` name, for the user to pass on.
+    Other(&'static str),
 }
 
 /// What drew a frame in FSR's place ([`RenderStats::dlss_drawing`]): the
@@ -1533,6 +1558,9 @@ pub struct RenderSettings {
     /// the renderer's place, from guides the scene pass draws
     /// ([`Self::rr_guides`]).
     pub dlss_rr: bool,
+    /// With DLSS: its frame generation shows a frame made between each two
+    /// drawn, paced by the screen ([`Self::frame_generation`]).
+    pub dlss_fg: bool,
     /// The model DLSS draws with.
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
@@ -1620,6 +1648,19 @@ impl RenderSettings {
             && crate::dlss::rr_wanted(self.dlss_rr)
             && crate::dlss::rr_device()
     }
+
+    /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
+    /// otherwise): DLSS draws the FSR frames and Streamline, started on the
+    /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
+    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// Windows Streamline, which loaded it at its start, makes the frames
+    /// at the present (dlss.rs, `Dlss::fg_present`).
+    pub fn frame_generation(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::fg_wanted(self.dlss_fg)
+            && crate::dlss::fg_ready()
+    }
 }
 
 impl Default for RenderSettings {
@@ -1636,6 +1677,7 @@ impl Default for RenderSettings {
             fsr_sharpness: Some(0.8),
             dlss: false,
             dlss_rr: false,
+            dlss_fg: false,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             tonemapper: Tonemapper::KhronosNeutral,
@@ -2479,6 +2521,11 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of DLSS frame generation's work (ms): its copies, the
+    /// generation, the interface mix and the copies for sl-ngx's
+    /// presenter, after the frame's own GPU time and not in it (None in a
+    /// frame without it, or without timestamps between passes)
+    pub gpu_fg: Option<f32>,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water
