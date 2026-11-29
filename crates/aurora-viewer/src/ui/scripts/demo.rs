@@ -7,6 +7,27 @@ use super::Lang;
 use super::*;
 
 impl Editors {
+    /// Opens Quick Open over the first linkset window for offline inspection.
+    pub fn demo_quick_open(&mut self) {
+        let Some(root) = self
+            .documents
+            .iter()
+            .find(|e| e.is_open() && !e.linkset.is_nil())
+            .map(Self::window_key)
+        else {
+            return;
+        };
+        if self.quick_open.is_none() {
+            self.quick_open = Some(QuickOpen {
+                root,
+                query: String::new(),
+                selected: 0,
+                scope: QuickScope::ThisWindow,
+                focus: false,
+            });
+        }
+    }
+
     pub fn demo_split(&mut self) {
         // the linkset window's own scripts, not a script of another window
         let Some(root) = self

@@ -527,6 +527,7 @@ impl App {
                     | "root-menu"
                     | "script-menu"
                     | "new"
+                    | "quick-open"
             ) {
                 self.demo_script_linkset();
             }
@@ -745,6 +746,10 @@ impl App {
         {
             self.script_editors
                 .demo_tools(target, &self.egui_ctx, &mode, &mut self.settings.script_editor);
+        }
+        if self.frame_count >= 340 && mode == "quick-open" {
+            self.settings.script_editor.simple = false;
+            self.script_editors.demo_quick_open();
         }
         if self.frame_count == 400
             && mode == "search-linkset"

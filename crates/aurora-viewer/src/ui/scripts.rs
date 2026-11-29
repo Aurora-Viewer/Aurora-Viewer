@@ -233,6 +233,34 @@ pub struct ConsoleLine {
     pub line: Option<(usize, usize)>,
 }
 
+/// Whether Quick Open lists this window or every open script window.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum QuickScope {
+    #[default]
+    ThisWindow,
+    AllWindows,
+}
+
+/// The picker opened by Ctrl+P.
+struct QuickOpen {
+    root: Uuid,
+    query: String,
+    selected: usize,
+    scope: QuickScope,
+    focus: bool,
+}
+
+/// One script shown in Quick Open.
+struct QuickEntry {
+    target: ScriptTarget,
+    prim: String,
+    name: String,
+    window: String,
+    lua: bool,
+}
+
+const QUICK_PAD: f32 = 8.0;
+
 /// The Search tab's query, replacement and options for one window.
 struct SearchState {
     query: String,
@@ -726,6 +754,8 @@ pub struct Editors {
     /// pane before its document existed, and the pane it took beside the other
     /// one, by the window's root, until the app opens it.
     pending_split: std::collections::HashMap<Uuid, (ScriptTarget, ScriptTarget)>,
+    /// The active Ctrl+P picker, if any.
+    quick_open: Option<QuickOpen>,
     /// The scripts a window's tree has selected, by its root, in the order
     /// they were chosen; the script in front is one of them (a plain click
     /// leaves it alone).
@@ -1507,6 +1537,165 @@ impl Editors {
         }
     }
 
+    fn quick_entries(&self, linksets: &[Linkset], root: Uuid, scope: QuickScope, query: &str) -> Vec<QuickEntry> {
+        let needle = query.trim().to_lowercase();
+        let mut windows: Vec<&Linkset> = linksets
+            .iter()
+            .filter(|linkset| scope == QuickScope::AllWindows || linkset.root == root)
+            .collect();
+        windows.sort_by_key(|linkset| linkset.root != root);
+        let mut found = Vec::new();
+        for linkset in windows {
+            for prim in &linkset.prims {
+                for script in &prim.scripts {
+                    if !needle.is_empty()
+                        && !script.name.to_lowercase().contains(&needle)
+                        && !prim.name.to_lowercase().contains(&needle)
+                        && !(scope == QuickScope::AllWindows && linkset.name.to_lowercase().contains(&needle))
+                    {
+                        continue;
+                    }
+                    let target = ScriptTarget {
+                        object: script.object,
+                        item: script.item,
+                    };
+                    if found.iter().any(|entry: &QuickEntry| entry.target == target) {
+                        continue;
+                    }
+                    let lua = self
+                        .documents
+                        .iter()
+                        .find(|e| !e.closed && e.target == target)
+                        .map_or(script.flags & 1 != 0, |e| e.lua());
+                    found.push(QuickEntry {
+                        target,
+                        prim: prim.name.clone(),
+                        name: script.name.clone(),
+                        window: linkset.name.clone(),
+                        lua,
+                    });
+                }
+            }
+        }
+        found
+    }
+
+    fn draw_quick_open(&mut self, ctx: &egui::Context, p: &Palette, root: Uuid, linksets: &[Linkset]) -> Option<ScriptTarget> {
+        let mut state = self.quick_open.take()?;
+        if state.root != root {
+            self.quick_open = Some(state);
+            return None;
+        }
+        let mut chosen = None;
+        let mut close = false;
+        let pos = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(Self::window_name(root))))
+            .map(|window| egui::pos2(window.center().x - 210.0, window.top() + 52.0))
+            .unwrap_or_else(|| ctx.content_rect().center() - Vec2::new(210.0, 120.0));
+        let area = egui::Area::new(egui::Id::unique(("script_quick_open", root)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                super::widgets::overlay(ui, p, egui::Margin::same(8), |ui| {
+                    ui.set_width(420.0);
+                    let (step, enter, escape, toggle) = ui.ctx().input_mut(|i| {
+                        let step = if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            1
+                        } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            -1
+                        } else {
+                            0
+                        };
+                        (
+                            step,
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                            i.consume_key(egui::Modifiers::CTRL, egui::Key::P),
+                        )
+                    });
+                    let clear = !state.query.is_empty();
+                    let width = ui.available_width();
+                    let (field, cleared) = super::inventory::tree::search_field(
+                        ui,
+                        p,
+                        &mut state.query,
+                        aurora_i18n::tr!("script-quick-open-hint"),
+                        width,
+                        clear,
+                        aurora_i18n::tr!("script-linkset-filter-clear"),
+                    );
+                    if cleared {
+                        state.query.clear();
+                    }
+                    if state.focus {
+                        ui.ctx().memory_mut(|m| m.request_focus(field.id));
+                        state.focus = false;
+                    }
+                    let window_word = aurora_i18n::tr!("script-quick-open-window").to_string();
+                    let all_word = aurora_i18n::tr!("script-quick-open-all").to_string();
+                    let mut segment = usize::from(state.scope == QuickScope::AllWindows);
+                    if super::widgets::segmented(ui, p, &mut segment, &[(&window_word, true), (&all_word, true)]) {
+                        state.scope = if segment == 0 {
+                            QuickScope::ThisWindow
+                        } else {
+                            QuickScope::AllWindows
+                        };
+                        state.selected = 0;
+                    }
+                    ui.add_space(4.0);
+                    let entries = self.quick_entries(linksets, root, state.scope, &state.query);
+                    if entries.is_empty() {
+                        ui.label(
+                            egui::RichText::new(aurora_i18n::tr!("script-quick-open-none"))
+                                .size(11.0)
+                                .color(p.muted),
+                        );
+                    } else {
+                        if step != 0 {
+                            state.selected = (state.selected as i32 + step).rem_euclid(entries.len() as i32) as usize;
+                        }
+                        state.selected = state.selected.min(entries.len() - 1);
+                        egui::ScrollArea::vertical()
+                            .id_salt("script_quick_open")
+                            .max_height(280.0)
+                            .show(ui, |ui| {
+                                for (index, entry) in entries.iter().enumerate() {
+                                    let suffix = if state.scope == QuickScope::AllWindows {
+                                        format!("  {} \u{203a} {}", entry.window, entry.prim)
+                                    } else {
+                                        format!("  {}", entry.prim)
+                                    };
+                                    let label =
+                                        super::widgets::name_with_suffix(&entry.name, &suffix, super::inventory::tree::font(), p.ink);
+                                    let (icon, tint) = linkset::script_icon(entry.lua, p);
+                                    let (row, _) =
+                                        linkset::row(ui, p, icon, tint, label, None, index == state.selected, QUICK_PAD, None, false);
+                                    if row.clicked() {
+                                        chosen = Some(entry.target);
+                                    }
+                                }
+                            });
+                        if enter && let Some(entry) = entries.get(state.selected) {
+                            chosen = Some(entry.target);
+                        }
+                    }
+                    close = escape || toggle;
+                });
+            });
+        if let Some(pos) = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten())
+            && !area.response.rect.contains(pos)
+        {
+            close = true;
+        }
+        if chosen.is_some() {
+            close = true;
+        }
+        if !close {
+            self.quick_open = Some(state);
+        }
+        chosen
+    }
+
     /// What the objects say, from the lines their scripts put out
     /// (`world::script_debug`): each new `llOwnerSay` and each run-time error
     /// or warning goes into the Console tab of the window that shows the
@@ -2212,6 +2401,9 @@ impl Editors {
             .map(|e| e.target)
             .collect();
         if members.is_empty() {
+            if self.quick_open.as_ref().is_some_and(|open| open.root == root) {
+                self.quick_open = None;
+            }
             self.active.remove(&root);
             self.tree_selection.remove(&root);
             self.pending_split.remove(&root);
@@ -2317,6 +2509,17 @@ impl Editors {
             aurora_i18n::tr!("script-window-title", name = name.as_str()).to_string()
         };
         let source_id = egui::Id::unique((&Self::document_id(&self.documents[active_index]), "source_text"));
+        if ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed")))
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
+        {
+            self.quick_open = Some(QuickOpen {
+                root,
+                query: String::new(),
+                selected: 0,
+                scope: QuickScope::ThisWindow,
+                focus: true,
+            });
+        }
         // the Problems dock: this script's, or every script of the window
         let all_sources = self.problems_all.entry(root).or_insert(false);
         let mut problems = Vec::new();
@@ -2981,6 +3184,24 @@ impl Editors {
         if let Some((object, prim, before)) = draft_request {
             self.open_draft(root, object, prim, if self.lua_scripts { Lang::Lua } else { Lang::Lsl }, before);
             ctx.request_repaint();
+        }
+        if self.quick_open.as_ref().is_some_and(|open| open.root == root) {
+            if let Some(target) = self.draw_quick_open(ctx, p, root, linksets) {
+                match self.documents.iter().position(|e| e.target == target && !e.closed) {
+                    Some(index) => {
+                        let other = self.documents[index].linkset;
+                        self.select_script(other, index);
+                        if other != root {
+                            super::widgets::expand_floater(ctx, &Self::window_name(other));
+                        }
+                    }
+                    None => actions.push(Action::OpenScript(target)),
+                }
+            } else if self.quick_open.is_none()
+                && let Some(e) = self.documents.get_mut(active_index)
+            {
+                e.tools.focus_request = true;
+            }
         }
         // F8 and Shift+F8, from the script in front and its caret: the
         // diagnostics of the window in turn
