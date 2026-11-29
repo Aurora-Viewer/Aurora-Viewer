@@ -72,6 +72,8 @@ pub enum AssetError {
     /// The input declares (or decompresses to) a size beyond our safety limits.
     #[error("asset exceeds size limit: {0}")]
     TooLarge(&'static str),
+    #[error("WAV file exceeds the size limit of {limit} bytes")]
+    WavFileSize { limit: u64 },
     /// TinyGLTF's per-file limit for an external glTF buffer or image.
     #[error("external glTF resource is {bytes} bytes; maximum is {limit} bytes")]
     GltfResourceSize { bytes: u64, limit: u64 },

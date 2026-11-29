@@ -1264,6 +1264,7 @@ import-sound-split = Split into pieces
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } pieces · { $first } … { $last }
 import-sound-too-long = Limit: { $limit } s per import. Trim or split the selection.
+import-wav-file-size-limit = WAV file is too large. Maximum size is { $limit } MiB per file.
 import-sound-clipping = Orange peaks exceed the ceiling and will be clipped.
 import-sound-start = Start
 import-sound-end = End
@@ -1305,6 +1306,10 @@ import-upload = Import
 import-cancel-remaining = Cancel remaining
 import-confirm-title = Confirm import
 import-confirm-price = These imports will cost L${ $cost }.
+import-confirm-sound-pieces = { $count ->
+    [one] 1 audio clip will be uploaded.
+   *[other] { $count } audio clips will be uploaded.
+}
 import-confirm-shared-textures = Shared textures will only be uploaded once.
 import-price-unavailable = Price unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.

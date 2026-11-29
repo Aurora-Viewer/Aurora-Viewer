@@ -576,6 +576,11 @@ struct Step {
 /// The window id that keeps the quick import bar's place on the screen.
 pub const LAUNCHER_WINDOW: &str = "import_launcher";
 
+struct Estimate {
+    cost: i32,
+    sound_pieces: Option<usize>,
+}
+
 pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
@@ -892,6 +897,10 @@ impl Imports {
         }
     }
     pub fn total(&self, prices: &Prices) -> Option<i32> {
+        self.estimate(prices).map(|estimate| estimate.cost)
+    }
+
+    fn estimate(&self, prices: &Prices) -> Option<Estimate> {
         if self
             .entries
             .iter()
@@ -900,6 +909,8 @@ impl Imports {
             return None;
         }
         let mut total: i32 = 0;
+        let mut sound_pieces = 0_usize;
+        let mut splitting_sounds = false;
         let mut images = HashSet::new();
         for entry in self
             .entries
@@ -912,7 +923,10 @@ impl Imports {
                 if !entry.sound.options.importable(sound, self.sound_limit) {
                     return None;
                 }
-                i32::try_from(entry.sound.pending(sound).ok()?).ok()?
+                let pending = entry.sound.pending(sound).ok()?;
+                sound_pieces = sound_pieces.checked_add(pending)?;
+                splitting_sounds |= entry.sound.options.segment.is_some();
+                i32::try_from(pending).ok()?
             } else {
                 1
             };
@@ -933,7 +947,10 @@ impl Imports {
                 }
             }
         }
-        Some(total)
+        Some(Estimate {
+            cost: total,
+            sound_pieces: splitting_sounds.then_some(sound_pieces),
+        })
     }
     pub fn has_shared_textures(&self) -> bool {
         let mut images = HashSet::new();

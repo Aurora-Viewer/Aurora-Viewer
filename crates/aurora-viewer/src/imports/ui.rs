@@ -386,8 +386,9 @@ pub fn show(
                 ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
                 widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("import-confirm-title"));
                 // A free upload only gets here for its folders: no price to confirm.
-                if let Some(cost) = imports.total(&prices).filter(|cost| *cost != 0) {
-                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = cost));
+                if let Some(estimate) = imports.estimate(&prices).filter(|estimate| estimate.cost != 0) {
+                    ui.label(aurora_i18n::tr!("import-confirm-price", cost = estimate.cost));
+                    show_sound_pieces(ui, estimate.sound_pieces);
                     if imports.has_shared_textures() {
                         ui.label(aurora_i18n::tr!("import-confirm-shared-textures"));
                     }
@@ -449,12 +450,13 @@ fn quick_question(
         widgets::section_header(ui, p, "file-upload-filled", title);
         let size = Vec2::new(0.0, 26.0);
         match ask {
-            Ask::Price { count, cost } => {
+            Ask::Price { count, cost, sound_pieces } => {
                 ui.label(match choice {
                     Choice::Material => aurora_i18n::tr!("import-quick-materials", count = count, cost = cost),
                     Choice::Sound => aurora_i18n::tr!("import-quick-sounds", count = count, cost = cost),
                     _ => aurora_i18n::tr!("import-quick-textures", count = count, cost = cost),
                 });
+                show_sound_pieces(ui, sound_pieces);
                 let short = !affordable(cost);
                 if short {
                     ui.label(RichText::new(aurora_i18n::tr!("import-insufficient-balance")).color(p.danger));
@@ -512,6 +514,12 @@ fn quick_question(
     }
     if let Some(answer) = answer {
         actions.push(Action::Quick(answer));
+    }
+}
+
+fn show_sound_pieces(ui: &mut egui::Ui, pieces: Option<usize>) {
+    if let Some(count) = pieces {
+        ui.label(aurora_i18n::tr!("import-confirm-sound-pieces", count = count));
     }
 }
 

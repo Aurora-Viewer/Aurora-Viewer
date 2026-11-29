@@ -1264,6 +1264,7 @@ import-sound-split = Découper en morceaux
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } morceaux · { $first } … { $last }
 import-sound-too-long = Limite : { $limit } s par import. Réduisez ou découpez la sélection.
+import-wav-file-size-limit = Le fichier WAV est trop volumineux. La taille maximale est de { $limit } Mio par fichier.
 import-sound-clipping = Les pics orange dépassent le plafond et seront écrêtés.
 import-sound-start = Début
 import-sound-end = Fin
@@ -1305,6 +1306,10 @@ import-upload = Importer
 import-cancel-remaining = Annuler les suivants
 import-confirm-title = Confirmer l’import
 import-confirm-price = Ces imports coûteront { $cost } L$.
+import-confirm-sound-pieces = { $count ->
+    [one] 1 morceau audio sera importé.
+   *[other] { $count } morceaux audio seront importés.
+}
 import-confirm-shared-textures = Les textures partagées ne seront chargées qu’une fois.
 import-price-unavailable = Tarif indisponible ; connectez-vous avant l’import.
 import-insufficient-balance = Le solde ne permet pas cet import.
