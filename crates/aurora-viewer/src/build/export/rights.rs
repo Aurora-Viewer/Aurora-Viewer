@@ -6,16 +6,21 @@
 //! 2.1). An item's own rule is the shared
 //! `world::inventory::actions::asset_export_allowed`.
 //!
-//! - Second Life: a prim we own and created; a megaprim (larger than the
-//!   region allows) also when Zwagoth Klaar, who made the megaprims, created
-//!   it. A mesh then also needs us as its uploader (the mesh header's
-//!   creator), a sculpted prim a sculpt map we uploaded (the J2C comment's
-//!   "a=") or an item of ours that lets it be exported.
+//! - Second Life: a prim we own and created, and no other. A mesh then also
+//!   needs us as its uploader (the mesh header's creator), a sculpted prim a
+//!   sculpt map we uploaded (the J2C comment's "a=") or an item of ours that
+//!   lets it be exported.
 //! - OpenSim with "ExportSupported": a prim we created, or whose Export bit
 //!   we hold (LLPermissions::allowOpenSimExportBy); a sculpt map needs an
 //!   item that lets it be exported, a mesh nothing more.
-//! - OpenSim without: as Second Life, without the megaprim case; a sculpt
-//!   map then needs an item we created.
+//! - OpenSim without: as Second Life; a sculpt map then needs an item we
+//!   created.
+//!
+//! Stricter than the Legacy Viewer on Second Life: its canExportNode also
+//! exports a megaprim (a prim larger than the region allows) made by one
+//! named resident, whoever owns it, and one of ours we no longer own. Linden
+//! Lab's policy on third-party viewers (2.b) asks that the user be the
+//! creator of every component before an export, so Aurora has no such case.
 //! - A texture is written only with an inventory item that lets it be
 //!   exported, or (Second Life) our own upload of which we hold an item:
 //!   the file takes that item's name. The blank texture is never written.
@@ -23,13 +28,8 @@
 use crate::world::inventory::Inventory;
 use crate::world::inventory::actions::{ExportGrid, asset_export_allowed};
 use aurora_net::inventory::InvItem;
-use glam::Vec3;
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
-
-/// The resident who made the megaprims, whose prims larger than a region
-/// allows may be exported by anyone (canExportNode's "Megaprim check").
-pub const MEGAPRIM_CREATOR: Uuid = Uuid::from_u128(0x7ffd02d0_12f4_48b4_9640_695708fd4ae4);
 
 /// What the rule reads of a prim (LLSelectNode's mPermissions and the
 /// object itself).
@@ -40,7 +40,6 @@ pub struct PrimFacts {
     pub owner_mask: u32,
     pub everyone_mask: u32,
     pub group_owned: bool,
-    pub scale: Vec3,
     pub shape: Shape,
 }
 
@@ -69,8 +68,6 @@ pub enum Shape {
 pub struct Context<'a> {
     pub agent: Uuid,
     pub grid: ExportGrid,
-    /// LLWorld::getRegionMaxPrimScale.
-    pub max_prim_scale: f32,
     /// By asset, by name then id so that the file name taken from the first
     /// one does not change between runs.
     by_asset: HashMap<Uuid, Vec<&'a InvItem>>,
@@ -78,7 +75,7 @@ pub struct Context<'a> {
 
 impl<'a> Context<'a> {
     /// The context for the textures and sculpt maps `assets`.
-    pub fn new(agent: Uuid, grid: ExportGrid, max_prim_scale: f32, inventory: &'a Inventory, assets: &HashSet<Uuid>) -> Self {
+    pub fn new(agent: Uuid, grid: ExportGrid, inventory: &'a Inventory, assets: &HashSet<Uuid>) -> Self {
         let mut by_asset: HashMap<Uuid, Vec<&InvItem>> = HashMap::new();
         if !assets.is_empty() {
             for item in inventory.items.values().filter(|i| assets.contains(&i.asset_id)) {
@@ -88,12 +85,7 @@ impl<'a> Context<'a> {
         for items in by_asset.values_mut() {
             items.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         }
-        Self {
-            agent,
-            grid,
-            max_prim_scale,
-            by_asset,
-        }
+        Self { agent, grid, by_asset }
     }
 
     fn items_of(&self, asset: Uuid) -> &[&'a InvItem] {
@@ -114,16 +106,13 @@ pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
     }
     let ours = p.owner == agent && !p.group_owned;
     let object = match cx.grid {
-        ExportGrid::SecondLife => {
-            (ours && p.creator == agent)
-                || (p.scale.max_element() > cx.max_prim_scale && (p.creator == MEGAPRIM_CREATOR || p.creator == agent))
-        }
+        // no megaprim case, unlike canExportNode (the module's note)
+        ExportGrid::SecondLife | ExportGrid::OpenSim { export_supported: false } => ours && p.creator == agent,
         // allowOpenSimExportBy: allowOperationBy(PERM_EXPORT, agent, no group)
         ExportGrid::OpenSim { export_supported: true } => {
             let mask = if ours { p.owner_mask } else { p.everyone_mask };
             p.creator == agent || mask & aurora_net::build::perm::EXPORT != 0
         }
-        ExportGrid::OpenSim { export_supported: false } => ours && p.creator == agent,
     };
     if !object {
         return false;
@@ -186,14 +175,13 @@ mod tests {
             owner_mask: FULL,
             everyone_mask: 0,
             group_owned: false,
-            scale: Vec3::ONE,
             shape,
         }
     }
 
     fn cx(grid: ExportGrid, inventory: &Inventory) -> Context<'_> {
         let assets = inventory.items.values().map(|i| i.asset_id).collect();
-        Context::new(ME, grid, 64.0, inventory, &assets)
+        Context::new(ME, grid, inventory, &assets)
     }
 
     fn inventory(items: Vec<InvItem>) -> Inventory {
@@ -252,24 +240,20 @@ mod tests {
         assert!(!prim(&nobody, &facts(Uuid::nil(), Uuid::nil(), Shape::Prim)), "before the login");
     }
 
+    /// The Legacy Viewer exports a megaprim of the resident who made them,
+    /// whoever owns it, and one of ours that someone else owns: Aurora reads
+    /// no size and knows no such resident, so the creator of every prim
+    /// exported is its user, on every grid without the Export permission.
     #[test]
-    fn a_megaprim_exports_when_its_maker_or_we_created_it() {
+    fn no_prim_exports_for_its_size_or_for_who_made_the_megaprims() {
+        let megaprim_maker = Uuid::from_u128(0x7ffd02d0_12f4_48b4_9640_695708fd4ae4);
         let inv = inventory(vec![]);
-        let c = cx(SL, &inv);
-        let mega = |creator, owner| PrimFacts {
-            scale: Vec3::new(256.0, 0.5, 0.5),
-            ..facts(creator, owner, Shape::Prim)
-        };
-        assert!(prim(&c, &mega(MEGAPRIM_CREATOR, OTHER)), "the megaprims' maker");
-        assert!(prim(&c, &mega(ME, OTHER)), "ours");
-        assert!(!prim(&c, &mega(OTHER, ME)), "another creator");
-        let at_limit = PrimFacts {
-            scale: Vec3::splat(64.0),
-            ..facts(MEGAPRIM_CREATOR, ME, Shape::Prim)
-        };
-        assert!(!prim(&c, &at_limit), "a prim the region allows is no megaprim");
-        let os = cx(OS_DENIED, &inv);
-        assert!(!prim(&os, &mega(MEGAPRIM_CREATOR, OTHER)), "Second Life only");
+        for grid in [SL, OS_DENIED] {
+            let c = cx(grid, &inv);
+            assert!(!prim(&c, &facts(megaprim_maker, OTHER, Shape::Prim)), "their megaprim, someone's");
+            assert!(!prim(&c, &facts(megaprim_maker, ME, Shape::Prim)), "their megaprim, ours now");
+            assert!(!prim(&c, &facts(ME, OTHER, Shape::Prim)), "ours, someone else's now");
+        }
     }
 
     #[test]

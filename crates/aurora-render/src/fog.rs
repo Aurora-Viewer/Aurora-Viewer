@@ -478,7 +478,7 @@ pub struct Fog {
     inject_layout: wgpu::BindGroupLayout,
     integrate_layout: wgpu::BindGroupLayout,
     sky_layout: wgpu::BindGroupLayout,
-    sky_pipelines: Vec<((u32, Option<wgpu::TextureFormat>), wgpu::RenderPipeline)>,
+    sky_pipelines: Vec<((u32, Option<wgpu::TextureFormat>, bool), wgpu::RenderPipeline)>,
     sky_group: Option<wgpu::BindGroup>,
     params: wgpu::Buffer,
     noise: wgpu::TextureView,
@@ -1116,9 +1116,10 @@ impl Fog {
         self.flow.walls_ok = false;
     }
 
-    /// Makes the sky's pipeline for the scene pass's sample count and
-    /// G-buffer (`gbuf`: its format), and binds what it reads this frame:
-    /// before the pass.
+    /// Makes the sky's pipeline for the scene pass's sample count,
+    /// G-buffer (`gbuf`: its format) and base colour (`albedo`: Ray
+    /// Reconstruction's, as the clouds' composite), and binds what it reads
+    /// this frame: before the pass.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_sky(
         &mut self,
@@ -1128,6 +1129,7 @@ impl Fog {
         dummy_volume: &wgpu::TextureView,
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
+        albedo: bool,
         color: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
     ) {
@@ -1150,7 +1152,7 @@ impl Fog {
                 },
             ],
         }));
-        if self.sky_pipelines.iter().any(|(k, _)| *k == (samples, gbuf)) {
+        if self.sky_pipelines.iter().any(|(k, _)| *k == (samples, gbuf, albedo)) {
             return;
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1179,6 +1181,13 @@ impl Fog {
                 blend: None,
                 write_mask: wgpu::ColorWrites::empty(),
             }));
+            if albedo {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format: crate::renderer::ALBEDO_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                }));
+            }
         }
         let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("fog sky"),
@@ -1211,14 +1220,15 @@ impl Fog {
             multiview_mask: None,
             cache: None,
         });
-        self.sky_pipelines.push(((samples, gbuf), pipeline));
+        self.sky_pipelines.push(((samples, gbuf, albedo), pipeline));
     }
 
     /// Draws the sky's fog in scene pass A, after the sky and the clouds
     /// (everything drawn after covers it where it stands). `prepare_sky`
-    /// was called for these `samples`.
-    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: Option<wgpu::TextureFormat>) {
-        let (Some(group), Some((_, pipeline))) = (&self.sky_group, self.sky_pipelines.iter().find(|(k, _)| *k == (samples, gbuf))) else {
+    /// was called for these `samples`, `gbuf` and `albedo`.
+    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: Option<wgpu::TextureFormat>, albedo: bool) {
+        let key = (samples, gbuf, albedo);
+        let (Some(group), Some((_, pipeline))) = (&self.sky_group, self.sky_pipelines.iter().find(|(k, _)| *k == key)) else {
             return;
         };
         pass.set_pipeline(pipeline);
