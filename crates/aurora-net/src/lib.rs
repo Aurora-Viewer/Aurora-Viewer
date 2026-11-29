@@ -389,7 +389,10 @@ impl NetClient {
         self.rt.handle()
     }
 
-    /// HTTP client for capabilities (voice provisioning uses it too).
+    /// HTTP client for capabilities (voice provisioning uses it too). Its
+    /// requests run on [`NetClient::runtime`]: a connection opened from a
+    /// runtime that ends fails under the request that reuses it, an event
+    /// queue poll included.
     pub fn caps_http(&self) -> reqwest::Client {
         self.caps_http.clone()
     }
