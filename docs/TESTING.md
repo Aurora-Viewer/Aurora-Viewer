@@ -5605,7 +5605,7 @@ both open states and the selection count. Capture at frame 620.
   colour of its minimap dot, hidden by what the scene has in front of it
   (the labels' depth test; `AURORA_LABEL_OCCLUSION=0` draws them over the
   scene as before).
-  `hitboxes=<metres>` turns it on with that range. `lod` (Preferences › Debug › Detail
+  `lod` (Preferences › Debug › Detail
   levels) labels the objects around the pointer with the level they are
   drawn at (0 to 3), the one their distance asks for when it is another,
   and the distance and radius it comes from, the numbers of Firestorm's

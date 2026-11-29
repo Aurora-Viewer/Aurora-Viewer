@@ -482,9 +482,6 @@ pub struct DebugView {
     /// oriented box, half its scale in either direction. Visual parity only:
     /// picking still tests the fixed click box (see `scene::picking`).
     pub avatar_hitboxes: bool,
-    /// How far the hitbox overlay reaches, in metres (the Dev Toolbox's
-    /// O10 slider): drawing every box every frame is heavy in a crowd.
-    pub avatar_hitbox_range: f32,
     /// Detail level of the objects around the pointer, with the distance
     /// and the radius it comes from (Firestorm: Develop › Render Metadata ›
     /// LOD Info).
@@ -516,7 +513,6 @@ impl Default for DebugView {
             probes: false,
             skeletons: false,
             avatar_hitboxes: false,
-            avatar_hitbox_range: crate::ui::debug_overlay::HITBOX_RANGE,
             lod_info: false,
             pass_view: false,
             hidden_types: crate::scene::render_types::Hidden::default(),
@@ -5585,10 +5581,6 @@ mod tests {
         assert!(asked.check_probe_sets && !asked.check_light_sets && !asked.shadows && !asked.ambient_occlusion);
     }
 
-    #[test]
-    fn the_hitbox_range_option_defaults_to_the_overlay_s_range() {
-        assert_eq!(DebugView::default().avatar_hitbox_range, crate::ui::debug_overlay::HITBOX_RANGE);
-    }
     use crate::keybinds::{Action, Input};
     use winit::keyboard::KeyCode;
 
