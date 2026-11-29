@@ -133,6 +133,7 @@ pub const EFFECT_WORDS: &[&str] = &[
     "aa-fsr",
     "aa-dlss",
     "aa-dlaa",
+    "aa-dlss-rr",
     "blend-exact",
     "bloom",
     "glow",
