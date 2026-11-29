@@ -397,10 +397,10 @@ impl Hosted {
             Self::Vimeo { .. } => host == "i.vimeocdn.com",
             Self::Framatube(_) => host == "framatube.org" && parsed.path().starts_with("/static/"),
             Self::TikTok { .. } => host.ends_with(".tiktokcdn.com") || host.ends_with(".tiktokcdn-us.com"),
+            Self::TwitchClip(_) | Self::TwitchVideo(_) | Self::TwitchLive(_) => {
+                super::in_domain(host, "jtvnw.net") && !parsed.path().starts_with("/ttv-static-metadata/")
+            }
             Self::Bilibili { .. }
-            | Self::TwitchClip(_)
-            | Self::TwitchVideo(_)
-            | Self::TwitchLive(_)
             | Self::KickLive(_)
             | Self::InstagramReel(_)
             | Self::FacebookReel(_)
@@ -415,6 +415,10 @@ impl Hosted {
 
 fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, String)> {
     match (host, parts) {
+        ("vod.sooplive.com" | "vod.sooplive.co.kr", ["player", id, "embed"]) if digits(id, 1, 24) => Some((
+            format!("https://{host}/player/{id}"),
+            format!("https://{host}/player/{id}/embed?autoPlay=true&showChat=false&mutePlay=false"),
+        )),
         ("rutube.ru" | "www.rutube.ru", ["video", id] | ["play", "embed", id])
             if id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()) =>
         {

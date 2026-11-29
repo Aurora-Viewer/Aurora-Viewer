@@ -303,6 +303,9 @@ impl Clip {
 
     /// The directly playable file, available for a resident-requested save.
     pub fn fallback_title(&self) -> String {
+        if let ClipSource::Hosted(hosted::Hosted::TwitchVideo(id)) = &self.0 {
+            return aurora_i18n::tr!("ui-chat-preview-twitch-vod", id = id.clone());
+        }
         reqwest::Url::parse(self.source().as_ref())
             .ok()
             .and_then(|url| {
@@ -445,7 +448,7 @@ fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
          <meta name=\"referrer\" content=\"no-referrer\">\
          <style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}\
          video{{display:block;width:100%;height:100%;object-fit:contain}}</style></head><body>\
-         <video src=\"{src}\" autoplay loop controls playsinline></video>\
+         <video src=\"{src}\" autoplay loop controls controlslist=\"nodownload\" playsinline></video>\
          <script>(function(){{var v=document.querySelector('video'),l={volume};v.volume=l/100;\
          v.addEventListener('loadedmetadata',function(){{if(v.videoWidth&&v.videoHeight)\
          new Image().src='/aspect?k={key}&w='+v.videoWidth+'&h='+v.videoHeight;}});\
@@ -1251,7 +1254,11 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
     use services::Step;
     let (mut service, mut step) = services::recognize(url).ok_or(Failure::NotPicture)?;
     if let Step::PublisherLink(url) = &step {
-        (service, step) = resolve_publisher_link(url, trusted_only).await.ok_or(Failure::Unavailable)?;
+        match resolve_publisher_link(url, trusted_only).await {
+            Some(resolved) => (service, step) = resolved,
+            None if host(url).as_deref() == Some("xhslink.com") => return Ok(rednote_link_card()),
+            None => return Err(Failure::Unavailable),
+        }
     }
     let mut sensitive = false;
     let source = match step {
@@ -1292,13 +1299,18 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                 return Ok(Content::Post(post, picture));
             }
             if matches!(owner.as_deref(), Some("t.me" | "xiaohongshu.com")) {
-                let html = text_head(client, &page, "text/html", "</html>").await.0?;
-                let found = if owner.as_deref() == Some("t.me") {
-                    services::telegram_post(&page, &html)
-                } else {
-                    services::rednote_post(&page, &html)
-                }
-                .ok_or(Failure::Unavailable)?;
+                let rednote = owner.as_deref() == Some("xiaohongshu.com");
+                let html = text_head(client, &page, "text/html", "</html>").await.0.ok();
+                let found = html.as_deref().and_then(|html| {
+                    if rednote {
+                        services::rednote_post(&page, html)
+                    } else {
+                        services::telegram_post(&page, html)
+                    }
+                });
+                let Some(found) = found else {
+                    return if rednote { Ok(rednote_link_card()) } else { Err(Failure::Unavailable) };
+                };
                 if let Some(clip) = found.clip {
                     let video = services::FoundClip {
                         clip,
@@ -1333,6 +1345,7 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
             }
             let html = text_head(client, &page, "text/html", "</head>").await.0?;
             if let Some(found) = services::arte_clip(&page, &html)
+                .or_else(|| services::soop_clip(&page, &html))
                 .or_else(|| services::snapchat_clip(&page, &html))
                 .or_else(|| services::adult_clip(&page, &html))
                 .or_else(|| services::chinese_post_clip(&page, &html))
@@ -1375,7 +1388,9 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                     *until = Some(now + pause);
                 }
                 if let Ok(xml) = answer {
-                    if let Some(found) = services::clip_from_feed(&xml) {
+                    if let Some(found) = services::clip_from_feed(&xml)
+                        && stream_aspect(client, &found.clip).await.is_some()
+                    {
                         return Ok(Content::Clip(fetch_found_clip(client, found).await));
                     }
                     if let Some(post) = services::reddit_feed(&xml) {
@@ -1422,6 +1437,17 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
         source,
         sensitive,
     })
+}
+
+fn rednote_link_card() -> Content {
+    Content::Post(
+        PostInfo {
+            title: aurora_i18n::tr!("ui-chat-preview-rednote-post").to_owned(),
+            channel: String::new(),
+            summary: String::new(),
+        },
+        None,
+    )
 }
 
 async fn resolve_publisher_link(url: &str, trusted_only: bool) -> Option<(Service, services::Step)> {
@@ -1474,6 +1500,23 @@ async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Co
         Some(source) => post_picture(client, source).await,
         None => None,
     };
+    if let Some((clip, (width, height))) = entry.video
+        && let Ok(response) = client.head(clip.player()).send().await
+        && response.status().is_success()
+        && response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|kind| kind.to_str().ok())
+            .is_some_and(|kind| kind.split(';').next() == Some("video/mp4"))
+    {
+        return Some(Content::Clip(ClipInfo {
+            clip,
+            title: entry.post.title,
+            channel: entry.post.channel,
+            thumbnail: picture.map(|(picture, _)| picture),
+            aspect: aspect(width, height),
+        }));
+    }
     if let Some(clip) = entry.clip {
         let aspect = if clip.native_video() {
             stream_aspect(client, &clip).await
@@ -1628,7 +1671,9 @@ pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> ClipInfo {
     let Some(endpoint) = video.oembed() else {
         let page = video.page();
         if let Ok(html) = text_head(client, &page, "text/html", "</head>").await.0 {
-            info.title = services::metadata(&html, &["og:title", "twitter:title"]).unwrap_or_default();
+            info.title = services::metadata(&html, &["og:title", "twitter:title"])
+                .filter(|title| !matches!(video, hosted::Hosted::TwitchVideo(_)) || !title.eq_ignore_ascii_case("Twitch"))
+                .unwrap_or_default();
             info.channel = services::metadata(&html, &["author", "video:actor"]).unwrap_or_default();
             if let Some(poster) = services::metadata(&html, &["og:image", "twitter:image"]).and_then(|url| video.poster(&url)) {
                 info.thumbnail = fetch_picture(client, &poster).await.ok();
@@ -2504,6 +2549,7 @@ mod tests {
         assert!(page.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
         assert!(page.contains("l=30;") && page.contains("/aspect?k=42&w="));
         assert!(page.contains("autoplay loop controls"));
+        assert!(page.contains("controlslist=\"nodownload\""));
         let untrusted = "GET /clip?k=1&src=https%3A%2F%2Fvideos.example.net%2Fclip.mp4 HTTP/1.1";
         assert!(clip_answer(untrusted).is_none());
         // a .gifv names its .mp4 in a link, never in the page

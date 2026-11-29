@@ -702,17 +702,15 @@ impl Previews {
         let mut open = true;
         let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
-        let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome;
+        let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
+        let dock_height = if can_dock { 27.0 } else { 0.0 };
+        let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect)
+            + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
         let default = window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8).max(minimum);
         let pos = work.center() - default * 0.5;
         let browser_tip = link_tip(&v.link, false);
         let copy_tip = link_tip(&v.link, true);
         let mut floater = crate::ui::widgets::Floater::new(PLAYER_WINDOW, title, pos, default);
-        if crate::outside::native(ctx, egui::Id::unique(PLAYER_WINDOW))
-            && v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2)
-        {
-            floater = floater.action("messages-filled", aurora_i18n::tr!("ui-chat-preview-dock"), &mut dock);
-        }
         if v.native_video {
             floater = floater.action(
                 if v.muted { "volume-off" } else { "volume" },
@@ -728,6 +726,13 @@ impl Previews {
             .keep_aspect(v.aspect, v.chrome);
         floater.min_size = floater.min_size.max(minimum);
         let body = floater.show(ctx, p, &mut open, |ui| {
+            if can_dock {
+                let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), dock_height), egui::Sense::hover());
+                let button = row.shrink2(Vec2::new(8.0, 2.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+                    dock = ui.small_button(aurora_i18n::tr!("ui-chat-preview-dock")).clicked();
+                });
+            }
             let mut size = ui.available_size();
             if v.native_video {
                 size.y -= ui.spacing().interact_size.y;
@@ -995,6 +1000,9 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
                             ui.label(RichText::new(&post.channel).size(11.5).color(p.muted));
                         }
                         if ui.link(RichText::new(&post.title).strong()).clicked() {
+                            open_reddit_post(ui.ctx(), url);
+                        }
+                        if ui.link(aurora_i18n::tr!("ui-chat-preview-open-reddit")).clicked() {
                             open_reddit_post(ui.ctx(), url);
                         }
                     } else {
@@ -1610,7 +1618,11 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.multiply_opacity(shown);
                                 if crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
-                                    super::open_web_link(ui.ctx(), url);
+                                    if reddit_post {
+                                        open_reddit_post(ui.ctx(), url);
+                                    } else {
+                                        super::open_web_link(ui.ctx(), url);
+                                    }
                                 }
                                 if crate::ui::widgets::icon_button(ui, p, "link-filled", &link_tip(url, true), true) {
                                     ui.ctx().copy_text(url.to_owned());

@@ -378,7 +378,6 @@ fn publisher_shares_use_public_pages_and_publisher_images() {
         "https://chzzk.naver.com/video/12345",
         "https://vod.sooplive.co.kr/player/12345",
         "https://vod.sooplive.com/player/12345",
-        "https://tv.kakao.com/channel/123/cliplink/456",
         "https://www.douyin.com/video/12345678",
         "https://www.kuaishou.com/short-video/Abc_123",
         "https://www.xiaohongshu.com/explore/123abc",
@@ -698,7 +697,6 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         }
         ("tv.naver.com", ["v", id]) | ("chzzk.naver.com", ["video", id]) => digits(id),
         ("vod.sooplive.co.kr" | "vod.sooplive.com", ["player", id]) => digits(id),
-        ("tv.kakao.com", ["channel", channel, "cliplink", id]) => digits(channel) && digits(id),
         ("douyin.com", ["video", id]) | ("iesdouyin.com", ["share", "video", id]) => digits(id),
         ("kuaishou.com", ["short-video", id]) => slug(id),
         ("xiaohongshu.com", ["explore", id] | ["discovery", "item", id]) => slug(id),
@@ -785,6 +783,44 @@ fn arte_plays_only_the_embed_advertised_for_that_programme() {
     assert!(arte_clip(page, &html.replace("www.arte.tv", "example.org")).is_none());
 }
 
+/// The VOD page publishes a per-video iframe through Open Graph.
+pub(super) fn soop_clip(page: &str, html: &str) -> Option<FoundClip> {
+    let page_url = Url::parse(page).ok()?;
+    if !matches!(page_url.host_str()?, "vod.sooplive.com" | "vod.sooplive.co.kr") {
+        return None;
+    }
+    let page_parts = segments(&page_url);
+    let ["player", id] = page_parts.as_slice() else {
+        return None;
+    };
+    let embed = Url::parse(&metadata_url(html, &["og:video:secure_url", "og:video"])?).ok()?;
+    if !matches!(embed.host_str()?, "vod.sooplive.com" | "vod.sooplive.co.kr")
+        || segments(&embed).as_slice() != ["player", *id, "embed"]
+    {
+        return None;
+    }
+    let clip = super::Clip::of(embed.as_str())?;
+    Some(FoundClip {
+        clip,
+        title: metadata(html, &["og:title", "twitter:title"])?,
+        channel: "SOOP".into(),
+        posters: publisher_poster(page, html).into_iter().collect(),
+        size: None,
+    })
+}
+
+#[test]
+fn soop_uses_the_player_advertised_for_the_same_vod() {
+    let page = "https://vod.sooplive.com/player/12345";
+    let html = r#"<meta property="og:video" content="https://vod.sooplive.com/player/12345/embed?mutePlay=true">
+        <meta property="og:title" content="Tournament replay">"#;
+    let found = soop_clip(page, html).unwrap();
+    assert_eq!(found.title, "Tournament replay");
+    assert!(found.clip.player().ends_with("/player/12345/embed?autoPlay=true&showChat=false&mutePlay=false"));
+    assert!(soop_clip(page, &html.replace("12345", "12346")).is_none());
+    assert!(soop_clip(page, &html.replace("vod.sooplive.com", "example.org")).is_none());
+}
+
 /// A public poster at the publisher or one of its own media hosts.
 pub(super) fn publisher_poster(page: &str, html: &str) -> Option<String> {
     head_meta(html).find_map(|(key, value)| {
@@ -815,7 +851,6 @@ pub(super) fn publisher_image_url(page: &str, value: &str) -> Option<String> {
         "nicovideo.jp" => &["nimg.jp", "nicovideo.jp"],
         "tv.naver.com" | "chzzk.naver.com" | "clip.naver.com" => &["pstatic.net"],
         "vod.sooplive.co.kr" | "vod.sooplive.com" => &["sooplive.co.kr", "sooplive.com", "afreecatv.com"],
-        "tv.kakao.com" => &["kakaocdn.net"],
         "douyin.com" => &["douyinpic.com", "pstatp.com"],
         "kuaishou.com" => &["kwaicdn.com", "gifshow.com"],
         "xiaohongshu.com" => &["xhscdn.com", "rednotecdn.com"],
@@ -1281,6 +1316,7 @@ pub(super) struct RedditEmbed {
     pub media: Option<String>,
     pub poster: Option<String>,
     pub clip: Option<super::Clip>,
+    pub video: Option<(super::Clip, (f64, f64))>,
 }
 
 pub(super) fn reddit_embed(page: &str, html: &str) -> Option<RedditEmbed> {
@@ -1315,7 +1351,19 @@ pub(super) fn reddit_embed(page: &str, html: &str) -> Option<RedditEmbed> {
         _ => None,
     };
     let media = (matches!(kind, "image" | "gif") && picture_host_ok(Service::Reddit, source)).then(|| source.to_owned());
-    let poster = body
+    let post_id = format!("t3_{id}");
+    let player = body
+        .split("<shreddit-player ")
+        .skip(1)
+        .filter_map(|tag| tag.split_once('>').map(|(tag, _)| format!(" {tag}")))
+        .find(|tag| attribute(tag, "post-id") == Some(post_id.as_str()));
+    let video = player.as_deref().and_then(|tag| reddit_video_rendition(source, tag));
+    let poster = player
+        .as_deref()
+        .and_then(|tag| attribute(tag, "poster"))
+        .map(unescape)
+        .filter(|source| picture_host_ok(Service::Reddit, source))
+        .or_else(|| body
         .split("<img ")
         .skip(1)
         .filter_map(|img| img.split_once('>'))
@@ -1326,7 +1374,7 @@ pub(super) fn reddit_embed(page: &str, html: &str) -> Option<RedditEmbed> {
             }
             let source = unescape(attribute(&tag, "src")?);
             picture_host_ok(Service::Reddit, &source).then_some(source)
-        });
+        }));
     Some(RedditEmbed {
         post: super::PostInfo {
             title,
@@ -1336,7 +1384,55 @@ pub(super) fn reddit_embed(page: &str, html: &str) -> Option<RedditEmbed> {
         media,
         poster,
         clip,
+        video,
     })
+}
+
+/// The post embed advertises progressive renditions with audio and dimensions.
+fn reddit_video_rendition(source: &str, player: &str) -> Option<(super::Clip, (f64, f64))> {
+    let source = Url::parse(source).ok()?;
+    let source_parts = segments(&source);
+    let [id] = source_parts.as_slice() else { return None };
+    if source.host_str()? != "v.redd.it" {
+        return None;
+    }
+    let data: serde_json::Value = serde_json::from_str(&unescape(attribute(player, "packaged-media-json")?)).ok()?;
+    data["playbackMp4s"]["permutations"]
+        .as_array()?
+        .iter()
+        .filter_map(|entry| {
+            let entry = &entry["source"];
+            let url = Url::parse(entry["url"].as_str()?).ok()?;
+            let parts = segments(&url);
+            if url.host_str() != Some("packaged-media.redd.it")
+                || !matches!(parts.as_slice(), [media, "pb", file] if media == id && file.ends_with(".mp4"))
+                || entry["videoCodec"].as_str()? != "H264"
+            {
+                return None;
+            }
+            let width = entry["dimensions"]["width"].as_f64()?;
+            let height = entry["dimensions"]["height"].as_f64()?;
+            super::aspect(width, height)?;
+            Some((super::Clip::of(url.as_str())?, (width, height)))
+        })
+        .min_by(|(_, (aw, ah)), (_, (bw, bh))| (aw.max(*ah) - 640.0).abs().total_cmp(&(bw.max(*bh) - 640.0).abs()))
+}
+
+#[test]
+fn reddit_uses_the_published_progressive_video_for_the_same_post() {
+    let page = "https://www.reddit.com/r/example/comments/demo01/vertical_video/";
+    let html = r#"<shreddit-screenview-data data='{"post":{"id":"t3_demo01","url":"https://v.redd.it/example123","type":"video","nsfw":false}}'>
+        <a id="embed-title"><h1>Vertical video</h1></a>
+        <shreddit-player post-id="t3_demo01" poster="https://preview.redd.it/poster.jpg"
+        packaged-media-json='{"playbackMp4s":{"permutations":[{"source":{"url":"https://packaged-media.redd.it/example123/pb/example.mp4","videoCodec":"H264","dimensions":{"width":360,"height":640}}}]}}'>
+        </shreddit-player>"#;
+    let entry = reddit_embed(page, html).unwrap();
+    let (clip, dimensions) = entry.video.unwrap();
+    assert_eq!(clip.player(), "https://packaged-media.redd.it/example123/pb/example.mp4");
+    assert_eq!(dimensions, (360.0, 640.0));
+    assert_eq!(entry.poster.as_deref(), Some("https://preview.redd.it/poster.jpg"));
+    assert!(reddit_embed(page, &html.replace("post-id=\"t3_demo01\"", "post-id=\"t3_other1\"")).unwrap().video.is_none());
+    assert!(reddit_embed(page, &html.replace("/example123/pb/", "/unrelated/pb/")).unwrap().video.is_none());
 }
 
 /// The public embed can publish a smaller MP4 for the original Reddit GIF.

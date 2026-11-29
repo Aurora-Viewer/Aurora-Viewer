@@ -20,6 +20,7 @@ impl App {
         let system = crate::link_trust::should_use_system_browser(&url, self.settings.browser_behavior, entry);
         if system {
             self.egui_ctx.open_url(egui::OpenUrl::new_tab(url));
+            self.egui_ctx.request_repaint();
         } else if marketplace_url {
             self.marketplace_ui.open(Some(url));
         } else {
