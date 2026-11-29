@@ -462,7 +462,7 @@ pub enum GridChoice {
 }
 
 /// Debug overlays (the Dev Toolbox's toggles), not saved: they reset at each launch.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct DebugView {
     /// Complexity under the name tags, green to red (Firestorm FSTagShowARW).
     pub complexity_tags: bool,
@@ -506,33 +506,6 @@ pub struct DebugView {
     /// Advanced › Rendering types: what is not drawn (the Legacy Viewer's
     /// render types, not saved there either).
     pub hidden_types: crate::scene::render_types::Hidden,
-}
-
-impl Default for DebugView {
-    fn default() -> Self {
-        DebugView {
-            complexity_tags: false,
-            show_alpha: false,
-            show_alpha_rigged: false,
-            wireframe: false,
-            bounds: false,
-            culling: false,
-            freeze_culling: false,
-            lights: false,
-            glow_objects: false,
-            glow_view: false,
-            shadow_view: false,
-            ao_view: false,
-            check_light_sets: false,
-            check_probe_sets: false,
-            probes: false,
-            skeletons: false,
-            avatar_hitboxes: false,
-            lod_info: false,
-            pass_view: false,
-            hidden_types: crate::scene::render_types::Hidden::default(),
-        }
-    }
 }
 
 impl DebugView {
@@ -5737,7 +5710,6 @@ mod tests {
         let asked = d.render();
         assert!(asked.check_probe_sets && !asked.check_light_sets && !asked.shadows && !asked.ambient_occlusion);
     }
-
     use crate::keybinds::{Action, Input};
     use winit::keyboard::KeyCode;
 

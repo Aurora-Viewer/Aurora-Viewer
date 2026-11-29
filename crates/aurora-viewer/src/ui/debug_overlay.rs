@@ -1,13 +1,13 @@
 //! Debug overlays drawn over the 3D view (Preferences › Debug): bounding
 //! boxes, culling decisions, lights, glowing objects, reflection probes,
 //! avatar skeletons and detail levels. Lines are projected on the CPU and
-//! painted by egui, on top of the scene (no depth test).
+//! painted by egui. The scene depth occludes the avatar hitboxes.
 
 use super::hud::Projector;
 use crate::scene::{LodInfo, Scene};
 use crate::settings::DebugView;
 use crate::world::World;
-use egui::{Color32, Pos2, Stroke};
+use egui::{Color32, Stroke};
 use glam::{Mat4, Quat, Vec3};
 use std::time::Instant;
 
@@ -21,6 +21,7 @@ const LOD_REACH: f32 = 150.0;
 /// Height of a label line (points).
 const LOD_LINE: f32 = 13.0;
 const SKELETON_RANGE: f32 = 32.0;
+
 const GREEN: Color32 = Color32::from_rgb(80, 220, 120);
 const RED: Color32 = Color32::from_rgb(240, 70, 70);
 const ORANGE: Color32 = Color32::from_rgb(245, 160, 50);
@@ -41,8 +42,16 @@ fn avatar_hitbox_frame(pos: Vec3, rot: Quat, scale: Vec3) -> (Vec3, Quat, Vec3) 
 /// drawn body (`world.bodies`, FSAvatarAlign) turns toward where the avatar
 /// goes and lags behind its turns; using it here made the box chase the
 /// movement instead of holding the avatar's reported facing (#4510).
-fn hitbox_rotation(local: Quat, parent: Option<Quat>) -> Quat {
-    parent.map_or(local, |p| (p * local).normalize())
+fn hitbox_rotation(world: &World, avatar: &crate::world::objects::Object, now: Instant) -> Option<Quat> {
+    if avatar.parent_id != 0 {
+        let parent = world.objects.parent_of(avatar)?;
+        let (_, seat_rotation, _) = Scene::object_transform_unshifted(world, parent, now)?;
+        return (seat_rotation * avatar.rotation).try_normalize();
+    }
+    if avatar.full_id == world.agent_id && world.agent.has_local_control() {
+        return Some(world.agent.body_rotation());
+    }
+    avatar.rotation.try_normalize()
 }
 
 struct Lines<'a> {
@@ -75,41 +84,42 @@ impl Lines<'_> {
         self.cube(|x, y, z| pos + rot * (half * Vec3::new(x, y, z)), color);
     }
 
-    /// Oriented box, culled when fully off-screen: each of the 8 corners
-    /// projected once (today's `cube` projects every corner once per edge,
-    /// 24 times), and nothing drawn unless some corner lands on screen.
-    /// Exactly what the unculled box draws: every one of its edges then has
-    /// an end the projector refuses. Each drawn edge carries the depth of
-    /// its world ends (`world_line_at`), so the scene hides what stands in
-    /// front of it, like the Legacy Viewer's depth-tested boxes.
-    fn obb_culled(&self, ctx: &egui::Context, pos: Vec3, rot: Quat, half: Vec3, color: Color32) {
-        let corner = |x: f32, y: f32, z: f32| pos + rot * (half * Vec3::new(x, y, z));
-        let sign = |i: usize| if i == 0 { -1.0 } else { 1.0 };
-        // one projection per corner, remembered by its signs
-        let seen: [[[Option<(Pos2, f32)>; 2]; 2]; 2] = std::array::from_fn(|xi| {
-            std::array::from_fn(|yi| std::array::from_fn(|zi| self.proj.project(corner(sign(xi), sign(yi), sign(zi)))))
-        });
-        if !seen.iter().flatten().flatten().any(|pt| pt.is_some()) {
-            return;
-        }
-        let at = |x: f32, y: f32, z: f32| seen[(x > 0.0) as usize][(y > 0.0) as usize][(z > 0.0) as usize];
-        // the 12 edges of `cube`, from the remembered corners
-        let s = [-1.0f32, 1.0];
-        for &a in &s {
-            for &b in &s {
-                self.occluded_seg(ctx, corner(-1.0, a, b), at(-1.0, a, b), corner(1.0, a, b), at(1.0, a, b), color);
-                self.occluded_seg(ctx, corner(a, -1.0, b), at(a, -1.0, b), corner(a, 1.0, b), at(a, 1.0, b), color);
-                self.occluded_seg(ctx, corner(a, b, -1.0), at(a, b, -1.0), corner(a, b, 1.0), at(a, b, 1.0), color);
+    /// Keep each visible part of an edge, even when both ends leave the view.
+    /// Mark it with the world endpoints for the scene depth test.
+    fn hitbox(&self, ctx: &egui::Context, pos: Vec3, rot: Quat, half: Vec3, color: Color32) {
+        let x = rot * (Vec3::X * half.x);
+        let y = rot * (Vec3::Y * half.y);
+        let z = rot * (Vec3::Z * half.z);
+        let corners = [
+            pos - x - y - z,
+            pos + x - y - z,
+            pos - x + y - z,
+            pos + x + y - z,
+            pos - x - y + z,
+            pos + x - y + z,
+            pos - x + y + z,
+            pos + x + y + z,
+        ];
+        let clip = corners.map(|point| self.proj.view_proj * point.extend(1.0));
+        let stroke = Stroke::new(self.width, color);
+        for (a, b) in [
+            (0, 1),
+            (2, 3),
+            (4, 5),
+            (6, 7),
+            (0, 2),
+            (1, 3),
+            (4, 6),
+            (5, 7),
+            (0, 4),
+            (1, 5),
+            (2, 6),
+            (3, 7),
+        ] {
+            if let Some(segment) = super::minimap::beacon_segment(clip[a], clip[b], self.proj) {
+                aurora_render::world_line_at(ctx, corners[a], corners[b]);
+                self.painter.line_segment(segment, stroke);
             }
-        }
-    }
-
-    /// An edge of `obb_culled`: its world ends say where it stands, so the
-    /// scene hides it where it stands behind something.
-    fn occluded_seg(&self, ctx: &egui::Context, wa: Vec3, pa: Option<(Pos2, f32)>, wb: Vec3, pb: Option<(Pos2, f32)>, color: Color32) {
-        if let (Some((sa, _)), Some((sb, _))) = (pa, pb) {
-            aurora_render::world_line_at(ctx, wa, wb);
-            self.painter.line_segment([sa, sb], Stroke::new(self.width, color));
         }
     }
 
@@ -278,7 +288,6 @@ fn hidden_debug_texts(world: &World, drawn: impl Iterator<Item = (usize, Vec3, f
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
 /// O10: the avatars' hitboxes (LLDrawPoolAvatar::renderAvatars, not for
 /// control avatars), in the colour of their minimap dot and 2 points wide
 /// like the Legacy Viewer's, hidden by what the scene has in front of them
@@ -295,6 +304,7 @@ pub fn draw_hitboxes(ctx: &egui::Context, world: &World, scene: &Scene, proj: &P
         proj,
         width: 2.0,
     };
+    let range_squared = scene.draw_distance * scene.draw_distance;
     for (idx, o) in world.objects.avatars() {
         if scene.gpu.get(idx).is_none() {
             continue;
@@ -305,25 +315,19 @@ pub fn draw_hitboxes(ctx: &egui::Context, world: &World, scene: &Scene, proj: &P
         let Some((pp, _, _)) = Scene::object_transform_unshifted(world, idx, now) else {
             continue;
         };
-        if pp.distance(eye) > scene.draw_distance {
+        if !pp.is_finite() || pp.distance_squared(eye) > range_squared {
             continue;
         }
-        // Our own avatar turns with the agent's yaw, as the Legacy
-        // Viewer's own avatar object does. Everyone else keeps the
-        // rotation the simulator reported: `object_transform` replaces
-        // it with the drawn body's visual facing, which chases movement.
-        let rot = if o.full_id == world.agent_id && world.agent.has_local_control() {
-            world.agent.body_rotation()
-        } else {
-            let parent = world.objects.parent_of(o).and_then(|p| world.objects.get(p)).map(|p| p.rotation);
-            hitbox_rotation(o.rotation, parent)
+        let Some(rot) = hitbox_rotation(world, o, now) else {
+            continue;
         };
-        let (pos, _, half) = avatar_hitbox_frame(pp, rot, o.scale);
-        wide.obb_culled(ctx, pos, rot, half, super::minimap::avatar_color(world, &o.full_id));
+        let (pos, rot, half) = avatar_hitbox_frame(pp, rot, o.scale);
+        wide.hitbox(ctx, pos, rot, half, super::minimap::avatar_color(world, &o.full_id));
     }
     aurora_render::world_label_at(ctx, None);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     ctx: &egui::Context,
     world: &World,
@@ -689,13 +693,11 @@ mod tests {
         assert!(corner.abs_diff_eq(Vec3::new(9.7, 4.3, 1.95), 1e-5), "{corner}");
     }
 
-    /// A hitbox draws its 12 edges while on screen and nothing once fully
-    /// off-screen: off to the side, or behind the camera. A box straddling
-    /// the screen's edge still draws the edges with an end on screen. Every
-    /// drawn edge carries one depth mark for the scene to hide it by.
+    /// Visible portions of hitbox edges survive clipping at the screen edge
+    /// and the camera plane. Each drawn edge has one depth marker.
     #[test]
     fn a_hitbox_draws_its_edges_only_while_on_screen() {
-        let paint = |view_proj: Mat4, pos: Vec3| {
+        let paint = |view_proj: Mat4, pos: Vec3, half: Vec3| {
             let ctx = egui::Context::default();
             let proj = Projector {
                 view_proj,
@@ -703,14 +705,15 @@ mod tests {
                 height: 600.0,
                 ppp: 1.0,
             };
-            let output = ctx.run_ui(Default::default(), |_| {
+            let mut output = ctx.run_ui(Default::default(), |_| {
                 let lines = Lines {
                     painter: crate::ui::hud::world_painter(&ctx),
                     proj: &proj,
                     width: 2.0,
                 };
-                lines.obb_culled(&ctx, pos, Quat::IDENTITY, Vec3::ONE, RED);
+                lines.hitbox(&ctx, pos, Quat::IDENTITY, half, RED);
             });
+            output.textures_delta.clear();
             let primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
             let mut marks = 0;
             let mut meshes = 0;
@@ -722,30 +725,51 @@ mod tests {
             }
             (marks, meshes)
         };
-        // centred: every corner lands on screen, all 12 edges draw
-        assert_eq!(paint(Mat4::IDENTITY, Vec3::ZERO), (12, 12));
-        // straddling the edge: fewer edges, but still some
-        let straddling = paint(Mat4::IDENTITY, Vec3::new(1.0, 0.0, 0.0));
-        assert!((1..12).contains(&straddling.1), "{straddling:?}");
-        assert_eq!(straddling.0, straddling.1);
-        // off to the side: no corner lands on screen
-        assert_eq!(paint(Mat4::IDENTITY, Vec3::new(500.0, 0.0, 0.0)), (0, 0));
-        // behind the camera: every corner fails the w check
-        let behind = Mat4 {
-            w_axis: glam::Vec4::new(0.0, 0.0, 0.0, -1.0),
-            ..Mat4::IDENTITY
-        };
-        assert_eq!(paint(behind, Vec3::ZERO), (0, 0));
+        let small = Vec3::splat(0.25);
+        assert_eq!(paint(Mat4::IDENTITY, Vec3::ZERO, small), (12, 12));
+        assert_eq!(paint(Mat4::IDENTITY, Vec3::X, small), (8, 8));
+        // All eight corners are off-screen but four edges cross the view.
+        assert_eq!(paint(Mat4::IDENTITY, Vec3::ZERO, Vec3::new(2.0, 0.25, 0.25)), (4, 4));
+        assert_eq!(paint(Mat4::IDENTITY, Vec3::X * 2.0, small), (0, 0));
+        let perspective = glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, 1.0, 0.1);
+        assert_eq!(paint(perspective, -Vec3::Z * 0.2, Vec3::new(0.12, 0.12, 0.3)), (8, 8));
+        assert_eq!(paint(perspective, Vec3::Z, small), (0, 0));
+        assert_eq!(paint(Mat4::IDENTITY, Vec3::splat(f32::NAN), small), (0, 0));
     }
 
     #[test]
-    fn hitbox_rotation_is_the_reported_facing_with_the_parent() {
-        let reported = Quat::from_rotation_z(0.9);
-        let parent = Quat::from_rotation_z(0.5);
-        assert!(hitbox_rotation(reported, None).abs_diff_eq(reported, 1e-6));
-        let seated = hitbox_rotation(reported, Some(parent));
-        assert!(seated.abs_diff_eq(parent * reported, 1e-6));
-        assert!(!seated.abs_diff_eq(reported, 1e-6));
+    fn hitbox_rotation_uses_the_reported_facing_in_the_linked_seats_frame() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for frame in [250, 300] {
+            for event in crate::demo::sit_events(frame) {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                    world.main_region = Some(*handle);
+                }
+                world.apply(event);
+            }
+        }
+        let idx = world.objects.index_of_uuid(&world.agent_id).expect("avatar");
+        world.objects.get_mut(idx).expect("avatar").parent_id = 951;
+        let seat = world.objects.parent_of(world.objects.get(idx).expect("avatar")).expect("seat");
+        let root = world
+            .objects
+            .parent_of(world.objects.get(seat).expect("seat"))
+            .expect("linkset root");
+        let root_rotation = Quat::from_rotation_x(0.7);
+        let seat_rotation = Quat::from_rotation_z(0.5);
+        let reported = Quat::from_rotation_y(0.9);
+        world.objects.get_mut(root).expect("linkset root").rotation = root_rotation;
+        world.objects.get_mut(seat).expect("seat").rotation = seat_rotation;
+        world.objects.get_mut(idx).expect("avatar").rotation = reported;
+        let now = Instant::now();
+        let avatar = world.objects.get(idx).expect("avatar");
+        let seated = hitbox_rotation(&world, avatar, now).expect("seated rotation");
+        assert!(seated.abs_diff_eq(root_rotation * seat_rotation * reported, 1e-6), "{seated:?}");
+        world.objects.get_mut(idx).expect("avatar").parent_id = 0;
+        world.agent_id = uuid::Uuid::nil();
+        let standing = hitbox_rotation(&world, world.objects.get(idx).expect("avatar"), now).expect("standing rotation");
+        assert!(standing.abs_diff_eq(reported, 1e-6), "{standing:?}");
     }
 
     /// The hitbox stays on the simulator's object position when hover height
