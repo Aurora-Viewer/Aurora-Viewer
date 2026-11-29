@@ -342,20 +342,16 @@ impl LibraryUi {
     pub(crate) fn material_variant(&self, request: Uuid) -> Option<Option<&aurora_assets::PbrMaterial>> {
         self.variant_creation.as_ref()?.material(request)
     }
-    pub(crate) fn material_variant_copied(&mut self, request: Uuid, copy: Uuid) {
-        if let Some(creation) = &mut self.variant_creation {
-            creation.copied(request, copy);
+    /// Ends the variant; once made, links it to its original in memory and
+    /// returns the original, for the settings.
+    pub(crate) fn material_variant_answered(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<Uuid> {
+        let copy = result.as_ref().ok().copied();
+        let original = self.variant_creation.as_mut()?.answer(request, result)?;
+        if let Some(copy) = copy {
+            self.variant_links.insert(copy, original);
+            self.links_revision += 1;
         }
-    }
-    /// The copy made and the patch that tags it, none when it has its tag.
-    pub(crate) fn material_variant_tag(&self, inv: &Inventory, request: Uuid) -> Option<(Uuid, Option<Mutation>)> {
-        let creation = self.variant_creation.as_ref()?;
-        let copy = creation.copy(request)?;
-        Some((copy, material_variants::tag_change(inv, copy, creation.root)))
-    }
-    /// Ends the variant; returns its material when one was saved.
-    pub(crate) fn material_variant_answered(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<aurora_assets::PbrMaterial> {
-        self.variant_creation.as_mut()?.answer(request, result)
+        Some(original)
     }
     pub(crate) fn export_texture(&mut self, item: Uuid, png: bool) {
         if let Some(window) = self.windows.iter_mut().find(|w| w.id == item) {
@@ -636,7 +632,7 @@ impl LibraryUi {
                         .previews
                         .material_model(key, material, editor.shape, scene, &mut self.wanted_images, ctx);
                     let thumbnails = self.previews.thumbnails(item.id);
-                    let family = editor.family(world, &item);
+                    let family = editor.family(world, &self.variant_links, self.links_revision, &item);
                     // The open variant shows its draft; the others as saved,
                     // which also asks for the ones not loaded yet.
                     let swatches: HashMap<Uuid, material_variants::Swatch> = family
@@ -692,7 +688,9 @@ impl LibraryUi {
             && editor.switch_to.is_none()
             && let Some(creation) = &self.variant_creation
             && let material_variants::Outcome::Created(id) = creation.outcome
-            && editor.family(world, &item).contains(creation.source)
+            && editor
+                .family(world, &self.variant_links, self.links_revision, &item)
+                .contains(creation.source)
         {
             editor.switch_to = Some(id);
             self.variant_creation = None;

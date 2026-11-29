@@ -42,7 +42,7 @@ pub(super) struct Editor {
     /// The variant under the pointer in the selector's list, `(item,
     /// asset)`: the preview shows it instead of the draft meanwhile.
     pub preview_variant: Option<(Uuid, Uuid)>,
-    family: Option<(Uuid, u64, Arc<super::material_variants::Family>)>,
+    family: Option<(Uuid, u64, u64, Arc<super::material_variants::Family>)>,
 }
 impl Editor {
     pub fn new(asset: Uuid, material: Arc<PbrMaterial>) -> Self {
@@ -69,14 +69,21 @@ impl Editor {
             family: None,
         }
     }
-    /// The item's variant family, kept until the inventory changes.
-    pub fn family(&mut self, world: &World, item: &aurora_net::inventory::InvItem) -> Arc<super::material_variants::Family> {
+    /// The item's variant family, kept until the inventory or the links
+    /// change.
+    pub fn family(
+        &mut self,
+        world: &World,
+        links: &super::material_variants::Links,
+        revision: u64,
+        item: &aurora_net::inventory::InvItem,
+    ) -> Arc<super::material_variants::Family> {
         let generation = world.inventory.generation;
         match &self.family {
-            Some((id, at, family)) if *id == item.id && *at == generation => family.clone(),
+            Some((id, at, seen, family)) if *id == item.id && *at == generation && *seen == revision => family.clone(),
             _ => {
-                let family = Arc::new(super::material_variants::family(&world.inventory, item));
-                self.family = Some((item.id, generation, family.clone()));
+                let family = Arc::new(super::material_variants::family(&world.inventory, links, item));
+                self.family = Some((item.id, generation, revision, family.clone()));
                 family
             }
         }

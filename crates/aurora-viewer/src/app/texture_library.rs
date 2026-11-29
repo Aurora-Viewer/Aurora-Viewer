@@ -852,13 +852,13 @@ impl App {
         }
     }
     /// A new material variant (#1372): the Save As rules above; its asset is
-    /// saved after the copy only when it differs from the copied item's, then
-    /// its description is tagged with `root`, the original.
+    /// saved after the copy only when it differs from the copied item's. The
+    /// link to `root`, the original, is this viewer's own record.
     fn resource_material_variant(&mut self, id: Uuid, root: Uuid, name: String, material: Option<aurora_assets::PbrMaterial>) {
         let Some(item) = self.world.inventory.items.get(&id).cloned() else {
             return;
         };
-        if item.asset_type != 57 || item.owner_mask & rules::COPY == 0 {
+        if !rules::material_variant_source(&self.world.inventory, &item) {
             return;
         }
         let name = match rules::clean_name(&name) {
@@ -890,7 +890,6 @@ impl App {
             }
         };
         self.world.inventory.add_items(vec![item.clone()]);
-        self.texture_library.material_variant_copied(request, item.id);
         let encoded = self
             .texture_library
             .material_variant(request)
@@ -901,11 +900,12 @@ impl App {
                 item: item.id,
                 asset_type: 57,
                 data,
+                lua: false,
             }),
             Some(Some(Err(reason))) => {
                 self.texture_library.material_variant_answered(request, Err(reason));
             }
-            Some(None) => self.material_variant_tag(request),
+            Some(None) => self.material_variant_created(request, item.id),
             None => {}
         }
     }
@@ -916,41 +916,29 @@ impl App {
                     log::info!("material variant saved: {} ({})", item.name, item.asset_id);
                     self.scene.materials.insert(item.asset_id, material);
                 }
+                let copy = item.id;
                 self.world.inventory.add_items(vec![item]);
-                self.material_variant_tag(request);
+                self.material_variant_created(request, copy);
             }
             Err(reason) => {
                 self.texture_library.material_variant_answered(request, Err(reason));
             }
         }
     }
-    /// The last step: the copy's description names its original.
-    fn material_variant_tag(&mut self, request: Uuid) {
-        match self.texture_library.material_variant_tag(&self.world.inventory, request) {
-            Some((_, Some(change))) => self.send(NetCommand::EditInventory { request, change }),
-            Some((copy, None)) => self.material_variant_created(request, copy),
-            None => {}
-        }
-    }
-    pub(super) fn material_variant_tagged(&mut self, request: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
-        match result {
-            Ok(reply) => {
-                self.world.inventory.remove(&reply.removed);
-                self.world.inventory.apply(reply.contents);
-                if let Some((copy, _)) = self.texture_library.material_variant_tag(&self.world.inventory, request) {
-                    self.material_variant_created(request, copy);
-                }
-            }
-            Err(reason) => {
-                self.texture_library.material_variant_answered(request, Err(reason));
-            }
-        }
-    }
+    /// The variant made: linked to its original in this viewer's own
+    /// settings, per account, never in the item (AGENTS.md, "No data of our
+    /// own in shared places"). The demo keeps it in memory only: the
+    /// settings are shared by every viewer of the PC.
     fn material_variant_created(&mut self, request: Uuid, copy: Uuid) {
         if let Some(item) = self.world.inventory.items.get(&copy) {
-            log::info!("material variant created: {} ({})", item.name, item.desc);
+            log::info!("material variant created: {}", item.name);
         }
-        self.texture_library.material_variant_answered(request, Ok(copy));
+        if let Some(original) = self.texture_library.material_variant_answered(request, Ok(copy))
+            && !self.demo
+        {
+            self.settings.texture_library.link_variant(self.world.agent_id, copy, original);
+            self.settings.save();
+        }
     }
     pub(super) fn resource_material_copied(&mut self, request: Uuid, result: Result<aurora_net::inventory::InvItem, String>) {
         match result {

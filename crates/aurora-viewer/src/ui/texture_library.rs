@@ -74,6 +74,11 @@ pub struct Preferences {
     pub texture_preview_size: Option<[f32; 2]>,
     pub material_preview_size: Option<[f32; 2]>,
     pub texture_display: texture_view::Display,
+    /// Per account, the material variants made with the Variants card: each
+    /// variant's item and its original's. This viewer's own record, never
+    /// written to the items (AGENTS.md, "No data of our own in shared
+    /// places"), so another computer or viewer does not know them.
+    pub material_variants: HashMap<Uuid, HashMap<Uuid, Uuid>>,
 }
 impl Preferences {
     pub fn activate(&mut self, agent: Uuid) {
@@ -101,6 +106,14 @@ impl Preferences {
             &mut self.texture_preview_size
         };
         *target = Some(size.into());
+    }
+    fn variant_links(&self, agent: Uuid) -> material_variants::Links {
+        self.material_variants.get(&agent).cloned().unwrap_or_default()
+    }
+    pub fn link_variant(&mut self, agent: Uuid, variant: Uuid, original: Uuid) {
+        if !agent.is_nil() {
+            self.material_variants.entry(agent).or_default().insert(variant, original);
+        }
     }
     pub fn record(&mut self, item: Uuid) {
         self.recent.retain(|id| *id != item);
@@ -179,6 +192,11 @@ pub struct LibraryUi {
     pub wanted_images: HashSet<Uuid>,
     map_uploads: HashMap<Uuid, (Uuid, usize)>,
     variant_creation: Option<material_variants::Creation>,
+    /// The account's variant links, from the preferences, with the ones made
+    /// since; the demo's stay here only.
+    variant_links: material_variants::Links,
+    links_agent: Uuid,
+    links_revision: u64,
 }
 impl LibraryUi {
     pub fn demo(&mut self, mode: &str, agent: Uuid) {
@@ -227,6 +245,11 @@ impl LibraryUi {
         if self.agent != world.agent_id {
             self.reset();
             self.agent = world.agent_id;
+        }
+        if self.links_agent != world.agent_id {
+            self.variant_links = prefs.variant_links(world.agent_id);
+            self.links_agent = world.agent_id;
+            self.links_revision += 1;
         }
         let mut actions = Vec::new();
         if *open {

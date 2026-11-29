@@ -1,10 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmaterialeditor.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Variants card of the inventory material editor (#1372): the original
 //! material and its variants, a selector opening one in place, and new,
-//! duplicate, rename and delete. An Aurora addition: the Legacy Viewer has no
+//! duplicate, rename and delete. An Aurora addition: Firestorm has no
 //! variants. A new variant goes through the Save As steps of
 //! LLMaterialEditor::onSaveAsMsgCallback (indra/newview/llmaterialeditor.cpp):
-//! copy the item next to the original, then save its asset when it differs;
-//! then its description takes the tag naming its original.
+//! copy the item next to the original, then save its asset when it differs.
+//!
+//! Which materials are variants of which is kept by this viewer only, per
+//! account ([`Links`]): never in the items' names or descriptions, where the
+//! grid keeps it for every viewer (AGENTS.md, "No data of our own in shared
+//! places"). Another computer or another viewer sees separate materials.
 use super::*;
 use aurora_assets::PbrMaterial;
 
@@ -31,54 +46,15 @@ pub(crate) struct Panel {
     pub duplicate: Option<String>,
 }
 
-/// Inventory has no grouping of its own: a variant's description ends with
-/// `[variant:<original item>]`, kept on the server, so every viewer and every
-/// computer sees the same family whatever the names.
-const TAG: &str = "[variant:";
-/// The inventory description limit.
-const DESC_CHARS: usize = 127;
+/// One account's variants: each variant's item and the item of its original,
+/// written when + or Duplicate creates the variant.
+pub(crate) type Links = HashMap<Uuid, Uuid>;
 
-/// The original a description's tag names.
-pub(crate) fn tag(desc: &str) -> Option<Uuid> {
-    let start = desc.rfind(TAG)? + TAG.len();
-    let end = desc[start..].find(']')? + start;
-    Uuid::parse_str(&desc[start..end]).ok()
-}
-
-/// `desc` with its tag naming `root` in place of any other, the user's text
-/// shortened so the tag always fits.
-fn tagged(desc: &str, root: Uuid) -> String {
-    let mut text = desc.to_owned();
-    while let Some(start) = text.rfind(TAG) {
-        let end = text[start..].find(']').map_or(text.len(), |e| start + e + 1);
-        text.replace_range(start..end, "");
-    }
-    let tag = format!("{TAG}{root}]");
-    let room = DESC_CHARS.saturating_sub(tag.chars().count() + 1);
-    let text: String = text.trim().chars().take(room).collect();
-    let text = text.trim_end();
-    if text.is_empty() { tag } else { format!("{text} {tag}") }
-}
-
-/// The patch giving `item` the tag of `root`, or none when it has it.
-pub(crate) fn tag_change(inv: &crate::world::inventory::Inventory, item: Uuid, root: Uuid) -> Option<Mutation> {
-    let it = inv.items.get(&item)?;
-    (tag(&it.desc) != Some(root)).then(|| Mutation {
-        operations: vec![Operation::Patch {
-            id: item,
-            folder: false,
-            body: aurora_llsd::llsd_map! { "desc" => tagged(&it.desc, root) },
-        }],
-        refresh: vec![it.parent],
-        ..Default::default()
-    })
-}
-
-/// A material's family: its original and the materials whose tag names it,
+/// A material's family: its original and the materials linked to it,
 /// wherever they are, out of the trash.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Family {
-    /// The original's item, which every variant's tag names, even after it
+    /// The original's item, which every variant is linked to, even after it
     /// is deleted.
     pub root: Uuid,
     /// The original when present, then the variants by name.
@@ -107,13 +83,16 @@ impl Family {
     }
 }
 
-pub(crate) fn family(inv: &crate::world::inventory::Inventory, item: &aurora_net::inventory::InvItem) -> Family {
-    let root = tag(&item.desc).unwrap_or(item.id);
-    let mut members: Vec<Member> = inv
-        .items
-        .values()
-        .filter(|it| it.asset_type == 57 && it.id != item.id && (it.id == root || tag(&it.desc) == Some(root)))
-        .filter(|it| !rules::in_type(inv, it.id, 14))
+pub(crate) fn family(inv: &crate::world::inventory::Inventory, links: &Links, item: &aurora_net::inventory::InvItem) -> Family {
+    let root = links.get(&item.id).copied().unwrap_or(item.id);
+    let mut members: Vec<Member> = links
+        .iter()
+        .filter(|(_, original)| **original == root)
+        .map(|(variant, _)| *variant)
+        .chain(std::iter::once(root))
+        .filter(|id| *id != item.id)
+        .filter_map(|id| inv.items.get(&id))
+        .filter(|it| it.asset_type == 57 && !rules::in_type(inv, it.id, 14))
         .chain(std::iter::once(item))
         .map(|it| Member {
             id: it.id,
@@ -264,12 +243,7 @@ pub(crate) fn card(panel: &mut Panel, ui: &mut egui::Ui, p: &Palette, card: Card
     // Library and Marketplace copies go to the Materials folder, away from
     // the family (LLMaterialEditor::onSaveAsMsgCallback).
     let here = !rules::library(inv, item.id) && !rules::in_type(inv, item.id, 53);
-    // A variant is copied, then tagged and edited: Copy and Modify.
-    let variable = |id: Uuid| {
-        inv.items
-            .get(&id)
-            .is_some_and(|it| it.owner_mask & (rules::COPY | rules::MODIFY) == rules::COPY | rules::MODIFY)
-    };
+    let variable = |id: Uuid| inv.items.get(&id).is_some_and(|it| rules::material_variant_source(inv, it));
     let current = family.members.iter().find(|m| m.id == item.id);
     let is_root = root == item.id;
     let label = |m: &Member| {
@@ -473,10 +447,8 @@ pub(crate) enum Outcome {
 pub(crate) struct Creation {
     /// The item copied: the original for New, the open variant for Duplicate.
     pub source: Uuid,
-    /// The original the copy's tag names.
+    /// The original the copy is linked to.
     pub root: Uuid,
-    /// The copy, once made: it is tagged before it counts as created.
-    copy: Option<Uuid>,
     pub request: Uuid,
     pub name: String,
     /// The asset to save into the copy, or none when the copy is already it.
@@ -488,7 +460,6 @@ impl Creation {
         Self {
             source,
             root,
-            copy: None,
             request: Uuid::new_v4(),
             name,
             material,
@@ -505,23 +476,16 @@ impl Creation {
     pub fn material(&self, request: Uuid) -> Option<Option<&PbrMaterial>> {
         self.pending(request).then_some(self.material.as_ref())
     }
-    pub fn copied(&mut self, request: Uuid, item: Uuid) {
-        if self.pending(request) {
-            self.copy = Some(item);
-        }
-    }
-    pub fn copy(&self, request: Uuid) -> Option<Uuid> {
-        self.copy.filter(|_| self.pending(request))
-    }
-    /// Ends the creation; returns the material saved, for the scene.
-    pub fn answer(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<PbrMaterial> {
+    /// Ends the creation; returns the original the new variant is linked
+    /// to.
+    pub fn answer(&mut self, request: Uuid, result: Result<Uuid, String>) -> Option<Uuid> {
         if !self.pending(request) {
             return None;
         }
         match result {
             Ok(item) => {
                 self.outcome = Outcome::Created(item);
-                self.material.take()
+                Some(self.root)
             }
             Err(reason) => {
                 self.outcome = Outcome::Failed(reason);
@@ -546,98 +510,84 @@ mod tests {
         assert!(rules::clean_name(&name).is_ok_and(|clean| clean == name));
     }
 
-    fn material(n: u128, parent: u128, name: &str, desc: &str) -> aurora_net::inventory::InvItem {
+    fn material(n: u128, parent: u128, name: &str) -> aurora_net::inventory::InvItem {
         aurora_net::inventory::InvItem {
             id: Uuid::from_u128(n),
             asset_id: Uuid::from_u128(100 + n),
             parent: Uuid::from_u128(parent),
             asset_type: 57,
             name: name.into(),
-            desc: desc.into(),
             ..Default::default()
         }
     }
-    fn of(n: u128) -> String {
-        format!("{TAG}{}]", Uuid::from_u128(n))
-    }
 
     #[test]
-    fn tags_replace_one_another_and_keep_the_users_text_within_the_limit() {
-        let root = Uuid::from_u128(1);
-        assert_eq!(tag(&tagged("", root)), Some(root));
-        assert_eq!(tagged("", root), of(1));
-        assert_eq!(tagged("Red coat", root), format!("Red coat {}", of(1)));
-        let moved = tagged(&tagged("Red coat", Uuid::from_u128(2)), root);
-        assert_eq!(moved, format!("Red coat {}", of(1)), "one tag, the latest");
-        let long = tagged(&"x".repeat(200), root);
-        assert_eq!(long.chars().count(), DESC_CHARS);
-        assert_eq!(tag(&long), Some(root));
-        assert_eq!(tag("no tag"), None);
-        assert_eq!(tag("[variant:not a uuid]"), None);
-    }
-
-    #[test]
-    fn a_family_is_the_original_and_the_materials_tagged_with_it_whatever_their_names() {
+    fn a_family_is_the_original_and_the_materials_linked_to_it_whatever_their_names() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let items = vec![
-            material(1, 9, "Coat", "my coat"),
-            material(2, 9, "Crimson", &of(1)),
-            material(3, 8, "Another folder", &format!("blue {}", of(1))),
-            material(4, 9, "Coat Red", ""),
-            material(5, 9, "Tree", &of(4)),
+            material(1, 9, "Coat"),
+            material(2, 9, "Crimson"),
+            material(3, 8, "Another folder"),
+            material(4, 9, "Coat Red"),
+            material(5, 9, "Tree"),
             aurora_net::inventory::InvItem {
                 asset_type: 0,
-                ..material(6, 9, "A texture", &of(1))
+                ..material(6, 9, "A texture")
             },
         ];
         world.inventory.add_items(items.clone());
+        let id = Uuid::from_u128;
+        let links: Links = [(id(2), id(1)), (id(3), id(1)), (id(5), id(4)), (id(6), id(1)), (id(7), id(42))].into();
         let names = |f: &Family| f.members.iter().map(|m| m.name.clone()).collect::<Vec<_>>();
-        // from any member, the same family, original first
+        // from any member, the same family, original first; a texture never joins
         for open in [0, 1, 2] {
-            let family = family(&world.inventory, &items[open]);
-            assert_eq!(family.root, Uuid::from_u128(1));
+            let family = family(&world.inventory, &links, &items[open]);
+            assert_eq!(family.root, id(1));
             assert!(family.has_original());
             assert_eq!(names(&family), ["Coat", "Another folder", "Crimson"]);
         }
-        // a name alone ties nothing
-        assert_eq!(names(&family(&world.inventory, &items[3])), ["Coat Red", "Tree"]);
-        // the original gone, its variants keep each other
-        let orphans = family(&world.inventory, &material(7, 9, "Orphan", &of(42)));
-        assert!(!orphans.has_original());
-        assert_eq!(orphans.members.len(), 1);
+        // a name alone ties nothing: "Coat Red" has its own family
+        assert_eq!(names(&family(&world.inventory, &links, &items[3])), ["Coat Red", "Tree"]);
+        // unlinked, a material is alone
+        assert_eq!(family(&world.inventory, &Links::new(), &items[1]).members.len(), 1);
+        // the original gone, its variant still knows it
+        let orphan = family(&world.inventory, &links, &material(7, 9, "Orphan"));
+        assert_eq!(orphan.root, id(42));
+        assert!(!orphan.has_original());
+        assert_eq!(names(&orphan), ["Orphan"]);
     }
 
     #[test]
     fn new_names_take_the_first_free_number() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let items = vec![
-            material(1, 9, "Coat", ""),
-            material(2, 9, "Coat Variant", &of(1)),
-            material(3, 9, "coat variant 2", &of(1)),
+            material(1, 9, "Coat"),
+            material(2, 9, "Coat Variant"),
+            material(3, 9, "coat variant 2"),
         ];
         world.inventory.add_items(items.clone());
-        let family = family(&world.inventory, &items[0]);
+        let links: Links = [(items[1].id, items[0].id), (items[2].id, items[0].id)].into();
+        let family = family(&world.inventory, &links, &items[0]);
         assert_eq!(family.free_name("Coat", "Variant"), "Coat Variant 3");
         assert_eq!(family.free_name("Coat Variant", "Copy"), "Coat Variant Copy");
     }
 
     #[test]
-    fn renaming_or_tagging_patches_only_what_changes() {
+    fn renaming_patches_only_a_changed_valid_name() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        let items = vec![material(1, 9, "Coat", ""), material(2, 9, "Coat Variant", "notes")];
+        let items = vec![material(1, 9, "Coat"), material(2, 9, "Coat Variant")];
         world.inventory.add_items(items.clone());
-        let body = |change: Mutation, key: &str| match &change.operations[..] {
-            [Operation::Patch { id, body, .. }] => (*id, body.get(key).as_str().to_owned()),
-            _ => panic!("one patch"),
-        };
         let renamed = rename(&world.inventory, items[1].id, "Crimson").expect("rename");
-        assert_eq!(body(renamed, "name"), (items[1].id, "Crimson".to_owned()));
+        match &renamed.operations[..] {
+            [Operation::Patch { id, body, .. }] => {
+                assert_eq!(*id, items[1].id);
+                assert_eq!(body.get("name").as_str(), "Crimson");
+                assert!(!body.has("desc"), "the description is never touched");
+            }
+            _ => panic!("one patch"),
+        }
         assert!(rename(&world.inventory, items[1].id, "Coat Variant").is_none(), "unchanged");
         assert!(rename(&world.inventory, items[1].id, " ").is_none(), "invalid");
-        let tagging = tag_change(&world.inventory, items[1].id, items[0].id).expect("tag");
-        assert_eq!(body(tagging, "desc"), (items[1].id, format!("notes {}", of(1))));
-        world.inventory.add_items(vec![material(2, 9, "Coat Variant", &of(1))]);
-        assert!(tag_change(&world.inventory, items[1].id, items[0].id).is_none(), "already tagged");
     }
 
     #[test]
@@ -649,14 +599,15 @@ mod tests {
             roughness_factor: 0.25,
             ..Default::default()
         };
-        let mut edited = Creation::new(Uuid::from_u128(1), Uuid::from_u128(1), "Coat Copy".into(), Some(red.clone()));
+        let mut edited = Creation::new(Uuid::from_u128(2), Uuid::from_u128(1), "Coat Copy".into(), Some(red.clone()));
         let request = edited.request;
         assert_eq!(edited.material(request), Some(Some(&red)));
-        assert_eq!(edited.copy(request), None);
-        edited.copied(request, Uuid::from_u128(5));
-        assert_eq!(edited.copy(request), Some(Uuid::from_u128(5)));
         assert!(edited.answer(Uuid::from_u128(99), Ok(Uuid::from_u128(5))).is_none());
-        assert_eq!(edited.answer(request, Ok(Uuid::from_u128(5))), Some(red));
+        assert_eq!(
+            edited.answer(request, Ok(Uuid::from_u128(5))),
+            Some(Uuid::from_u128(1)),
+            "linked to the original"
+        );
         assert_eq!(edited.outcome, Outcome::Created(Uuid::from_u128(5)));
         assert!(!edited.pending(request));
         assert!(edited.answer(request, Err("late".into())).is_none(), "answered once");
