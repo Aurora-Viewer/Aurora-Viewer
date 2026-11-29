@@ -132,6 +132,28 @@ impl Language {
         matches!(self, Language::Chinese | Language::Japanese | Language::Korean)
     }
 
+    /// FLORES-200 / NLLB-200 language token (`deu_Latn`, `jpn_Jpan`…).
+    pub fn nllb_code(self) -> &'static str {
+        match self {
+            Language::English => "eng_Latn",
+            Language::Danish => "dan_Latn",
+            Language::German => "deu_Latn",
+            Language::Spanish => "spa_Latn",
+            Language::French => "fra_Latn",
+            Language::Italian => "ita_Latn",
+            Language::Hungarian => "hun_Latn",
+            Language::Dutch => "nld_Latn",
+            Language::Polish => "pol_Latn",
+            Language::Portuguese => "por_Latn",
+            Language::Russian => "rus_Cyrl",
+            Language::Turkish => "tur_Latn",
+            Language::Ukrainian => "ukr_Cyrl",
+            Language::Chinese => "zho_Hans",
+            Language::Japanese => "jpn_Jpan",
+            Language::Korean => "kor_Hang",
+        }
+    }
+
     fn whatlang(self) -> Lang {
         match self {
             Language::English => Lang::Eng,
@@ -190,6 +212,53 @@ fn detection(info: whatlang::Info) -> Detection {
 /// Any of whatlang's languages.
 pub fn detect(text: &str) -> Option<Detection> {
     whatlang::detect(&detection_text(text)).map(detection)
+}
+
+/// FLORES-200 / NLLB-200 source language token for `text` (using our 16
+/// languages plus common extra whatlang detections when reliable).
+pub fn nllb_source_code(text: &str, target: Language) -> &'static str {
+    if let Some(d) = detect(text)
+        && d.reliable
+        && d.language.is_none()
+        && let Some(code) = extra_nllb_code(d.code)
+    {
+        return code;
+    }
+    if let Some(lang) = detect_among(text, &Language::ALL).and_then(|d| d.language) {
+        return lang.nllb_code();
+    }
+    if target == Language::English {
+        Language::German.nllb_code()
+    } else {
+        Language::English.nllb_code()
+    }
+}
+
+fn extra_nllb_code(whatlang_code: &str) -> Option<&'static str> {
+    Some(match whatlang_code {
+        "ara" => "arb_Arab",
+        "bul" => "bul_Cyrl",
+        "cat" => "cat_Latn",
+        "ces" => "ces_Latn",
+        "ell" => "ell_Grek",
+        "est" => "est_Latn",
+        "fin" => "fin_Latn",
+        "heb" => "heb_Hebr",
+        "hin" => "hin_Deva",
+        "hrv" => "hrv_Latn",
+        "ind" => "ind_Latn",
+        "lav" => "lvs_Latn",
+        "lit" => "lit_Latn",
+        "nob" => "nob_Latn",
+        "ron" => "ron_Latn",
+        "slk" => "slk_Latn",
+        "slv" => "slv_Latn",
+        "srp" => "srp_Cyrl",
+        "swe" => "swe_Latn",
+        "tha" => "tha_Thai",
+        "vie" => "vie_Latn",
+        _ => return None,
+    })
 }
 
 /// Among the given languages only (the chat's likely ones): fewer wrong

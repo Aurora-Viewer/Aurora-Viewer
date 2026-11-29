@@ -17,6 +17,14 @@ pub const GEMMA_EOS: &str = "<eos>";
 pub const GEMMA_START_OF_TURN: &str = "<start_of_turn>";
 pub const GEMMA_END_OF_TURN: &str = "<end_of_turn>";
 
+/// Tencent Hy-MT3 / Hunyuan Dense control tokens.
+pub const HY_BOS: &str = "<｜hy_begin▁of▁sentence｜>";
+pub const HY_USER: &str = "<｜hy_User｜>";
+pub const HY_ASSISTANT: &str = "<｜hy_Assistant｜>";
+pub const HY_EOS: &str = "<｜hy_place▁holder▁no▁2｜>";
+pub const HY_EOS_ALT: &str = "<｜hy_end▁of▁sentence｜>";
+pub const HY_EOT: &str = "<｜hy_EOT｜>";
+
 /// Which chat template a loaded model expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Template {
@@ -27,6 +35,8 @@ pub enum Template {
     /// Google TranslateGemma (Gemma 3 fine-tuned for the structured
     /// source-to-target translation prompt).
     TranslateGemma,
+    /// Tencent Hy-MT3 / Hunyuan Dense translation prompt.
+    HunyuanMt,
 }
 
 /// The ceiling of [`max_new_tokens`].
@@ -118,7 +128,20 @@ pub fn prompt_parts_for(template: Template, body: &str, target: Language, skip: 
                 None => gemma3_prompt_parts(target, skip),
             }
         }
+        Template::HunyuanMt => hunyuan_mt_prompt_parts(target, skip),
     }
+}
+
+fn hunyuan_mt_prompt_parts(target: Language, skip: &[Language]) -> (String, String) {
+    let lang = target.english_name();
+    let keep = unchanged_languages(target, skip);
+    let before = format!(
+        "{HY_BOS}{HY_USER}Translate the following text into {lang}. \
+         If the whole text is already in {keep}, return it unchanged. \
+         Note that you should only output the translated result without any additional explanation:\n\n"
+    );
+    let after = HY_ASSISTANT.to_owned();
+    (before, after)
 }
 
 fn gemma3_prompt_parts(target: Language, skip: &[Language]) -> (String, String) {
@@ -277,5 +300,13 @@ mod tests {
         // unchanged-reply instruction instead of forcing a wrong source.
         let (before, _) = prompt_parts_for(Template::TranslateGemma, "okay werde mir die mal anschauen", Language::German, &[]);
         assert!(before.contains("If the whole message is already in German, reply with the message unchanged."));
+    }
+
+    #[test]
+    fn hunyuan_mt_uses_hy_control_tokens_and_skip_languages() {
+        let (before, after) = prompt_parts_for(Template::HunyuanMt, "hello", Language::German, &[Language::English]);
+        assert!(before.starts_with("<｜hy_begin▁of▁sentence｜><｜hy_User｜>Translate the following text into German."));
+        assert!(before.contains("already in German or English, return it unchanged."));
+        assert_eq!(after, "<｜hy_Assistant｜>");
     }
 }

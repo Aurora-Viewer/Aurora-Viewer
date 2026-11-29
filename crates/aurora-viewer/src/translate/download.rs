@@ -503,6 +503,28 @@ impl Downloader {
             };
             return false;
         };
+        let mut extras = Vec::with_capacity(model.extra_files.len());
+        for extra in model.extra_files {
+            let Some(sha256) = extra.sha256_bytes() else {
+                self.state = State::Failed {
+                    model,
+                    failure: Failure::Integrity,
+                };
+                return false;
+            };
+            let extra_url = match base {
+                Some(base) => format!("{base}/{}", extra.file),
+                None => extra.url.to_owned(),
+            };
+            extras.push((
+                extra_url,
+                Expected {
+                    file: extra.file.to_owned(),
+                    size: extra.size,
+                    sha256,
+                },
+            ));
+        }
         if self.client.is_none() {
             self.client = client();
         }
@@ -514,11 +536,12 @@ impl Downloader {
             return false;
         };
         let url = url(model, base);
+        let total_size = model.total_size();
         log::info!(
             "translation: downloading the model {} ({}, {} MB) from {}{}",
             model.file,
             model.architecture.gguf_name(),
-            model.size >> 20,
+            total_size >> 20,
             host(&url),
             if base.is_some() {
                 format!(" ({BASE_VARIABLE})")
@@ -532,9 +555,37 @@ impl Downloader {
         let dir = model.path_in(models).parent().map(Path::to_path_buf).unwrap_or_default();
         let (tx, stop) = (self.tx.clone(), cancel.clone());
         let task = runtime.spawn(async move {
+            let mut prior = 0u64;
+            for (extra_url, extra_expected) in &extras {
+                let progress = tx.clone();
+                let done_before = prior;
+                if let Err(err) = fetch(&client, extra_url, extra_expected, &dir, &stop, move |p| {
+                    let _ = progress.send((
+                        generation,
+                        Event::Progress(Progress {
+                            received: done_before + p.received,
+                            total: total_size,
+                            checking: p.checking,
+                        }),
+                    ));
+                })
+                .await
+                {
+                    let _ = tx.send((generation, Event::Done(Err(err))));
+                    return;
+                }
+                prior += extra_expected.size;
+            }
             let progress = tx.clone();
             let result = fetch(&client, &url, &expected, &dir, &stop, move |p| {
-                let _ = progress.send((generation, Event::Progress(p)));
+                let _ = progress.send((
+                    generation,
+                    Event::Progress(Progress {
+                        received: prior + p.received,
+                        total: total_size,
+                        checking: p.checking,
+                    }),
+                ));
             })
             .await;
             let _ = tx.send((generation, Event::Done(result)));
@@ -545,7 +596,7 @@ impl Downloader {
             model,
             progress: Progress {
                 received: 0,
-                total: model.size,
+                total: total_size,
                 checking: false,
             },
         };
@@ -636,7 +687,14 @@ impl Downloader {
             _ => {
                 let found: Vec<bool> = catalog::MODELS
                     .iter()
-                    .map(|m| size_of(&m.path_in(models)) == Some(m.size))
+                    .map(|m| {
+                        let main = m.path_in(models);
+                        let dir = main.parent();
+                        size_of(&main) == Some(m.size)
+                            && m.extra_files
+                                .iter()
+                                .all(|e| dir.is_some_and(|d| size_of(&d.join(e.file)) == Some(e.size)))
+                    })
                     .collect();
                 self.present = Some((models.to_path_buf(), Instant::now(), found.clone()));
                 found
