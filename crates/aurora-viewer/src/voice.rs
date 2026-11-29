@@ -14,7 +14,7 @@
 use crate::world::calls::{CallChannel, CallMember, ChannelStatus};
 use aurora_audio::{AudioEngine, MicCapture, OVERDRIVEN_POWER_LEVEL};
 use aurora_net::parcel_flags;
-use aurora_voice::{ChannelKind, VoiceConnectParams, VoiceSession, VoiceStatus};
+use aurora_voice::{ChannelKind, VoiceConnectParams, VoiceHttp, VoiceSession, VoiceStatus};
 use glam::{DVec3, Quat};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -42,7 +42,7 @@ pub struct VoiceInputs<'a> {
     /// Preferences open on "Sound and voice": keep the microphone open for the meter.
     pub tuning: bool,
     pub engine: Option<&'a AudioEngine>,
-    pub http: &'a reqwest::Client,
+    pub http: &'a VoiceHttp,
     pub agent_id: Uuid,
     /// Grid id for the STUN servers ("agni" / "aditi").
     pub grid: &'a str,
@@ -933,7 +933,7 @@ mod tests {
         assert!(!gate.update(ms(1000), false));
     }
 
-    fn inputs(http: &reqwest::Client) -> VoiceInputs<'_> {
+    fn inputs(http: &VoiceHttp) -> VoiceInputs<'_> {
         VoiceInputs {
             enabled: true,
             in_world: true,
@@ -1119,7 +1119,11 @@ mod tests {
             grid: "agni".into(),
             stun_servers: None,
         };
-        VoiceSession::connect(reqwest::Client::new(), params, aurora_audio::VoiceSink::null())
+        VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params,
+            aurora_audio::VoiceSink::null(),
+        )
     }
 
     /// A crossing onto a joined neighbour: its connection becomes the
@@ -1163,7 +1167,7 @@ mod tests {
     /// a region entered keeps region-wide voice while its parcel is awaited.
     #[test]
     fn the_region_wide_channel_goes_on_while_the_parcel_is_awaited() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let caps = HashMap::from([("ProvisionVoiceAccountRequest".into(), "https://voice.invalid/provision".into())]);
         let estate = |region| ChannelKey::Local { region, parcel: None };
         let waiting = Some(aurora_i18n::tr!("voice-waiting-for-parcel").to_owned());
@@ -1277,7 +1281,7 @@ mod tests {
 
     #[test]
     fn the_current_call_survives_teleport_region_data_gaps() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: "test-credentials".into(),
@@ -1317,7 +1321,7 @@ mod tests {
 
     #[test]
     fn call_hangup_and_channel_changes_still_require_the_destination() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: "test-credentials".into(),
@@ -1381,7 +1385,7 @@ mod tests {
 
     #[test]
     fn keeping_a_call_never_bypasses_voice_disabled_logout_or_missing_audio() {
-        let http = reqwest::Client::new();
+        let http = VoiceHttp::of_one_session(reqwest::Client::new());
         let call = CallChannel {
             id: "test-call".into(),
             credentials: String::new(),

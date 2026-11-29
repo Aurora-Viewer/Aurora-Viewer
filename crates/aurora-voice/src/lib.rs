@@ -158,12 +158,44 @@ impl std::fmt::Debug for VoiceSession {
     }
 }
 
+/// The HTTP client of a voice session and the runtime its requests run on.
+///
+/// A session has a runtime of its own, which ends with it, and the task that
+/// drives an HTTP connection belongs to the runtime that opened it. Opened
+/// from a session and kept by the client for the next request, a connection
+/// would fail under whoever reuses it when that session ends: a poll of the
+/// simulator's event queue for one, whose events are then lost (the agent's
+/// parcel after a region crossing). The requests of a client other code
+/// uses therefore run on a runtime that outlives the sessions.
+#[derive(Clone)]
+pub struct VoiceHttp {
+    client: reqwest::Client,
+    runtime: Option<tokio::runtime::Handle>,
+}
+
+impl VoiceHttp {
+    /// A client other code uses too: the requests run on `runtime`, the one
+    /// that code runs on.
+    pub fn shared(client: reqwest::Client, runtime: tokio::runtime::Handle) -> VoiceHttp {
+        VoiceHttp {
+            client,
+            runtime: Some(runtime),
+        }
+    }
+
+    /// A client of one session alone: the requests run on that session's
+    /// runtime.
+    pub fn of_one_session(client: reqwest::Client) -> VoiceHttp {
+        VoiceHttp { client, runtime: None }
+    }
+}
+
 impl VoiceSession {
     /// Starts connecting in the background (dedicated thread with its own
     /// tokio runtime) and returns immediately. Received voice is pushed into
     /// `sink`. Non-WebRTC regions end up in [`VoiceStatus::Unsupported`]
     /// without any network traffic.
-    pub fn connect(http: reqwest::Client, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
+    pub fn connect(http: VoiceHttp, params: VoiceConnectParams, sink: VoiceSink) -> VoiceSession {
         // rustls' process-wide crypto provider is ambiguous when several
         // backends are compiled in (ring via webrtc, aws-lc-rs via reqwest);
         // webrtc's DTLS takes its own provider, the other rustls users do
@@ -398,7 +430,7 @@ mod tests {
     #[test]
     fn vivox_regions_are_reported_unsupported() {
         for kind in ["vivox", ""] {
-            let s = VoiceSession::connect(reqwest::Client::new(), params(kind), VoiceSink::null());
+            let s = VoiceSession::connect(VoiceHttp::of_one_session(reqwest::Client::new()), params(kind), VoiceSink::null());
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
                 if let VoiceStatus::Unsupported(msg) = s.status() {
@@ -421,7 +453,11 @@ mod tests {
 
     #[test]
     fn user_prefs_are_recorded() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let id = Uuid::from_u128(9);
         s.set_user_volume(id, 2.0);
         s.set_user_mute(id, true);
@@ -436,7 +472,11 @@ mod tests {
 
     #[test]
     fn transmit_controls() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         assert!(!s.is_transmitting());
         assert_eq!(s.mic_gain(), 1.0);
         s.set_mic_gain(3.0);
@@ -470,7 +510,11 @@ mod tests {
     /// Leaving a channel (a drop) stops the microphone before the logout.
     #[test]
     fn a_dropped_session_lets_go_of_the_microphone() {
-        let s = VoiceSession::connect(reqwest::Client::new(), params("vivox"), VoiceSink::null());
+        let s = VoiceSession::connect(
+            VoiceHttp::of_one_session(reqwest::Client::new()),
+            params("vivox"),
+            VoiceSink::null(),
+        );
         let (_feed, mic) = aurora_audio::MicCapture::virtual_input();
         s.set_mic(Some(mic));
         s.set_transmit(true);
