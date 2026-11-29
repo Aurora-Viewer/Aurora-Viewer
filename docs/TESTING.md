@@ -4063,9 +4063,11 @@ and "saved"; `<path>` (and its `.mtl` for OBJ) and `Garden_tiles.png` are
 written beside it, and a notification names the file. Import the file in
 Blender: the lamp stands upright on its base (Collada is Z up, OBJ Y up),
 the tiles on the base, the globe and the post in their face colours. On the grid, the human compares with the Legacy Viewer's Save as ›
-Collada on an object of their own (prim, sculpt and mesh), on a bought one
-(nothing exportable) and on a megaprim, and checks that a texture they did not
-upload, or have no item of, is never written.
+Collada on an object of their own (prim, sculpt and mesh) and on a bought one
+(nothing exportable), and checks that a texture they did not upload, or have
+no item of, is never written. A megaprim someone else made is not exportable
+in Aurora, where the Legacy Viewer exports it: Aurora is stricter there
+(`build/export/rights.rs`).
 
 **`AURORA_DEMO_WORN=1|animated|menu|edit|move|freeze|inspect|detach-delete|detach-delete-confirm|derender-part|inventory|library|sound|temporary|temporary-detach|temporary-drop`** — our avatar wears on its
 back (Spine point) a two-prim object, touchable, modifiable, linked to an

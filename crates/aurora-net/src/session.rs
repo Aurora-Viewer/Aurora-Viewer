@@ -4490,6 +4490,13 @@ impl Session<'_> {
             return;
         }
         sim.circuit.note_sequence(pkt.sequence, pkt.resent(), stats);
+        if let Some(download) = crate::viewer_stats::Download::of(pkt.id) {
+            let bytes = crate::viewer_stats::counted_size(data.len(), pkt.acks.len());
+            match download {
+                crate::viewer_stats::Download::Object => stats.object_bytes.fetch_add(bytes, Ordering::Relaxed),
+                crate::viewer_stats::Download::World => stats.world_bytes.fetch_add(bytes, Ordering::Relaxed),
+            };
+        }
         match self.dispatch(from, &pkt) {
             // ack only now (the handler may also have removed the circuit)
             Ok(()) => {

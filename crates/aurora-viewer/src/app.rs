@@ -18684,9 +18684,10 @@ impl App {
     }
 
     /// Logged in (or about to) on Second Life rather than an OpenSim grid
-    /// (AURORA_DEMO_USERINFO=opensim: the demo plays another grid).
+    /// (AURORA_DEMO_USERINFO=opensim: the demo plays another grid). A typed
+    /// address of Linden Lab's own server counts (`login_accounts::second_life`).
     fn second_life(&self) -> bool {
-        !matches!(self.settings.grid, crate::settings::GridChoice::Custom) && !(self.demo && crate::demo::home::opensim())
+        crate::login_accounts::second_life(&self.settings.grid, &self.settings.login_uri()) && !(self.demo && crate::demo::home::opensim())
     }
 
     /// The preferences window, in the world and over the login screen. Every
