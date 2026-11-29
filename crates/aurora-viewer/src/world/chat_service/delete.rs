@@ -1,6 +1,7 @@
 //! "Delete transcripts": the durable cutoff first, then the views, then
 //! the files. Port of deleteTranscriptsAsync, runDelete and finishDelete
-//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5).
+//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5, originally LGPL
+//! 2.1).
 
 use super::Action;
 use super::Manager;

@@ -52,6 +52,8 @@ pub struct StatusModes {
 }
 
 /// Texts and options (DoNotDisturbModeResponse, FSAutorespondModeResponse...).
+/// Most are per account, like the Legacy Viewer's; which ones and where they
+/// are kept: settings/autoresponse_account.rs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AutoResponse {
@@ -90,7 +92,9 @@ pub struct AutoResponse {
 
 impl Default for AutoResponse {
     fn default() -> Self {
-        // Firestorm's French defaults (strings.xml), [APP_NAME] = Aurora Viewer
+        // The Legacy Viewer's defaults (strings.xml) without their [APP_NAME]: a
+        // text sent to other residents names no software unless its user wrote
+        // it there (Linden Lab's policy on third-party viewers, 2.j)
         AutoResponse {
             autorespond: false,
             autorespond_nonfriends: false,
@@ -101,15 +105,15 @@ impl Default for AutoResponse {
             report_ignored_adhoc: false,
             adhoc_from_friends: false,
             dnd_text: aurora_i18n::tr!("world-status-this-resident-has-enabled-do-not-disturb-and-will").into(),
-            autorespond_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
-            nonfriends_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-3").into(),
+            autorespond_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
+            nonfriends_text: aurora_i18n::tr!("world-status-auto-reply-mode").into(),
             send_away: false,
             away_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-is-away-your-message-will").into(),
             send_muted: false,
             muted_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-blocked-all-messages-from").into(),
-            reject_teleports_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s-2").into(),
+            reject_teleports_text: aurora_i18n::tr!("world-status-auto-reply-rejects-teleports").into(),
             dont_reject_friends_teleports: false,
-            reject_friendship_text: aurora_i18n::tr!("world-status-the-resident-you-messaged-has-enabled-aurora-viewer-s").into(),
+            reject_friendship_text: aurora_i18n::tr!("world-status-auto-reply-rejects-friendship").into(),
             away_after_minutes: 0,
             sit_when_away: false,
             quit_after_away_minutes: 0,

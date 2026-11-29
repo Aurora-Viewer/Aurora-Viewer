@@ -1,7 +1,8 @@
 //! Which media takes the first click, with no focus click first. Port of
 //! LLToolPie::shouldAllowFirstMediaInteraction (indra/newview/lltoolpie.cpp)
 //! and of the MediaFirstClickInteract bit field (MediaFirstClickTypes,
-//! lltoolpie.h): one switch per kind, worn HUDs, own, friends', group and
+//! lltoolpie.h; originally LGPL 2.1): one switch per kind, worn HUDs, own,
+//! friends', group and
 //! landowner's objects on as its default (31).
 
 use uuid::Uuid;

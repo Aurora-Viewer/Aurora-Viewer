@@ -1,5 +1,6 @@
 //! The enable rules of a group link's menu (`GroupLinkItems`, ported from
-//! the group cases of FSCommon::checkIsActionEnabled, fscommon.cpp).
+//! the group cases of FSCommon::checkIsActionEnabled, fscommon.cpp, originally
+//! LGPL 2.1).
 
 use super::*;
 use crate::demo::{DEMO_GROUP1, DEMO_GROUP2};

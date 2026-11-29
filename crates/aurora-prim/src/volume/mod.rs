@@ -2,8 +2,8 @@
 //!
 //! Port of `indra/llmath/llvolume.cpp` (LLProfile, LLPath, LLVolume,
 //! LLVolumeFace) from the Second Life viewer, Copyright (C) Linden Research,
-//! Inc., licensed under the GNU Lesser General Public License, version 2.1.
-//! This port is distributed under the same license.
+//! Inc., originally LGPL 2.1. This port is distributed under
+//! GPL-3.0-or-later, as section 3 of the LGPL 2.1 permits (NOTICE.md).
 //!
 //! The generation pipeline mirrors LL exactly:
 //! 1. `LLPath::generate` produces the sweep path (points with position,

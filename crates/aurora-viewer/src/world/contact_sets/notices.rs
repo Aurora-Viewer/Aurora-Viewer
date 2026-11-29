@@ -4,7 +4,10 @@
 //! (indra/newview/lggcontactsets.cpp, originally LGPL 2.1), the
 //! FSContactSetsNotificationToast / FSContactSetsNotificationNearbyChat
 //! choices of FSFloaterContactSetConfiguration
-//! (indra/newview/fsfloatercontactsetconfiguration.cpp), and their use in
+//! (indra/newview/fsfloatercontactsetconfiguration.cpp, originally under the
+//! Boost Software License, Copyright (C) 2013 Cinder Roxley: its notice is
+//! at the top of `ui/contacts/set_editor.rs` and in NOTICE.md), and their
+//! use in
 //! LLIMProcessing::getAutoresponseTextForAvatar (llimprocessing.cpp).
 use super::*;
 

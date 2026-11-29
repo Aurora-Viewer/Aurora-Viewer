@@ -4,7 +4,7 @@
 //! (`setAvatarPosition`, `setListenerPosition`, `enforceTether`,
 //! `sendPositionUpdate`, `OnDataReceivedImpl`).
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::collections::{HashMap, HashSet};
 
@@ -148,7 +148,18 @@ impl ParticipantTable {
 
     /// Applies updates like `OnDataReceivedImpl`; returns the mute / gain
     /// message to send back for newly joined participants, if any.
-    pub(crate) fn apply(&mut self, updates: &[ParticipantUpdate], prefs: &LocalPrefs, spatial: bool, self_id: Uuid) -> Option<String> {
+    /// `primary_region` is whether this connection is to the agent's own
+    /// region (`is_primary_region`): on a spatial channel, a neighbour's
+    /// server is believed on moderator mutes only for the participants it
+    /// reports as primary there.
+    pub(crate) fn apply(
+        &mut self,
+        updates: &[ParticipantUpdate],
+        prefs: &LocalPrefs,
+        spatial: bool,
+        primary_region: bool,
+        self_id: Uuid,
+    ) -> Option<String> {
         let mut mutes = Vec::new();
         let mut gains = Vec::new();
         for up in updates {
@@ -189,7 +200,10 @@ impl ParticipantTable {
                 if let Some(v) = up.speaking {
                     p.speaking = v;
                 }
-                if let Some(m) = up.moderator_muted {
+                // "ignore muted flags from non-primary server"
+                if let Some(m) = up.moderator_muted
+                    && (!spatial || primary_region || primary)
+                {
                     p.moderator_muted = m;
                 }
             }
@@ -245,7 +259,7 @@ mod tests {
         let mut t = ParticipantTable::default();
 
         let msg = format!(r#"{{"{me}":{{"j":{{"p":true}}}},"{a}":{{"j":{{"p":true}},"p":128,"v":true}},"{b}":{{"j":{{}}}}}}"#);
-        let reply = t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me).unwrap();
+        let reply = t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me).unwrap();
         // b joined as non-primary on a spatial channel: not listed, but the
         // mute is still sent (as Firestorm does).
         assert_eq!(reply, format!(r#"{{"m":{{"{b}":true}},"ug":{{"{a}":100}}}}"#));
@@ -257,12 +271,12 @@ mod tests {
 
         // Updates for unknown participants are ignored.
         let msg = format!(r#"{{"{b}":{{"v":true}}}}"#);
-        assert_eq!(t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me), None);
+        assert_eq!(t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me), None);
         assert_eq!(t.list().len(), 2);
 
         // Leaves remove others but never ourselves.
         let msg = format!(r#"{{"{a}":{{"l":true}},"{me}":{{"l":true}}}}"#);
-        t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, me);
+        t.apply(&parse_data_message(&msg).unwrap(), &prefs, true, true, me);
         let list = t.list();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].agent_id, me);
@@ -270,7 +284,32 @@ mod tests {
         // Ad-hoc channels accept non-primary joins.
         let mut t = ParticipantTable::default();
         let msg = format!(r#"{{"{b}":{{"j":{{}},"m":true}}}}"#);
-        t.apply(&parse_data_message(&msg).unwrap(), &LocalPrefs::default(), false, me);
+        t.apply(&parse_data_message(&msg).unwrap(), &LocalPrefs::default(), false, false, me);
         assert!(t.list()[0].moderator_muted);
+    }
+
+    /// LLVoiceWebRTCConnection::OnDataReceivedImpl: a neighbour region's
+    /// server is believed on a moderator mute only for a participant it
+    /// reports as primary there, the agent's own region's server always.
+    #[test]
+    fn a_neighbour_server_mutes_only_its_own_primary_participants() {
+        let me = Uuid::from_u128(1);
+        let a = Uuid::from_u128(2);
+        let prefs = LocalPrefs::default();
+        let mut t = ParticipantTable::default();
+        let join = format!(r#"{{"{a}":{{"j":{{"p":true}}}}}}"#);
+        t.apply(&parse_data_message(&join).unwrap(), &prefs, true, false, me);
+        // a mute flag alone, from the neighbour's server: ignored
+        let mute = format!(r#"{{"{a}":{{"m":true}}}}"#);
+        t.apply(&parse_data_message(&mute).unwrap(), &prefs, true, false, me);
+        assert!(!t.list()[0].moderator_muted);
+        // with the participant's primary join in the same message: taken
+        let both = format!(r#"{{"{a}":{{"j":{{"p":true}},"m":true}}}}"#);
+        t.apply(&parse_data_message(&both).unwrap(), &prefs, true, false, me);
+        assert!(t.list()[0].moderator_muted);
+        // the agent's own region's server: always taken
+        let unmute = format!(r#"{{"{a}":{{"m":false}}}}"#);
+        t.apply(&parse_data_message(&unmute).unwrap(), &prefs, true, true, me);
+        assert!(!t.list()[0].moderator_muted);
     }
 }

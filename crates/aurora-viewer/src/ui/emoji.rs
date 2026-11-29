@@ -131,6 +131,28 @@ pub fn text_rows<R>(ui: &mut egui::Ui, size: f32, add: impl FnOnce(&mut egui::Ui
     text_rows_in(ui, size, false, add)
 }
 
+thread_local! {
+    /// The row `text_rows_continued` is filling, while it does.
+    static CONTINUED: std::cell::Cell<Option<egui::Id>> = const { std::cell::Cell::new(None) };
+}
+
+/// `text_rows`, in which a text drawn after other widgets (a compact chat
+/// row's name and tags, #3137) goes on after them on the same row: its wrapped
+/// rows start at the row's left edge, not under the last widget. A
+/// right-to-left text that is one run of text continues too, from the
+/// row's right edge ([`Emoji::rich_text`], `select::label_from_right`); one
+/// made of several pieces (pictures, links, a search match) keeps its own
+/// rows after the widgets, which egui cannot shorten for the first row
+/// alone.
+pub fn text_rows_continued<R>(ui: &mut egui::Ui, size: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    text_rows(ui, size, |ui| {
+        let outer = CONTINUED.replace(Some(ui.scope_id()));
+        let out = add(ui);
+        CONTINUED.set(outer);
+        out
+    })
+}
+
 /// `text_rows` for a text that reads from right to left (`rtl`): its pieces
 /// (runs of text, links, pictures) are placed from the right edge, so that
 /// they come in reading order.
@@ -142,7 +164,15 @@ pub fn text_rows_in<R>(ui: &mut egui::Ui, size: f32, rtl: bool, add: impl FnOnce
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
         add(ui)
     };
-    let out = if rtl {
+    let out = if !rtl && CONTINUED.get() == Some(ui.scope_id()) {
+        // the rows of `text_rows_continued`: the text goes on after the
+        // widgets before it, and its next rows start at the row's left edge
+        // (a nested row would wrap at the cursor, under the last widget)
+        let spacing = ui.spacing().item_spacing;
+        let out = rows(ui);
+        ui.spacing_mut().item_spacing = spacing;
+        out
+    } else if rtl {
         // (Ui::horizontal_wrapped's own size, the other way)
         let size = egui::vec2(ui.available_size_before_wrap().x, row);
         let layout = egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(true);
@@ -310,7 +340,14 @@ impl Emoji {
             // (in a conversation, its selection is the conversation's; a
             // text read from the right starts at the right edge)
             if super::bidi::rtl_paragraph(text) {
-                text_rows_in(ui, size, true, |ui| super::chat::select::label(ui, rt));
+                if CONTINUED.get() == Some(ui.scope_id()) {
+                    // alone after the widgets of its row (a compact chat
+                    // row's name): one text, read from the right edge, whose
+                    // next rows come back under those widgets
+                    super::chat::select::label_from_right(ui, rt);
+                } else {
+                    text_rows_in(ui, size, true, |ui| super::chat::select::label(ui, rt));
+                }
             } else {
                 super::chat::select::label(ui, rt);
             }
@@ -683,9 +720,10 @@ impl Emoji {
     /// A clickable emoji in the rect of `resp`, the picker's and the recent
     /// row's: the pill under the pointer, the picture, a small star on a
     /// `favorite`, its shortcode. Also whether its right-click menu asked to
-    /// add it to the favourites or remove it; `None` while favourites are
-    /// turned off: no star and no menu.
-    fn cell(&mut self, ui: &egui::Ui, p: &Palette, c: char, favorite: Option<bool>, resp: egui::Response) -> (egui::Response, bool) {
+    /// add it to the favourites or remove it. That menu is the emoji's
+    /// alone: in the chat bar it does not end with the chat block's settings
+    /// (the human's request, 2026-11-27).
+    fn cell(&mut self, ui: &egui::Ui, p: &Palette, c: char, favorite: bool, resp: egui::Response) -> (egui::Response, bool) {
         let rect = resp.rect;
         if resp.hovered() {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
@@ -703,9 +741,7 @@ impl Emoji {
                 crate::ui::widgets::PICTURE_TINT,
             );
         }
-        if favorite == Some(true)
-            && let Some(t) = super::icons::global("star-filled")
-        {
+        if favorite && let Some(t) = super::icons::global("star-filled") {
             let star = egui::Rect::from_min_size(rect.right_bottom() - egui::Vec2::splat(10.0), egui::Vec2::splat(9.0));
             ui.painter().image(
                 t.id(),
@@ -715,7 +751,8 @@ impl Emoji {
             );
         }
         let mut toggle = false;
-        if let Some(favorite) = favorite {
+        {
+            let _alone = super::toolbar::native_context::Outside::new(ui.ctx());
             super::menu::context_menu(&resp, p, |ui| {
                 toggle = super::menu::check(ui, p, "star-filled", aurora_i18n::tr!("ui-emoji-favorite"), favorite, true);
             });
@@ -737,8 +774,8 @@ impl Emoji {
     /// filters at once) and keeps it while nothing else has it; Escape is
     /// taken here, before the search field or anything after the picker sees
     /// it, and returned for the caller to close the picker.
-    /// `favorites` is `None` while they are turned off: no star tab, no menu.
-    pub fn picker(&mut self, ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, favorites: Option<&[char]>) -> Picked {
+    /// `favorites` are the account's: their stars and the star tab.
+    pub fn picker(&mut self, ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, favorites: &[char]) -> Picked {
         let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let opened = self.shown_pass.is_none_or(|last| last + 1 < pass);
         self.shown_pass = Some(pass);
@@ -757,11 +794,8 @@ impl Emoji {
         }
         let mut chosen = None;
         let mut favorite = None;
-        if favorites.is_none() && self.tab == FAVORITES_TAB {
-            self.tab = 0;
-        }
         ui.horizontal(|ui| {
-            let favorites_tab = favorites.map(|_| (aurora_i18n::tr!("ui-emoji-favorites"), "star-filled"));
+            let favorites_tab = [(aurora_i18n::tr!("ui-emoji-favorites"), "star-filled")];
             let tabs = categories().iter().map(|(label, icon, _)| (*label, *icon)).chain(favorites_tab);
             for (i, (label, icon)) in tabs.enumerate() {
                 let sel = self.tab == i;
@@ -800,7 +834,7 @@ impl Emoji {
         let q = self.query.trim().trim_matches(':').to_lowercase();
         let on_favorites = q.is_empty() && self.tab == FAVORITES_TAB;
         let list: Vec<char> = if on_favorites {
-            favorites.unwrap_or_default().iter().copied().filter(|c| self.in_font(*c)).collect()
+            favorites.iter().copied().filter(|c| self.in_font(*c)).collect()
         } else if q.is_empty() {
             self.lists.get(self.tab).cloned().unwrap_or_default()
         } else {
@@ -834,7 +868,7 @@ impl Emoji {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         for c in list.iter().skip(r * cols).take(cols) {
                             let (_, resp) = ui.allocate_exact_size(egui::vec2(cell, cell), egui::Sense::click());
-                            let (resp, toggle) = self.cell(ui, p, *c, favorites.map(|f| f.contains(c)), resp);
+                            let (resp, toggle) = self.cell(ui, p, *c, favorites.contains(c), resp);
                             if resp.clicked() {
                                 chosen = Some(*c);
                             }
@@ -1023,7 +1057,7 @@ mod tests {
             frames.run(events, |ui| {
                 ui.add(egui::TextEdit::singleline(&mut text).id(field));
                 if open {
-                    picked = emoji.picker(ui, &p, &icons, None);
+                    picked = emoji.picker(ui, &p, &icons, &[]);
                 }
                 seen_after = ui.input(|i| i.key_pressed(egui::Key::Escape));
             });

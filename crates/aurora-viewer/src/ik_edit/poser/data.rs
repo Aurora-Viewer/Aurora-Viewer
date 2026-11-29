@@ -12,7 +12,7 @@ pub(crate) struct Pose {
     /// What each joint's rotation is authored from: the captured rotation
     /// until T-pose, a preset or a file replaces it. Lives in the pose so that
     /// undo restores it with the rotations. Port of FSJointState::mBaseRotation
-    /// (indra/newview/fsjointpose.h).
+    /// (indra/newview/fsjointpose.h, originally LGPL 2.1).
     pub origin: Vec<Quat>,
     /// The user chose a complete T-pose. Its rotations are authored even
     /// where numerically equal to rest; a joint reset can release one again.

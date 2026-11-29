@@ -664,7 +664,10 @@ pub enum CtxAction {
 
 /// "Add to contact set": one entry per set, then "New contact set…"
 /// (menu_fs_contacts_friends.xml, LLAvatarActions::addToContactSet: the
-/// sets of FSFloaterAddToContactSet's list and its "+", AddNewContactSet).
+/// sets of FSFloaterAddToContactSet's list and its "+", AddNewContactSet;
+/// fsfloateraddtocontactset.cpp, originally under the Boost Software License,
+/// Copyright (C) 2013 Cinder Roxley: its notice is at the top of
+/// `ui/people/sets.rs` and in NOTICE.md).
 pub fn contact_set_submenu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid], label: &str) {
     let sets = world.contact_sets.set_names();
     menu::submenu(ui, p, "users-group", label, !ids.is_empty(), |ui| {
@@ -1465,7 +1468,7 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
 /// Which rows of a group link's menu ([`group_link_menu`]) are enabled.
 /// Port of the group cases of FSCommon::checkIsActionEnabled
 /// (indra/newview/fscommon.cpp, the `FSRegistrarUtils::checkIsEnabled`
-/// callbacks of menu_url_group.xml).
+/// callbacks of menu_url_group.xml; originally LGPL 2.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GroupLinkItems {
     /// FS_RGSTR_CHK_GROUP_NOT_ACTIVE: one of ours, not the active one, and

@@ -482,13 +482,16 @@ fn fs_fog_sky(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 struct FogSkyG {
     @location(0) color: vec4<f32>,
     @location(1) gbuf: vec4<f32>,
+    @location(2) albedo: vec4<f32>,
 }
 
-// With the G-buffer of the SSR: its target is not written (empty mask).
+// With the G-buffer of the SSR, and Ray Reconstruction's base colour: their
+// targets are not written (empty mask).
 @fragment
 fn fs_fog_sky_g(@builtin(position) pos: vec4<f32>) -> FogSkyG {
     var o: FogSkyG;
     o.color = fog_sky(pos);
     o.gbuf = vec4<f32>(0.0);
+    o.albedo = vec4<f32>(0.0);
     return o;
 }

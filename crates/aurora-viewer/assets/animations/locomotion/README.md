@@ -13,7 +13,10 @@ Viewer's `indra/newview/app_settings/static_assets/`, source revision
 
 Copyright Linden Research, Inc. Originally distributed under LGPL 2.1
 (`LICENSE` and `doc/LICENSE-source.txt` in the source distribution), included
-here under GPL-3.0-or-later as described in the repository's `NOTICE.md`.
+here under GPL-3.0-or-later as described in the repository's `NOTICE.md`,
+whose "Second Life viewer artwork" section also carries Linden Lab's notice
+for its viewer's artwork (`doc/LICENSE-logos.txt`), in case that one governs
+these files.
 
 `scene/default_motions.rs` embeds and registers the clips at startup, following
 the reference viewer's static asset cache. Standard walk/run signals resolve

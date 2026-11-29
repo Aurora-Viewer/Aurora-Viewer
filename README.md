@@ -80,7 +80,7 @@ A Vulkan renderer, a clean interface, and the Second Life you already know.
 Aurora Viewer is a Second Life client written in Rust, with a modern GPU
 renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase,
 not a fork: many of its parts are Rust ports of code from the Second Life
-viewer and the Legacy Viewer, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
+viewer and Firestorm, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
 behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
@@ -615,7 +615,7 @@ are planned or in progress: they are not in the viewer yet.
 ### Open
 
 - **Free software (GPLv3)**, a new codebase in Rust, not a fork; the parts
-  ported from the Second Life viewer and the Legacy Viewer are credited in
+  ported from the Second Life viewer and Firestorm are credited in
   [NOTICE.md](NOTICE.md).
 - **Windows, Linux and macOS**: every release has a Linux build
   ([install guide](docs/LINUX.md)), with its sound through PulseAudio or
@@ -1320,6 +1320,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
 | `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
+| `--packaged` | A package manager installs Aurora's updates, as `AURORA_PACKAGED=1` (`docs/LINUX.md`, *Updates*); the link entry Aurora registers passes it, before the link |
 | `<slurl>`, `--url <slurl>` | Starts at this place, or hands it to the viewer already running; must come last |
 | `-h`, `--help` | Shows the help |
 | `-V`, `--version` | Prints the built version then exits, with no window, log or network |
@@ -1438,7 +1439,7 @@ openly.
   sent to an AI service.
 - **AI never sees your password**: the AI tools run only on the developers'
   computers while they write code. Your password goes from your computer to
-  Linden Lab, and nowhere else.
+  the grid you log in to (Linden Lab, for Second Life), and nowhere else.
 - **[AGENTS.md](AGENTS.md) is not part of the viewer**: it holds the
   guidelines for contributors who use AI, so that those tools follow strict
   rules. Its first rule forbids them to connect to Second Life or to handle
