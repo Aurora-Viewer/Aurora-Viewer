@@ -1243,6 +1243,14 @@ fn water_vertex(in: VsIn) -> WaterOut {
         let cell = length(rec.model[0].xyz) / max(in.uv.y - 1000.0, 1.0);
         wp = vec4<f32>(water_lod_morph(wp.xy, cell, wp.z), wp.z, 1.0);
     }
+    // (on a 4 mm lattice: a vertex on the edge two patches share comes out
+    // of each one's own transform a hair apart, the waves are read at the
+    // two places, and a steep high sea opened single pixels between them,
+    // dotted black lines along every patch's edge in a gale, unfogged in a
+    // fog bank: the human, 2026-11-29. Skirts hung under the patches' edges
+    // made it worse, not better: the water's nearest-interface test
+    // (water_pixel) dropped the surface over them along every edge.)
+    wp = vec4<f32>(round(wp.xy * 256.0) / 256.0, wp.z, 1.0);
     let still = wp.xyz;
     var wave = vec3<f32>(0.0);
     if (water_fx_on(1u) || water_fx_on(16u)) { wave = water_fx_wave(wp.xy, wp.z); }
@@ -1662,7 +1670,12 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // reflect the submerged scene at grazing angles. The sky itself is unchanged.
     let geometric=cross(dpdx(in.world_pos),dpdy(in.world_pos));
     let up=geometric*select(-1.0,1.0,geometric.z>=0.0);
-    let below=dot(frame.camera_pos.xyz-in.world_pos,up)<0.0;
+    // (from under the water only: a crest the chop folds over shows its
+    // back to a camera in the air, and its underside, fogged as if the
+    // camera looked up through the whole sea, was a dark dash on every
+    // crest far out in a gale, through the weather's fog and the haze, which
+    // it never took: the human, 2026-11-29. From the air it is the surface.)
+    let below=camera_underwater() && dot(frame.camera_pos.xyz-in.world_pos,up)<0.0;
     if(below) {
         return vec4<f32>(water_underside(in.world_pos,in.level,view_vec,n),1.0);
     }
@@ -2297,8 +2310,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
         // the weather's fog over the surface, once: what is seen through it
-        // took the water's fog alone (apply_fog)
-        color = weather_fog(color, in.world_pos);
+        // took the water's fog alone (apply_fog). Measured at the still
+        // water's height (`in.level`), not the waves': the fog thins with the
+        // height over the water it pools on (6 m to a third by default), so
+        // a trough below the still water took it at full density all the
+        // way and a crest's top metres above it far less, and in a gale the
+        // crests' tops showed dark through a fog bank as dashes that moved
+        // with the waves (the human, 2026-11-29)
+        color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
     return vec4<f32>(color, 1.0);
 }
@@ -3260,7 +3279,11 @@ fn fs_water_particle(in: WaterParticleOut) -> @location(0) vec4<f32> {
     // (how much of the quad a pixel spans, before anything is discarded)
     let foot=max(fwidth(in.uv.x),fwidth(in.uv.y));
     if(!camera_underwater() && in.world.z<in.level){discard;}
-    return water_particle_color(in,foot)*water_particle_unhidden(in);
+    // (through Aurora Weather's fog as the scene round them is: without, the
+    // crests' spray and fuzz showed as dark dashes far out in a fog bank,
+    // the human, 2026-11-29; at the still water's height, as the surface
+    // they fly from: water_pixel)
+    return weather_fog_layer(water_particle_color(in,foot),vec3<f32>(in.world.xy,in.level))*water_particle_unhidden(in);
 }
 // How much of a particle seen from above the water the sea in front of it
 // leaves visible: the water writes no depth, so without this a crest or its

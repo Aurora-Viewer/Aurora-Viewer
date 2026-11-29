@@ -1709,7 +1709,12 @@ fn weather_fog(col_in: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // it: where a faint blended face lay just under the surface, the bed behind
 // it lost its fog, and a sheet crossing the water plane showed its triangles.
 fn water_fogs_source(world_pos: vec3<f32>) -> bool {
-    return frame.water_air.y < 0.5 && (camera_underwater() || world_pos.z < camera_water_level());
+    if (frame.water_air.y >= 0.5) { return false; }
+    if (camera_underwater()) { return true; }
+    // (with the wind's waves, under the surface drawn here:
+    // water_fx_under_waves)
+    if (water_fx_on(1u)) { return water_fx_under_waves(world_pos); }
+    return world_pos.z < camera_water_level();
 }
 
 // Density of that fog: the under-water one from below (and for the enhanced
@@ -3660,6 +3665,30 @@ fn water_fx_ocean_tap(q:vec2<f32>,row:i32)->vec4<f32> {
     let i=vec2<i32>(base)%vec2<i32>(128);let j=(i+vec2<i32>(1))%vec2<i32>(128);
     return mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0),f.x),
         mix(textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0),textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0),f.x),f.y);
+}
+// Whether `world_pos` is under the wind's waves as they are drawn there
+// (water_fogs_source), not under the camera's water level: that is the
+// waves' height where the camera is, so as it rode a swell up and down,
+// everything down to its crest or its trough took the water's fog, and a
+// trough left the shore and the rocks above it tinted as if still under
+// the water (the human, 2026-11-29). The waves' reach above and below the
+// still water decides it away from them; within it, the surface as the
+// water's mesh draws it (vs_water's water_fx_wave at the place the waves
+// moved here from, three steps back as the CPU's Sea::surface), and a
+// little under it before it is under the water, more the farther off: the
+// mesh is straight between its vertices, its cells metres across far off.
+// (By water_surface_z, damped in the shallows where the mesh is not, one
+// step back, or with no margin, a band or a seam of shore between the two
+// kept the water's fog and none of the weather's.)
+fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
+    let still = water_fx_bed(world_pos.xy).y;
+    let reach = max(water_fx.sea.wind.w, 0.05);
+    if (world_pos.z >= still + reach) { return false; }
+    if (world_pos.z < still - reach) { return true; }
+    var q = world_pos.xy;
+    for (var i = 0; i < 3; i++) { q = world_pos.xy - water_fx_wave(q, still).xy; }
+    let margin = 0.05 + 0.004 * distance(world_pos, frame.camera_pos.xyz);
+    return world_pos.z < still + water_fx_wave(q, still).z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
 // (as vs_water draws it: the waves at the place they moved here from, one
