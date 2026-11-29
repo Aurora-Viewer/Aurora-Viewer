@@ -269,6 +269,12 @@ try {
     Assert-Triage ((Get-TriageTitle $shutdown $shutdownSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, viewer and watcher stopped together, window answering (Windows)') 'Unexpected shutdown title.'
     $killed = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0x00000001 (ended from outside, as by Task Manager, or exit(1)) |`n| Window | never shown |")
     Assert-Triage ((@((Get-ReportSignature $killed @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|ended from outside|window never shown|Windows') 'An exit from outside has its own group.'
+    # A meaning the viewer gives a code later keeps the code's group: the
+    # reports of older versions show the bare code.
+    $hung = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering until the end |")
+    $hungBare = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |")
+    Assert-Triage ((@((Get-ReportSignature $hung @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|exit code 0xCFFFFFFF|window answering|Windows') "A named exit code keys: $(@((Get-ReportSignature $hung @()).Frames) -join '|')"
+    Assert-Triage ((Get-ReportSignature $hung @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'A named exit code is the group of the bare one.'
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'

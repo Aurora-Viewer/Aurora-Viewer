@@ -915,6 +915,10 @@ fn exit_code_name(code: u32) -> Option<&'static str> {
         0xC000_0374 => "heap corruption",
         0xC000_0409 => "fast fail: abort, out of memory or a security check",
         0xC000_013A => "ended by Ctrl+C",
+        // STATUS_APPLICATION_HANG: Windows judged the window hung and ended
+        // the process, as when "Close the program" is chosen on a window
+        // marked "Not responding".
+        0xCFFF_FFFF => "ended by Windows as not responding",
         _ => return None,
     })
 }
@@ -1860,6 +1864,25 @@ mod tests {
             body.contains("| End of session | not seen: the viewer and its watcher stopped together"),
             "{body}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_windows_ended_as_not_responding_names_its_exit_code() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nresponsive=1098\nscreen=world\nfps=0.4\n").unwrap();
+        let summary = build_at(&record, &dir, Some(10));
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        let body = &summary.body;
+        for expected in [
+            "| Crash | Unexpected shutdown |",
+            "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |",
+            "| Window | answering until the end |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
