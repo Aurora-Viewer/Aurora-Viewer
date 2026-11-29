@@ -1,8 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The avatar turns to face what it selects (the Legacy Viewer's
 //! FSTurnAvatarToSelectedObject, on). Port of the turn in
 //! LLToolSelect::handleObjectSelection (indra/newview/lltoolselect.cpp) and
 //! of the rotation-only walk it starts (LLAgent::startAutoPilotGlobal with a
-//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp).
+//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp), both
+//! originally LGPL 2.1.
 //!
 //! It turns only while the camera is off the avatar (an Alt zoom, the
 //! camera moved by the build tools): with the camera behind the avatar, it

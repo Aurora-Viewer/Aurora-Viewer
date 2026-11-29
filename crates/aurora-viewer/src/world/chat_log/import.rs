@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   llfilesystem/lldir.cpp, llfilesystem/lldir.h, newview/llimview.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llstartup.cpp,
+//   newview/llstartup.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bring a Legacy Viewer's transcripts into Aurora, one way: its files are
 //! only read. The text of a line and the name of a file are the same on
 //! both sides (`format`, `names`), so a line is kept as written; what differs
@@ -243,11 +257,9 @@ fn resident_name(stem: &str, spelled: &Spellings) -> String {
     if let Some(known) = spelled.get(&base.replacen('_', " ", 1)) {
         return format!("{known}{tail}");
     }
-    let word = |w: &str| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
-    let capital = |w: &str| w[..1].to_ascii_uppercase() + &w[1..];
-    match base.split_once('_') {
-        Some((first, last)) if word(first) && word(last) => format!("{} {}{tail}", capital(first), capital(last)),
-        _ => stem.to_owned(),
+    match names::title_from_username(base) {
+        Some(legacy) => format!("{legacy}{tail}"),
+        None => stem.to_owned(),
     }
 }
 
@@ -307,15 +319,11 @@ fn messages(bytes: &[u8]) -> Vec<Message> {
             let key = match store::parse(message, false).into_iter().next() {
                 Some(entry) => {
                     // a line without a date is placed after the one before it
-                    let minute = entry.time.map(|t| unix(t) / 60);
+                    let (sec, key) = store::entry_stamp(&entry);
+                    let minute = sec.map(|s| s / 60);
                     at = minute.unwrap_or(at);
-                    said = minute.map(|minute| (minute, format!("{}\0{}", entry.from, entry.text)));
-                    // the minute, whether the stamp is 12 or 24 hours and has
-                    // seconds; a stamp without a date as it is
-                    match minute {
-                        Some(minute) => format!("{minute}\0{}\0{}", entry.from, entry.text),
-                        None => format!("{}\0{}\0{}", entry.stamp, entry.from, entry.text),
-                    }
+                    said = minute.map(|m| (m, format!("{}\0{}", entry.from, entry.text)));
+                    key
                 }
                 None => {
                     said = None;

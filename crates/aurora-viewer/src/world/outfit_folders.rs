@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   newview/lloutfitslist.cpp, newview/lloutfitslist.h,
+//   newview/llviewerinventory.cpp, newview/llwearableitemslist.cpp,
+//   newview/llwearableitemslist.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Folders of My Outfits that group outfits. The Legacy Viewer accepts
 //! plain folders there (can_move_to_my_outfits_as_subfolder and
 //! myoutfit_object_subfolder_type, indra/newview/llinventoryfunctions.cpp)

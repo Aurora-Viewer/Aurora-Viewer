@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.h, llui/llfolderview.cpp, llui/llfolderview.h,
+//   newview/llinventoryfunctions.cpp, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/.../notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLInventoryPanel::handleKeyHere and LLPanelMainInventory::onTrashButtonClick
 //! (Firestorm indra/newview, originally LGPL 2.1): delete uses the same selected
 //! inventory action as the context menu, with no keyboard modifiers.

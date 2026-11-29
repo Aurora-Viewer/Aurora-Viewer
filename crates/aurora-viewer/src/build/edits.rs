@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, newview/llfloatercolorpicker.cpp,
+//   newview/llfloatercolorpicker.h, newview/llpanelface.cpp,
+//   newview/llpanelface.h, newview/llpanelpermissions.cpp,
+//   newview/llpanelpermissions.h, newview/llpanelvolume.cpp,
+//   newview/llpanelvolume.h, llprimitive/llprimitive.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Changes to the selected objects, as LLSelectMgr's selection* functions
 //! make them (indra/newview/llselectmgr.cpp, llviewerobject.cpp, originally
 //! LGPL 2.1): each change is applied to the local copy at once (the scene
@@ -272,10 +289,11 @@ impl BuildTool {
     /// Children inherit their linkset root's right, independently of OwnerID
     /// and the owner's permission mask in ObjectProperties.
     pub fn can_modify(&self, world: &World, idx: usize) -> bool {
-        world
-            .objects
-            .get(super::root_of(world, idx))
-            .is_some_and(|root| root.update_flags & crate::ui::context::flags::OBJECT_MODIFY != 0)
+        !super::worn_by_other(world, idx)
+            && world
+                .objects
+                .get(super::root_of(world, idx))
+                .is_some_and(|root| root.update_flags & crate::ui::context::flags::OBJECT_MODIFY != 0)
     }
 
     /// LLPanelVolume::getState (indra/newview/llpanelvolume.cpp): "Animated

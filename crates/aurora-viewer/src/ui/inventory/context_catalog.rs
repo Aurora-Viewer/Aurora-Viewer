@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvdefines.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native inventory commands and their current availability, before presentation.
 mod explorer;
 mod extra;
@@ -807,7 +824,7 @@ fn build_mode(
             ready && single && rules::renameable(inv, id),
             Command::Rename(id),
         );
-        let share = ready && writable && ids.iter().all(|id| rules::offer(inv, *id, &facts.worn).is_ok());
+        let share = ready && ids.iter().all(|id| rules::offer(inv, *id, &facts.worn).is_ok());
         c.add(
             "share",
             TEXT,
@@ -1439,6 +1456,23 @@ mod tests {
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
     }
+    #[test]
+    fn marketplace_inbox_share_menu_checks_transfer_independently_of_rename() {
+        let mut inv = inventory();
+        let facts = facts();
+        crate::world::inventory::demo::seed_received(&mut inv, facts.agent);
+        let item = Uuid::from_u128(8_300_002);
+        let st = InventoryUi::default();
+        let prefs = InventoryPreferences::default();
+        let menu = build(&inv, item, &st, &prefs, &facts);
+        assert!(menu.entries.iter().any(|entry| entry.id == "share" && entry.enabled));
+        assert!(menu.entries.iter().any(|entry| entry.id == "rename" && !entry.enabled));
+
+        inv.items.get_mut(&item).expect("received object").owner_mask &= !rules::TRANSFER;
+        let menu = build(&inv, item, &st, &prefs, &facts);
+        assert!(menu.entries.iter().any(|entry| entry.id == "share" && !entry.enabled));
+    }
+
     #[test]
     fn sound_menu_separates_local_and_world_playback_for_items_links_and_bulk_selection() {
         let mut inv = inventory();

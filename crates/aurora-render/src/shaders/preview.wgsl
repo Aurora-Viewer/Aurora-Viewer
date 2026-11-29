@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueF.glsl
+//     Copyright (C) 2007-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   Khronos PBR Neutral tone mapper (KhronosGroup/ToneMapping), as
+//   tonemapUtilF.glsl ships it
+//     by The Khronos Group
+//     Apache-2.0
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 struct Uniforms {
     projection: mat4x4<f32>, eye: vec4<f32>, color: vec4<f32>,
     emissive_metallic: vec4<f32>, params: vec4<f32>,
