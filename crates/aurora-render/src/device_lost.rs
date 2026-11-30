@@ -23,8 +23,8 @@ thread_local! {
 }
 
 /// True while [`poll_guarded`] waits on this thread: a panic now whose
-/// message is the loss ([`is_loss_panic`]) is wgpu's answer to a device
-/// lost during the wait, caught there.
+/// message is the loss ([`is_poll_loss_panic`]) is wgpu's answer to a
+/// device lost during the wait, caught there.
 pub fn in_guarded_poll() -> bool {
     GUARDED.with(Cell::get)
 }
