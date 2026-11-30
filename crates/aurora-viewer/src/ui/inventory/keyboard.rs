@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
-//   newview/llinventorypanel.h
+//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -268,7 +268,9 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
         return;
     }
-    // A single folder list goes into one folder only, as its Open does with
+    // LLFolderViewFolder::setOpen (llui/llfolderviewitem.cpp): in single
+    // folder mode, opening a folder goes into it (`navigateToFolder`). A
+    // single folder list goes into one folder only, as its Open does with
     // one row selected (`context_catalog/extra.rs`): the keyboard's row
     // (Ctrl+↑/↓) or else the clicked one when it is a selected folder or a
     // link to one, as the arrows start from (`select_keys::handle`), or else
