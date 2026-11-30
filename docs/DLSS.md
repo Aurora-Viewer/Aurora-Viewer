@@ -34,7 +34,8 @@ gets the whole zip (276 MB), kept in the temporary folder until the
 install ends or the licence is turned down. On Linux the viewer builds
 sl-ngx itself and needs only `g++` (or the compiler `CXX` names) and the
 Vulkan loader, about 118 MB of downloads (the files as they land; the
-setup script's figure below is git's compressed transfer of the SDK). A download that stalls for a
+setup script's figure below is git's compressed transfer of the SDK). A
+download that stalls for a
 minute fails, and the dialog says why. Then **Restart now** starts the
 viewer again with DLSS chosen.
 
@@ -47,7 +48,8 @@ viewer again with DLSS chosen.
    ```
 
    It downloads the Linux files of NVIDIA's DLSS SDK at a fixed commit from
-   <https://github.com/NVIDIA/DLSS> (about 60 MB through git) and shows you NVIDIA's
+   <https://github.com/NVIDIA/DLSS> (about 60 MB through git) and shows
+   you NVIDIA's
    licence. Once you type `yes`, it downloads sl-ngx at a fixed commit,
    builds it against the SDK and installs. It needs `git`, `make`, `g++` and
    the Vulkan headers (Arch: `vulkan-headers`; Debian, Ubuntu:
@@ -198,7 +200,8 @@ library. On Linux the driver
 ships one (`libnvidia-ngx-builtin-dlssd.so`, in nvidia-utils 620), which
 NGX uses when the folder has none; the setup also installs the SDK's copy,
 which may be newer. On Windows it comes with Streamline's release. It costs more than super resolution alone. With
-the ray-traced shadows or the shadows off, or where the card cannot trace, DLSS draws
+the ray-traced shadows or the shadows off, or where the card cannot trace,
+DLSS draws
 super resolution and the guides are not drawn; the choice stays saved. Ray
 Reconstruction never draws in the second camera or the VR eyes, which trace
 nothing. If
@@ -212,7 +215,8 @@ where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
 draws super resolution until **Try again** (shown then too while Ray
-Reconstruction is on, with a note under the choice), another model or the next device, while the window
+Reconstruction is on, with a note under the choice), another model or the
+next device, while the window
 goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
@@ -245,7 +249,8 @@ end it hands over the generated frame and the drawn one, in a ring of
 three. A thread of sl-ngx, on a queue of its own, copies them into its own
 swapchain and presents the generated frame first and the drawn one half a
 frame later, under Fifo, with Reflex where the driver has
-`VK_NV_low_latency2` and `VK_KHR_present_id` (at least On, or the Reflex setting's On + Boost:
+`VK_NV_low_latency2` and `VK_KHR_present_id` (at least On, or the Reflex
+setting's On + Boost:
 *Reflex*, below). Turned off, the presenter stops and the window
 gets a swapchain of the viewer's again. It needs an sl-ngx with the
 presenter (one built from the commit the viewer names: *After a viewer
@@ -351,7 +356,8 @@ The viewer makes its Vulkan instance through `sl.interposer.dll`, so
 Streamline sees the instance and device it makes. Streamline holds one
 device at a time and keeps it until it is shut down. So on Windows, after a
 graphics driver reset that took a device Streamline had started on, DLSS
-stays off until the viewer restarts: FSR draws, and Preferences says so. The VR headset opens its own Vulkan instance and
+stays off until the viewer restarts: FSR draws, and Preferences says so.
+The VR headset opens its own Vulkan instance and
 device through `sl.interposer.dll` too: Streamline is shut down on the
 window's device first and starts again on the headset's. Streamline normally also watches the frames
 presented. The viewer calls DLSS without that, which Streamline allows,
@@ -394,7 +400,8 @@ Reflex keeping input latency down. Not yet run on Windows.
   takes, and after three presents in a row whose status is not `ok`: tried
   once more 2 seconds later (a present Streamline could not make as the
   window started must not keep it off), then off until the window takes
-  another size; 600 `ok` presents in a row give it that retry again. Off as DLSS goes (another anti-aliasing,
+  another size; 600 `ok` presents in a row give it that retry again. Off
+  as DLSS goes (another anti-aliasing,
   another model), its memory let go.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
@@ -494,7 +501,8 @@ frame rate limit applies.
   `VK_NV_low_latency2` or `VK_KHR_present_id`, under which
   the presenter still shows frame generation's frames, without Reflex),
   the presenter does not start for Reflex alone, and Preferences says
-  Reflex is not available on Linux here; with frame generation on, its line says Reflex is off, and Off stays free
+  Reflex is not available on Linux here; with frame generation on, its
+  line says Reflex is off, and Off stays free
   in the list.
 
 ## Which DLSS version
