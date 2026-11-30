@@ -561,8 +561,8 @@ pub(super) fn paste_ids(
 /// there, behind the drops (`shortcuts`), and that Enter is dropped. Nothing
 /// opens while a row is being renamed. The Gallery view (`gallery`) opens on
 /// Enter only with one entry selected (`keyboard::gallery_open_shortcut`);
-/// the Combination view keeps the list's rule. A Copy or Cut before Enter in
-/// the frame runs first, on the selection Enter leaves.
+/// the Combination view keeps the list's rule. A Copy, Cut or Paste before
+/// Enter in the frame runs first, on the folder and selection Enter leaves.
 pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -575,10 +575,10 @@ pub(super) fn explorer_open(
     if !list_has_focus(ui, st) || st.rename.is_some() || deletes_pressed(ui) {
         return;
     }
-    // a copy or cut pressed before Enter acts on the selection Enter is about
-    // to leave, in key order
+    // a copy, cut or paste pressed before Enter acts on the folder and the
+    // selection Enter is about to leave, in key order
     let root = st.browse;
-    for event in copies_before_enter(ui) {
+    for event in clipboard_before_enter(ui) {
         clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
     }
     if gallery {
@@ -588,9 +588,9 @@ pub(super) fn explorer_open(
     }
 }
 
-/// Takes the Copy and Cut events that come before this frame's Enter out of
-/// the input.
-fn copies_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
+/// Takes the Copy, Cut and Paste events that come before this frame's Enter
+/// out of the input, in their order.
+fn clipboard_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
     ui.input_mut(|input| {
         let Some(enter) = input.events.iter().position(super::keyboard::is_enter) else {
             return Vec::new();
@@ -600,7 +600,7 @@ fn copies_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
         input.events.retain(|event| {
             let before = at < enter;
             at += 1;
-            if before && matches!(event, egui::Event::Copy | egui::Event::Cut) {
+            if before && matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)) {
                 taken.push(event.clone());
                 false
             } else {
@@ -1958,6 +1958,14 @@ mod tests {
         h.frame(Vec::new());
         let actions = h.frame(vec![enter_key()]);
         assert!(!actions.is_empty(), "one item selected: Enter opens it");
+        let alone = actions.len();
+        h.frame(vec![enter_release()]);
+        // the object shown and an item of another folder: only the object
+        // opens, and the selection stays as it was
+        h.st.selection = [id(8100), id(8104)].into_iter().collect();
+        let actions = h.frame(vec![enter_key()]);
+        assert_eq!(actions.len(), alone, "only the item shown opens");
+        assert_eq!(h.st.selection, HashSet::from([id(8100), id(8104)]));
         h.frame(vec![enter_release()]);
         // LLInventoryGallery::handleKeyHere: several entries selected, Enter
         // opens nothing, neither the folders nor the item
@@ -2076,6 +2084,32 @@ mod tests {
             change.copies.len() == 1 && change.copies[0].parent == id(8001),
             "pasted into the subfolder"
         );
+    }
+
+    /// Ctrl+V, Ctrl+C and Enter in one frame keep their order: the paste
+    /// still finds what was copied before, and the copy after it is skipped
+    /// behind the paste's edit, as in every list.
+    #[test]
+    fn enter_in_the_explorer_keeps_paste_before_copy() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.select(id(8100), false);
+        h.frame(vec![Event::Copy]);
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        assert_eq!(h.st.clipboard, vec![id(8100)]);
+        h.select(id(8001), false);
+        let actions = h.frame(vec![Event::Paste(id(8100).to_string()), Event::Copy, enter_key()]);
+        let [InvAction::Edit(change)] = &actions[..] else {
+            panic!("one paste, got {} actions", actions.len())
+        };
+        assert!(
+            change.copies.len() == 1 && change.copies[0].parent == id(8001),
+            "pasted into the selected folder"
+        );
+        h.frame(vec![enter_release()]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
+        assert_eq!(h.st.clipboard, vec![id(8100)], "the copy is skipped behind the paste");
     }
 
     #[test]
