@@ -3959,6 +3959,17 @@ open sky through the empty ones) and `weather_fog` in `shaders/common.wgsl` (eve
 and particles through the volume or the height fog); none of it exists while
 the fog is off. Its demo scenes are `demo_fog.rs` (`AURORA_DEMO_FOG`).
 
+### Legacy Places inventory commands
+
+`ui/places/legacy_inventory.rs` gates Cut, Copy, Paste, Rename and Delete for the
+selected entry in the Landmarks or Favorites tab, using the link's own UUID
+rather than its resolved asset. `PlacesAction::Inventory` goes through the
+shared Inventory clipboard, mutation and Trash confirmation pipeline. The
+paste target is the selected folder or the selected landmark's parent;
+Favorites accepts landmarks, not folders or other assets. Folder editing is
+limited to Landmarks. The focused list keeps its editing keys; a captured rename
+target is checked again on submission. Delete never purges from Places.
+
 ## Life of a frame
 
 `joystick/` owns persisted NDOF settings, native input and the six-axis flycam

@@ -22,7 +22,7 @@
 use super::*;
 use aurora_net::inventory::operations::Operation;
 
-pub(super) fn allowed(inv: &Inventory, ids: &[Uuid], prefs: &InventoryPreferences, facts: &Facts) -> bool {
+pub(crate) fn allowed(inv: &Inventory, ids: &[Uuid], prefs: &InventoryPreferences, facts: &Facts) -> bool {
     if ids.is_empty() {
         return false;
     }
@@ -303,7 +303,7 @@ pub(super) fn plan(inv: &Inventory, ids: &[Uuid], purge: bool, prefs: &Inventory
 /// Open the Delete confirmation, or apply a Trash move immediately when the
 /// preference is off. Purge from Trash always asks (PurgeSelectedItems has no
 /// ignore box). `DeleteItems` notification, indra/newview/skins/.../notifications.xml.
-pub(super) fn confirm_or_run(
+pub(crate) fn confirm_or_run(
     inv: &Inventory,
     st: &mut InventoryUi,
     prefs: &InventoryPreferences,
@@ -1307,7 +1307,15 @@ pub(super) struct PendingDelete {
 
 impl DeleteRequest {
     pub(crate) fn new(inv: &Inventory, st: &InventoryUi, ids: &[Uuid], change: Mutation) -> Self {
-        Self::with_selection(inv, DeleteSelection::of(inv, st, ids), change)
+        let mut selection = DeleteSelection::of(inv, st, ids);
+        // A delete requested by another window must not replace an unrelated
+        // selection in Inventory (including a confirmation opened there).
+        selection.advance = st
+            .selected
+            .iter()
+            .chain(&st.selection)
+            .any(|entry| rules::ancestors(inv, *entry).any(|ancestor| ids.contains(&ancestor)));
+        Self::with_selection(inv, selection, change)
     }
 
     /// A Delete whose selection was saved earlier (Detach and Delete saves it

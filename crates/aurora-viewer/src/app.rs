@@ -1706,7 +1706,9 @@ fn shortcut_claims_focus(
     }
     // a focused inventory list keeps its file manager's chords (Ctrl+Shift+A
     // inverts there, not People; Ctrl+Shift+N makes a folder, not the sunset)
-    if ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt) {
+    if ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt)
+        || ui::places::legacy_inventory::keeps_chord(ctx, code, mods.ctrl, shift, alt)
+    {
         return false;
     }
     true
@@ -22856,6 +22858,13 @@ impl App {
                     sort: self.settings.places_sort,
                     favorites: &favorites_order,
                 });
+                let legacy_facts =
+                    (open && classic_places).then(|| ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some()));
+                let legacy_env = legacy_facts.as_ref().map(|facts| ui::places::legacy_inventory::Env {
+                    state: &self.inventory_ui,
+                    prefs: &self.settings.inventory,
+                    facts,
+                });
                 self.places_ui.history_zone = self.places_ui.demo_zone.unwrap_or(self.settings.tp_history_zone);
                 let places_acts = self.places_ui.show(
                     &ctx,
@@ -22864,6 +22873,7 @@ impl App {
                     self.settings.landmarks_by_date,
                     self.settings.confirm_teleports,
                     places_env.as_ref(),
+                    legacy_env.as_ref(),
                 );
                 self.panels.places = open;
                 for pa in window_acts {
@@ -22906,6 +22916,19 @@ impl App {
                         }
                         PlacesAction::StopConfirmingTeleports => self.stop_confirming_teleports(),
                         PlacesAction::Edit(change) => self.apply_inventory_action(ui::inventory::InvAction::Edit(change)),
+                        PlacesAction::Inventory(request) => {
+                            let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+                            for action in ui::places::legacy_inventory::execute(
+                                &ctx,
+                                &self.world.inventory,
+                                &mut self.inventory_ui,
+                                &self.settings.inventory,
+                                &facts,
+                                request,
+                            ) {
+                                self.apply_inventory_action(action);
+                            }
+                        }
                         PlacesAction::ExpectFavorite => self.world.favorites.expect_added(),
                         PlacesAction::MoveFavorite(item, rank) => self.world.favorites.rearrange(&self.world.inventory, item, rank),
                         PlacesAction::OpenWindow(source) => {
@@ -27564,8 +27587,9 @@ impl ApplicationHandler for App {
                         && ui::inventory::document_save_focused(&self.egui_ctx);
                     // the focused inventory list's chord is the list's only
                     // (shortcut_claims_focus gave it to egui)
-                    let inventory_chord =
-                        pressed && ui::inventory::list_keeps_chord(&self.egui_ctx, &Input::key(code), mods.ctrl, self.shift, self.alt);
+                    let inventory_chord = pressed
+                        && (ui::inventory::list_keeps_chord(&self.egui_ctx, &Input::key(code), mods.ctrl, self.shift, self.alt)
+                            || ui::places::legacy_inventory::keeps_chord(&self.egui_ctx, code, mods.ctrl, self.shift, self.alt));
                     if pressed
                         && ((!resp.consumed && !typing) || shortcut || chat_pass)
                         && !ke.repeat

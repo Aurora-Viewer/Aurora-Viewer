@@ -67,6 +67,10 @@ pub use bulk_permissions::demo_menu as bulk_permissions_demo;
 mod clipboard;
 pub use clipboard::demo_events as clipboard_demo_events;
 pub(crate) use clipboard::return_focus_to;
+pub(crate) use clipboard::{
+    copy_allowed as clipboard_copy_allowed, holds_marker as clipboard_holds_marker, offer as clipboard_offer, paste as clipboard_paste,
+    paste_allowed as clipboard_paste_allowed,
+};
 mod context;
 mod context_catalog;
 pub(crate) mod context_customize;
@@ -78,6 +82,7 @@ mod delete;
 pub use delete::DeleteRequest;
 pub(crate) use delete::DeleteSelection;
 pub(crate) use delete::request_from_window as delete_from_window;
+pub(crate) use delete::{allowed as delete_allowed, confirm_or_run as delete_confirm_or_run};
 pub(crate) mod menu_layout;
 pub use delete::demo_events as delete_demo_events;
 mod dialogs;
@@ -1125,6 +1130,12 @@ impl InventoryUi {
     }
 
     /// A dialog of this pane that stays on screen with the window closed.
+    /// A request from another window must not replace an inventory confirmation
+    /// or race an inventory mutation already in flight.
+    pub(crate) fn external_edit_ready(&self) -> bool {
+        self.pending.is_none() && self.pending_delete.is_none() && self.detach_delete.is_none() && self.dialog.is_none()
+    }
+
     fn has_dialog(&self) -> bool {
         self.dialog.is_some() || self.move_to.is_some() || self.thumbnail.item.is_some() || self.bulk_permissions.active()
     }

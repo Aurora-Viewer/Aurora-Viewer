@@ -346,7 +346,7 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     }
 }
 
-pub(super) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
+pub(crate) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
     !ids.is_empty()
         && ids.iter().all(|id| {
             inv.folders.contains_key(id)
@@ -448,7 +448,7 @@ pub fn appearance_request(
 
 /// Whether Paste (not as link) into `to` would go through: the outfit rules
 /// for the outfit folders, the inventory's elsewhere.
-pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
+pub(crate) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
     if rules::received_purchase_folder(inv, to) {
         return !st.cut && rules::received_purchase_copy_allowed(inv, &st.clipboard, to);
     }
@@ -460,7 +460,7 @@ pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: 
     }
 }
 
-pub(super) fn paste(
+pub(crate) fn paste(
     inv: &Inventory,
     to: Uuid,
     links: bool,
