@@ -904,29 +904,40 @@ impl Glow {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TaaU {
-    inv_view_proj: [[f32; 4]; 4],
-    prev_view_proj: [[f32; 4]; 4],
+    /// This frame's clip space, without the jitter, to the last frame's
+    /// (`camera_reproj`).
+    reproj: [[f32; 4]; 4],
     params: [f32; 4],
-    /// x: 1 when the motion vectors move the history (`taa_motion_now`).
+    /// x: 1 when the motion vectors move the history (`taa_motion_now`);
+    /// yz: where the jitter moved the image, in uv (y down).
     motion: [f32; 4],
 }
 
-/// The TAA pass's uniform. Both matrices are without the jitter, so the
-/// static path of `fs_taa` maps a still pixel onto its own history; with the
-/// jittered inverse it read the history one jitter away, and a still scene
-/// trembled by up to half a pixel (#3649). The motion path's vectors already
-/// leave the jitter out.
-fn taa_uniform(unjittered_vp: Mat4, prev_vp: Option<Mat4>, reset: bool, world_size: (u32, u32), motion: bool) -> TaaU {
+/// This frame's clip space, without the jitter, to the last frame's: one
+/// product in f64, so that a camera far from the region's origin keeps its
+/// sub-pixel precision (FSR's `motion_reproj` and the TAA pass's).
+fn camera_reproj(prev_vp: Mat4, unjittered_vp: Mat4) -> Mat4 {
+    (prev_vp.as_dmat4() * unjittered_vp.as_dmat4().inverse()).as_mat4()
+}
+
+/// The TAA pass's uniform. Its static path (`fs_taa`: the sky, the water and
+/// what did not move) unprojects the pixel where the jittered sample really
+/// was, `jitter` (in pixels, y down) before the pixel, and moves it by the
+/// camera alone through `reproj`, as FSR's `camera_motion` does: a still
+/// pixel reads its own history. It used to unproject the pixel's centre
+/// through the jittered inverse, which read the history one jitter away, and
+/// a still scene trembled with each frame's sub-pixel offset (#3649). The
+/// motion path's vectors already leave the jitter out.
+fn taa_uniform(reproj: Mat4, reset: bool, world_size: (u32, u32), motion: bool, jitter: glam::Vec2) -> TaaU {
     TaaU {
-        inv_view_proj: unjittered_vp.inverse().to_cols_array_2d(),
-        prev_view_proj: prev_vp.unwrap_or(unjittered_vp).to_cols_array_2d(),
-        params: [
-            if reset || prev_vp.is_none() { 1.0 } else { 0.0 },
-            0.1,
-            world_size.0 as f32,
-            world_size.1 as f32,
+        reproj: reproj.to_cols_array_2d(),
+        params: [if reset { 1.0 } else { 0.0 }, 0.1, world_size.0 as f32, world_size.1 as f32],
+        motion: [
+            if motion { 1.0 } else { 0.0 },
+            jitter.x / world_size.0 as f32,
+            jitter.y / world_size.1 as f32,
+            0.0,
         ],
-        motion: [if motion { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
     }
 }
 
@@ -11963,8 +11974,7 @@ impl Backend {
             let eye = Vec3::from_slice(&main.eye[..3]);
             main.motion_vp = eye_view_proj(f.proj, f.view, eye, false).to_cols_array_2d();
             main.motion_prev_vp = eye_view_proj(prev_proj, prev_view, eye, false).to_cols_array_2d();
-            let prev_vp = (prev_proj * prev_view).as_dmat4();
-            main.motion_reproj = (prev_vp * unjittered_vp.as_dmat4().inverse()).as_mat4().to_cols_array_2d();
+            main.motion_reproj = camera_reproj(prev_proj * prev_view, unjittered_vp).to_cols_array_2d();
         }
         if let Some((view, proj)) = air_view {
             main.water_air_vp = air_vp.to_cols_array_2d();
@@ -15633,7 +15643,13 @@ impl Backend {
                 taa.reset = false;
             } else {
                 let w = taa.parity;
-                let u = taa_uniform(unjittered_vp, self.prev_view_proj, taa.reset, world_size, taa_motion_now());
+                let u = taa_uniform(
+                    Mat4::from_cols_array_2d(&main.motion_reproj),
+                    taa.reset || self.prev_view_proj.is_none(),
+                    world_size,
+                    taa_motion_now(),
+                    self.taa_jitter,
+                );
                 self.queue.write_buffer(&taa.buffer, 0, bytemuck::bytes_of(&u));
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17412,37 +17428,133 @@ mod tests {
         assert_eq!([trail.step[0], trail.step[1]], [trail.uniform[0], trail.uniform[1]]);
     }
 
-    /// `taa_uniform` given the unjittered matrix: the static path's arithmetic
-    /// (`fs_taa`, redone here on the CPU) finds a still pixel's history at the
-    /// same pixel, while a jittered inverse would read it one jitter away, for
-    /// each of the 16 jitter phases (#3649). It pins the helper; which matrix
-    /// the render loop passes is not covered here.
+    /// The TAA static path (`fs_taa`, its arithmetic redone here on the CPU)
+    /// with `taa_uniform` and `camera_reproj`: a world point drawn at a
+    /// jittered pixel is found in the history where the camera alone moved
+    /// it, within 0.02 px, over 16 jitter phases, for a still camera (its own
+    /// pixel), a camera moving near a surface, one pulling back over water at a
+    /// grazing angle, and one far from the region's origin. The old pairing,
+    /// the pixel's centre through the jittered inverse, misses a still pixel by
+    /// a tenth of a pixel or more (#3649), and identity matrices or the jitter's
+    /// sign flipped miss the moving camera. It pins the helpers and the
+    /// arithmetic; which matrices the render loop passes is not covered here.
     #[test]
-    fn taa_static_reprojection_maps_a_still_pixel_onto_itself() {
-        let eye = Vec3::new(10.0, 0.0, 2.0);
-        let view = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::X, Vec3::Z);
+    fn taa_static_reprojection_follows_the_camera_from_the_jittered_sample() {
+        use glam::{DMat4, DVec3, DVec4, Vec2};
+        let size = (1920u32, 1080u32);
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
-        let (vp, size) = (proj * view, (1920u32, 1080u32));
-        let u = taa_uniform(vp, Some(vp), false, size, false);
-        assert_eq!(u.params[0], 0.0);
-        let prev = Mat4::from_cols_array_2d(&u.prev_view_proj);
-        // how far, in pixels, the history is read from the pixel
-        let off = |inv: Mat4, ndc: glam::Vec2, d: f32| {
-            let wp = inv * glam::Vec4::new(ndc.x, ndc.y, d, 1.0);
-            let pp = prev * (wp / wp.w);
-            ((glam::Vec2::new(pp.x, pp.y) / pp.w - ndc) * glam::Vec2::new(size.0 as f32, size.1 as f32) * 0.5).length()
+        let view = |eye: DVec3, at: DVec3| glam::camera::rh::view::look_at_mat4(eye.as_vec3(), at.as_vec3(), Vec3::Z);
+        let dview = |eye: DVec3, at: DVec3| glam::dcamera::rh::view::look_at_mat4(eye, at, DVec3::Z);
+        // uv (y down) and depth of a world point, in f64
+        let project = |vp: DMat4, p: DVec3| {
+            let c = vp * DVec4::new(p.x, p.y, p.z, 1.0);
+            let n = c.truncate() / c.w;
+            (glam::DVec2::new(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5), n.z)
         };
-        for i in 1..=16u64 {
-            // the frame's jitter, as the renderer applies it to `proj`
-            let shift = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
-            let jittered = Mat4::from_translation(shift) * proj * view;
-            for (ndc, d) in [(glam::Vec2::new(0.3, -0.2), 0.02), (glam::Vec2::new(-0.9, 0.8), 0.5)] {
-                assert!(off(Mat4::from_cols_array_2d(&u.inv_view_proj), ndc, d) < 0.02, "frame {i}");
-                assert!(off(jittered.inverse(), ndc, d) > 0.1, "frame {i}: the jittered inverse");
+        // fs_taa's static path, in f32 as on the GPU
+        let shader = |u: &TaaU, uv: Vec2, depth: f32, flip: f32| {
+            let cur = uv - flip * Vec2::new(u.motion[1], u.motion[2]);
+            let pp = Mat4::from_cols_array_2d(&u.reproj) * glam::Vec4::new(cur.x * 2.0 - 1.0, 1.0 - cur.y * 2.0, depth.max(1e-7), 1.0);
+            let pn = Vec2::new(pp.x, pp.y) / pp.w;
+            uv + Vec2::new(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5) - cur
+        };
+        let px = |d: Vec2| (d * Vec2::new(size.0 as f32, size.1 as f32)).length();
+        let d = DVec3::new;
+        // (name, previous eye and target, this frame's eye and target, world points)
+        let cases = [
+            (
+                "still",
+                (d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
+                (d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
+                vec![d(12.0, 0.3, 1.8), d(40.0, -5.0, 6.0)],
+            ),
+            (
+                "moving",
+                (d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98)),
+                (d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
+                vec![d(11.0, 0.3, 1.9), d(11.5, -0.4, 2.3)],
+            ),
+            (
+                "water",
+                (d(10.0, 0.0, 1.2), d(11.0, 0.0, 1.15)),
+                (d(9.5, 0.0, 1.25), d(10.5, 0.0, 1.2)),
+                vec![d(20.0, 1.0, 0.0), d(60.0, -3.0, 0.0)],
+            ),
+            (
+                "far",
+                (d(249.8, 250.0, 4000.0), d(250.8, 250.0, 4000.0)),
+                (d(250.0, 250.0, 4000.0), d(251.0, 250.0, 4000.0)),
+                vec![d(250.9, 250.1, 3999.9), d(250.7, 249.8, 4000.1)],
+            ),
+        ];
+        for (name, (pe, pa), (ce, ca), points) in cases {
+            let (prev_vp, vp) = (proj * view(pe, pa), proj * view(ce, ca));
+            let (dprev, dcur) = (proj.as_dmat4() * dview(pe, pa), proj.as_dmat4() * dview(ce, ca));
+            let reproj = camera_reproj(prev_vp, vp);
+            let still = name == "still";
+            for i in 1..=16u64 {
+                // the frame's jitter, as the renderer sets `taa_jitter` and moves `proj`
+                let jitter = Vec2::new(halton(i, 2), -halton(i, 3));
+                let shift = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
+                let djittered = DMat4::from_translation(shift.as_dvec3()) * dcur;
+                let u = taa_uniform(reproj, false, size, false, jitter);
+                for &p in &points {
+                    let (uv, depth) = project(djittered, p);
+                    let (uv, depth) = (uv.as_vec2(), depth as f32);
+                    // the point moved by the camera alone, from where it was drawn
+                    let want = uv + (project(dprev, p).0 - project(dcur, p).0).as_vec2();
+                    let miss = px(shader(&u, uv, depth, 1.0) - want);
+                    assert!(miss < 0.02, "{name}, frame {i}: {miss} px");
+                    if still {
+                        assert!(px(want - uv) < 1e-3);
+                        // the old pairing: the pixel's centre through the jittered inverse
+                        let jittered = Mat4::from_translation(shift) * vp;
+                        let n = Vec2::new(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+                        let wp = jittered.inverse() * glam::Vec4::new(n.x, n.y, depth, 1.0);
+                        let pp = prev_vp * (wp / wp.w);
+                        let old = Vec2::new(pp.x / pp.w * 0.5 + 0.5, 0.5 - pp.y / pp.w * 0.5);
+                        assert!(px(old - want) > 0.1, "{name}, frame {i}: the jittered inverse");
+                    }
+                }
+            }
+            if !still {
+                let (uv, depth) = project(proj.as_dmat4() * dcur, points[0]);
+                let (uv, depth) = (uv.as_vec2(), depth as f32);
+                let want = uv + (project(dprev, points[0]).0 - project(dcur, points[0]).0).as_vec2();
+                let id = taa_uniform(Mat4::IDENTITY, false, size, false, Vec2::ZERO);
+                assert!(px(shader(&id, uv, depth, 1.0) - want) > 1.0, "{name}: identity");
             }
         }
-        // no previous frame: the pass shows the current frame alone
-        assert_eq!(taa_uniform(vp, None, false, size, false).params[0], 1.0);
+        // the jitter's sign matters where the camera moves near a surface
+        let (prev_vp, vp) = (
+            proj * view(d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98)),
+            proj * view(d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0)),
+        );
+        let dprev = proj.as_dmat4() * dview(d(9.6, 0.1, 2.0), d(10.6, 0.15, 1.98));
+        let dcur = proj.as_dmat4() * dview(d(10.0, 0.0, 2.0), d(11.0, 0.0, 2.0));
+        let u = |i: u64| {
+            taa_uniform(
+                camera_reproj(prev_vp, vp),
+                false,
+                size,
+                false,
+                Vec2::new(halton(i, 2), -halton(i, 3)),
+            )
+        };
+        let p = d(11.0, 0.3, 1.9);
+        let flipped = (1..=16u64)
+            .map(|i| {
+                let shift = glam::DVec3::new(f64::from(halton(i, 2)) * 2.0 / w, f64::from(halton(i, 3)) * 2.0 / h, 0.0);
+                let (uv, depth) = project(DMat4::from_translation(shift) * dcur, p);
+                let (uv, depth) = (uv.as_vec2(), depth as f32);
+                let want = uv + (project(dprev, p).0 - project(dcur, p).0).as_vec2();
+                px(shader(&u(i), uv, depth, -1.0) - want)
+            })
+            .fold(0.0f32, f32::max);
+        assert!(flipped > 0.1, "the jitter's sign flipped: {flipped} px");
+        // a reset frame shows the current frame alone
+        assert_eq!(taa_uniform(Mat4::IDENTITY, true, size, false, Vec2::ZERO).params[0], 1.0);
     }
 
     /// The mirror's blended faces: those it does not see left out, the rigged
