@@ -554,20 +554,32 @@ pub(super) fn paste_ids(
     }
 }
 
-/// Enter alone, under the same conditions as in `shortcuts`: the explorer
-/// runs it while its folder is listed (`aurora::explorer_list`), and the rest
-/// of `shortcuts` after its drop zones, as in every other list.
-pub(super) fn open_shortcut(
+/// The head of `shortcuts`, Delete then Enter; false when the list does not
+/// hold the keyboard or a dialog or a rename took it. The explorer runs it
+/// while its folder is listed (`aurora::explorer_list`) and the rest of
+/// `shortcuts` after its drop zones, as in every other list.
+pub(super) fn delete_and_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
     st: &mut InventoryUi,
     prefs: &InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
-) {
-    if list_has_focus(ui, st) && st.rename.is_none() {
-        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
+) -> bool {
+    if !list_has_focus(ui, st) {
+        return false;
     }
+    if !actions
+        .iter()
+        .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
+    {
+        super::delete::shortcut(ui, inv, st, prefs, facts, actions);
+    }
+    if st.dialog.is_some() || st.rename.is_some() {
+        return false;
+    }
+    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
+    true
 }
 
 pub(super) fn shortcuts(
@@ -579,19 +591,9 @@ pub(super) fn shortcuts(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    if !list_has_focus(ui, st) {
+    if !delete_and_open(ui, inv, st, prefs, facts, actions) {
         return;
     }
-    if !actions
-        .iter()
-        .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
-    {
-        super::delete::shortcut(ui, inv, st, prefs, facts, actions);
-    }
-    if st.dialog.is_some() || st.rename.is_some() {
-        return;
-    }
-    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
     // clipboard events instead. Testing key_pressed(C) would miss real input.
@@ -1604,26 +1606,6 @@ mod tests {
                 h.frame(vec![enter_key()]);
                 assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the folder");
                 assert!(h.st.selection.is_empty(), "{width}: nothing is selected inside it");
-                // Two folders selected: Enter goes into the focused one, not
-                // the one with the larger id.
-                let other = id(8030);
-                let mut folder = h.world.inventory.folders[&id(8001)].clone();
-                folder.info.id = other;
-                folder.info.name = "Another folder".into();
-                folder.children.clear();
-                folder.items.clear();
-                h.world.inventory.folders.insert(other, folder);
-                h.world.inventory.folders.get_mut(&id(8000)).expect("parent").children.push(other);
-                h.world.inventory.generation += 1;
-                h.st.browse = id(8000);
-                h.frame(vec![enter_release()]);
-                h.frame(Vec::new());
-                h.select(other, false);
-                h.select(id(8001), true);
-                assert_eq!(h.st.selection, HashSet::from([other, id(8001)]), "{width}");
-                assert_eq!(h.st.selected, Some(id(8001)), "{width}");
-                h.frame(vec![enter_key()]);
-                assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the focused folder");
             } else {
                 h.select(id(8000), false);
                 assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}");
@@ -1636,6 +1618,144 @@ mod tests {
                 assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: a second Enter opens it");
             }
         }
+    }
+
+    /// The Aurora explorer at `width`, listing the right-click tests folder
+    /// with a second subfolder (8030) beside `Subfolder` (8001).
+    fn explorer_with_two_folders(width: f32) -> Harness {
+        let mut h = Harness::new();
+        h.classic = false;
+        let mut folder = h.world.inventory.folders[&id(8001)].clone();
+        folder.info.id = id(8030);
+        folder.info.name = "Another folder".into();
+        folder.children.clear();
+        folder.items.clear();
+        h.world.inventory.folders.insert(id(8030), folder);
+        h.world
+            .inventory
+            .folders
+            .get_mut(&id(8000))
+            .expect("parent")
+            .children
+            .push(id(8030));
+        h.world.inventory.generation += 1;
+        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+        h.st.show_original(&h.world.inventory, id(8100));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(h.st.browse, id(8000), "{width}: the explorer shows the item's folder");
+        h
+    }
+
+    /// Back in the right-click tests folder, Enter let go of.
+    fn back_to_the_parent(h: &mut Harness) {
+        h.st.browse = id(8000);
+        h.frame(vec![enter_release()]);
+        h.frame(Vec::new());
+    }
+
+    #[test]
+    fn enter_goes_into_one_folder_of_several_in_the_explorer() {
+        for width in [800.0, 1180.0] {
+            let mut h = explorer_with_two_folders(width);
+            // the clicked folder, not the one with the larger id
+            h.select(id(8030), false);
+            h.select(id(8001), true);
+            assert_eq!(h.st.selection, HashSet::from([id(8001), id(8030)]), "{width}");
+            assert_eq!(h.st.selected, Some(id(8001)), "{width}");
+            h.frame(vec![enter_key()]);
+            assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the clicked folder");
+
+            // the keyboard's row, moved by Ctrl+arrow off the clicked one
+            back_to_the_parent(&mut h);
+            h.select(id(8001), false);
+            h.select(id(8030), true);
+            assert_eq!(h.st.selected, Some(id(8030)), "{width}");
+            let order = super::super::keyboard::shown_order(&h.st).to_vec();
+            let at = |folder: Uuid| order.iter().position(|row| *row == folder).expect("listed");
+            let key = if at(id(8001)) < at(id(8030)) {
+                egui::Key::ArrowUp
+            } else {
+                egui::Key::ArrowDown
+            };
+            let ctrl = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            h.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: ctrl,
+            }]);
+            assert_eq!(h.st.focus, Some(id(8001)), "{width}: Ctrl+arrow moves the keyboard's row");
+            assert_eq!(h.st.selection.len(), 2, "{width}: and keeps the selection");
+            h.frame(vec![enter_key()]);
+            assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the keyboard's folder");
+
+            // a folder and a link to another folder: the link shows its
+            // folder, selected, as Enter on the link alone does
+            back_to_the_parent(&mut h);
+            let link = id(8120);
+            let original = h.world.inventory.items[&id(8100)].clone();
+            h.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+                id: link,
+                parent: id(8000),
+                name: "Folder link".into(),
+                inv_type: 8,
+                asset_type: 25,
+                asset_id: id(8001),
+                ..original
+            }]);
+            h.world.inventory.generation += 1;
+            h.frame(Vec::new());
+            h.select(id(8030), false);
+            h.select(link, true);
+            assert_eq!(h.st.selection, HashSet::from([id(8030), link]), "{width}");
+            h.frame(vec![enter_key()]);
+            for _ in 0..3 {
+                h.frame(Vec::new());
+            }
+            assert_eq!(h.st.selected, Some(id(8001)), "{width}: the link's folder is selected");
+            assert!(h.st.selection.contains(&id(8001)), "{width}");
+        }
+    }
+
+    #[test]
+    fn enter_in_the_explorer_keeps_delete_and_paste_in_order() {
+        let mut h = explorer_with_two_folders(800.0);
+        // Delete then Enter in one frame: Delete asks first and Enter waits
+        h.select(id(8001), false);
+        h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, _)) if *ids == vec![id(8001)]));
+        assert_eq!(h.st.browse, id(8000), "Enter waits behind the confirmation");
+        h.st.dialog = None;
+        let mut release = delete_key(Default::default());
+        if let Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        h.frame(vec![release, enter_release()]);
+
+        // Enter then Ctrl+V in one frame: the paste goes into the folder
+        // Enter went into
+        h.select(id(8100), false);
+        h.frame(vec![Event::Copy]);
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        assert_eq!(h.st.clipboard, vec![id(8100)]);
+        h.select(id(8001), false);
+        let actions = h.frame(vec![enter_key(), Event::Paste(id(8100).to_string())]);
+        assert_eq!(h.st.browse, id(8001));
+        let [InvAction::Edit(change)] = &actions[..] else {
+            panic!("one paste, got {} actions", actions.len())
+        };
+        assert!(
+            change.copies.len() == 1 && change.copies[0].parent == id(8001),
+            "pasted into the subfolder"
+        );
     }
 
     #[test]

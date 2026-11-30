@@ -711,8 +711,9 @@ fn explorer_list(
         }
         // Enter acts on the folder listed, as its rows, menus and arrows do:
         // it goes into a folder (`keyboard::open_selected`) instead of
-        // folding it in the tree hidden behind the explorer (#5376).
-        clipboard::open_shortcut(ui, inv, st, prefs, facts, actions);
+        // folding it in the tree hidden behind the explorer (#5376). Delete
+        // comes first, as in `clipboard::shortcuts`.
+        clipboard::delete_and_open(ui, inv, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -750,7 +751,10 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    // the keys paste into the folder Enter may just have gone into; the
+    // drops above went to the one drawn
+    let keys_target = if explore { st.browse } else { target };
+    clipboard::shortcuts(ui, inv, keys_target, st, prefs, facts, actions);
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 

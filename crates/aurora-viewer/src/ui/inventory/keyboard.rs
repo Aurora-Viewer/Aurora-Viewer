@@ -261,17 +261,24 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
         return;
     }
     // A single folder list goes into one folder only, as its Open does with
-    // one row selected (`context_catalog/extra.rs`): the focused row when it
-    // is a selected folder, or else the only selected folder.
+    // one row selected (`context_catalog/extra.rs`): the keyboard's row
+    // (Ctrl+↑/↓) or else the clicked one when it is a selected folder, as the
+    // arrows start from (`select_keys::handle`), or else the only selected
+    // folder.
     let step_into = if st.lists_flat() {
         let folders: Vec<_> = ids.iter().copied().filter(|id| inv.folders.contains_key(id)).collect();
-        st.selected.filter(|id| folders.contains(id)).or(match folders[..] {
-            [only] => Some(only),
-            _ => None,
-        })
+        [st.focus, st.selected]
+            .into_iter()
+            .flatten()
+            .find(|id| folders.contains(id))
+            .or(match folders[..] {
+                [only] => Some(only),
+                _ => None,
+            })
     } else {
         None
     };
+    let reveal = st.reveal;
     let mut opened = HashSet::new();
     for &id in &ids {
         if let Some(original) = rules::original(inv, id) {
@@ -297,7 +304,11 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             context::double_click(inv, id, st, prefs, facts, actions);
         }
     }
-    if let Some(folder) = step_into {
+    // An opened link to a folder has shown its folder already (`show_original`,
+    // which the next frame goes to): that one stays, selected.
+    if let Some(folder) = step_into
+        && st.reveal == reveal
+    {
         st.browse = folder;
         st.selection.clear();
         st.selected = None;
