@@ -875,13 +875,16 @@ impl Scene {
             }
         }
         // the weather on each skeleton (Aurora Weather's snow, enhanced
-        // water's wet look; none on animesh), sent whenever it changes:
-        // written at the pose, it reached the GPU only with a skeleton
-        // posed that frame, and one that was not kept whatever its entry held
+        // water's wet look; a worn animesh its wearer's, none on one standing
+        // free), sent whenever it changes: written at the pose, it reached
+        // the GPU only with a skeleton posed that frame, and one that was not
+        // kept whatever its entry held. (A worn animesh had none: a tail
+        // stayed dry in the water, the human, 2026-11-29.)
         for (id, slot) in &self.palette_slots {
             let index = *slot as usize * PALETTE_JOINTS + super::anim::AVATAR_SNOW;
-            let (line, block) = self.avatar_wet.entry(id);
-            let entry = super::avatar_snow::palette_entry(self.avatar_snow.amount(id), line, block);
+            let weather = super::animesh::wearer(&world.objects, id).unwrap_or(*id);
+            let (line, block) = self.avatar_wet.entry(&weather);
+            let entry = super::avatar_snow::palette_entry(self.avatar_snow.amount(&weather), line, block);
             if let Some(m) = self.palettes.get_mut(index)
                 && *m != entry
             {
