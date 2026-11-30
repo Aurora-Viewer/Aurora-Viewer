@@ -913,9 +913,9 @@ struct TaaU {
     motion: [f32; 4],
 }
 
-/// This frame's clip space, without the jitter, to the last frame's: one
-/// product in f64, so that a camera far from the region's origin keeps its
-/// sub-pixel precision (FSR's `motion_reproj` and the TAA pass's).
+/// This frame's clip space, without the jitter, to the last frame's (FSR's
+/// `motion_reproj` and the TAA pass's). The inverse and the product are in
+/// f64, so they add no error of their own to the two f32 view-projections.
 fn camera_reproj(prev_vp: Mat4, unjittered_vp: Mat4) -> Mat4 {
     (prev_vp.as_dmat4() * unjittered_vp.as_dmat4().inverse()).as_mat4()
 }
@@ -17436,8 +17436,10 @@ mod tests {
     /// grazing angle, and one far from the region's origin. The old pairing,
     /// the pixel's centre through the jittered inverse, misses a still pixel by
     /// a tenth of a pixel or more (#3649), and identity matrices or the jitter's
-    /// sign flipped miss the moving camera. It pins the helpers and the
-    /// arithmetic; which matrices the render loop passes is not covered here.
+    /// sign flipped miss the moving camera. Only the moving cameras depend on
+    /// the jitter: on the still one the reprojection is the identity. It pins
+    /// the helpers and the arithmetic; which matrices the render loop passes
+    /// is not covered here.
     #[test]
     fn taa_static_reprojection_follows_the_camera_from_the_jittered_sample() {
         use glam::{DMat4, DVec3, DVec4, Vec2};
