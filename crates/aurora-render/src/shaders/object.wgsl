@@ -1307,6 +1307,23 @@ fn avatar_wet_rest_to_world(v: vec3<f32>, drx: vec3<f32>, dry: vec3<f32>, dwx: v
     return ((c * p - b * q) * dwx + (a * q - b * p) * dwy) / det;
 }
 
+// How much a face's average colour (sRGB, its texture's smallest mip times
+// its colour) looks like skin, 0..1: warm, red above green above blue, of a
+// hue from some 8 to 45 degrees and a saturation from pale to deep brown.
+// For a face whose material says nothing of its surface (avatar_wet_on):
+// a skin layer worn over the body (a spanker's, with no specular nor
+// glossiness) was taken for cloth and darkened as a soaked shirt beside its
+// sealed body (the human, 2026-11-29). Cloth of a skin's tone is taken for
+// skin: it darkens less, which shows far less than a skin taken for cloth.
+fn avatar_wet_skin_tone(c: vec3<f32>) -> f32 {
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    if (hi < 0.12 || hi - lo < 1e-3 || c.r < c.g || c.g < c.b) { return 0.0; }
+    let sat = (hi - lo) / hi;
+    let hue = 60.0 * (c.g - c.b) / (hi - lo);
+    return smoothstep(0.06, 0.14, sat) * (1.0 - smoothstep(0.7, 0.85, sat)) * smoothstep(4.0, 10.0, hue) * (1.0 - smoothstep(45.0, 55.0, hue));
+}
+
 // Wet on an avatar's material: whatever is under the water line now (with
 // the band above it the waves wash), and what the memory keeps wet
 // (`in.rest_wet.w`), after Radiance's (rdWetLookF.glsl: rad_wet_darken,
@@ -1353,6 +1370,9 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     // the water too
     var absorb = 0.5;
     var face_metal = 0.0;
+    // (a face with no material, or a Legacy one that gives it no specular,
+    // glossiness nor environment: nothing said of its surface)
+    var says_nothing = !pbr && (rec.flags.x & FLAG_LEGACY_MAT) == 0u;
     let avg = sample_tex_level(rec.tex.z, vec2<f32>(0.5), 16.0);
     if (pbr) {
         // (skin, plating, leather: a roughness of 0.4 to 0.65; cloth 0.8 and up)
@@ -1365,8 +1385,22 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
         // is some 0.05; a skin's specular map is dark, a few hundredths)
         let spec = srgb_to_linear(avg.rgb) * rec.spec_color.rgb;
         let gloss = rec.legacy.z * select(sample_tex_level(rec.tex.y, vec2<f32>(0.5), 16.0).a, 1.0, rec.tex.y == 1u);
-        let sealed_spec = smoothstep(0.04, 0.15, gloss) * smoothstep(0.004, 0.025, max(spec.r, max(spec.g, spec.b)));
+        // and a glossiness set above the default (51: 0.2) is a surface made
+        // smooth on purpose, sealed whatever its specular: a head's skin kept
+        // its specular map dark (some 0.003, hardly a highlight dry) and its
+        // glossiness high, and was taken for cloth, its face far darker wet
+        // than its body (the human, 2026-11-29); a body's or legs' skin map
+        // of a hundredth or two counts in full
+        let made_smooth = smoothstep(0.24, 0.32, gloss);
+        let sealed_spec = max(smoothstep(0.04, 0.15, gloss) * smoothstep(0.002, 0.012, max(spec.r, max(spec.g, spec.b))), made_smooth);
         absorb = 1.0 - max(sealed_spec, smoothstep(0.02, 0.15, rec.legacy.w * avg.a));
+        says_nothing = max(max(spec.r, max(spec.g, spec.b)) * 10.0, max(gloss, rec.legacy.w * avg.a)) < 0.02;
+    }
+    if (says_nothing) {
+        // then its colour: a skin's tone is skin (sealed), anything else in
+        // between as before
+        let tint = sample_tex_level(rec.tex.x, vec2<f32>(0.5), 16.0).rgb * rec.base_color.rgb;
+        absorb = mix(0.5, 0.05, avatar_wet_skin_tone(tint));
     }
     if (strand) { absorb = max(absorb, 0.6); }
     // darker and deeper (rad_wet_darken: nearly all of it by a third wet),
