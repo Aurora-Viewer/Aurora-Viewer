@@ -10147,9 +10147,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   close. With the recovery off (`AURORA_GPU_RECOVERY=0`, or Preferences ›
   Graphics) the viewer then closes as after any loss. Once a run.
 - **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
-  that frame a background job takes the renderer's staging memory and keeps
-  it until `<seconds>` (8 by default, decimals allowed) after the quit has
-  begun, longer than the quit's 5 s wait for the jobs. With
+  that frame a thread of its own, counted with the background jobs, takes
+  the renderer's staging memory and keeps it until `<seconds>` (8 by
+  default, decimals allowed) after the quit has begun, longer than the
+  quit's 5 s wait for the jobs. With
   `AURORA_DEMO_EXIT=quit` (the quit at frame 800), the log says
   `AURORA_DEMO_JOB_HOLD: a job holds …`, then at the quit `waiting for 1
   background job(s) before closing`, `1 background job(s) still running

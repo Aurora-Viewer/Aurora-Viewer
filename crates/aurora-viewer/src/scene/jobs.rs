@@ -532,11 +532,24 @@ impl Jobs {
         }));
     }
 
-    /// Whether the quit has begun, for a job to ask from its thread (the
-    /// demo's `AURORA_DEMO_JOB_HOLD`).
-    pub fn quit_begun(&self) -> impl Fn() -> bool + Send + 'static {
+    /// Holds `held` until `hold` after the quit has begun, counted like a
+    /// job, for the demo's `AURORA_DEMO_JOB_HOLD`. It waits on a thread of
+    /// its own, not on the pool's: with three CPUs or fewer the pool has one
+    /// worker, which the hold would keep from the scene's jobs until the quit.
+    pub fn hold_past_quit(&self, hold: std::time::Duration, held: impl Send + 'static) {
+        let busy = Busy::new(&self.busy);
         let closing = self.closing.clone();
-        move || closing.load(Ordering::Relaxed)
+        let spawned = std::thread::Builder::new().name("aurora-demo-hold".into()).spawn(move || {
+            while !closing.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(hold);
+            drop(held);
+            drop(busy);
+        });
+        if let Err(e) = spawned {
+            log::warn!("AURORA_DEMO_JOB_HOLD: no thread for the hold: {e}");
+        }
     }
 
     /// One job per item, queued with a single wake-up of the pool: a burst
@@ -1164,6 +1177,45 @@ mod tests {
         for _ in 0..3 {
             let dropped_on = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("value freed");
             assert_ne!(dropped_on, here);
+        }
+    }
+
+    /// The demo's hold is counted by the quit's wait, which runs out while
+    /// it holds, and it holds on a thread of its own: every pool worker
+    /// stays free for the scene's jobs.
+    #[test]
+    fn the_demo_hold_outlasts_the_quit_off_the_pool() {
+        struct Named(std::sync::mpsc::Sender<Option<String>>);
+        impl Drop for Named {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().name().map(str::to_owned));
+            }
+        }
+        let (jobs, _results) = Jobs::new();
+        let (tx, dropped) = std::sync::mpsc::channel();
+        jobs.hold_past_quit(std::time::Duration::from_millis(300), Named(tx));
+        let wait = std::time::Duration::from_secs(10);
+        let (ran_tx, ran) = std::sync::mpsc::channel();
+        for _ in 0..jobs.pool.current_num_threads() {
+            let ran_tx = ran_tx.clone();
+            jobs.run(move || {
+                let _ = ran_tx.send(());
+            });
+        }
+        for _ in 0..jobs.pool.current_num_threads() {
+            ran.recv_timeout(wait).expect("a pool worker taken by the hold");
+        }
+        assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
+        assert!(
+            !jobs.finish_for_exit(std::time::Duration::from_millis(20)),
+            "the quit's wait outlasted the hold"
+        );
+        let on = dropped.recv_timeout(wait).expect("the hold ended");
+        assert_eq!(on.as_deref(), Some("aurora-demo-hold"));
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 0 {
+            assert!(std::time::Instant::now() < until, "the hold still counted once it ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }

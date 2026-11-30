@@ -11595,16 +11595,8 @@ impl App {
             && self.frame_count == frame
             && let Some(gfx) = &self.gfx
         {
-            let pool = gfx.renderer.staging_pool();
-            let quit_begun = self.scene.jobs.quit_begun();
             log::warn!("AURORA_DEMO_JOB_HOLD: a job holds the staging memory until {hold:?} after the quit begins");
-            self.scene.jobs.run(move || {
-                while !quit_begun() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                std::thread::sleep(hold);
-                drop(pool);
-            });
+            self.scene.jobs.hold_past_quit(hold, gfx.renderer.staging_pool());
         }
         // AURORA_DEMO_TELEPORT_ACCESS: a teleport to the eastern neighbour
         // (a lure accepted for `lure`), once settled
