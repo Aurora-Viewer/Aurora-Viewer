@@ -1327,6 +1327,9 @@ pub struct App {
     crash_timeline: crash_state::Timeline,
     /// The window is hidden behind others (`WindowEvent::Occluded`).
     occluded: bool,
+    /// The main window not shown by the compositor, on Wayland, where
+    /// winit tells nothing of it (window_hidden.rs).
+    window_hidden: crate::window_hidden::WindowHidden,
     /// The graphics card stopped finishing frames (app/gpu_stall.rs).
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
@@ -2638,6 +2641,7 @@ impl App {
             crash_recent: Default::default(),
             crash_timeline: Default::default(),
             occluded: false,
+            window_hidden: Default::default(),
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
@@ -7867,12 +7871,18 @@ impl App {
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
-    /// is minimised.
+    /// is minimised. Wayland tells no window that it is minimised: there
+    /// the window counts as minimised while the compositor does not draw it
+    /// and it does not have the keyboard, never while the session is locked
+    /// (window_hidden.rs). That is also on another workspace, or with the
+    /// screens asleep while another program has the keyboard, where
+    /// Firestorm, which follows a minimise only
+    /// (LLViewerWindow::handleActivate), keeps the sound.
     fn sync_minimized_mute(&mut self) {
         let minimized = self
             .gfx
             .as_ref()
-            .and_then(|g| g.window.is_minimized())
+            .and_then(|g| self.window_hidden.minimized_for_mute(&g.window))
             .map(|minimized| effective_window_state(self.focused, minimized, self.vr_camera.is_some()).1);
         if !self.minimized_mute.update(self.settings.audio.mute_when_minimized, minimized) {
             return;
@@ -11579,6 +11589,8 @@ impl App {
         if let Some(g) = &mut self.gfx {
             g.renderer.mark_input(Instant::now());
             self.vr_focused = g.renderer.vr_focused();
+            // the compositor's answers, on Wayland (window_hidden.rs)
+            self.window_hidden.frame(event_loop, &g.window, self.focused);
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)
@@ -15144,6 +15156,7 @@ impl App {
         } else {
             gfx.renderer.render(fp, lists, Some(egui_frame))
         };
+        self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
         self.photo_drawn(&mut gfx.renderer);
@@ -15219,7 +15232,7 @@ impl App {
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
-        let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
+        let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         let paced_by_vsync = gfx.renderer.vsync() && cap >= monitor_hz - 0.5;
         let target = (cap >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / cap));
@@ -27056,6 +27069,7 @@ impl ApplicationHandler for App {
         crate::crash::renderer_dropped();
         // (their surfaces went with the renderer)
         self.outside.exit();
+        self.window_hidden.exit();
         // The voice threads end before the process does, the current
         // session's and those of the sessions left moments ago: still
         // running at the exit, an HTTPS logout found the TLS library's
