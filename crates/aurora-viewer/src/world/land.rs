@@ -856,9 +856,13 @@ impl Land {
     }
 
     /// Keeps an experience's details, with a retry delay when they could not
-    /// be read (LLExperienceCache's invalid entries).
+    /// be read (LLExperienceCache's invalid entries). A failed request never
+    /// erases a valid entry a search row or an earlier answer already gave.
     fn learn_experience(&mut self, d: ExperienceDetails) {
         if d.invalid() {
+            if self.experience_details.get(&d.id).is_some_and(|old| !old.invalid()) {
+                return;
+            }
             self.experience_retry.insert(d.id, Instant::now() + EXPERIENCE_RETRY);
         } else {
             self.experience_retry.remove(&d.id);
@@ -889,7 +893,7 @@ impl Land {
 
     /// Experience name as the lists show it, asked once when unknown. An
     /// experience whose details could not be read, or whose name is empty,
-    /// reads as untitled, like LLLPanelExperienceListEditor's
+    /// reads as untitled, like LLPanelExperienceListEditor's
     /// ExperienceNameUntitled.
     pub fn experience_name(&mut self, id: &Uuid) -> Option<String> {
         self.experience(id).map(|d| {
@@ -1344,7 +1348,7 @@ mod tests {
     }
 
     /// A failed GetExperienceInfo, or an empty name, reads as untitled, as
-    /// LLLPanelExperienceListEditor shows it in the Region / Estate lists.
+    /// LLPanelExperienceListEditor shows it in the Region / Estate lists.
     #[test]
     fn an_invalid_experience_reads_untitled() {
         let mut land = Land::default();
@@ -1396,6 +1400,36 @@ mod tests {
         // the id is asked once, not every frame
         assert!(land.experience(&id).is_none());
         assert!(land.take_commands().is_empty());
+    }
+
+    /// A late failed request does not erase the details a search row gave.
+    #[test]
+    fn a_failed_reply_keeps_the_details_a_search_row_gave() {
+        let mut land = Land::default();
+        let id = Uuid::from_u128(0xE4);
+        let owner = Uuid::from_u128(0xA4);
+        let ctx = SelectionContext {
+            agent_region: None,
+            region_id: Uuid::nil(),
+        };
+        land.apply(
+            LandEvent::ExperienceSearch {
+                query: "Shared".into(),
+                results: Some(vec![land::FoundExperience {
+                    id,
+                    name: "Shared".into(),
+                    owner,
+                    maturity: 13,
+                    properties: 0,
+                }]),
+            },
+            &ctx,
+        );
+        assert_eq!(land.experience_name(&id).as_deref(), Some("Shared"));
+        // the GetExperienceInfo that was already in flight then fails
+        land.apply(LandEvent::ExperienceInfo(vec![ExperienceDetails::unknown(id)]), &ctx);
+        assert_eq!(land.experience_name(&id).as_deref(), Some("Shared"));
+        assert!(!land.experience_retry.contains_key(&id));
     }
 
     use super::*;

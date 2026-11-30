@@ -12,7 +12,9 @@
 
 //! "Experiences" (LLPanelLandExperiences with two LLPanelExperienceListEditor:
 //! allowed and blocked experiences, sent as access lists
-//! AL_ALLOW_EXPERIENCE / AL_BLOCK_EXPERIENCE).
+//! AL_ALLOW_EXPERIENCE / AL_BLOCK_EXPERIENCE). The classic list shows the name
+//! only, as the Legacy Viewer's list does; the Aurora Manage section and the
+//! experience pickers add the muted creator line (see `describe`).
 
 use super::{LandUi, View, not_yet};
 use crate::theme::Palette;
@@ -56,11 +58,15 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             *selected = None;
         }
         let mut remove = None;
-        let rows: Vec<(Uuid, String, Option<String>)> = list
+        // The classic Legacy list shows the name only (LLPanelExperienceListEditor).
+        let rows: Vec<(Uuid, String)> = list
             .iter()
             .map(|id| {
-                let (name, creator) = describe(world, *id);
-                (*id, name, creator)
+                let name = world
+                    .land
+                    .experience_name(id)
+                    .unwrap_or_else(|| aurora_i18n::tr!("common-loading").to_owned());
+                (*id, name)
             })
             .collect();
         ui.allocate_ui_with_layout(
@@ -98,8 +104,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                                         if rows.is_empty() {
                                             ui.label(RichText::new(aurora_i18n::tr!("status-empty")).size(12.0).color(p.muted));
                                         }
-                                        for (id, name, creator) in &rows {
-                                            let (rect, r) = ui.allocate_exact_size(Vec2::new(list_w - 12.0, 32.0), egui::Sense::click());
+                                        for (id, name) in &rows {
+                                            let (rect, r) = ui.allocate_exact_size(Vec2::new(list_w - 12.0, 20.0), egui::Sense::click());
                                             let fill = if *selected == Some(*id) {
                                                 p.violet.gamma_multiply(0.6)
                                             } else if r.hovered() {
@@ -108,39 +114,13 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                                                 p.field
                                             };
                                             ui.painter().rect_filled(rect, 0.0, fill);
-                                            let name_font = FontId::proportional(12.0);
-                                            let note_font = FontId::proportional(10.5);
-                                            let gap = crate::ui::widgets::two_lines_gap(ui, &name_font, &note_font, 14.0);
-                                            let text_w = rect.width() - 12.0;
-                                            let note = creator
-                                                .as_ref()
-                                                .map(|c| aurora_i18n::tr!("ui-experiences-by", creator = c.as_str()));
-                                            let cut_name = crate::ui::widgets::paint_elided(
-                                                ui,
+                                            ui.painter().text(
+                                                rect.left_center() + Vec2::new(6.0, 0.0),
+                                                egui::Align2::LEFT_CENTER,
                                                 name,
-                                                rect.left_center() + Vec2::new(6.0, -gap / 2.0),
-                                                text_w,
-                                                name_font,
+                                                FontId::proportional(12.0),
                                                 p.ink,
                                             );
-                                            let cut_note = note.as_deref().is_some_and(|note| {
-                                                crate::ui::widgets::paint_elided(
-                                                    ui,
-                                                    note,
-                                                    rect.left_center() + Vec2::new(6.0, gap / 2.0),
-                                                    text_w,
-                                                    note_font,
-                                                    p.muted,
-                                                )
-                                            });
-                                            if cut_name || cut_note {
-                                                let mut hover = name.clone();
-                                                if let Some(note) = &note {
-                                                    hover.push('\n');
-                                                    hover.push_str(note);
-                                                }
-                                                r.clone().on_hover_text(hover);
-                                            }
                                             if r.clicked() {
                                                 *selected = Some(*id);
                                             }
@@ -170,15 +150,16 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     }
 }
 
-/// The two lines of an experience's row: its name and its creator's display
-/// name. The details are asked once when unknown. An empty name, and one
-/// whose details could not be read, shows untitled, as
-/// LLPanelExperienceListEditor::onExperienceDetails does
-/// (ExperienceNameUntitled, indra/newview/llpanelexperiencelisteditor.cpp).
+/// The two lines of an experience's row in the Aurora Manage section and the
+/// experience pickers: its name and its creator's display name. The details
+/// are asked once when unknown. An empty name, and one whose details could
+/// not be read, shows untitled, as LLPanelExperienceListEditor::onExperienceDetails
+/// does (ExperienceNameUntitled, indra/newview/llpanelexperiencelisteditor.cpp).
 ///
-/// The creator line is Aurora's: the Legacy Viewer's list shows the name
-/// only, and two experiences with the same name cannot be told apart
-/// without their creator.
+/// The creator line is Aurora's: the Legacy Viewer's lists, including About
+/// Land's classic list, show the name only, and two experiences with the same
+/// name cannot be told apart without their creator. The classic list keeps
+/// the Legacy Viewer's name-only rows; this helper is not used there.
 pub(super) fn describe(world: &mut World, id: Uuid) -> (String, Option<String>) {
     let Some(owner) = world
         .land
