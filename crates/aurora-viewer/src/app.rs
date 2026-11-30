@@ -11665,6 +11665,14 @@ impl App {
         }
         self.outfit_portrait_demo();
         self.outfit_batch_demo();
+        // AURORA_DEMO_GROUP_PROFILE=<scenario>:sent: the notice written is
+        // sent, then its row clicked, once the list is in (#4325)
+        if self.demo
+            && self.frame_count == 640
+            && let Some((subject, message)) = crate::demo::group::sent_notice()
+        {
+            self.demo_sent_notice(subject, message);
+        }
         // AURORA_DEMO_GROUP_REGION: the Group titles window
         if self.demo && self.frame_count == 600 && crate::demo::group_region::on() {
             self.panels.group_titles = true;
@@ -16147,6 +16155,7 @@ impl App {
         if self.demo && self.frame_count == 60 {
             crate::demo::people::seed(&mut self.world);
             crate::demo::contact_markers::seed(&mut self.world);
+            crate::demo::keywords::seed(&mut self.world);
             crate::demo::friend_location(&mut self.world);
         }
         if self.demo && matches!(self.frame_count, 700 | 720) && crate::demo::friend_join_scenario() {
@@ -18862,6 +18871,33 @@ impl App {
         }
     }
 
+    /// `AURORA_DEMO_GROUP_PROFILE=<scenario>:sent`: Send, then a click on
+    /// the row it adds (#4325).
+    fn demo_sent_notice(&mut self, subject: String, message: String) {
+        use ui::group_profile::GroupAction;
+        let group = crate::demo::DEMO_GROUP1;
+        let ctx = self.egui_ctx.clone();
+        let item = None;
+        self.apply_group_actions(
+            &ctx,
+            vec![GroupAction::SendNotice {
+                group,
+                subject,
+                message,
+                item,
+            }],
+        );
+        let row = self
+            .world
+            .group_data
+            .get(&group)
+            .and_then(|d| d.notices.as_ref()?.first().map(|n| n.id));
+        if let Some(notice) = row {
+            self.group_profile_ui.choose_notice(notice);
+            self.apply_group_actions(&ctx, vec![GroupAction::OpenNotice { group, notice }]);
+        }
+    }
+
     /// What the group profile window asked (LLGroupActions).
     fn apply_group_actions(&mut self, ctx: &egui::Context, actions: Vec<ui::group_profile::GroupAction>) {
         use ui::group_profile::GroupAction;
@@ -18950,8 +18986,20 @@ impl App {
                         message: text,
                         bucket,
                     });
-                    let me = self.world.notifications.own_name.clone();
-                    self.world.group_data.add_sent_notice(group, subject, me, item.is_some());
+                    let attachment = item.map(|(id, _)| {
+                        self.world
+                            .inventory
+                            .items
+                            .get(&id)
+                            .map_or_else(Default::default, |it| (it.name.clone(), it.asset_type as u8))
+                    });
+                    let sent = crate::world::group_data::SentNotice {
+                        subject,
+                        message,
+                        from: self.world.notifications.own_name.clone(),
+                        attachment,
+                    };
+                    self.world.group_data.add_sent_notice(group, sent);
                 }
                 GroupAction::Invite { group, invites } => {
                     log::info!("group invite: {} resident(s) invited", invites.len());
@@ -22997,13 +23045,18 @@ impl App {
                     &mut open,
                 );
                 self.panels.world_map = open;
+                let tracker_sort = self.settings.region_tracker_sort;
                 self.region_tracker_ui.show(
                     &ctx,
                     &p,
                     &mut self.world,
                     &mut self.panels.region_tracker,
                     &mut self.panels.world_map,
+                    &mut self.settings.region_tracker_sort,
                 );
+                if self.settings.region_tracker_sort != tracker_sort {
+                    self.settings.save();
+                }
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {
