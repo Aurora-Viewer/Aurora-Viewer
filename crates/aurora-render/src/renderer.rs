@@ -8818,6 +8818,7 @@ impl Backend {
         self.config.width = width;
         self.config.height = height;
         if !self.external {
+            self.quiet_fsr_fg();
             self.configure_window();
         }
         self.rebuild_targets();
@@ -9646,7 +9647,22 @@ impl Backend {
         if renew && self.renew_surface() {
             return;
         }
+        self.quiet_fsr_fg();
         self.configure_window();
+    }
+
+    /// FSR frame generation's pacing thread ended before the window's
+    /// swapchain is made again (frame_gen_present.rs): it polls the device
+    /// and presents on a queue of its own, and NVIDIA's driver faulted in a
+    /// poll of it (`vkGetSemaphoreCounterValue`) while the window was
+    /// maximised and its targets were made again beside it. As DLSS
+    /// frame generation's presenter pauses for every wait on the whole
+    /// device (dlss.rs `pause_presenter`). The next frame starts another if
+    /// frame generation is to run.
+    fn quiet_fsr_fg(&mut self) {
+        if let Some(fg) = &mut self.frame_gen {
+            fg.stop_presenting();
+        }
     }
 
     /// The window's surface made again and configured, before DLSS frame
@@ -11548,6 +11564,7 @@ impl Backend {
             // (a swapchain the pacing thread found out of date: configured
             // again here, the thread that owns the surface)
             if crate::present::take_main_outdated() && !self.external {
+                self.quiet_fsr_fg();
                 crate::present::configure_main(&self.surface, &self.device, &self.config);
             }
             if crate::frame_gen::mode().is_none() {

@@ -796,6 +796,14 @@ impl FrameGen {
         self.enabled = on;
     }
 
+    /// The pacing thread ended (its thread joined, its images let go), the
+    /// rest kept: the next `present_target` starts another.
+    pub(crate) fn stop_presenting(&mut self) {
+        if self.presenter.take().is_some() {
+            self.generated = None;
+        }
+    }
+
     /// With `present`, the texture frame `frame` is drawn into instead of
     /// the swapchain image, at its size and format.
     pub(crate) fn present_target(
