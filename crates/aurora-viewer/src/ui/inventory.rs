@@ -110,6 +110,7 @@ mod single_folder;
 pub(crate) mod smart;
 mod smart_builder;
 pub(crate) mod smart_store;
+mod sorter;
 pub(crate) mod task_drop;
 pub(crate) mod task_selection;
 pub mod thumbnail;
@@ -310,6 +311,9 @@ pub enum InvAction {
     StopConfirmingDelete,
     /// A line in chat, for an inventory action asked from outside the window.
     Notice(String),
+    /// Read these folders with all they hold through the inventory's
+    /// background walk (Auto-sort's layout to share).
+    FetchSubtrees(Vec<Uuid>),
     WearLibrary {
         item: Uuid,
         replace: bool,
@@ -647,6 +651,7 @@ fn keeps_window(w: &InventoryWindow) -> bool {
         || w.state.thumbnail.item.is_some()
         || w.state.bulk_permissions.active()
         || w.state.detach_delete.is_some()
+        || w.state.sorter.active()
 }
 
 /// The additional window's id: one at a time, its place and size kept
@@ -784,6 +789,7 @@ pub struct InventoryUi {
     /// for every pane (`Facts::pane_texts`).
     pub pane_texts: std::sync::Arc<std::collections::HashMap<PaneKey, PaneText>>,
     bulk_permissions: bulk_permissions::State,
+    sorter: sorter::State,
     menu_editor: context_customize::State,
     menu_notecards: context_notecards::State,
     /// Library wearables being copied to be worn: copy request → replace.
@@ -3172,6 +3178,7 @@ pub fn show(
     // What is worn, the attachment points and the names are read for the
     // windows and dialogs that show them, not every frame while closed.
     let shown = *open
+        || st.sorter.active()
         || dual.is_some()
         || st.dialog.is_some()
         || st.detach_delete.is_some()
@@ -3184,6 +3191,7 @@ pub fn show(
                 || w.state.move_to.is_some()
                 || w.state.thumbnail.item.is_some()
                 || w.state.bulk_permissions.active()
+                || w.state.sorter.active()
         });
     let mut facts = if shown {
         Facts::from_world(world, appearance_busy)
@@ -3340,6 +3348,23 @@ pub fn show(
             }
         }
     }
+    // Auto-sort's creator hints show who they are for: the names are asked
+    // for while the window is open and kept once known
+    if st.sorter_open() || st.windows.iter().any(|w| w.state.sorter_open()) {
+        for hint in prefs.sorter.store_hints.iter_mut() {
+            let Some(creator) = hint.creator else { continue };
+            world.social.want_name(creator);
+            let name = world.social.name_of(&creator);
+            let name: String = name.chars().take(64).collect();
+            if name != "…" && hint.creator_name != name {
+                hint.creator_name = name;
+            }
+        }
+    }
+    // Auto-sort holds its batches while a teleport runs, and counts active
+    // gestures as worn (never moved)
+    let sorter_hold = world.teleporting;
+    let sorter_worn: HashSet<Uuid> = facts.worn.iter().chain(facts.active_gestures.iter()).copied().collect();
     let inv = &mut world.inventory;
     // the split view: each pane knows the other's folder (`other_pane`)
     // (None while it lists Recent, Worn, Favorites or results: no folder
@@ -3383,6 +3408,7 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
+    sorter::show(ctx, p, inv, st, prefs, &sorter_worn, facts.agent, sorter_hold, &mut actions);
     st.visible.clear();
     fetch_whole_inventory(inv, st);
     // Copied folders load their whole tree for the paste; once loaded, they
@@ -3629,6 +3655,23 @@ pub fn show(
             // what it was deleting went with its folder
             w.state.detach_delete = None;
             w.state.menu_editor.finish_inventory_frame(ctx, &mut prefs.context_menus);
+            // (its Auto-sort run goes on to its end, its window too, with the
+            // inventory's request in progress as the other windows see it)
+            if w.state.sorter.active() {
+                w.state.pending = st.pending;
+                w.state.progress.clone_from(&st.progress);
+                sorter::show(
+                    ctx,
+                    p,
+                    &mut world.inventory,
+                    &mut w.state,
+                    prefs,
+                    &sorter_worn,
+                    facts.agent,
+                    sorter_hold,
+                    &mut actions,
+                );
+            }
             continue;
         }
         w.state.ui_id = w.id;
@@ -3760,6 +3803,17 @@ pub fn show(
             .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
+        sorter::show(
+            ctx,
+            p,
+            &mut world.inventory,
+            &mut w.state,
+            prefs,
+            &sorter_worn,
+            facts.agent,
+            sorter_hold,
+            &mut actions,
+        );
         if w.id != listings::PANEL {
             finish_hidden_rename(&world.inventory, &mut w.state, &mut actions);
         }

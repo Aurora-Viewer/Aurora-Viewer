@@ -129,7 +129,8 @@ enum Confirm {
     /// ConfirmMerchantUnlist: associating a listed listing.
     Associate { folder: Uuid, id: i32 },
     Inventory {
-        change: Mutation,
+        // boxed: a mutation is far larger than the other variants
+        change: Box<Mutation>,
         cut: bool,
         prompt: Prompt,
         // Dialog redraws clone Confirm; share the potentially large row order.
@@ -992,11 +993,15 @@ impl ListingsUi {
                         } => {
                             if let Some(selection) = after_delete {
                                 actions.push(Action::Delete(Box::new(super::inventory::DeleteRequest {
-                                    change,
+                                    change: *change,
                                     selection: std::sync::Arc::unwrap_or_clone(selection),
                                 })));
                             } else {
-                                actions.push(Action::Paste { change, cut, editor });
+                                actions.push(Action::Paste {
+                                    change: *change,
+                                    cut,
+                                    editor,
+                                });
                             }
                         }
                         Confirm::Paste { to, ids, copy, .. } => self.paste_inventory(inv, worn, protected, to, &ids, copy, true, actions),
