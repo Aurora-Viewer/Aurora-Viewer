@@ -1437,6 +1437,13 @@ Hidden linksets release their draw records and visual asset references before
 geometry preparation. Lights, particles, world labels and beacons share the
 visibility rule. `demo_parcel_visibility.rs` supplies four offline parcels.
 
+`settings/friend_sounds.rs` binds the opt-in gesture/attachment sound filter to
+an account UUID, including save, reset and backup restore. `World::friend_sound_allowed`
+resolves the real avatar parent chain; network admission and `scene/sounds.rs`
+use the same predicate. Filtered loops retain state without asset requests and
+resume when permitted; one-shots are discarded. Ordinary rezzed sounds, local
+previews, UI sounds, music and voice retain their existing paths.
+
 `world/sound_parcels.rs` applies the current parcel's bitmap/`SOUND_LOCAL` flag
 and the source region's `ParcelOverlay` sound flag to world audio, independently
 of camera position, visual parcel isolation and About Land's selection. Attached

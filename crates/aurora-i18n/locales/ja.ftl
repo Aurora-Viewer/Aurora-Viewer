@@ -17111,3 +17111,6 @@ vehicle-no-region = 前方にリージョンなし
 vehicle-next-region = 次のリージョン
 vehicle-radar-restricted = ＲＬＶａの制限
 vehicle-radar-risk = 衝突コース
+
+ui-options-friends-sounds = ジェスチャーと装着物の音をフレンドのみに制限
+ui-options-friends-sounds-help = 自分とフレンドのジェスチャー・装着物の音だけを再生します。ワールドに置かれた通常のオブジェクトには影響しません。アカウントごとに保存されます。
