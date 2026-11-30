@@ -9220,10 +9220,16 @@ impl Backend {
     /// gone) and no other set is compiling, and no other set starts while it
     /// runs (`apply_settings`): a compiler crash fails what compiles beside
     /// it. The ray tracer's worker (`RtBuild`) is left the driver's compiler
-    /// to itself too.
+    /// to itself too. Every pipeline worker must have ended, not only the
+    /// builds still wanted: a set `apply_settings` dropped (the settings
+    /// back to those in use) still compiles on its worker.
     fn take_lean_build(&mut self) {
         let Some(build) = &self.lean_build else {
-            if self.seed.is_none() && self.pipeline_build.is_none() && self.rt_build.is_none() {
+            if self.seed.is_none()
+                && self.pipeline_build.is_none()
+                && self.rt_build.is_none()
+                && self.pipeline_workers.iter().all(|w| w.is_finished())
+            {
                 self.start_lean_build();
             }
             return;
