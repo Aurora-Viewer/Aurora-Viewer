@@ -248,9 +248,13 @@ pub fn window(ctx: &egui::Context, id: &str, chat: bool) -> f32 {
     });
     let pressed = ctx
         .input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
-        // a press on a resize grip's part outside its window finds no layer
-        // there: it still goes to that window, which stays active (#5211)
-        .map(|pos| ctx.layer_id_at(pos).or_else(|| super::widgets::floater_edge_owner_at(ctx, pos)))
+        // a press on a resize grip's part outside its window finds no
+        // window there (nothing, or the world's background layer): it still
+        // goes to that window, which stays active (#5211)
+        .map(|pos| match ctx.layer_id_at(pos) {
+            Some(layer) if layer.order > egui::Order::Background => Some(layer),
+            hit => super::widgets::floater_edge_owner_at(ctx, pos).or(hit),
+        })
         // a menu or a dialog over a window leaves it active
         .filter(|layer| layer.is_none_or(|l| l.order <= egui::Order::Middle))
         .map(|layer| layer.map(|l| l.id));
