@@ -1,10 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   llfilesystem/lldir.cpp, llfilesystem/lldir.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A Legacy Viewer's lists brought into the account, one way and adding
 //! only: its files are only read, and what the account has already stays
 //! (`HistoryStorage::merge`, `Derender::merge`, `MediaFilter::merge`,
 //! `ContactSets::merge_import`). The four files are the same on both sides
-//! (LL_PATH_PER_SL_ACCOUNT), so importing again adds nothing, but an entry
-//! removed here comes back with it: the import is always asked for, never
-//! made at login.
+//! (LL_PATH_PER_SL_ACCOUNT). Teleport history respects Aurora removals and
+//! can also be imported once at the first eligible Agni login.
 //!
 //! `read` runs away from the frame; `World::merge_legacy_lists` then
 //! applies what it found.
@@ -159,9 +174,34 @@ fn bytes(folder: &Path, name: &'static str, unreadable: &mut Vec<&'static str>) 
 /// The account's folders that hold a list, read, a folder shared by two
 /// viewers once.
 pub fn find(apps: &[PathBuf], account: &Account) -> Vec<Found> {
+    find_folders(account_folders(apps, account), read)
+}
+
+/// Accept a matching account folder or search a chosen viewer data folder.
+pub fn find_chosen(dir: PathBuf, account: &Account) -> Vec<Found> {
+    if dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| account.owns(name))
+    {
+        find_folders(vec![dir], read)
+    } else {
+        find(&[dir], account)
+    }
+}
+
+/// For login, read only teleport history and combine the detected folders.
+pub fn find_history(apps: &[PathBuf], account: &Account) -> Vec<HistoryItem> {
+    find_folders(account_folders(apps, account), read_history)
+        .into_iter()
+        .flat_map(|found| found.lists.history)
+        .collect()
+}
+
+fn find_folders(folders: Vec<PathBuf>, read: impl Fn(&Path) -> Lists) -> Vec<Found> {
     let mut seen = Vec::new();
     let mut found = Vec::new();
-    for dir in account_folders(apps, account) {
+    for dir in folders {
         let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         if seen.contains(&real) {
             continue;
@@ -176,14 +216,19 @@ pub fn find(apps: &[PathBuf], account: &Account) -> Vec<Found> {
     found
 }
 
-/// Read the lists of an account folder.
-pub fn read(folder: &Path) -> Lists {
+fn read_history(folder: &Path) -> Lists {
     let mut lists = Lists::default();
-    let mut failed = Vec::new();
-    if let Some(data) = bytes(folder, tphistory::TELEPORT_HISTORY_FILE, &mut failed) {
+    if let Some(data) = bytes(folder, tphistory::TELEPORT_HISTORY_FILE, &mut lists.unreadable) {
         lists.history = tphistory::places(String::from_utf8_lossy(&data).as_bytes());
     }
-    if let Some(data) = bytes(folder, derender::FILE, &mut failed) {
+    lists
+}
+
+/// Read the lists of an account folder.
+pub fn read(folder: &Path) -> Lists {
+    let mut lists = read_history(folder);
+    let failed = &mut lists.unreadable;
+    if let Some(data) = bytes(folder, derender::FILE, failed) {
         match FileEntries::from_xml(&data) {
             Ok(file) => lists.derender = Some(file),
             Err(e) => {
@@ -192,7 +237,7 @@ pub fn read(folder: &Path) -> Lists {
             }
         }
     }
-    if let Some(data) = bytes(folder, filter::FILE, &mut failed) {
+    if let Some(data) = bytes(folder, filter::FILE, failed) {
         match filter::parse(&data) {
             Ok(rules) => lists.media = rules,
             Err(e) => {
@@ -201,7 +246,7 @@ pub fn read(folder: &Path) -> Lists {
             }
         }
     }
-    if let Some(data) = bytes(folder, CONTACT_SETS_FILE, &mut failed) {
+    if let Some(data) = bytes(folder, CONTACT_SETS_FILE, failed) {
         match ImportData::from_legacy_xml(&data) {
             Ok((sets, skipped)) => {
                 if skipped > 0 {
@@ -216,7 +261,6 @@ pub fn read(folder: &Path) -> Lists {
             }
         }
     }
-    lists.unreadable = failed;
     lists
 }
 
@@ -320,6 +364,9 @@ mod tests {
         };
         let mut found = find(&[root.clone(), root.clone()], &account);
         assert_eq!(found.len(), 1);
+        assert_eq!(find_chosen(root.clone(), &account)[0].dir, dir);
+        assert_eq!(find_chosen(dir.clone(), &account)[0].dir, dir);
+        assert!(find_chosen(root.join("someone_else"), &account).is_empty());
         let Found {
             dir: at,
             counts,
@@ -348,6 +395,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// On the beta grid, the account's folders named with the beta grid's
+    /// labels (LLDir::setLindenUserDir with LLGridManager::getGridLabel, the
+    /// same suffix as its chat log folder), never its main-grid folder nor
+    /// another grid's.
+    #[test]
+    fn find_on_the_beta_grid_reads_its_beta_folders_only() {
+        let root = folder("find-beta");
+        for name in [
+            "mira_resident",
+            "mira_resident.second_life_beta",
+            "mira_resident.aditi",
+            "mira_resident.osgrid",
+            "mira_resident.my_beta_grid",
+        ] {
+            std::fs::create_dir_all(root.join(name)).expect("account");
+            write_lists(&root.join(name));
+        }
+        let account = Account {
+            first: "Mira".into(),
+            last: "Resident".into(),
+            grid: "aditi".into(),
+        };
+        let found: Vec<PathBuf> = find(std::slice::from_ref(&root), &account).into_iter().map(|f| f.dir).collect();
+        assert_eq!(
+            found,
+            [root.join("mira_resident.aditi"), root.join("mira_resident.second_life_beta")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_contact_file_with_nicknames_alone_counts() {
         let dir = folder("nicknames");
@@ -357,6 +434,23 @@ mod tests {
         )
         .expect("contact sets");
         assert_eq!(read(&dir).counts().contact_sets, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_lists_import_keeps_removed_and_cleared_teleports_out() {
+        let dir = folder("teleport-removals");
+        write_lists(&dir);
+        let (mut world, _) = demo_world();
+        world.tp_storage = tphistory::HistoryStorage::in_memory(Vec::new());
+        assert_eq!(world.merge_legacy_lists(read(&dir)).teleports, 1);
+        world.tp_storage.remove(0);
+        let report = world.merge_legacy_lists(read(&dir));
+        assert_eq!(report.teleports, 0);
+        assert!(report.unsaved.is_empty());
+        world.tp_storage.clear();
+        assert_eq!(world.merge_legacy_lists(read(&dir)).teleports, 0);
+        assert!(world.tp_storage.items.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

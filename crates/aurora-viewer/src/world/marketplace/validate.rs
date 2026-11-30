@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatermarketplacelistings.cpp, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llinventory/llinventorytype.cpp,
+//   llinventory/llinventorytype.h, newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLMarketplaceValidator: validate_marketplacelistings and the checks it
 //! shares with dragging into the listings (can_move_to_marketplace,
 //! can_move_item_to_marketplace, can_move_folder_to_marketplace,

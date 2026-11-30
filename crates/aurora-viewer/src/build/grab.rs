@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   llprimitive/llprimitive.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h, newview/llworld.cpp,
+//   newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Move" tool: grab an object and drag it, lift it (Ctrl) or
 //! spin it (Ctrl+Shift). The simulator moves it from our ObjectGrabUpdate /
 //! ObjectSpinUpdate messages, physical or not.
@@ -11,6 +28,7 @@ use super::geom::Cam;
 use super::{BuildTool, GrabMode, Mods};
 use crate::scene::Scene;
 use crate::world::World;
+use crate::world::objects::ObjKey;
 use aurora_net::build::BuildCmd;
 use aurora_net::{NetCommand, TouchSurface};
 use glam::{Quat, Vec3};
@@ -67,6 +85,24 @@ pub struct GrabState {
 #[derive(Debug, Default)]
 pub struct Grab {
     pub state: Option<GrabState>,
+}
+
+impl GrabState {
+    /// The grabbed prim crossed into another region: the updates, the spin
+    /// and the release go to that region under its new number, and the
+    /// place sent is counted from that region's corner, as LLToolGrab
+    /// reads the object's region and local ID each time (handleHoverActive,
+    /// stopGrab; indra/newview/lltoolgrab.cpp).
+    pub(super) fn follow_rekeyed(&mut self, pairs: &[(ObjKey, ObjKey)]) {
+        let key = super::rekeyed(
+            ObjKey {
+                region: self.region,
+                local_id: self.local_id,
+            },
+            pairs,
+        );
+        (self.region, self.local_id) = (key.region, key.local_id);
+    }
 }
 
 impl BuildTool {
