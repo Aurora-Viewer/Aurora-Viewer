@@ -11396,6 +11396,17 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     for `service`, and in the log `conversation-list accepted:` with
     `self=1`, then a `history response` for each of the three residents
     and none for the account itself.
+  - `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. RLVa
+    is turned on for the run and a demo object issues the restriction,
+    then Nova sends two live IMs. The demo service keeps them as the grid
+    does, with their real text, and keeps our busy reply to each (dialog
+    20). What to see in Nova's conversation: two "*** IM blocked by your
+    viewer" lines, live, and still nothing else after the refresh 15 s
+    later: neither of her two sentences nor "The Resident you messaged is
+    currently prevented…" as a grey history line. History (the
+    conversation's menu) shows the same. The masks are kept in
+    `chat_service_rlva_masks.txt` beside the archives; the folder starts
+    empty at each launch, as for `service`.
   - `restore` (#1683): write and read back the demo account's `open_ims.xml`
     with a resident, a typed group and an older untyped group entry. Both
     quiet groups must show their names and group controls without receiving
