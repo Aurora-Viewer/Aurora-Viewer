@@ -1633,7 +1633,9 @@ impl Camera {
     /// `frozen`: the photo mode's frozen world (FreezeTime). resetView skips
     /// its resetCameraRoll then, so a tilted photo view keeps its tilt.
     /// Returns whether the horizon was levelled: the Director's window, which
-    /// gives back the roll it opened with, then takes the level one.
+    /// gives back the roll it opened with, then takes the level one. The
+    /// cameras saved to be given back later (appearance editor, VR, outfit
+    /// portrait, Avatar Studio) take the same arrival.
     pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool, frozen: bool) -> bool {
         if local && !s.reset_on_teleport {
             // the eye jumps with the avatar instead of gliding across the
@@ -5695,6 +5697,27 @@ mod tests {
         assert!(!cam.on_teleport_arrival(&on, false, true));
         assert!(cam.flycam_lens.is_none());
         assert_eq!(cam.roll, 0.25);
+    }
+
+    /// A camera saved to be given back later (the appearance editor's, VR's)
+    /// holding a tilted flycam: the flycam's own up, not `roll`, tilts the
+    /// view, so the arrival it takes ends the flycam and the copy comes back
+    /// level.
+    #[test]
+    fn a_saved_camera_with_a_tilted_flycam_comes_back_level() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.roll = 0.4;
+        cam.start_flycam(&s, false);
+        let mut saved = cam.clone();
+        let tilt = |c: &Camera| c.view_up().dot(c.forward().cross(Vec3::Z).normalize_or_zero());
+        assert!(tilt(&saved).abs() > 0.1);
+        assert!(saved.on_teleport_arrival(&s, false, false));
+        assert!(saved.flycam.is_none() && saved.flycam_lens.is_none());
+        assert_eq!(saved.roll, 0.0);
+        assert!(tilt(&saved).abs() < 1e-5);
     }
 
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region

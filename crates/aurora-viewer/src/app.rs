@@ -5209,11 +5209,20 @@ impl App {
                     let frozen = self.photo_world_frozen();
                     if self.camera.on_teleport_arrival(&self.settings.camera, local, frozen) {
                         self.director.level_roll_on_close();
-                        // the cameras the appearance editor and VR give back
-                        // when they let go are level too
-                        for camera in [self.shape_camera.as_mut(), self.vr_camera.as_mut()].into_iter().flatten() {
-                            camera.roll = 0.0;
-                        }
+                    }
+                    // the cameras the appearance editor, VR, the outfit
+                    // portrait and Avatar Studio give back when they let go
+                    // arrive too (a flycam or a tilt kept in one would
+                    // otherwise come back with it), like the sit response
+                    // VR's saved camera receives
+                    let saved = [
+                        self.shape_camera.as_mut(),
+                        self.vr_camera.as_mut(),
+                        self.outfit_portrait.as_mut().map(|s| &mut s.camera),
+                        self.studio_photo_session.as_mut().map(|s| &mut s.camera),
+                    ];
+                    for camera in saved.into_iter().flatten() {
+                        camera.on_teleport_arrival(&self.settings.camera, local, frozen);
                     }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",
