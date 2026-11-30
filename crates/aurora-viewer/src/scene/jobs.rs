@@ -1181,19 +1181,33 @@ mod tests {
     }
 
     /// The demo's hold is counted by the quit's wait, which runs out while
-    /// it holds, and it holds on a thread of its own: every pool worker
-    /// stays free for the scene's jobs.
+    /// it holds, and it holds on a thread of its own: every pool worker is
+    /// free at once for the scene's jobs.
     #[test]
     fn the_demo_hold_outlasts_the_quit_off_the_pool() {
-        struct Named(std::sync::mpsc::Sender<Option<String>>);
-        impl Drop for Named {
+        /// Held until the test lets it go, then tells on which thread it
+        /// was dropped: the hold lasts as long as the test needs, whatever
+        /// the scheduling.
+        struct Held {
+            release: std::sync::mpsc::Receiver<()>,
+            dropped: std::sync::mpsc::Sender<Option<String>>,
+        }
+        impl Drop for Held {
             fn drop(&mut self) {
-                let _ = self.0.send(std::thread::current().name().map(str::to_owned));
+                let _ = self.release.recv_timeout(std::time::Duration::from_secs(10));
+                let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
             }
         }
         let (jobs, _results) = Jobs::new();
-        let (tx, dropped) = std::sync::mpsc::channel();
-        jobs.hold_past_quit(std::time::Duration::from_millis(300), Named(tx));
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let (dropped_tx, dropped) = std::sync::mpsc::channel();
+        let held = Held {
+            release: release_rx,
+            dropped: dropped_tx,
+        };
+        jobs.hold_past_quit(std::time::Duration::ZERO, held);
+        // counted on this thread, before any job runs
+        assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
         let wait = std::time::Duration::from_secs(10);
         // One job per worker, meeting at a barrier: they all get past it
         // only if every worker is free at the same time.
@@ -1210,17 +1224,11 @@ mod tests {
         for _ in 0..workers {
             ran.recv_timeout(wait).expect("a pool worker taken by the hold");
         }
-        // (a job sends before its count is dropped: wait for the last one)
-        let until = std::time::Instant::now() + wait;
-        while jobs.busy.load(Ordering::Acquire) > 1 {
-            assert!(std::time::Instant::now() < until, "the jobs still counted once they ran");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
         assert!(
             !jobs.finish_for_exit(std::time::Duration::from_millis(20)),
             "the quit's wait outlasted the hold"
         );
+        let _ = release.send(());
         let on = dropped.recv_timeout(wait).expect("the hold ended");
         assert_eq!(on.as_deref(), Some("aurora-demo-hold"));
         let until = std::time::Instant::now() + wait;
