@@ -17519,7 +17519,7 @@ mod tests {
                 }
             }
             if !still {
-                let (uv, depth) = project(proj.as_dmat4() * dcur, points[0]);
+                let (uv, depth) = project(dcur, points[0]);
                 let (uv, depth) = (uv.as_vec2(), depth as f32);
                 let want = uv + (project(dprev, points[0]).0 - project(dcur, points[0]).0).as_vec2();
                 let id = taa_uniform(Mat4::IDENTITY, false, size, false, Vec2::ZERO);
