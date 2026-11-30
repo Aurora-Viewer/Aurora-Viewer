@@ -560,11 +560,9 @@ pub(super) fn paste_ids(
 /// other list. A Delete or Shift+Delete pressed in the same frame goes first
 /// there, behind the drops (`shortcuts`), and that Enter is dropped. Nothing
 /// opens while a row is being renamed. The Gallery view (`gallery`) opens on
-/// Enter only with one entry selected, as LLInventoryGallery::handleKeyHere
-/// (indra/newview/llinventorygallery.cpp) does; with more, Enter is spent
-/// and nothing opens, folder or item. Only the entries it shows count: the
-/// sidebar changes the folder without clearing the selection. The
-/// Combination view keeps the list's rule.
+/// Enter only with one entry selected (`keyboard::gallery_open_shortcut`);
+/// the Combination view keeps the list's rule. A Copy or Cut before Enter in
+/// the frame runs first, on the selection Enter leaves.
 pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -577,15 +575,40 @@ pub(super) fn explorer_open(
     if !list_has_focus(ui, st) || st.rename.is_some() || deletes_pressed(ui) {
         return;
     }
-    let several = || {
-        let shown = super::keyboard::shown_order(st);
-        shown.iter().filter(|id| st.selection.contains(*id)).nth(1).is_some()
-    };
-    if gallery && st.selection.len() > 1 && several() {
-        super::keyboard::take_enter(ui);
+    // a copy or cut pressed before Enter acts on the selection Enter is about
+    // to leave, in key order
+    let root = st.browse;
+    for event in copies_before_enter(ui) {
+        clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
+    }
+    if gallery {
+        super::keyboard::gallery_open_shortcut(ui, inv, st, prefs, facts, actions);
     } else {
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
+}
+
+/// Takes the Copy and Cut events that come before this frame's Enter out of
+/// the input.
+fn copies_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
+    ui.input_mut(|input| {
+        let Some(enter) = input.events.iter().position(super::keyboard::is_enter) else {
+            return Vec::new();
+        };
+        let mut taken = Vec::new();
+        let mut at = 0;
+        input.events.retain(|event| {
+            let before = at < enter;
+            at += 1;
+            if before && matches!(event, egui::Event::Copy | egui::Event::Cut) {
+                taken.push(event.clone());
+                false
+            } else {
+                true
+            }
+        });
+        taken
+    })
 }
 
 /// Whether this frame holds a Delete or a Shift+Delete (Purge) for the
@@ -658,47 +681,63 @@ pub(super) fn shortcuts(
         });
     });
     for event in events {
-        if st.pending.is_some()
-            || actions
-                .iter()
-                .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
-        {
-            continue;
+        clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
+    }
+}
+
+/// One Copy, Cut or Paste event for the list, skipped behind a drop or an
+/// edit queued in the frame.
+#[allow(clippy::too_many_arguments)]
+fn clipboard_event(
+    ui: &egui::Ui,
+    inv: &Inventory,
+    root: Uuid,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+    event: egui::Event,
+) {
+    if st.pending.is_some()
+        || actions
+            .iter()
+            .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
+    {
+        return;
+    }
+    match event {
+        egui::Event::Cut if purge_cut(ui) => {
+            super::keyboard::purge(inv, st, prefs, facts, actions);
         }
-        match event {
-            egui::Event::Cut if purge_cut(ui) => {
-                super::keyboard::purge(inv, st, prefs, facts, actions);
-            }
-            egui::Event::Copy | egui::Event::Cut => {
-                let mut ids: Vec<_> = st.selection.iter().copied().collect();
-                ids.sort();
-                offer(
-                    ui.ctx(),
-                    inv,
-                    st,
-                    ids,
-                    matches!(event, egui::Event::Cut),
-                    &prefs.protected,
-                    &facts.rlva,
-                );
-            }
-            egui::Event::Paste(text) => {
-                if !holds_marker(st, &text) {
-                    continue;
-                }
-                let to = st.selected.filter(|id| st.selection.contains(id)).map_or(root, |id| {
-                    if inv.folders.contains_key(&id) {
-                        id
-                    } else {
-                        rules::parent(inv, id).unwrap_or(root)
-                    }
-                });
-                if rules::in_type(inv, to, 50) || paste_allowed(inv, st, to, prefs, facts) {
-                    paste(inv, to, false, st, prefs, facts, actions);
-                }
-            }
-            _ => {}
+        egui::Event::Copy | egui::Event::Cut => {
+            let mut ids: Vec<_> = st.selection.iter().copied().collect();
+            ids.sort();
+            offer(
+                ui.ctx(),
+                inv,
+                st,
+                ids,
+                matches!(event, egui::Event::Cut),
+                &prefs.protected,
+                &facts.rlva,
+            );
         }
+        egui::Event::Paste(text) => {
+            if !holds_marker(st, &text) {
+                return;
+            }
+            let to = st.selected.filter(|id| st.selection.contains(id)).map_or(root, |id| {
+                if inv.folders.contains_key(&id) {
+                    id
+                } else {
+                    rules::parent(inv, id).unwrap_or(root)
+                }
+            });
+            if rules::in_type(inv, to, 50) || paste_allowed(inv, st, to, prefs, facts) {
+                paste(inv, to, false, st, prefs, facts, actions);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1500,6 +1539,28 @@ mod tests {
         }
     }
 
+    /// The Purge shortcut's default key: Shift+Delete, or Cmd+Option+Backspace
+    /// on a Mac (`keybinds`).
+    fn purge_key(pressed: bool) -> Event {
+        let mac = cfg!(target_os = "macos");
+        Event::Key {
+            key: if mac { egui::Key::Backspace } else { egui::Key::Delete },
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: if mac {
+                egui::Modifiers {
+                    alt: true,
+                    mac_cmd: true,
+                    command: true,
+                    ..Default::default()
+                }
+            } else {
+                egui::Modifiers::SHIFT
+            },
+        }
+    }
+
     fn arrow(down: bool, shift: bool) -> Event {
         Event::Key {
             key: if down { egui::Key::ArrowDown } else { egui::Key::ArrowUp },
@@ -1883,6 +1944,9 @@ mod tests {
     #[test]
     fn enter_in_the_gallery_opens_one_entry_only() {
         let mut h = explorer_with_two_folders(800.0);
+        let mut hidden = h.world.inventory.items[&id(8104)].clone();
+        hidden.parent = id(8001);
+        h.world.inventory.server_updated(Vec::new(), vec![hidden]);
         h.prefs.explorer.view = super::super::view::ExplorerView::Gallery;
         for _ in 0..4 {
             h.frame(Vec::new());
@@ -1905,11 +1969,20 @@ mod tests {
         let actions = h.frame(vec![enter_key()]);
         assert_eq!(h.st.browse, id(8000), "several entries selected: Enter stays");
         assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-        // one entry shown selected, the other one no longer listed (the
-        // sidebar keeps the selection): Enter goes into the one shown
-        h.st.selection = [id(8000), id(8030)].into_iter().collect();
-        h.frame(vec![enter_release(), enter_key()]);
+        // one entry shown selected and an item of another folder (the
+        // sidebar keeps the selection): Enter goes into the one shown and
+        // the other stays shut
+        h.st.selection = [id(8104), id(8030)].into_iter().collect();
+        let actions = h.frame(vec![enter_release(), enter_key()]);
         assert_eq!(h.st.browse, id(8030), "one entry shown selected: Enter goes into it");
+        assert!(actions.is_empty(), "the item not shown stays shut: {} actions", actions.len());
+        // only the object of the folder left is selected, not shown here:
+        // Enter opens nothing
+        h.st.selection = [id(8100)].into_iter().collect();
+        h.st.selected = Some(id(8100));
+        let actions = h.frame(vec![enter_release(), enter_key()]);
+        assert!(actions.is_empty(), "nothing shown selected: {} actions", actions.len());
+        assert_eq!(h.st.browse, id(8030));
     }
 
     #[test]
@@ -1931,18 +2004,14 @@ mod tests {
         // Enter in one frame: Enter is dropped, and does not empty the
         // selection the purge acts on by going into the folder first
         h.select(id(8001), false);
-        h.frame(vec![delete_key(egui::Modifiers::SHIFT), enter_key()]);
+        h.frame(vec![purge_key(true), enter_key()]);
         assert!(
             matches!(&h.st.dialog, Some(EditDialog::Delete(ids, _)) if *ids == vec![id(8001)]),
             "Shift+Delete asks for the folder"
         );
         assert_eq!(h.st.browse, id(8000), "Enter is dropped behind Shift+Delete");
         h.st.dialog = None;
-        let mut shift_release = delete_key(egui::Modifiers::SHIFT);
-        if let Event::Key { pressed, .. } = &mut shift_release {
-            *pressed = false;
-        }
-        h.frame(vec![shift_release, enter_release()]);
+        h.frame(vec![purge_key(false), enter_release()]);
 
         // with no confirmation Delete goes ahead, and Enter does not open
         // what is going to the Trash
@@ -1976,6 +2045,19 @@ mod tests {
         h.frame(vec![release, enter_release()]);
         h.prefs.protected.clear();
         h.prefs.confirm_delete = true;
+
+        // Ctrl+C then Enter in one frame: the copy takes the folder Enter
+        // leaves, then Enter goes into it
+        h.select(id(8001), false);
+        h.frame(vec![Event::Copy, enter_key()]);
+        h.frame(vec![enter_release()]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
+        assert_eq!(h.st.clipboard, vec![id(8001)], "the copy took the folder first");
+        h.st.browse = id(8000);
+        for _ in 0..3 {
+            h.frame(Vec::new());
+        }
 
         // Enter then Ctrl+V in one frame: the paste goes into the folder
         // Enter went into

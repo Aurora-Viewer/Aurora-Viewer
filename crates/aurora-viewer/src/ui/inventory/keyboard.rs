@@ -240,13 +240,47 @@ pub(super) fn open_shortcut(
     }
 }
 
+/// LLInventoryGallery::handleKeyHere (indra/newview/llinventorygallery.cpp):
+/// Enter opens the selected entry only when it is the only one
+/// (`mSelectedItemIDs.size() == 1`). Only the entries the Gallery shows count,
+/// and only that one opens: the sidebar changes the folder without clearing
+/// the selection, and an item still selected there stays shut.
+pub(super) fn gallery_open_shortcut(
+    ui: &mut egui::Ui,
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
+    if !take_enter(ui) {
+        return;
+    }
+    let mut shown = shown_order(st).iter().filter(|id| st.selection.contains(*id));
+    let (Some(&only), None) = (shown.next(), shown.next()) else {
+        return;
+    };
+    let browse = st.browse;
+    let kept = std::mem::replace(&mut st.selection, HashSet::from([only]));
+    open_selected(inv, st, prefs, facts, actions);
+    // an opened item leaves the rest of the selection as it was
+    if st.browse == browse && st.selection == HashSet::from([only]) {
+        st.selection = kept;
+    }
+    clipboard::request_focus(ui, st);
+}
+
+/// A plain Enter press, as `take_enter` takes it.
+pub(super) fn is_enter(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+}
+
 /// Takes a plain Enter press out of this frame's input; true when there was one.
 pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
     ui.input_mut(|input| {
         let mut pressed = false;
         input.events.retain(|event| {
-            if matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
-            {
+            if is_enter(event) {
                 pressed = true;
                 false
             } else {
