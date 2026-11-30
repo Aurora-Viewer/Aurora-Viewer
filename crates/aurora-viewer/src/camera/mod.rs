@@ -1629,7 +1629,12 @@ impl Camera {
     /// teleport to another region always brings the camera back
     /// (TELEPORT_START_ARRIVAL's resetView in update_tp_display); Aurora
     /// keeps the orbit, pitch and zoom there when the switch is off.
-    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) {
+    ///
+    /// `frozen`: the photo mode's frozen world (FreezeTime). resetView skips
+    /// its resetCameraRoll then, so a tilted photo view keeps its tilt.
+    /// Returns whether the horizon was levelled: the Director's window, which
+    /// gives back the roll it opened with, then takes the level one.
+    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool, frozen: bool) -> bool {
         if local && !s.reset_on_teleport {
             // the eye jumps with the avatar instead of gliding across the
             // region; a flycam or free camera keeps its own view (and the
@@ -1637,7 +1642,7 @@ impl Camera {
             if self.flycam.is_none() && self.free.is_none() {
                 self.snap();
             }
-            return;
+            return false;
         }
         self.clear_flycam();
         // a free camera stays in the region it left
@@ -1646,15 +1651,23 @@ impl Camera {
         self.focus_object = None;
         self.focus_geom = None;
         self.fov_zoom = 0.0;
-        // resetView's resetCameraRoll (llagentcamera.cpp): the horizon
-        // comes back level, flycam or not
-        self.roll = 0.0;
+        // resetView's resetCameraRoll (llagentcamera.cpp), outside
+        // FreezeTime: the horizon comes back level, flycam or not, and so
+        // does the roll a Director's track gives back when it lets go
+        let level = !frozen;
+        if level {
+            self.roll = 0.0;
+            if let Some((_, roll)) = self.track.as_mut() {
+                *roll = 0.0;
+            }
+        }
         if s.reset_on_teleport && self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
             self.zoom_fraction = 1.0;
         }
         self.snap();
+        level
     }
 
     /// AvatarSitResponse: the seat's camera and forced mouselook.
@@ -4924,7 +4937,7 @@ mod tests {
         assert!(cam.free().is_none() && cam.mouselook());
         cam.toggle_mouselook(&mut w.agent, &s);
         cam.start_free(&mut w.agent, &s);
-        cam.on_teleport_arrival(&s, false);
+        cam.on_teleport_arrival(&s, false, false);
         assert!(cam.free().is_none());
     }
 
@@ -5081,7 +5094,7 @@ mod tests {
         cam.change_to_mouselook(&mut w.agent, &s, false);
         assert!(cam.flycam.is_none());
         cam.flycam = Some(flight);
-        cam.on_teleport_arrival(&s, false);
+        cam.on_teleport_arrival(&s, false, false);
         assert!(cam.flycam.is_none());
         cam.flycam = Some(flight);
         cam.start_free(&mut w.agent, &s);
@@ -5633,7 +5646,7 @@ mod tests {
         script(&mut w, Uuid::from_u128(123), vec![(12, 1.0), (7, 6.0)]);
         settle(&mut cam, &mut w, &s);
         w.agent.position = Vec3::new(128.0, 128.0, 2100.0);
-        cam.on_teleport_arrival(&s, false);
+        cam.on_teleport_arrival(&s, false, false);
         cam.update(&mut w, &s, &frame(1.0 / 60.0));
         assert!(cam.position.distance(w.agent.position) < 10.0);
         assert!(cam.target.distance(w.agent.position) < 3.0);
@@ -5641,8 +5654,9 @@ mod tests {
 
     /// A camera rolled with the roll keys comes back level on arrival, as
     /// resetView's resetCameraRoll does; a teleport inside the region with
-    /// the switch off leaves it as it is (issue #5384: a teleport home
-    /// levelled it before it left, and no longer resets the view).
+    /// the switch off leaves it as it is, and so does the photo mode's frozen
+    /// world (FreezeTime). Issue #5384: a teleport home levelled it before it
+    /// left, and no longer resets the view.
     #[test]
     fn teleport_arrival_levels_a_rolled_camera() {
         let off = CameraSettings {
@@ -5655,12 +5669,20 @@ mod tests {
             ..Default::default()
         };
         assert!(cam.flycam.is_none() && cam.flycam_lens.is_none());
-        cam.on_teleport_arrival(&off, true);
+        assert!(!cam.on_teleport_arrival(&off, true, false));
         assert_eq!(cam.roll, 0.4);
-        cam.on_teleport_arrival(&on, true);
+        assert!(!cam.on_teleport_arrival(&on, true, true));
+        assert_eq!(cam.roll, 0.4);
+        assert!(cam.on_teleport_arrival(&on, true, false));
         assert_eq!(cam.roll, 0.0);
         cam.roll = -0.3;
-        cam.on_teleport_arrival(&off, false);
+        assert!(cam.on_teleport_arrival(&off, false, false));
+        assert_eq!(cam.roll, 0.0);
+        // a Director's track gives back a level camera when it lets go
+        cam.roll = 0.2;
+        cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.5, 1.0)));
+        assert!(cam.on_teleport_arrival(&on, false, false));
+        cam.set_track_view(None);
         assert_eq!(cam.roll, 0.0);
     }
 
@@ -5683,7 +5705,7 @@ mod tests {
         let view = (cam.position, cam.target);
         // off, inside the region: the alt-camera stays on its point
         w.agent.position = Vec3::new(40.0, 200.0, 30.0);
-        cam.on_teleport_arrival(&off, true);
+        cam.on_teleport_arrival(&off, true, false);
         settle(&mut cam, &mut w, &off);
         assert!(!cam.focus_on_avatar);
         assert!(cam.position.distance(view.0) < 0.01, "{:?} moved from {:?}", cam.position, view.0);
@@ -5691,17 +5713,17 @@ mod tests {
         // the flycam keeps flying
         let flight = crate::joystick::flycam::Flycam::from_view(view.0, view.1, Vec3::Z, 0.8);
         cam.flycam = Some(flight);
-        cam.on_teleport_arrival(&off, true);
+        cam.on_teleport_arrival(&off, true, false);
         assert!(cam.flycam.is_some());
         cam.flycam = None;
         // off, another region: back on the avatar
-        cam.on_teleport_arrival(&off, false);
+        cam.on_teleport_arrival(&off, false, false);
         settle(&mut cam, &mut w, &off);
         assert!(cam.focus_on_avatar);
         assert!(cam.target.distance(w.agent.position) < 3.0);
         // off, a camera on the avatar follows it inside the region
         w.agent.position = Vec3::new(200.0, 60.0, 28.0);
-        cam.on_teleport_arrival(&off, true);
+        cam.on_teleport_arrival(&off, true, false);
         cam.update(&mut w, &off, &frame(1.0 / 60.0));
         assert!(cam.target.distance(w.agent.position) < 3.0);
         // on, inside the region: back on the avatar too
@@ -5709,7 +5731,7 @@ mod tests {
         settle(&mut cam, &mut w, &on);
         assert!(!cam.focus_on_avatar);
         cam.flycam = Some(flight);
-        cam.on_teleport_arrival(&on, true);
+        cam.on_teleport_arrival(&on, true, false);
         settle(&mut cam, &mut w, &on);
         assert!(cam.focus_on_avatar && cam.flycam.is_none());
         assert!(cam.target.distance(w.agent.position) < 3.0);

@@ -5206,7 +5206,10 @@ impl App {
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
-                    self.camera.on_teleport_arrival(&self.settings.camera, local);
+                    let frozen = self.photo_world_frozen();
+                    if self.camera.on_teleport_arrival(&self.settings.camera, local, frozen) {
+                        self.director.level_roll_on_close();
+                    }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",
                         self.settings.camera.reset_on_teleport,
@@ -9696,9 +9699,9 @@ impl App {
             // A visible difference from Firestorm: LLAgent::teleportViaLandmark
             // calls resetView before a teleport home (a null landmark), and
             // no other. Aurora's follow camera orbits without turning the
-            // avatar, so that reset turned the avatar to the camera just
-            // before it left. Home is an ordinary teleport here: the camera
-            // and the facing follow the arrival, like any other.
+            // avatar, so that reset turned the avatar to where the camera
+            // looked just before it left. Home is an ordinary teleport here:
+            // the camera and the facing follow the arrival, like any other.
             self.begin_teleport(dest, show_progress);
             self.send(command);
             true
