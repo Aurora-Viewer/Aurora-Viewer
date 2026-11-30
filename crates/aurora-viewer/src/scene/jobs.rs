@@ -1286,7 +1286,9 @@ mod tests {
         jobs.hold_past_quit(hold, held);
         // counted on this thread, before any job runs
         assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
-        let wait = std::time::Duration::from_secs(10);
+        // (the workers run below normal priority; a loaded runner can keep
+        // one waiting for seconds)
+        let wait = std::time::Duration::from_secs(30);
         // One job per worker, meeting at a barrier: they all get past it
         // only if every worker is free at the same time.
         let workers = jobs.pool.current_num_threads();
@@ -1318,6 +1320,12 @@ mod tests {
         assert!(
             at.duration_since(quit) + slack >= hold,
             "the hold did not last its time past the quit"
+        );
+        // its value is still being dropped: the quit's wait must not end yet
+        assert_eq!(
+            jobs.busy.load(Ordering::Acquire),
+            1,
+            "the hold uncounted before its value was dropped"
         );
         let _ = release.send(());
         let on = dropped.recv_timeout(wait).expect("the hold ended");

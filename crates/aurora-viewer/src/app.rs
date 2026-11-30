@@ -11590,14 +11590,14 @@ impl App {
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
             self.request_exit();
         }
-        // AURORA_DEMO_JOB_HOLD: a job holds the staging memory past the
-        // quit's wait, to see what the quit leaves to the process
+        // AURORA_DEMO_JOB_HOLD: a thread counted with the jobs holds the
+        // staging memory past the quit's wait, to see what the quit leaves to the process
         if self.demo
             && let Some((frame, hold)) = crate::demo::job_hold()
             && self.frame_count == frame
             && let Some(gfx) = &self.gfx
         {
-            log::warn!("AURORA_DEMO_JOB_HOLD: a job holds the staging memory until {hold:?} after the quit begins");
+            log::warn!("AURORA_DEMO_JOB_HOLD: a thread holds the staging memory until {hold:?} after the quit begins");
             self.scene.jobs.hold_past_quit(hold, gfx.renderer.staging_pool());
         }
         // AURORA_DEMO_TELEPORT_ACCESS: a teleport to the eastern neighbour
@@ -26899,7 +26899,9 @@ impl ApplicationHandler for App {
         // reference dropped on its thread during `exit` crashed the viewer
         // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
         // yet are dropped, apart from the disk cache writes; the others run
-        // and are waited for. The decodes running take milliseconds.
+        // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
+        // were skipped from the start of the shutdown, `App::shutdown`. The
+        // decodes running take milliseconds.
         let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being

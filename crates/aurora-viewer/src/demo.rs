@@ -11137,10 +11137,11 @@ pub fn terrain_crossing_step(world: &mut crate::world::World, frame: u64) {
 }
 
 /// `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`, with `AURORA_DEMO` only: at
-/// that frame a background job takes the renderer's staging memory and keeps
-/// it until `<seconds>` (8 by default) after the quit has begun, past the
-/// quit's 5 s wait for the jobs, so that the quit leaves that memory to the
-/// process (`App::exiting`). The frame and the hold.
+/// that frame a thread of its own, counted with the background jobs, takes
+/// the renderer's staging memory and keeps it until `<seconds>` (8 by
+/// default) after the quit has begun, past the quit's 5 s wait for the jobs,
+/// so that the quit leaves that memory to the process (`App::exiting`). The
+/// frame and the hold.
 pub fn job_hold() -> Option<(u64, std::time::Duration)> {
     static HOLD: std::sync::OnceLock<Option<(u64, std::time::Duration)>> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| parse_job_hold(&std::env::var("AURORA_DEMO_JOB_HOLD").ok()?))
