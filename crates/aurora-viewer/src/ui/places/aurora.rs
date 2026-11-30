@@ -1847,7 +1847,7 @@ impl PlacesUi {
 
 /// A modal asking for a name: Some(true) on OK / Enter, Some(false) on
 /// Cancel / Escape.
-fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
+pub(super) fn name_dialog(ctx: &egui::Context, p: &Palette, id: &str, prompt: &str, name: &mut String) -> Option<bool> {
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(id)).show(ctx, |ui| {
         ui.set_width(320.0);
