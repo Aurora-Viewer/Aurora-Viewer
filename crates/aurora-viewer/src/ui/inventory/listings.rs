@@ -101,11 +101,18 @@ impl InventoryUi {
 
     /// The listings window is closed: a listing revealed meanwhile (pasted
     /// from the main inventory) is not scrolled to, nor its folders opened,
-    /// when the user next opens the window. Its selection stays.
+    /// when the user next opens the window. Its selection stays. A New
+    /// Folder's reveal is kept: its name is still open for editing when the
+    /// window opens again (no frame of the closed window ends the rename),
+    /// and its row is opened and scrolled to (`rename_row`).
     pub(crate) fn forget_listings_reveal(&mut self) {
         if let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) {
-            window.state.reveal = None;
-            window.state.reveal_path.clear();
+            let state = &mut window.state;
+            if state.rename.as_ref().is_some_and(|edit| state.reveal == Some(edit.id)) {
+                return;
+            }
+            state.reveal = None;
+            state.reveal_path.clear();
         }
     }
 

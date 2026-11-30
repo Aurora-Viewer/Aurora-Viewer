@@ -636,9 +636,6 @@ fn tag_window_edits(w: &InventoryWindow, actions: &mut [InvAction], range: std::
     }
 }
 
-/// Whether an inventory window stays in the list this frame: open, the main
-/// panel, or closed with a document, confirmation or pending Detach and
-/// Delete of its own still running.
 /// The windows kept past this frame (`keeps_window`). A window that closes
 /// hands its New Folder marks to the main window, which answers for it from
 /// then on (`pane_of`), so that a New Folder waiting on the Marketplace
@@ -650,6 +647,9 @@ pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWi
     windows.retain(keeps_window);
 }
 
+/// Whether an inventory window stays in the list this frame: open, the main
+/// panel, or closed with a document, confirmation or pending Detach and
+/// Delete of its own still running.
 fn keeps_window(w: &InventoryWindow) -> bool {
     w.id == listings::PANEL
         || w.open
@@ -5047,29 +5047,34 @@ mod tests {
     fn a_listing_revealed_while_the_listings_are_closed_is_not_scrolled_to_later() {
         // a listing pasted from the main inventory while the listings window
         // is closed: the window does not jump to it, nor open its folders,
-        // when the user next opens it; it stays selected
-        let mut st = InventoryUi::default();
-        let window = st.take_listings_panel();
-        st.put_listings_panel(window);
-        let pasted = Uuid::from_u128(80);
-        let listings = st.windows.iter_mut().find(|w| w.id == listings::PANEL).expect("listings window");
-        listings.state.reveal = Some(pasted);
-        listings.state.reveal_path.insert(Uuid::from_u128(81));
-        listings.state.selected = Some(pasted);
-        st.forget_listings_reveal();
-        let mut window = st.take_listings_panel();
-        assert_eq!(window.state.reveal, None);
-        assert!(window.state.reveal_path.is_empty());
-        assert_eq!(window.state.selected, Some(pasted), "still selected");
-        // the window's own frame finds nothing to open
-        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
-        let mut panel = listings::Panel {
-            state: &mut window.state,
-            prefs: &mut prefs,
-            facts: &facts,
-            actions: Vec::new(),
-        };
-        assert!(panel.take_reveal().is_empty());
+        // when the user next opens it; it stays selected. A New Folder ("+"
+        // clicked, then the window closed before the server answered) keeps
+        // its reveal: its name opens for editing, opened and scrolled to.
+        let (inv, created) = (Inventory::default(), Uuid::from_u128(80));
+        for renamed in [false, true] {
+            let mut st = InventoryUi::default();
+            let window = st.take_listings_panel();
+            st.put_listings_panel(window);
+            let listings = st.windows.iter_mut().find(|w| w.id == listings::PANEL).expect("listings window");
+            listings.state.show_created(&inv, created);
+            listings.state.reveal_path.insert(Uuid::from_u128(81));
+            if renamed {
+                listings.state.begin_rename(&inv, created);
+            }
+            st.forget_listings_reveal();
+            let mut window = st.take_listings_panel();
+            assert_eq!(window.state.reveal.is_some(), renamed, "renamed: {renamed}");
+            assert_eq!(window.state.selected, Some(created), "still selected, renamed: {renamed}");
+            // the window's own frame opens the folders above a New Folder only
+            let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+            let mut panel = listings::Panel {
+                state: &mut window.state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            assert_eq!(!panel.take_reveal().is_empty(), renamed, "renamed: {renamed}");
+        }
     }
 
     #[test]
