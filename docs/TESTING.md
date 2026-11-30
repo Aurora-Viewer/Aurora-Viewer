@@ -7238,6 +7238,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
 | `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
+| `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A background job holds the staging memory past the quit's 5 s wait for the jobs |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
 | `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
@@ -10145,6 +10146,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (a GPU-drawn terminal, a browser, another viewer) may lose their work or
   close. With the recovery off (`AURORA_GPU_RECOVERY=0`, or Preferences ›
   Graphics) the viewer then closes as after any loss. Once a run.
+- **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
+  that frame a background job takes the renderer's staging memory and keeps
+  it until `<seconds>` (8 by default, decimals allowed) after the quit has
+  begun, longer than the quit's 5 s wait for the jobs. With
+  `AURORA_DEMO_EXIT=quit` (the quit at frame 800), the log says
+  `AURORA_DEMO_JOB_HOLD: a job holds …`, then at the quit `waiting for 1
+  background job(s) before closing`, `1 background job(s) still running
+  after 5 s: left to the process` and `staging pools left to the process: 1
+  of the renderer, 0 of renderers a GPU recovery replaced`; the viewer
+  closes about 5 s after the quit with no crash. With a GPU loss after the
+  hold's frame (`AURORA_DEMO_JOB_HOLD=300 AURORA_DEMO_GPU_LOST=400`), the
+  job holds the replaced renderer's pool, and the line says `1 of renderers
+  a GPU recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand.
 - **`AURORA_GPU_RECOVERY=1` / `=0`**: forces the recovery on or off for the
   launch, whatever Preferences › Graphics › "Reopen after a graphics card
   reset" says (`gpu_recovery`, on by default; `=0` also stops egui's CPU

@@ -532,6 +532,13 @@ impl Jobs {
         }));
     }
 
+    /// Whether the quit has begun, for a job to ask from its thread (the
+    /// demo's `AURORA_DEMO_JOB_HOLD`).
+    pub fn quit_begun(&self) -> impl Fn() -> bool + Send + 'static {
+        let closing = self.closing.clone();
+        move || closing.load(Ordering::Relaxed)
+    }
+
     /// One job per item, queued with a single wake-up of the pool: a burst
     /// of small jobs (the cache reads of a few hundred new textures) costs
     /// the main thread one `spawn` instead of one each.

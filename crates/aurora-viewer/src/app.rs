@@ -11588,6 +11588,24 @@ impl App {
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
             self.request_exit();
         }
+        // AURORA_DEMO_JOB_HOLD: a job holds the staging memory past the
+        // quit's wait, to see what the quit leaves to the process
+        if self.demo
+            && let Some((frame, hold)) = crate::demo::job_hold()
+            && self.frame_count == frame
+            && let Some(gfx) = &self.gfx
+        {
+            let pool = gfx.renderer.staging_pool();
+            let quit_begun = self.scene.jobs.quit_begun();
+            log::warn!("AURORA_DEMO_JOB_HOLD: a job holds the staging memory until {hold:?} after the quit begins");
+            self.scene.jobs.run(move || {
+                while !quit_begun() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(hold);
+                drop(pool);
+            });
+        }
         // AURORA_DEMO_TELEPORT_ACCESS: a teleport to the eastern neighbour
         // (a lure accepted for `lure`), once settled
         if self.demo
@@ -26903,12 +26921,16 @@ impl ApplicationHandler for App {
         // renderers a GPU recovery replaced, which a job started before the
         // loss may still hold.
         if !jobs_done || !live_closed {
-            if let Some(gfx) = &self.gfx {
-                std::mem::forget(gfx.renderer.staging_pool());
-            }
+            let current = self.gfx.as_ref().map(|gfx| std::mem::forget(gfx.renderer.staging_pool())).is_some();
+            let mut replaced = 0;
             for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
                 std::mem::forget(pool);
+                replaced += 1;
             }
+            log::warn!(
+                "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
+                usize::from(current)
+            );
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
