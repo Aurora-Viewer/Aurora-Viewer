@@ -738,7 +738,7 @@ fn a_notice_just_sent_is_not_asked_for_and_reads_as_sent() {
         .and_then(|l| l.first().map(|n| n.id))
         .expect("listed first");
     assert_ne!(sent, real);
-    st.tab = Tab::Notices;
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
     let (_, actions) = texts(&mut st, &world, false);
     let asked: Vec<Uuid> = actions
         .iter()
@@ -748,8 +748,8 @@ fn a_notice_just_sent_is_not_asked_for_and_reads_as_sent() {
         })
         .collect();
     assert_eq!(asked, vec![real], "the grid's newest notice is read first");
-    assert_eq!(st.notices.selected, Some(real));
-    st.notices.selected = Some(sent);
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(sent);
     let (texts, _) = texts(&mut st, &world, false);
     assert!(texts.iter().any(|t| t == "Tonight at the plaza"), "{texts:?}");
     assert!(!has(&texts, "common-loading-2"), "{texts:?}");
@@ -757,7 +757,7 @@ fn a_notice_just_sent_is_not_asked_for_and_reads_as_sent() {
     world.group_data.request_notices(DEMO_GROUP1);
     pump(&mut world);
     let (_, actions) = self::texts(&mut st, &world, false);
-    assert_eq!(st.notices.selected, Some(real));
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(real));
     assert!(
         actions
             .iter()
@@ -776,8 +776,8 @@ fn a_chosen_notice_survives_a_list_arriving_in_packets() {
     let (newest, older) = (list[0].clone(), list[2].id);
     world.group_data.open_notice(DEMO_GROUP1, older);
     pump(&mut world);
-    st.tab = Tab::Notices;
-    st.notices.selected = Some(older);
+    window_of(&mut st, DEMO_GROUP1).show_tab(Tab::Notices);
+    window_of(&mut st, DEMO_GROUP1).notices.selected = Some(older);
     world.group_data.request_notices(DEMO_GROUP1);
     let _ = world.group_data.take_commands();
     world.apply(NetEvent::GroupNotices {
@@ -785,7 +785,7 @@ fn a_chosen_notice_survives_a_list_arriving_in_packets() {
         notices: vec![newest],
     });
     let (_, actions) = texts(&mut st, &world, false);
-    assert_eq!(st.notices.selected, Some(older));
+    assert_eq!(window_of(&mut st, DEMO_GROUP1).notices.selected, Some(older));
     assert!(
         !actions.iter().any(|a| matches!(a, GroupAction::OpenNotice { .. })),
         "nothing else is read"

@@ -400,9 +400,11 @@ impl GroupProfileUi {
     /// Choose a notice of the Notices tab, as a click on its row does (the
     /// demo's captures); the caller asks for it (`GroupAction::OpenNotice`).
     pub fn choose_notice(&mut self, id: Uuid) {
-        self.tab = Tab::Notices;
-        self.notices.selected = Some(id);
-        self.notices.compose = None;
+        if let Some(w) = self.current() {
+            w.show_tab(Tab::Notices);
+            w.notices.selected = Some(id);
+            w.notices.compose = None;
+        }
     }
 
     /// Open the Members tab with a member selected (the demo's captures).
