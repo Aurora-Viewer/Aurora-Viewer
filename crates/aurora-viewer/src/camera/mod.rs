@@ -1646,8 +1646,9 @@ impl Camera {
             }
             return false;
         }
-        // (ending the flycam levels the roll, which FreezeTime keeps: below)
-        let roll = self.roll;
+        // (ending the flycam levels the roll, which FreezeTime keeps: below;
+        // a flycam's tilt is its own, `roll` only follows it at the update)
+        let roll = self.flycam.map_or(self.roll, |flycam| flycam.roll());
         self.clear_flycam();
         // a free camera stays in the region it left
         self.free = None;
@@ -5718,6 +5719,25 @@ mod tests {
         assert!(saved.flycam.is_none() && saved.flycam_lens.is_none());
         assert_eq!(saved.roll, 0.0);
         assert!(tilt(&saved).abs() < 1e-5);
+    }
+
+    /// FreezeTime with the flycam on: the arrival keeps the tilt on screen,
+    /// the flycam's, not a roll step written since the last update.
+    #[test]
+    fn a_frozen_arrival_keeps_the_flycam_tilt_on_screen() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.roll = 0.3;
+        cam.start_flycam(&s, false);
+        let shown = cam.flycam.as_ref().expect("flight").roll();
+        assert!((shown - 0.3).abs() < 1e-4);
+        // a wheel step before the next update
+        cam.roll = 0.5;
+        assert!(!cam.on_teleport_arrival(&s, false, true));
+        assert!(cam.flycam.is_none());
+        assert!((cam.roll - shown).abs() < 1e-6);
     }
 
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region
