@@ -1413,6 +1413,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
+    window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
     rt_switch_demo: Option<crate::demo::rt_switch::RtSwitch>,
     /// AURORA_DEMO_SCULPT_MISSING: a sculpt whose map is missing.
@@ -1901,6 +1903,9 @@ fn apply_test_overrides(settings: &mut Settings) {
     }
     if let Some(v) = std::env::var("AURORA_FSR_QUALITY").ok().and_then(|v| v.parse::<u8>().ok()) {
         settings.fsr_quality = v.min(4);
+    }
+    if let Ok(v) = std::env::var("AURORA_FSR_FG") {
+        settings.fsr_fg = v.trim() == "1";
     }
     if let Some(v) = std::env::var("AURORA_RENDER_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
         settings.render_scale_auto = false;
@@ -2676,6 +2681,11 @@ impl App {
             texture_res_demo: None,
             aa_switch_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::aa_switch::from_env()
+            } else {
+                Vec::new()
+            },
+            window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
+                crate::demo::window_size::from_env()
             } else {
                 Vec::new()
             },
@@ -12601,9 +12611,22 @@ impl App {
         };
         crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
-            log::info!("demo: anti-aliasing {mode} at frame {}", self.frame_count);
-            self.settings.antialiasing = mode;
+            if mode >= 8 {
+                log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
+                self.settings.fsr_fg = mode == 9;
+            } else {
+                log::info!("demo: anti-aliasing {mode} at frame {}", self.frame_count);
+                self.settings.antialiasing = mode;
+            }
             gfx.renderer.apply_settings(self.photo_render_settings());
+        }
+        if let Some((w, h)) = crate::demo::window_size::due(&mut self.window_size_demo, self.frame_count) {
+            log::info!("demo: window size {w}x{h} at frame {}", self.frame_count);
+            // (applied at once, as on Wayland, winit sends no Resized event:
+            // the renderer is told here)
+            if let Some(size) = gfx.window.request_inner_size(winit::dpi::LogicalSize::new(w, h)) {
+                gfx.renderer.resize(size.width, size.height);
+            }
         }
         let tracing = gfx.renderer.rt_tracing();
         if let Some(step) = self

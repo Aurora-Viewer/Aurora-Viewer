@@ -655,6 +655,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
@@ -2492,13 +2495,25 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
         Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
             log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
             features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
+            open(features).map_err(RenderError::Device)
         }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {

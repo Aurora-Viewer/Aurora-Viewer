@@ -760,7 +760,8 @@ Voice is WebRTC only; Vivox is not supported.
 
 **Planned**
 
-- Frame Generation (under investigation).
+- Frame Generation out of its experimental stage (Preferences › Graphics ›
+  Image, Vulkan).
 - Compression for the textures that fast BC7 encoding would harm (they
   stay uncompressed and are decoded at each visit).
 - The water effects out of their experimental stage.

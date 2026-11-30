@@ -2440,6 +2440,17 @@ pub(crate) struct Backend {
     rlva_spheres: Option<crate::rlva::Spheres>,
     /// The motion vectors' view (AURORA_DEBUG_MOTION).
     motion_debug: Option<crate::motion_debug::MotionDebug>,
+    /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
+    /// test modes of AURORA_FG_PROTO.
+    frame_gen: Option<crate::frame_gen::FrameGen>,
+    /// Frame generation is not available on this device (not Vulkan).
+    frame_gen_refused: bool,
+    /// The last change of the window's size: frame generation pauses while
+    /// it keeps changing (`frame_gen::resize_settled`).
+    frame_gen_resized: Option<std::time::Instant>,
+    /// Frame generation is off because video memory refused something
+    /// (`frame_gen::memory_settled`), for its message.
+    frame_gen_memory_full: bool,
     rlva_overlays: Option<crate::rlva::overlay::Overlays>,
     rlva_resolution_divisor: u32,
     rlva_scaled: Option<crate::rlva::resolution::Scaled>,
@@ -4768,6 +4779,11 @@ impl Backend {
             // the interface: without the copy it stays off
             log::info!("presentation: the window's images cannot be copied: no DLSS frame generation");
         }
+        // frame generation's pacing thread copies its frames into the swapchain
+        // images on a queue of its own (frame_gen_present.rs)
+        if crate::frame_gen_present::opened() && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+            surface_usage |= wgpu::TextureUsages::COPY_DST;
+        }
         let config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
             format,
@@ -4775,12 +4791,22 @@ impl Backend {
             width: width.max(1),
             height: height.max(1),
             present_mode,
-            desired_maximum_frame_latency: 2,
+            // frame generation presents two images a drawn frame: more
+            // images, so that the pacing thread does not wait for the
+            // compositor to give one back (`AURORA_FG_SWAPCHAIN_LATENCY`)
+            desired_maximum_frame_latency: if crate::frame_gen_present::opened() {
+                std::env::var("AURORA_FG_SWAPCHAIN_LATENCY")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(4)
+            } else {
+                2
+            },
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
         if !external {
-            crate::present::configure(&surface, &device, &config);
+            crate::present::configure_main(&surface, &device, &config);
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -5488,6 +5514,9 @@ impl Backend {
         let cull = GpuCull::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
+        // (the test modes from the start; the setting's when it is first on)
+        let frame_gen =
+            crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
         let impostors = Impostors::new(
             &device,
             &frame_layout,
@@ -5633,6 +5662,10 @@ impl Backend {
             look_thumbs: None,
             rlva_spheres: None,
             motion_debug,
+            frame_gen,
+            frame_gen_refused: false,
+            frame_gen_resized: None,
+            frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
             rlva_scaled: None,
@@ -8779,6 +8812,9 @@ impl Backend {
         if width == 0 || height == 0 {
             return;
         }
+        if (width, height) != (self.config.width, self.config.height) {
+            self.frame_gen_resized = Some(std::time::Instant::now());
+        }
         self.config.width = width;
         self.config.height = height;
         if !self.external {
@@ -9627,7 +9663,7 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.config);
         log::info!("presentation: the window's surface made again for DLSS frame generation");
         true
     }
@@ -9708,7 +9744,7 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.config);
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -9796,7 +9832,7 @@ impl Backend {
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.config);
             }
         }
     }
@@ -9817,7 +9853,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is left to it (`Presenter::end`), and its
@@ -9841,7 +9877,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.config);
         true
     }
 
@@ -11500,6 +11536,57 @@ impl Backend {
             // (sl-ngx's presenter could not be stopped: its swapchain may
             // still hold the window, which is not the viewer's to draw to)
             None
+        } else if let Some(target) = {
+            // FSR frame generation with the setting: while TAA or FSR writes
+            // the motion vectors, in the window's own frames (not a photo,
+            // another output or VR), with the window in front (`fg_allowed`,
+            // as DLSS frame generation), and not while the window is being
+            // resized: each new size rebuilds its images and its pacing
+            // thread (about 11 ms on top of the swapchain's own rebuild), on
+            // every frame of a drag. It starts again once the size holds.
+            // The test modes always run.
+            // (a swapchain the pacing thread found out of date: configured
+            // again here, the thread that owns the surface)
+            if crate::present::take_main_outdated() && !self.external {
+                crate::present::configure_main(&self.surface, &self.device, &self.config);
+            }
+            if crate::frame_gen::mode().is_none() {
+                // (with TAA or FSR: DLSS has its own frame generation)
+                let wanted = self.settings.fsr_fg
+                    && self.fg_allowed
+                    && self.taa.as_ref().is_some_and(|t| t.dlss.is_none())
+                    && !external_output
+                    && !self.external
+                    && !self.vr.state().engaged()
+                    && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
+                // and not while video memory is full: it gives its own back
+                let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
+                if self.settings.fsr_fg && memory == self.frame_gen_memory_full {
+                    self.frame_gen_memory_full = !memory;
+                    if memory {
+                        log::info!("frame generation: video memory refused nothing for a while, on again");
+                    } else {
+                        log::warn!("frame generation: video memory is full, off for now (its images given back)");
+                    }
+                }
+                let wanted = wanted && memory;
+                if wanted && self.frame_gen.is_none() && !self.frame_gen_refused {
+                    self.frame_gen = crate::frame_gen::FrameGen::for_setting(&self.device, &self.queue);
+                    self.frame_gen_refused = self.frame_gen.is_none();
+                }
+                if let Some(fg) = &mut self.frame_gen {
+                    fg.set_enabled(wanted);
+                }
+            }
+            &mut self.frame_gen
+        }
+        .as_mut()
+        .filter(|_| !self.external)
+        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.surface, &self.config, index))
+        {
+            // frame generation presents it itself, after the
+            // generated frame (frame_gen.rs `present`)
+            Some(FrameTarget::Offscreen(target))
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
@@ -11563,6 +11650,13 @@ impl Backend {
                 if let Some(dlss) = fg_dlss {
                     dlss.fg_end();
                 }
+                stats.presented = true;
+            } else if let Some(fg) = self
+                .frame_gen
+                .as_mut()
+                .filter(|_| snapshot.is_none() && !external_output && !self.external)
+            {
+                fg.present(&self.device, &self.queue, index);
                 stats.presented = true;
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
@@ -16271,6 +16365,44 @@ impl Backend {
             calls.set(calls.get() + 1);
         }
 
+        // frame generation: the scene before the interface
+        if let Some(fg) = &mut self.frame_gen
+            && snapshot.is_none()
+            && !external_output
+            && self
+                .ui_blur
+                .as_ref()
+                .map_or(surface_tex.texture(), |blur| &blur.source)
+                .usage()
+                .contains(wgpu::TextureUsages::COPY_SRC)
+        {
+            let scene_tex = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
+            fg.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                crate::frame_gen::FrameInputs {
+                    index,
+                    scene: scene_tex,
+                    depth: self.targets.ao_depth.as_ref().map_or(&self.targets.depth_ss, |(_, view)| view),
+                    motion: motion_view(
+                        self.motion_now,
+                        &self.targets,
+                        self.taa.as_ref(),
+                        self.prepass_motion.as_ref().map(|(_, v)| v),
+                    ),
+                    render_size: world_size,
+                    reproj: Mat4::from_cols_array_2d(&main.motion_reproj),
+                    proj: f.proj,
+                    jitter: self.taa_jitter,
+                    reset: self.motion_cut,
+                    camera_pos: f.camera_pos,
+                    view: f.view,
+                    time: f.time,
+                },
+            );
+        }
+
         let mut capture = None;
 
         prof.mark("post");
@@ -16926,6 +17058,9 @@ impl Backend {
         self.exposure.after_submit();
         self.histogram.after_submit();
         self.thumbnails.after_submit();
+        if let Some(fg) = &mut self.frame_gen {
+            fg.after_submit();
+        }
         self.drawn_pick.after_submit();
         self.part_pick.after_submit();
         prof.mark("submit");
@@ -17004,6 +17139,17 @@ impl Backend {
             }
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
+        } else if let Some(fg) = self
+            .frame_gen
+            .as_mut()
+            .filter(|_| snapshot.is_none() && !external_output && !self.external)
+        {
+            fg.present(&self.device, &self.queue, index);
+            stats.presented = true;
+            // (the real image reaches the screen later: the pacing thread's
+            // mean delay added)
+            let added = fg.added_latency_ms();
+            stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0 + added);
         }
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
