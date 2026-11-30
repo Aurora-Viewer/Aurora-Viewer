@@ -400,8 +400,10 @@ impl App {
         editor: Uuid,
         undo: Undo,
     ) {
-        // a "+" New Folder's mark goes with this change only, sent or not
-        let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
+        // a "+" New Folder's marks go with this change only, sent or not
+        let pane = self.inventory_pane(editor);
+        let in_all = std::mem::take(&mut pane.new_folder_in_all);
+        let new_folder = std::mem::take(&mut pane.new_folder);
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -436,14 +438,7 @@ impl App {
         }
         self.inventory_ui.pending_refresh.clone_from(&change.refresh);
         let pane = self.inventory_pane(editor);
-        pane.created_selection = change.operations.iter().find_map(|op| {
-            if let aurora_net::inventory::operations::Operation::Folder { id, .. } = op {
-                Some(*id)
-            } else {
-                None
-            }
-        });
-        pane.created_in_all = in_all.is_some() && in_all == pane.created_selection;
+        pane.expect_created(&change, in_all, new_folder);
         pane.message.clear();
         // RLVa judges a Delete's moves to the Trash as removals
         if delete {
@@ -1029,12 +1024,7 @@ impl App {
                 }
                 let inv = &self.world.inventory;
                 let pane = pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor);
-                if let Some(id) = pane.created_selection.and_then(|id| reply.created.get(&id))
-                    && !pane.select_created_listing(inv, *id)
-                {
-                    pane.show_created(inv, *id);
-                    pane.begin_rename(inv, *id);
-                }
+                pane.finish_created(inv, &reply.created);
                 pane.message.clear();
             }
             Err(reason) => {
@@ -1057,6 +1047,8 @@ impl App {
         self.dual_inventory_ui.created_selection = None;
         self.inventory_ui.created_in_all = false;
         self.dual_inventory_ui.created_in_all = false;
+        self.inventory_ui.created_rename = false;
+        self.dual_inventory_ui.created_rename = false;
         self.inventory_mutation_editor = None;
         for w in &mut self.inventory_ui.windows {
             // the folder window that made the change keeps its own message
@@ -1065,6 +1057,7 @@ impl App {
             }
             w.state.created_selection = None;
             w.state.created_in_all = false;
+            w.state.created_rename = false;
         }
     }
 

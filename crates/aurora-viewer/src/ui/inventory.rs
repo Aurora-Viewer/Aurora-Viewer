@@ -7,7 +7,8 @@
 //   llcommon/llassettype.cpp, llcommon/llassettype.h,
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterchangeitemthumbnail.cpp,
-//   newview/llfloaterchangeitemthumbnail.h, newview/llfloaterproperties.cpp,
+//   newview/llfloaterchangeitemthumbnail.h,
+//   newview/llfloatermarketplacelistings.cpp, newview/llfloaterproperties.cpp,
 //   newview/llfloaterproperties.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
 //   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, llui/llfolderview.cpp,
@@ -901,6 +902,12 @@ pub struct InventoryUi {
     pub new_folder_in_all: Option<Uuid>,
     /// The pending change's folder is shown that way (`show_created`).
     pub created_in_all: bool,
+    /// Client folder ID of a New Folder command (`context::new_folder`, the
+    /// Marketplace listings' "+"): the one kind of created folder whose name
+    /// opens for editing (`finish_created`).
+    pub new_folder: Option<Uuid>,
+    /// The pending change's folder is `new_folder`'s.
+    pub created_rename: bool,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1338,6 +1345,41 @@ impl InventoryUi {
             }
         });
         (parent.unwrap_or(root), true)
+    }
+
+    /// A change about to be sent from this pane: its first new folder is
+    /// selected once the server answers (`finish_created`), shown on the
+    /// All tab when it is `in_all`'s, renamed when it is `new_folder`'s
+    /// (the marks the command left, taken whether the change is sent or
+    /// not).
+    pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, new_folder: Option<Uuid>) {
+        self.created_selection = change.operations.iter().find_map(|op| match op {
+            aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
+            _ => None,
+        });
+        self.created_in_all = in_all.is_some() && in_all == self.created_selection;
+        self.created_rename = new_folder.is_some() && new_folder == self.created_selection;
+    }
+
+    /// The change `expect_created` saw was accepted (`created`: the
+    /// server's ids of its new folders): its folder is selected, in the
+    /// Marketplace listings window for a listing. Only a New Folder's opens
+    /// its name for editing: Firestorm asks for that (`setNeedsAutoRename`)
+    /// for what a New menu creates (menu_create_inventory_item,
+    /// indra/newview/llviewerinventory.cpp; the Marketplace listings' "+",
+    /// llfloatermarketplacelistings.cpp), never for a pasted, dropped or
+    /// copied folder, whatever it holds (#5375).
+    pub fn finish_created(&mut self, inv: &Inventory, created: &HashMap<Uuid, Uuid>) {
+        let Some((client, id)) = self.created_selection.and_then(|client| Some((client, *created.get(&client)?))) else {
+            return;
+        };
+        if self.select_created_listing(inv, client, id, self.created_rename) {
+            return;
+        }
+        self.show_created(inv, id);
+        if self.created_rename {
+            self.begin_rename(inv, id);
+        }
     }
 
     /// A folder this window just created: select it, by the Legacy
@@ -4711,6 +4753,131 @@ mod tests {
         set_tab(&mut st, &prefs, RECENT_TAB);
         st.show_created(&inv, id(20));
         assert_eq!(st.tab, RECENT_TAB, "the next folder keeps the tab again");
+    }
+
+    /// What `App::submit_inventory_edit` and `inventory_result` do around a
+    /// change with no item to copy: the New Folder marks go with it, then the
+    /// folder it created is shown (and renamed, for a New Folder).
+    fn created_by(inv: &mut Inventory, st: &mut InventoryUi, change: Mutation) -> Uuid {
+        use aurora_net::inventory::operations::Operation;
+        let in_all = std::mem::take(&mut st.new_folder_in_all);
+        let new_folder = std::mem::take(&mut st.new_folder);
+        st.expect_created(&change, in_all, new_folder);
+        let Some(Operation::Folder { id, .. }) = change.operations.first() else {
+            panic!("the change creates a folder first");
+        };
+        let id = *id;
+        assert!(change.copies.is_empty(), "nothing to copy: the branch of #5375");
+        let agent = inv.owner;
+        let reply = rules::demo_mutate(inv, agent, change).expect("the demo applies the change");
+        assert!(reply.copies.is_empty());
+        st.finish_created(inv, &reply.created);
+        id
+    }
+
+    #[test]
+    fn a_pasted_folder_with_nothing_to_copy_is_selected_without_a_rename() {
+        // #5375: Firestorm never renames a pasted folder; only a folder the
+        // user creates (setNeedsAutoRename) opens its name for editing
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let (empty, look, link) = (Uuid::from_u128(40), Uuid::from_u128(41), Uuid::from_u128(42));
+        folder(&mut inv, empty, root, "Empty", -1);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.add_items(vec![aurora_net::inventory::InvItem {
+            id: link,
+            parent: look,
+            owner: ids.agent,
+            name: "Shirt".into(),
+            asset_type: 24,
+            inv_type: 5,
+            asset_id: ids.shirt,
+            owner_mask: 0x7fff_ffff,
+            ..Default::default()
+        }]);
+        inv.generation += 1;
+        let none = HashSet::new();
+        for source in [empty, look] {
+            let change = rules::paste(&inv, &[source], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+            let mut st = InventoryUi {
+                // a New Folder whose change never went: its mark is not this one
+                new_folder: Some(Uuid::new_v4()),
+                ..Default::default()
+            };
+            let id = created_by(&mut inv, &mut st, change);
+            assert_ne!(id, source, "a copy");
+            assert_eq!(st.selected, Some(id), "the copy of {source} is selected");
+            assert!(st.rename.is_none(), "the copy of {source} is not renamed");
+        }
+    }
+
+    #[test]
+    fn a_new_folder_opens_its_name_for_editing() {
+        use crate::world::inventory::undo::tests_support::fixture;
+        let (mut inv, ids) = fixture();
+        let none = HashSet::new();
+        for group in [false, true] {
+            let mut st = InventoryUi::default();
+            let mut actions = Vec::new();
+            if group {
+                // Create folder from selection, named in place
+                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none, &none));
+            } else {
+                context::new_folder(&mut st, &mut actions, ids.objects, false);
+            }
+            let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+                panic!("one inventory change");
+            };
+            let id = created_by(&mut inv, &mut st, change);
+            assert_eq!(st.selected, Some(id));
+            assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
+            assert!(st.new_folder.is_none(), "used once");
+        }
+    }
+
+    #[test]
+    fn a_folder_created_in_the_listings_is_renamed_only_after_its_plus() {
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, _) = fixture();
+        let root = inv.root;
+        let listings = Uuid::from_u128(50);
+        folder(
+            &mut inv,
+            listings,
+            root,
+            "Marketplace Listings",
+            crate::world::marketplace::LISTINGS,
+        );
+        inv.generation += 1;
+        for plus in [false, true] {
+            let mut st = InventoryUi::default();
+            let mut window = st.take_listings_panel();
+            let change = rules::create_folder(listings, "Listing").expect("a folder");
+            let Some(aurora_net::inventory::operations::Operation::Folder { id: client, .. }) = change.operations.first() else {
+                panic!("a folder");
+            };
+            if plus {
+                window.state.new_folder = Some(*client);
+            }
+            st.put_listings_panel(window);
+            st.expect_created(&change, None, None);
+            // the server's id differs from the one the change asked for
+            let id = Uuid::new_v4();
+            folder(&mut inv, id, listings, "Listing", -1);
+            inv.generation += 1;
+            st.finish_created(&inv, &HashMap::from([(*client, id)]));
+            let panel = &st
+                .windows
+                .iter()
+                .find(|w| w.id == listings::PANEL)
+                .expect("the listings window")
+                .state;
+            assert_eq!(panel.selected, Some(id));
+            assert_eq!(panel.rename.as_ref().map(|r| r.id), plus.then_some(id), "plus: {plus}");
+            assert!(panel.new_folder.is_none(), "used once");
+            assert!(st.rename.is_none() && st.selected.is_none(), "the main inventory is left as it was");
+        }
     }
 
     #[test]

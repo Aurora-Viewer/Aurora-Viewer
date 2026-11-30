@@ -26157,6 +26157,10 @@ impl ApplicationHandler for App {
                         if let Ok(change) =
                             crate::world::inventory::actions::create_folder(id, crate::text_validation::default_name("common-new-folder"))
                         {
+                            // a New Folder, so its name opens for editing (#5375)
+                            if let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first() {
+                                self.inventory_ui.new_folder = Some(*id);
+                            }
                             self.apply_inventory_action(ui::inventory::InvAction::Edit(change));
                         }
                     } else if matches!(view.as_str(), "new-script" | "new-note") {

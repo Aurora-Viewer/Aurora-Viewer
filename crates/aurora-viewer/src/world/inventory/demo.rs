@@ -615,6 +615,7 @@ pub fn target(view: &str, inv: &Inventory) -> Option<Uuid> {
         | "clipboard-copy"
         | "clipboard-cut"
         | "clipboard-folder"
+        | "clipboard-empty-folder"
         | "delete-confirm"
         | "aurora-delete-confirm"
         | "aurora-delete-confirm-medium"

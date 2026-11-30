@@ -1330,10 +1330,7 @@ pub(super) fn execute(
         Command::Extra(command) => extra::execute(command, ui, inv, st, prefs, facts, actions),
         Command::Invoke(action) => actions.push(action),
         // nil: from Recent, Worn or Favorites, at the top
-        Command::Folder(id) => submit(rules::create_folder(
-            if id.is_nil() { inv.root } else { id },
-            crate::text_validation::default_name("common-new-folder"),
-        )),
+        Command::Folder(id) => super::context::new_folder(st, actions, if id.is_nil() { inv.root } else { id }, false),
         Command::Upload(slot, id) => prefs.upload_folders[slot] = id,
         Command::Empty(id) => st.dialog = Some(EditDialog::Empty(id)),
         Command::DefaultFolder(ids) => {
@@ -1420,7 +1417,7 @@ pub(super) fn execute(
             st.find_links(id);
         }
         Command::Replace(id) => st.begin_replace_links(id),
-        Command::Group(ids) => submit(rules::group(inv, &ids, &prefs.protected, &facts.worn)),
+        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected, &facts.worn)),
         Command::Ungroup(id) => st.dialog = Some(EditDialog::Ungroup(id)),
         Command::Favorite(ids, favorite) => submit(if ids.len() == 1 {
             rules::toggle_favorite(inv, ids[0])

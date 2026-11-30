@@ -80,14 +80,23 @@ pub(super) fn restrict(c: &mut context_catalog::Catalog, inv: &Inventory, id: Uu
 }
 
 impl InventoryUi {
-    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, id: Uuid) -> bool {
+    /// A folder just created under the Marketplace listings (`id`, the
+    /// server's; `client`, the id the change asked for) is selected in the
+    /// listings window; its name opens for editing when the change was a
+    /// New Folder (`rename`, or the window's own "+", which leaves its mark
+    /// in that window's `new_folder`), never for a paste or a drop.
+    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, client: Uuid, id: Uuid, rename: bool) -> bool {
         if !crate::world::marketplace::root(inv).is_some_and(|root| rules::under(inv, id, root)) {
             return false;
         }
         let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) else {
             return false;
         };
-        window.state.begin_rename(inv, id);
+        if window.state.new_folder.take() == Some(client) || rename {
+            window.state.begin_rename(inv, id);
+        } else {
+            window.state.show_created(inv, id);
+        }
         true
     }
 
