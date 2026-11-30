@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llcofwearables.cpp, newview/llcofwearables.h,
+//   newview/llinventoryfunctions.cpp, newview/lloutfitgallery.cpp,
+//   newview/lloutfitgallery.h, newview/lloutfitslist.cpp,
+//   newview/lloutfitslist.h, newview/llpaneloutfitedit.cpp,
+//   newview/llpaneloutfitedit.h, newview/llpaneloutfitsinventory.cpp,
+//   newview/llpaneloutfitsinventory.h, newview/llpanelwearing.cpp,
+//   newview/llpanelwearing.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llsidepanelappearance.cpp, newview/llsidepanelappearance.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 
@@ -5342,6 +5370,61 @@ mod tests {
             matches!(actions.as_slice(), [Action::ShowOriginal(id)] if *id == target),
             "{actions:?}"
         );
+    }
+
+    /// RlvBehaviourToggleHandler<RLV_BHVR_SHOWINV>::onCommandToggle
+    /// (indra/newview/rlvhandler.cpp) disables the "My Outfits" tab button
+    /// alone: a click on the gallery tab opens the gallery, and a click on the
+    /// list tab changes nothing. The tab is read on the click's own frame:
+    /// the next `draw` would put a wrongly opened list back
+    /// (`follow_showinv`), and the test would pass either way. Once the
+    /// restriction is lifted, the same click opens the list.
+    #[test]
+    fn rlva_showinv_gallery_tab_is_clickable_and_outfits_tab_is_not() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        world.rlva.configure(true);
+        let command = aurora_net::ChatMessage {
+            from_name: String::new(),
+            source_id: Uuid::from_u128(9000),
+            owner_id: Uuid::from_u128(1),
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@showinv=n".into(),
+        };
+        assert!(world.rlva.receive(&command));
+        let mut st = AppearanceUi::default();
+        st.open(2, false);
+        for _ in 0..5 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let gallery = aurora_i18n::tr!("ui-appearance-outfit-gallery");
+        let list = aurora_i18n::tr!("ui-appearance-outfits");
+        let pos = label_position(&ctx, &mut world, &mut st, gallery);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the gallery tab opens under @showinv");
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let pos = label_position(&ctx, &mut world, &mut st, list);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 0, "the list tab refuses the click under @showinv");
+        let clear = aurora_net::ChatMessage {
+            message: "@clear".into(),
+            ..command
+        };
+        assert!(world.rlva.receive(&clear));
+        for _ in 0..4 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+        let pos = label_position(&ctx, &mut world, &mut st, list);
+        modified_click(&ctx, &mut world, &mut st, pos, egui::Modifiers::NONE, egui::PointerButton::Primary);
+        assert_eq!(st.tab, 1, "the same click opens the list once @showinv is lifted");
     }
 
     #[test]

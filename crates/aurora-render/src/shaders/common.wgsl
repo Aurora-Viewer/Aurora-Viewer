@@ -1,3 +1,84 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/aoUtil.glsl,
+//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsV.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llsettingsvo.cpp, newview/llsettingsvo.h,
+//   llinventory/llsettingswater.cpp, llinventory/llsettingswater.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, newview/llvowlsky.cpp,
+//   newview/llvowlsky.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl,
+//   newview/app_settings/shaders/class2/deferred/pbralphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowUtil.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyV.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl,
+//   newview/app_settings/shaders/class3/environment/waterF.glsl,
+//   newview/app_settings/shaders/class1/environment/waterFogF.glsl
+//     Copyright (C) 2005-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// Parts of this shader are taken, through Firestorm's shaders, from Sascha
+// Willems' Vulkan glTF reference implementation
+// (https://github.com/SaschaWillems/Vulkan-glTF-PBR), MIT License:
+//
+// Copyright (c) 2018 Sascha Willems
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+// The intersection of spherical caps, the cone specular occlusion and the
+// geometric specular anti-aliasing below follow Google's Filament
+// (https://github.com/google/filament), rewritten in WGSL.
+// Copyright (C) 2018 The Android Open Source Project.
+// Licensed under the Apache License, Version 2.0 (the "License"); you may not
+// use these parts except in compliance with the License. You may obtain a copy
+// of the License at http://www.apache.org/licenses/LICENSE-2.0 (the text is
+// also in THIRD-PARTY-LICENSES.md). Unless required by applicable law or agreed
+// to in writing, software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express
+// or implied. See the License for the specific language governing permissions
+// and limitations under the License.
+
 enable wgpu_binding_array;
 
 // Shared declarations for Aurora Viewer shaders.

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h
+//     Copyright (C) 2012-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Experiences: their details and the agent's permission for each of them,
 //! like LLExperienceCache (indra/llmessage/llexperiencecache.cpp, Firestorm,
 //! originally LGPL 2.1). `GetExperienceInfo` gives the details of a batch

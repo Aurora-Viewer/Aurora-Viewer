@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertoybox.cpp, newview/llfloatertoybox.h,
+//   llui/lltoolbar.cpp, llui/lltoolbar.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Toolbar customization after LLToolBar::handleRightMouseDown,
 //! LLToolBarView::handleDropTool and LLFloaterToybox (indra/llui/lltoolbar.cpp,
 //! indra/newview/{lltoolbarview,llfloatertoybox}.cpp, originally LGPL 2.1).
@@ -21,6 +34,7 @@ mod drop_preview;
 pub(crate) mod edit_mode;
 mod editor;
 pub(crate) mod floating;
+mod history;
 pub(crate) mod native_context;
 pub(crate) mod notecards;
 pub(crate) mod notice;
@@ -903,6 +917,12 @@ pub struct ToolbarUi {
     /// The Preferences shortcuts (given by the app while the shortcut window
     /// is open), for its warnings.
     pub keybinds: Option<crate::keybinds::KeyBindings>,
+    /// Undo and redo while the interface is edited (`history`), and the
+    /// one asked for by the editor's title buttons this frame, and the
+    /// preferences of an interface loaded that an undo or redo takes back.
+    history: history::History,
+    history_request: Option<crate::keybinds::EditHistory>,
+    load_back: Option<history::Load>,
 }
 
 impl ToolbarUi {

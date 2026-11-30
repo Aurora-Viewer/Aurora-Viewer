@@ -387,6 +387,10 @@ fn rail_ui(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, out: &mut Vec<Action
                     draw::text(ui, aurora_i18n::number(f64::from(fps), 0), 22.0, fps_color(p, fps));
                     if let Some(s) = &last {
                         draw::text(ui, fmt::ms(f64::from(s.frame_ms)), draw::SMALL, p.muted);
+                        if let Some(shown) = s.fg_shown_fps {
+                            draw::text(ui, aurora_i18n::number(f64::from(shown), 0), draw::SMALL, p.muted);
+                            crate::ui::perf::fg_tag(ui, p, draw::SMALL, fps_color(p, shown));
+                        }
                     }
                 });
                 let fps_series = m.history.series(|pt| Some(f64::from(pt.fps)));
@@ -465,6 +469,20 @@ fn rail_sub(tab: Tab, m: &Monitor, s: &Snapshot) -> String {
             Some(d) => tr!("monitor-rail-region", dilation = aurora_i18n::number(f64::from(d), 2)),
             None => tr!("monitor-no-region-stats").to_owned(),
         },
+    }
+}
+
+/// The frames drawn a second, and the frames shown beside them while
+/// frame generation shows frames, short enough for a narrow tile
+/// (`30 FPS/60`, frame generation's tag after it).
+fn fps_text(s: &Snapshot) -> String {
+    let fps = aurora_i18n::number(f64::from(s.fps), 0);
+    match s.fg_shown_fps {
+        Some(shown) => {
+            let shown = aurora_i18n::number(f64::from(shown), 0);
+            aurora_i18n::tr!("monitor-fps-shown", fps = fps.as_str(), shown = shown.as_str())
+        }
+        None => aurora_i18n::tr!("monitor-fps", fps = fps.as_str()),
     }
 }
 
