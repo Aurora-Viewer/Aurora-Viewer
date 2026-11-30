@@ -179,6 +179,15 @@ impl Surfaces {
         packet: Packet,
     ) {
         for change in packet.changes {
+            // a device lost by a change of this packet (a window whose
+            // swapchain lost it): the rest goes as a packet after a loss
+            // does (`draw_outside`), and the windows kept, the one that lost
+            // it too, wait for the recovery to leave their surfaces to the
+            // process (`leak`): a close here would destroy one under a
+            // swapchain the loss may have left
+            if lost.get() {
+                return;
+            }
             match change {
                 Change::Open {
                     key,
