@@ -268,6 +268,26 @@ fn a_right_click_elsewhere_opens_nothing() {
 }
 
 #[test]
+fn a_lifted_field_accepts_only_its_registered_host_in_the_current_pass() {
+    let ctx = Context::default();
+    let field = Id::unique(FIELD);
+    let layer = egui::LayerId::new(egui::Order::Middle, Id::unique("lifted"));
+    let host = egui::LayerId::new(egui::Order::Middle, Id::unique("host"));
+    let other = egui::LayerId::new(egui::Order::Middle, Id::unique("other"));
+    assert!(field_layer_matches(&ctx, field, layer, Some(layer)));
+    assert!(!field_layer_matches(&ctx, field, layer, Some(host)));
+    register_host_layer(&ctx, field, layer, host);
+    assert!(field_layer_matches(&ctx, field, layer, Some(host)));
+    assert!(!field_layer_matches(&ctx, field, layer, Some(other)));
+    assert!(!field_layer_matches(&ctx, field, layer, None));
+    assert!(!field_layer_matches(&ctx, Id::unique("other field"), layer, Some(host)));
+    assert!(!field_layer_matches(&ctx, field, other, Some(host)));
+    let mut output = ctx.run_ui(RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    assert!(!field_layer_matches(&ctx, field, layer, Some(host)));
+}
+
+#[test]
 fn a_misspelled_word_gets_its_suggestions() {
     crate::spelling::tests::ready();
     let mut b = Bench::new("Hello wrold", Kind::Spelled);
