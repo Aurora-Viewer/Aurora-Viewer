@@ -596,7 +596,7 @@ impl ListingsUi {
                 // its name opens for editing once it exists, as Firestorm's
                 // setNeedsAutoRename after createNewCategory here; a paste or
                 // a drop into the listings never does (#5375)
-                panel.state.new_folder = Some(id);
+                panel.state.new_folders.insert(id);
             }
             // onAuditButtonClicked: the whole listings, nothing changed
             if widgets::icon_button(ui, p, "clipboard-text-filled", aurora_i18n::tr!("marketplace-listings-audit"), true) {
@@ -672,6 +672,7 @@ impl ListingsUi {
             })
             .inner;
         if !renaming {
+            panel.scroll_revealed(ui, id, &response);
             panel.drag_source(ui, id, true, &response);
             panel.interact(ui, inv, id, &response);
             if response.double_clicked() {

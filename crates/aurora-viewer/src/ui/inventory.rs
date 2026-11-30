@@ -902,12 +902,15 @@ pub struct InventoryUi {
     pub new_folder_in_all: Option<Uuid>,
     /// The pending change's folder is shown that way (`show_created`).
     pub created_in_all: bool,
-    /// Client folder ID of a New Folder command (`context::new_folder`, the
-    /// Marketplace listings' "+") or of Create folder from selection
-    /// (`context::submit_named`): the one kind of created folder whose name
-    /// opens for editing (`finish_created`).
-    pub new_folder: Option<Uuid>,
-    /// The pending change's folder is `new_folder`'s.
+    /// Client folder IDs of New Folder commands (`context::new_folder`, the
+    /// Marketplace listings' "+"), Create folder from selection and New
+    /// Outfit (`context::submit_named`): the one kind of created folder
+    /// whose name opens for editing (`finish_created`). Each is taken by the
+    /// change that creates its folder (`take_new_folder`), never by another
+    /// one sent first; the ID of a change the Marketplace listings refused
+    /// or the user cancelled stays here, matching no other folder.
+    pub new_folders: HashSet<Uuid>,
+    /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
     pub merchant_requested: bool,
     pub merchant: bool,
@@ -1348,24 +1351,30 @@ impl InventoryUi {
         (parent.unwrap_or(root), true)
     }
 
+    /// Whether `change`'s first new folder is a New Folder's (`new_folders`),
+    /// its mark taken whether the change is then sent or not: a second New
+    /// Folder before the first one is sent, or another change sent while a
+    /// New Folder waits on the Marketplace listings' question, leaves it.
+    pub fn take_new_folder(&mut self, change: &Mutation) -> bool {
+        created_folder(change).is_some_and(|id| self.new_folders.remove(&id))
+    }
+
     /// A change about to be sent from this pane: its first new folder is
     /// selected once the server answers (`finish_created`), shown on the
-    /// All tab when it is `in_all`'s, renamed when it is `new_folder`'s
-    /// (the marks the command left, taken whether the change is sent or
-    /// not).
-    pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, new_folder: Option<Uuid>) {
-        self.created_selection = change.operations.iter().find_map(|op| match op {
-            aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
-            _ => None,
-        });
+    /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
+    /// the change is sent or not), renamed when it is a New Folder's
+    /// (`rename`, from `take_new_folder`).
+    pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
+        self.created_selection = created_folder(change);
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
-        self.created_rename = new_folder.is_some() && new_folder == self.created_selection;
+        self.created_rename = rename && self.created_selection.is_some();
     }
 
     /// The change `expect_created` saw was accepted (`created`: the
     /// server's ids of its new folders): its folder is selected, in the
-    /// Marketplace listings window for a listing. Only a New Folder's, or
-    /// Create folder from selection's, opens its name for editing:
+    /// Marketplace listings window for a listing. Only a New Folder's, a
+    /// New Outfit's or Create folder from selection's opens its name for
+    /// editing:
     /// Firestorm asks for that (`setNeedsAutoRename`) for what a New menu
     /// creates (menu_create_inventory_item,
     /// indra/newview/llviewerinventory.cpp; the Marketplace listings' "+",
@@ -2344,6 +2353,15 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
 // LLFolderView::arrange/reshape (indra/llui/llfolderview.cpp): long labels
 // enlarge the scrollable document, rather than the surrounding floater.
 use tree::{height as list_height, scroll as list_scroll};
+
+/// The client ID of the first folder `change` creates: the one selected
+/// once it exists (`InventoryUi::expect_created`).
+fn created_folder(change: &Mutation) -> Option<Uuid> {
+    change.operations.iter().find_map(|op| match op {
+        aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
+        _ => None,
+    })
+}
 
 fn scroll_to_row(ui: &egui::Ui, row: &egui::Response, align: egui::Align) {
     // Reveal vertically while keeping folder carets and the start of names in
@@ -4763,8 +4781,8 @@ mod tests {
     fn created_by(inv: &mut Inventory, st: &mut InventoryUi, change: Mutation) -> Uuid {
         use aurora_net::inventory::operations::Operation;
         let in_all = std::mem::take(&mut st.new_folder_in_all);
-        let new_folder = std::mem::take(&mut st.new_folder);
-        st.expect_created(&change, in_all, new_folder);
+        let rename = st.take_new_folder(&change);
+        st.expect_created(&change, in_all, rename);
         let Some(Operation::Folder { id, .. }) = change.operations.first() else {
             panic!("the change creates a folder first");
         };
@@ -4804,7 +4822,7 @@ mod tests {
             let change = rules::paste(&inv, &[source], ids.objects, false, false, &none, &none).expect("the paste is allowed");
             let mut st = InventoryUi {
                 // a New Folder whose change never went: its mark is not this one
-                new_folder: Some(Uuid::new_v4()),
+                new_folders: HashSet::from([Uuid::new_v4()]),
                 ..Default::default()
             };
             let id = created_by(&mut inv, &mut st, change);
@@ -4834,8 +4852,45 @@ mod tests {
             let id = created_by(&mut inv, &mut st, change);
             assert_eq!(st.selected, Some(id));
             assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
-            assert!(st.new_folder.is_none(), "used once");
+            assert!(st.new_folders.is_empty(), "used once");
         }
+    }
+
+    #[test]
+    fn a_new_folder_keeps_its_rename_past_other_changes() {
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let (empty, root) = (Uuid::from_u128(40), inv.root);
+        folder(&mut inv, empty, root, "Empty", -1);
+        inv.generation += 1;
+        let none = HashSet::new();
+        let mut st = InventoryUi::default();
+        // two Ctrl+Shift+N in one frame: the first is sent, the second
+        // refused as busy; the first one's name still opens
+        let mut actions = Vec::new();
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        let Ok([InvAction::Edit(first), InvAction::Edit(second)]) = <[InvAction; 2]>::try_from(actions) else {
+            panic!("two inventory changes");
+        };
+        let id = created_by(&mut inv, &mut st, first);
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "the first New Folder");
+        assert!(st.take_new_folder(&second), "the refused one takes its own mark");
+        assert!(st.new_folders.is_empty());
+        // a New Folder waiting on the Marketplace listings' question while
+        // a paste is sent: the paste is not renamed, the New Folder still is
+        let mut st = InventoryUi::default();
+        let mut actions = Vec::new();
+        context::new_folder(&mut st, &mut actions, ids.objects, false);
+        let Ok([InvAction::Edit(waiting)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+        let paste = rules::paste(&inv, &[empty], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, paste);
+        assert_eq!(st.selected, Some(pasted));
+        assert!(st.rename.is_none(), "the paste is not renamed");
+        let id = created_by(&mut inv, &mut st, waiting);
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "the New Folder, once confirmed");
     }
 
     #[test]
@@ -4860,22 +4915,20 @@ mod tests {
                 panic!("a folder");
             };
             if plus {
-                window.state.new_folder = Some(*client);
+                window.state.new_folders.insert(*client);
             }
             st.put_listings_panel(window);
             // the window's changes are sent from the main pane, which takes
             // the mark with the change (`submit_inventory_edit`)
-            let new_folder = std::mem::take(&mut st.new_folder);
-            st.expect_created(&change, None, new_folder);
+            let rename = st.take_new_folder(&change);
+            st.expect_created(&change, None, rename);
             // a second "+" while the first is on its way: refused, its mark
             // taken with it, the first one's rename kept
+            let second = rules::create_folder(listings, "Listing").expect("a folder");
             let mut window = st.take_listings_panel();
-            window.state.new_folder = Some(Uuid::new_v4());
+            window.state.new_folders.extend(created_folder(&second));
             st.put_listings_panel(window);
-            assert!(
-                std::mem::take(&mut st.new_folder).is_some(),
-                "the second mark reaches the main pane"
-            );
+            assert!(st.take_new_folder(&second), "the second mark reaches the main pane");
             // the server's id differs from the one the change asked for
             let id = Uuid::new_v4();
             folder(&mut inv, id, listings, "Listing", -1);
@@ -4885,7 +4938,7 @@ mod tests {
             let panel = &mut window.state;
             assert_eq!(panel.selected, Some(id));
             assert_eq!(panel.rename.as_ref().map(|r| r.id), plus.then_some(id), "plus: {plus}");
-            assert!(panel.new_folder.is_none(), "used once");
+            assert!(panel.new_folders.is_empty() && st.new_folders.is_empty(), "used once");
             assert!(st.rename.is_none() && st.selected.is_none(), "the main inventory is left as it was");
             // the listing's ancestors open once, and can be closed again
             let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
@@ -4898,6 +4951,47 @@ mod tests {
             assert_eq!(listings_panel.take_reveal().contains(&listings), !plus, "plus: {plus}");
             assert!(listings_panel.take_reveal().is_empty(), "taken once");
         }
+    }
+
+    #[test]
+    fn a_listing_pasted_out_of_view_is_scrolled_to_once() {
+        // the Marketplace listings window has no rename row for a pasted
+        // listing: its row scrolls itself into view (`Panel::scroll_revealed`)
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let mut st = InventoryUi {
+            reveal: Some(Uuid::from_u128(80)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let mut offset = 0.0;
+        for _ in 0..3 {
+            let mut panel = listings::Panel {
+                state: &mut st,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                offset = egui::ScrollArea::vertical()
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        for row in 0..100u128 {
+                            let response = ui.allocate_response(egui::vec2(200.0, 20.0), egui::Sense::click());
+                            panel.scroll_revealed(ui, Uuid::from_u128(row), &response);
+                        }
+                    })
+                    .state
+                    .unclamped_offset()
+                    .y;
+            }));
+        }
+        assert!(offset > 70.0 * 20.0, "the row is in view: {offset}");
+        assert!(st.reveal.is_none(), "once, so the list can be scrolled away again");
     }
 
     #[test]

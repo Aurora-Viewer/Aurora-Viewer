@@ -185,16 +185,16 @@ pub(super) fn new_folder(st: &mut InventoryUi, actions: &mut Vec<InvAction>, par
 }
 
 /// A change whose first operation creates a folder the user names next
-/// (New Folder, Create folder from selection): once it exists, its name
-/// opens for editing (`InventoryUi::finish_created`). Firestorm asks for
-/// the name of a folder made from the selection in a dialog before
-/// creating it (move_items_to_new_subfolder); Aurora names it in place,
-/// as a New Folder.
+/// (New Folder, Create folder from selection, New Outfit): once it exists,
+/// its name opens for editing (`InventoryUi::finish_created`). Firestorm
+/// asks for the name of a folder made from the selection in a dialog
+/// before creating it (move_items_to_new_subfolder); Aurora names it in
+/// place, as a New Folder.
 pub(super) fn submit_named(st: &mut InventoryUi, actions: &mut Vec<InvAction>, plan: Result<Mutation, String>) {
     if let Ok(change) = &plan
         && let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first()
     {
-        st.new_folder = Some(*id);
+        st.new_folders.insert(*id);
     }
     submit(st, actions, plan);
 }

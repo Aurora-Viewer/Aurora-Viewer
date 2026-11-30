@@ -403,7 +403,7 @@ impl App {
         // a "+" New Folder's marks go with this change only, sent or not
         let pane = self.inventory_pane(editor);
         let in_all = std::mem::take(&mut pane.new_folder_in_all);
-        let new_folder = std::mem::take(&mut pane.new_folder);
+        let rename = pane.take_new_folder(&change);
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -438,7 +438,7 @@ impl App {
         }
         self.inventory_ui.pending_refresh.clone_from(&change.refresh);
         let pane = self.inventory_pane(editor);
-        pane.expect_created(&change, in_all, new_folder);
+        pane.expect_created(&change, in_all, rename);
         pane.message.clear();
         // RLVa judges a Delete's moves to the Trash as removals
         if delete {

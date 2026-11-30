@@ -129,9 +129,7 @@ impl InventoryUi {
         // the window's changes are sent from the main inventory's pane: a New
         // Folder's mark (its "+", its menu, Ctrl+Shift+N) goes there, to be
         // taken with the change it belongs to (`submit_inventory_edit`)
-        if let Some(id) = window.state.new_folder.take() {
-            self.new_folder = Some(id);
-        }
+        self.new_folders.extend(window.state.new_folders.drain());
         self.windows.push(window);
     }
 }
@@ -146,6 +144,16 @@ impl Panel<'_> {
     /// taken, so that the user can close them again.
     pub fn take_reveal(&mut self) -> HashSet<Uuid> {
         std::mem::take(&mut self.state.reveal_path)
+    }
+
+    /// The row of `id` drawn: scrolled to the middle of the list once when
+    /// it is the one just revealed (`show_created`), as the rename row does
+    /// for a New Folder (`rename_row`).
+    pub fn scroll_revealed(&mut self, ui: &egui::Ui, id: Uuid, row: &egui::Response) {
+        if self.state.reveal == Some(id) {
+            super::scroll_to_row(ui, row, egui::Align::Center);
+            self.state.reveal = None;
+        }
     }
 
     pub fn rename(&mut self, ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid) -> bool {

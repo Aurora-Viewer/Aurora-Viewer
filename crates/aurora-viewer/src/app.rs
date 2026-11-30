@@ -26159,7 +26159,7 @@ impl ApplicationHandler for App {
                         {
                             // a New Folder, so its name opens for editing (#5375)
                             if let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first() {
-                                self.inventory_ui.new_folder = Some(*id);
+                                self.inventory_ui.new_folders.insert(*id);
                             }
                             self.apply_inventory_action(ui::inventory::InvAction::Edit(change));
                         }
