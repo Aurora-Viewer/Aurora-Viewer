@@ -1,3 +1,49 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcrashlogger/llcrashlogger.cpp, llwebrtc/llwebrtc.cpp,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llmoveview.h, newview/llmutelist.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpaneleditwearable.cpp,
+//   newview/llpanelvoicedevicesettings.cpp,
+//   newview/llpanelvoicedevicesettings.h, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llvieweraudio.cpp,
+//   newview/llviewerinput.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2001-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml, newview/skins/default/colors.xml,
+//   newview/skins/default/toolbars.xml,
+//   newview/skins/default/xui/en/floater_camera.xml,
+//   newview/skins/default/xui/en/floater_fs_money_tracker.xml,
+//   newview/skins/default/xui/en/floater_moveview.xml,
+//   newview/skins/default/xui/en/floater_pay.xml,
+//   newview/skins/default/xui/en/floater_preferences_proxy.xml,
+//   newview/skins/default/xui/en/floater_region_restarting.xml,
+//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/menu_conversation_log_view.xml,
+//   newview/skins/default/xui/en/menu_hide_navbar.xml,
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml,
+//   newview/skins/default/xui/en/panel_preferences_sound.xml,
+//   newview/skins/default/xui/en/panel_volume_pulldown.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Persistent user settings (JSON in the platform config directory).
 //! Passwords are never stored.
 
@@ -343,6 +389,38 @@ pub enum PlacesSort {
     Visit,
     Name,
     Created,
+}
+
+/// A column of the Region Tracker (`ui/region_tracker.rs`), in the order
+/// shown.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RegionTrackerColumn {
+    #[default]
+    Label,
+    Maturity,
+    Region,
+    Avatars,
+}
+
+/// The Region Tracker's sort, kept between sessions as the Legacy Viewer's
+/// `region_list` keeps it (`persist_sort_order`, saved in
+/// `region_tracker_region_list_sortorder` by `LLScrollListCtrl`). Label
+/// from A to Z by default (its `sort_column="0"`); `column` None is the
+/// order the regions were saved in, which a third click on a header gives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RegionTrackerSort {
+    pub column: Option<RegionTrackerColumn>,
+    pub descending: bool,
+}
+
+impl Default for RegionTrackerSort {
+    fn default() -> Self {
+        Self {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        }
+    }
 }
 
 /// What a plain, Shift or Ctrl left click on another avatar's name plate
@@ -865,9 +943,9 @@ pub struct Settings {
     /// Windows snap to each other and to the edges while they are moved or
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
-    /// Windows stop at the left, right and bottom edges of the screen (on):
-    /// off, a window may cross that edge, its title bar kept within reach
-    /// (`ui::layout::Edges`). It never crosses the top edge.
+    /// Stops at the left, right and bottom edges of the viewer are off by
+    /// default. Windows may cross those edges with their title bars within
+    /// reach (`ui::layout::Edges`). The top edge always stops them.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
@@ -1654,6 +1732,8 @@ pub struct Settings {
     pub classic_places: bool,
     /// The order of Aurora's "Places" lists.
     pub places_sort: PlacesSort,
+    /// The Region Tracker's sort (`ui/region_tracker.rs`).
+    pub region_tracker_sort: RegionTrackerSort,
     /// The Destinations window's look.
     pub destinations_style: DestinationsStyle,
     /// Aurora's Destinations window in its wide view (rail, cards and
@@ -1835,6 +1915,16 @@ pub struct Settings {
     /// top of Aurora's own filters (experimental, off by default; `AURORA_DLSS_RR`
     /// overrides it for a run). Like `dlss`, this computer's.
     pub dlss_rr: bool,
+    /// With DLSS, its frame generation shows a frame made between each two
+    /// drawn (experimental, off by default; Linux, and Windows from the
+    /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
+    /// this computer's.
+    pub dlss_fg: bool,
+    /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
+    /// (`aurora_render::DlssReflex`; off by default; frame generation runs
+    /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
+    /// `dlss`, this computer's.
+    pub dlss_reflex: u8,
     /// The model Ray Reconstruction draws with: 0 NVIDIA's choice, 1 D,
     /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
     /// computer's.
@@ -2686,9 +2776,9 @@ impl Default for Settings {
             world_context_menus: Default::default(),
             particle_filters: Default::default(),
             snap_windows: true,
-            windows_stop_left: true,
-            windows_stop_right: true,
-            windows_stop_bottom: true,
+            windows_stop_left: false,
+            windows_stop_right: false,
+            windows_stop_bottom: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -2974,6 +3064,7 @@ impl Default for Settings {
             outfit_portrait: Default::default(),
             classic_places: false,
             places_sort: PlacesSort::Visit,
+            region_tracker_sort: RegionTrackerSort::default(),
             destinations_style: DestinationsStyle::Aurora,
             destinations_wide: true,
             invert_mouse: false,
@@ -3028,6 +3119,8 @@ impl Default for Settings {
             dlss: false,
             dlss_model: 0,
             dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: 0,
             dlss_rr_model: 0,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
@@ -4058,6 +4151,9 @@ impl Settings {
         if self.dlss_rr_model > 3 {
             self.dlss_rr_model = 0;
         }
+        if self.dlss_reflex > 2 {
+            self.dlss_reflex = 0;
+        }
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
@@ -4433,6 +4529,8 @@ impl Settings {
             fsr_sharpness: (self.fsr_sharpness > 0).then(|| self.fsr_sharpness.min(100) as f32 / 100.0),
             dlss: self.dlss,
             dlss_rr: self.dlss_rr,
+            dlss_fg: self.dlss_fg,
+            dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,
                 2 => aurora_render::DlssModel::L,
@@ -4886,6 +4984,41 @@ mod tests {
                 let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
                 assert_eq!((restored.appearance_camera_movement, restored.customize_animation), (camera, pose));
             }
+        }
+    }
+
+    /// The Region Tracker opens sorted by Label from A to Z, as the Legacy
+    /// Viewer's region_list (`sort_column="0"`), also for older
+    /// preferences; a chosen sort, the saved order included, comes back.
+    #[test]
+    fn the_region_tracker_sorts_by_label_by_default_and_keeps_its_sort() {
+        use super::{RegionTrackerColumn, RegionTrackerSort, Settings};
+        let label = RegionTrackerSort {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        };
+        assert_eq!(Settings::default().region_tracker_sort, label);
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.region_tracker_sort, label);
+        let partial: Settings = serde_json::from_str(r#"{"region_tracker_sort":{"descending":true}}"#).expect("partial sort");
+        assert_eq!(partial.region_tracker_sort.column, Some(RegionTrackerColumn::Label));
+        for sort in [
+            RegionTrackerSort {
+                column: Some(RegionTrackerColumn::Avatars),
+                descending: true,
+            },
+            RegionTrackerSort {
+                column: None,
+                descending: false,
+            },
+        ] {
+            let settings = Settings {
+                region_tracker_sort: sort,
+                ..Settings::default()
+            };
+            let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
+            let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
+            assert_eq!(restored.region_tracker_sort, sort);
         }
     }
 

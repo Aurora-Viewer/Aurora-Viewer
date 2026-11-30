@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/llpanelland.cpp, newview/llpanelland.h, llui/llsliderctrl.cpp,
+//   llui/llsliderctrl.h, newview/lltoolface.cpp, newview/lltoolface.h,
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/qtoolalign.cpp, newview/qtoolalign.h
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Top of the build floater: the five tool buttons, the status line and
 //! each tool's options (floater_tools.xml, LLFloaterTools::updatePopup),
 //! the land tool's parcel section (LLPanelLandInfo) and the selection line
@@ -56,7 +78,7 @@ pub fn focus_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, mods: M
         let r = ui.add_enabled(
             tool.focus_mode == FocusMode::Zoom,
             egui::Slider::new(&mut v, 0.0..=0.5)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(super::common::parse_expression)
                 .show_value(false),
         );
         // no step, and only the user's own move: egui rounded a value off
@@ -457,7 +479,7 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             label(ui, p, aurora_i18n::tr!("build-ui-tools-size"));
             ui.add(
                 egui::Slider::new(&mut s.land_brush_size, 1.0..=11.0)
-                    .custom_parser(aurora_i18n::parse_number)
+                    .custom_parser(super::common::parse_expression)
                     .show_value(false),
             );
         });
@@ -468,7 +490,7 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             if ui
                 .add(
                     egui::Slider::new(&mut lg, -1.0..=2.0)
-                        .custom_parser(aurora_i18n::parse_number)
+                        .custom_parser(super::common::parse_expression)
                         .show_value(false),
                 )
                 .changed()

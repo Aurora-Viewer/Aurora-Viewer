@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/lldrawpoolwaterexclusion.cpp, newview/lldrawpoolwaterexclusion.h,
+//   newview/lldrawpoolwlsky.cpp, newview/lldrawpoolwlsky.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llheroprobemanager.cpp, newview/llheroprobemanager.h,
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   llinventory/llsettingssky.cpp, llinventory/llsettingssky.h,
+//   newview/llsettingsvo.cpp, newview/llsettingsvo.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/pipeline.cpp,
+//   newview/app_settings/shaders/class1/deferred/postDeferredTonemap.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl,
+//   newview/app_settings/shaders/class3/environment/waterF.glsl
+//     Copyright (C) 2007-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Frame orchestration through wgpu's Vulkan backend:
 //!
 //! 1. cascaded sun shadows
@@ -1457,6 +1485,18 @@ struct GpuTimer {
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
     compare: PrepassCompare,
+    /// DLSS frame generation's GPU work, after the frame's last timestamp
+    /// (its copies, the generation, the interface mix and the copies for
+    /// sl-ngx's presenter; on Windows what the viewer submits before
+    /// Streamline's present): two timestamps of their own, resolved after
+    /// the frame's into its readback slot, behind the frame's
+    /// (with the marks only: written between passes)
+    fg_query: wgpu::QuerySet,
+    fg_resolve: wgpu::Buffer,
+    /// Whether each readback slot's frame wrote them
+    slot_fg: [std::cell::Cell<bool>; 3],
+    /// Last time of frame generation's work (ms; None in a frame without it)
+    last_fg: Option<f32>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1701,12 +1741,23 @@ impl GpuTimer {
             usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
+        let fg_query = device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("frame generation timer"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 2,
+        });
+        let fg_resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame generation timestamp resolve"),
+            size: 16,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         let readback = (0..3)
             .map(|_| {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8),
+                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -1745,6 +1796,10 @@ impl GpuTimer {
             last_weather: None,
             slot_prepass: Default::default(),
             compare: PrepassCompare::default(),
+            fg_query,
+            fg_resolve,
+            slot_fg: Default::default(),
+            last_fg: None,
         }
     }
 
@@ -1755,6 +1810,11 @@ impl GpuTimer {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
+                    let at = GPU_TIMESTAMPS as usize * 8;
+                    self.last_fg = self.slot_fg[slot].get().then(|| {
+                        let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
+                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
+                    });
                     if ts[1] > ts[0] {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
@@ -2093,6 +2153,22 @@ struct FrameGroups {
 
 /// What a frame draws into: the swapchain image, presented, or a photo's
 /// own texture (`Capture::Snapshot`), read back and dropped.
+/// `Backend::remake_surface`'s answer when another renderer holds the
+/// window's surface (the second camera's).
+const SURFACE_SHARED: &str = "the second camera holds the window";
+
+/// How long a frame handed to sl-ngx's presenter waits for the frame
+/// before it to be taken up: past it, the frame is not shown. Under Fifo
+/// the presenter takes one every two refreshes (33 ms at 60 Hz).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long after sl-ngx's presenter first stalled (a frame's images not
+/// released in time) it is tried once more: a stall from a moment's
+/// hitch (the compositor, a hidden window) need not keep it off.
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+const FG_STALL_RETRY: Duration = Duration::from_secs(5);
+
 enum FrameTarget {
     Surface(wgpu::SurfaceTexture),
     Offscreen(wgpu::Texture),
@@ -2126,6 +2202,10 @@ pub(crate) struct Backend {
     queue: wgpu::Queue,
     /// Destroyed by hand in `Drop`, unless the device is lost.
     surface: std::mem::ManuallyDrop<Arc<wgpu::Surface<'static>>>,
+    /// What the window's surface is made again from, for DLSS frame
+    /// generation (`renew_surface`); None off Wayland and for an external
+    /// renderer.
+    window: Option<crate::present::WindowHandles>,
     config: wgpu::SurfaceConfiguration,
     external: bool,
     /// Whether this renderer's drop shuts Streamline down on its device (DLSS,
@@ -2466,6 +2546,11 @@ pub(crate) struct Backend {
     rain_wet: RainWet,
     snow_trail: SnowTrail,
     vsync: bool,
+    /// The surface presents under Fifo for DLSS frame generation, whatever
+    /// the vsync (`set_presentation`).
+    fg_paced: bool,
+    /// The main thread lets frame generation run (`SurfaceState::fg_allowed`).
+    fg_allowed: bool,
     /// Presentation modes of the surface, read when it was created.
     present_modes: Vec<wgpu::PresentMode>,
     settings: RenderSettings,
@@ -2498,6 +2583,60 @@ pub(crate) struct Backend {
     /// unused goes after `DLSS_ASIDE`, and any goes when the targets are
     /// refused.
     dlss_aside: Option<(crate::dlss::Dlss, Instant)>,
+    /// DLSS frame generation's images while it runs (`fg_on`, dlss_fg.rs)
+    fg: Option<crate::dlss_fg::FrameGen>,
+    /// The size (and whether the presenter's ring) the video memory last
+    /// refused frame generation's images at: off at that size, the frame
+    /// presented as drawn, until the window's size changes (`make_fg`)
+    fg_refused: Option<((u32, u32), bool)>,
+    /// Linux: sl-ngx's presenter on the window's surface while frame
+    /// generation runs (dlss.rs `Presenter`), and why it last could not
+    /// run or stopped: frame generation then presents the prototype's way
+    /// (two presents a frame, dlss_fg.rs) until the setting is next off
+    /// (or, for the second camera, until it lets go of the surface; a
+    /// first stall, `FG_STALL_RETRY` later)
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_presenter: Option<crate::dlss::Presenter>,
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_present_refused: Option<crate::dlss_fg::FgRefusal>,
+    /// Linux: a presenter that could not be stopped (Streamline's lock not
+    /// had, `Presenter::end`): its swapchain may still hold the window, so
+    /// the window is not configured and no frame is drawn to it until a
+    /// later frame stops it (`fg_presenter_left_ended`)
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_presenter_left: Option<crate::dlss::Presenter>,
+    /// Linux: the presenter's stalls (`FgRefusal::Stalled`) since the
+    /// setting was last off, and when the last one stopped it: the first
+    /// is tried again once, `FG_STALL_RETRY` later
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fg_stalls: (u32, Option<Instant>),
+    /// Linux: Reflex failed on the presenter that ran for it alone, which
+    /// then stopped (it would only force Fifo and copy each frame): off
+    /// until Reflex alone is next not wanted
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    reflex_alone_failed: bool,
+    /// Linux: Reflex alone as last published (`dlss_fg::reflex_alone`);
+    /// None before the window's renderer first published it, which it
+    /// does at its first frame, so a renderer made anew (GPU recovery)
+    /// clears what the one before it left
+    reflex_alone_shown: Option<Option<crate::dlss_fg::ReflexAlone>>,
+    /// frame generation's frames counted over a second, while it runs,
+    /// for Preferences (`dlss_fg::status`)
+    fg_meter: Option<crate::dlss_fg::Meter>,
+    /// Windows' frame generation (Streamline's, at the present): the
+    /// window's image before the interface and the interface alone, in
+    /// its format and size
+    #[cfg(windows)]
+    fg_hudless: Option<crate::dlss_fg::Interface>,
+    /// Windows' frame generation: frames the window's size or vsync
+    /// change has waited for a present asked off, whose swapchain is not
+    /// made under frame generation (DLSS-G guide §17); 0 when none waits
+    #[cfg(windows)]
+    fg_hold: u8,
+    /// the video memory refused the image before the interface at this
+    /// size: not asked again until the window changes
+    #[cfg(windows)]
+    fg_hudless_refused: Option<wgpu::Extent3d>,
     /// This frame's TAA jitter in pixels, y down: where it moved the image.
     taa_jitter: glam::Vec2,
     prev_view_proj: Option<Mat4>,
@@ -2525,6 +2664,9 @@ pub(crate) struct Backend {
     gpu_frames: std::sync::Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
     /// Where the replay of the journal stages its buffer writes.
     write_staging: crate::write_staging::WriteStaging,
+    /// The texture table's slots whose texture writes could not be made
+    /// since the last result (write_staging.rs `Staged::lost`).
+    lost_textures: Vec<u32>,
     /// The surfaces of the interface's windows outside the viewer's
     /// (outside.rs); the window's renderer alone has any.
     outside: crate::outside::Surfaces,
@@ -2539,6 +2681,38 @@ impl Drop for Backend {
     /// (#1650). A lost device only closes the viewer, so the surface is left
     /// to the process, which releases it with the driver's objects.
     fn drop(&mut self) {
+        // (Preferences' line under the switch is the window renderer's:
+        // never left showing frame generation's rates after it, through a
+        // remake or a device loss; the next renderer measures its own)
+        if self.fg_meter.take().is_some() {
+            crate::dlss_fg::set_status(None);
+        }
+        // (and the line under Reflex, Linux's Reflex alone, the same way)
+        if matches!(self.reflex_alone_shown, Some(Some(_))) {
+            crate::dlss_fg::set_reflex_alone(None);
+        }
+        // sl-ngx's presenters before the surface they present to, the
+        // running one and one a frame could not stop (`fg_presenter_left`).
+        // One that cannot be ended keeps its ring (`Presenter::end`), and
+        // its swapchain may still hold the window: the surface is then left
+        // to the process, like a lost device's, never destroyed under it
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let window_held = {
+            let mut held = false;
+            for mut presenter in [self.fg_presenter.take(), self.fg_presenter_left.take()].into_iter().flatten() {
+                if !presenter.end() {
+                    held = true;
+                    // (its drop would only wait for the lock once more)
+                    std::mem::forget(presenter);
+                }
+            }
+            if held {
+                std::mem::forget(self.fg.take());
+            }
+            held
+        };
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let window_held = false;
         if self.lost.get() {
             // (DLSS's features stay with the lost device: the flag says so
             // to dlss.rs, which never calls Streamline on it again)
@@ -2547,9 +2721,26 @@ impl Drop for Backend {
             return;
         }
         self.wait_pipeline_workers();
-        // SAFETY: dropped once, here, and never used again: the backend is
-        // being dropped.
-        unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+        // Windows: frame generation asked off and DLSS's feature let go
+        // (`Dlss::retire`: off without its memory, then freed) before the
+        // swapchain Streamline's proxy holds goes with the surface
+        // (DLSS-G guide §6.4, §17), its image before the interface once
+        // Streamline is through with it
+        #[cfg(windows)]
+        {
+            if let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                dlss.fg_off();
+            }
+            self.taa = None;
+            self.fg_hudless_drop();
+        }
+        if window_held {
+            log::warn!("DLSS frame generation: sl-ngx's presenter still holds the window: its surface is left to the process");
+        } else {
+            // SAFETY: dropped once, here, and never used again: the backend
+            // is being dropped.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
+        }
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -2603,7 +2794,11 @@ struct XrWorld {
 pub(crate) struct BackendInit {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub surface: Arc<wgpu::Surface<'static>>,
+    /// None in a kept seed (`Backend::seed_of`): the window's surface of
+    /// the moment is put in when a renderer is made from it, since
+    /// `renew_surface` can replace it.
+    pub surface: Option<Arc<wgpu::Surface<'static>>>,
+    pub window: Option<crate::present::WindowHandles>,
     pub external: bool,
     pub vr: Arc<crate::vr_control::Control>,
     pub output_format: Option<wgpu::TextureFormat>,
@@ -2631,6 +2826,9 @@ pub(crate) struct BackendInit {
     pub lost: crate::device_lost::DeviceLost,
     /// Each frame's submission, for the frame pacing (pacing.rs).
     pub gpu_frames: std::sync::Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
+    /// The CPU can map little video memory (`vram::SMALL_MAPPABLE_MB`):
+    /// the journal's staging buffers stay small (write_staging.rs).
+    pub small_mappable: bool,
 }
 
 fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
@@ -2679,7 +2877,7 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 
 fn particle_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 7] = [
+    const ATTRS: [wgpu::VertexAttribute; 11] = [
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x3,
             offset: 0,
@@ -2689,6 +2887,27 @@ fn particle_layout() -> wgpu::VertexBufferLayout<'static> {
             format: wgpu::VertexFormat::Uint32,
             offset: 12,
             shader_location: 1,
+        },
+        // (the parent's end of a ribbon's segment)
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 48,
+            shader_location: 7,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32,
+            offset: 60,
+            shader_location: 8,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 64,
+            shader_location: 9,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Unorm8x4,
+            offset: 76,
+            shader_location: 10,
         },
         wgpu::VertexAttribute {
             format: wgpu::VertexFormat::Float32x2,
@@ -4438,7 +4657,7 @@ impl Backend {
     /// `egui_later`: made without egui's renderer, which the backend this
     /// one replaces hands over once it has come through whole.
     fn new_with(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
-        let seed = Box::new(init.clone());
+        let seed = Self::seed_of(&init);
         let device = init.device.clone();
         let lost = init.lost.clone();
         let (made, oom, invalid) = crate::gpu_alloc::scoped_apart(&device, || Self::make(init, egui_later));
@@ -4451,6 +4670,15 @@ impl Backend {
             backend.refused_at_start();
         }
         Ok(backend)
+    }
+
+    /// What a later renderer is made from: `init` without the window's
+    /// surface, which would otherwise outlive a renewed one
+    /// (`renew_surface`); each use puts in the surface of the moment.
+    fn seed_of(init: &BackendInit) -> Box<BackendInit> {
+        let mut seed = init.clone();
+        seed.surface = None;
+        Box::new(seed)
     }
 
     /// The interface alone, with the notice, until `remake_refused` makes
@@ -4480,12 +4708,13 @@ impl Backend {
 
     fn make(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let xr_seed = init.xr.as_ref().map(|_| Box::new(init.clone()));
-        let second_seed = (!init.external).then(|| Box::new(init.clone()));
+        let xr_seed = init.xr.as_ref().map(|_| Self::seed_of(&init));
+        let second_seed = (!init.external).then(|| Self::seed_of(&init));
         let BackendInit {
             device,
             queue,
             surface,
+            window,
             external,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
@@ -4508,7 +4737,9 @@ impl Backend {
             anim_clock,
             lost,
             gpu_frames,
+            small_mappable,
         } = init;
+        let surface = surface.ok_or_else(|| RenderError::Surface("no window surface given".into()))?;
         let caps = surface.get_capabilities(&adapter);
         let format = output_format
             .or_else(|| {
@@ -4532,6 +4763,10 @@ impl Backend {
         let mut surface_usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if caps.usages.contains(wgpu::TextureUsages::COPY_SRC) {
             surface_usage |= wgpu::TextureUsages::COPY_SRC;
+        } else if cfg!(windows) {
+            // Windows' frame generation copies the window's image before
+            // the interface: without the copy it stays off
+            log::info!("presentation: the window's images cannot be copied: no DLSS frame generation");
         }
         let config = wgpu::SurfaceConfiguration {
             usage: surface_usage,
@@ -5274,6 +5509,7 @@ impl Backend {
             device,
             queue,
             surface: std::mem::ManuallyDrop::new(surface),
+            window: window.filter(|_| !external),
             config,
             external,
             closes_ngx: !external,
@@ -5439,6 +5675,8 @@ impl Backend {
             rain_wet: RainWet::default(),
             snow_trail: SnowTrail::default(),
             vsync,
+            fg_paced: false,
+            fg_allowed: true,
             present_modes,
             settings,
             taa: None,
@@ -5453,6 +5691,26 @@ impl Backend {
             dlss_due: std::cell::Cell::new(None),
             dlss_drew: None,
             dlss_aside: None,
+            fg: None,
+            fg_refused: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_presenter: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_present_refused: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_presenter_left: None,
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            fg_stalls: (0, None),
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            reflex_alone_failed: false,
+            reflex_alone_shown: None,
+            fg_meter: None,
+            #[cfg(windows)]
+            fg_hudless: None,
+            #[cfg(windows)]
+            fg_hold: 0,
+            #[cfg(windows)]
+            fg_hudless_refused: None,
             taa_jitter: glam::Vec2::ZERO,
             prev_view_proj: None,
             prev_motion_view: None,
@@ -5465,7 +5723,12 @@ impl Backend {
             msaa_supported,
             lost,
             gpu_frames,
-            write_staging: Default::default(),
+            write_staging: {
+                let mut staging = crate::write_staging::WriteStaging::default();
+                staging.set_small_mappable(small_mappable);
+                staging
+            },
+            lost_textures: Vec::new(),
             outside: Default::default(),
         };
         r.rebuild_bind_groups();
@@ -7247,7 +7510,16 @@ impl Backend {
             let ((rr_gbuf, albedo_msaa, albedo, rr_inputs), refused) = crate::gpu_alloc::scoped(device, || {
                 // (drawn into after the copy: the impostor cards and the
                 // blended faces opaque to the eye)
-                let copied = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | att;
+                // (Windows: copied in turn for frame generation, dlss.rs
+                // `fg_copy_inputs`)
+                let copied = wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_DST
+                    | att
+                    | if cfg!(windows) {
+                        wgpu::TextureUsages::COPY_SRC
+                    } else {
+                        wgpu::TextureUsages::empty()
+                    };
                 (
                     gbuf.is_none().then(|| gbuffer(GBUF_STANDARD)),
                     (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, att).1),
@@ -8452,8 +8724,40 @@ impl Backend {
     }
     /// Follow the window: size and vsync wanted for the frame being drawn.
     fn apply_surface(&mut self, s: SurfaceState) {
-        self.set_vsync(s.vsync);
-        if (s.width, s.height) != (self.config.width, self.config.height) {
+        self.fg_allowed = s.fg_allowed;
+        let resize = (s.width, s.height) != (self.config.width, self.config.height);
+        // Windows' frame generation presents without vsync: NVIDIA supports
+        // vsync with it on Direct3D 12 only (DLSS-G guide §22.5, "Vulkan:
+        // VSync with Frame Generation is only supported on D3D12")
+        #[cfg(windows)]
+        let vsync = s.vsync && !self.fg_on();
+        #[cfg(not(windows))]
+        let vsync = s.vsync;
+        // Windows' frame generation, on at the last present: off for this
+        // frame's, and the swapchain made again once a present asked it off
+        // (`fg_hold`). Three frames at most: one whose present never comes
+        // (no image from the window, a failure) asks it off itself
+        #[cfg(windows)]
+        {
+            let change = resize || vsync != self.vsync;
+            let dlss = self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d);
+            if change && dlss.as_ref().is_some_and(|d| d.fg_asked()) {
+                if self.fg_hold < 3 {
+                    self.fg_hold += 1;
+                    return;
+                }
+                log::warn!("DLSS frame generation: no present asked it off in 3 frames: off before the swapchain is made again");
+                if let Some(d) = dlss {
+                    d.fg_off();
+                }
+            }
+            self.fg_hold = 0;
+            if s.vsync && !vsync && self.vsync {
+                log::info!("DLSS frame generation: the window presents without vsync while it is on (Direct3D 12 only)");
+            }
+        }
+        self.set_vsync(vsync);
+        if resize {
             self.resize(s.width, s.height);
         }
     }
@@ -8465,7 +8769,7 @@ impl Backend {
         self.config.width = width;
         self.config.height = height;
         if !self.external {
-            crate::present::configure(&self.surface, &self.device, &self.config);
+            self.configure_window();
         }
         self.rebuild_targets();
     }
@@ -9227,25 +9531,538 @@ impl Backend {
     }
 
     fn set_vsync(&mut self, vsync: bool) {
-        if vsync == self.vsync {
+        self.set_presentation(vsync, self.fg_paced);
+    }
+
+    /// DLSS frame generation runs on this frame's window image
+    /// (`RenderSettings::frame_generation`, and a DLSS to draw it with),
+    /// while the main thread allows it (`fg_allowed`: the window in front).
+    /// Left running behind another workspace, the window's first images
+    /// once it was in front again waited up to 1 s each, for up to 11 s.
+    fn fg_on(&self) -> bool {
+        self.fg_allowed && self.settings.frame_generation() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+    }
+
+    /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
+    /// (no frame generated, the hand-over's first frame left empty): Reflex
+    /// On or On + Boost (`RenderSettings::dlss_reflex`, `AURORA_DLSS_REFLEX`)
+    /// without frame generation, DLSS drawing, the window in front as for
+    /// frame generation (`fg_allowed`), and a device with
+    /// `VK_NV_low_latency2`. sl-ngx runs Reflex on its presenter's
+    /// swapchain only, which is Fifo whatever the vsync setting.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn reflex_alone(&self) -> bool {
+        !self.fg_on()
+            && self.fg_allowed
+            && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+            && crate::dlss::reflex_wanted(self.settings.dlss_reflex) != crate::DlssReflex::Off
+            && crate::dlss::reflex_ready()
+    }
+
+    /// The presentation mode for the vsync setting, or Fifo while Linux's
+    /// frame generation runs (`fg`): its two presents a frame are paced by
+    /// the screen, the drawn frames at half its rate (dlss_fg.rs).
+    /// `AURORA_PRESENT_MODE` wins over both (and keeps sl-ngx's presenter,
+    /// Fifo only, from starting: `sync_fg_presenter`).
+    fn set_presentation(&mut self, vsync: bool, fg: bool) {
+        if (vsync, fg) == (self.vsync, self.fg_paced) {
             return;
         }
         self.vsync = vsync;
+        self.fg_paced = fg;
         // The rule of the creation (present.rs): switching the setting in a
         // session ends on the mode a launch with that setting presents with.
-        let mode = crate::present::choose(&self.present_modes, vsync, crate::present::forced());
+        let forced = crate::present::forced().or(fg.then_some(wgpu::PresentMode::Fifo));
+        let mode = crate::present::choose(&self.present_modes, vsync, forced);
         log::info!(
-            "presentation: {} (vsync {})",
+            "presentation: {} (vsync {}{})",
             crate::present::name(mode),
-            if vsync { "on" } else { "off" }
+            if vsync { "on" } else { "off" },
+            if fg { ", DLSS frame generation" } else { "" }
         );
         if mode == self.config.present_mode {
             return;
         }
+        let renew = crate::present::renews_surface(self.config.present_mode, mode, fg);
         self.config.present_mode = mode;
-        if !self.external {
-            crate::present::configure(&self.surface, &self.device, &self.config);
+        if self.external {
+            return;
         }
+        // (sl-ngx's presenter's swapchain is Fifo, its own: the mode is
+        // the window's again once it stops)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if self.fg_presenter.is_some() {
+            return;
+        }
+        if renew && self.renew_surface() {
+            return;
+        }
+        self.configure_window();
+    }
+
+    /// The window's surface made again and configured, before DLSS frame
+    /// generation presents under Fifo (`present::renews_surface`: the
+    /// driver's commit timer, stale since the last Fifo, held the swapchain
+    /// for as long as frame generation had been off). False, with nothing
+    /// changed, when the surface cannot be let go: off Wayland, a lost
+    /// device, or the renderers of a VR session or of the second camera
+    /// holding it (its picture may be in this frame's interface).
+    fn renew_surface(&mut self) -> bool {
+        if let Err(why) = self.remake_surface() {
+            if why == SURFACE_SHARED {
+                log::info!("presentation: the window's surface is shared (second camera), not made again for DLSS frame generation");
+            }
+            return false;
+        }
+        crate::present::configure(&self.surface, &self.device, &self.config);
+        log::info!("presentation: the window's surface made again for DLSS frame generation");
+        true
+    }
+
+    /// The window's surface let go and made afresh, not configured. Err,
+    /// with nothing changed, when it cannot be let go (`renew_surface`).
+    fn remake_surface(&mut self) -> Result<(), &'static str> {
+        let Some(window) = self.window.clone() else {
+            return Err("not on Wayland");
+        };
+        if self.lost.get() {
+            return Err("the device is lost");
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if self.xr_world.is_some() {
+            return Err("a VR session holds the window");
+        }
+        if Arc::strong_count(&self.surface) != 1 {
+            return Err(SURFACE_SHARED);
+        }
+        // (its swapchain may still hold the window: `fg_presenter_left`)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if self.fg_presenter_left.is_some() {
+            return Err("sl-ngx's presenter still holds the window");
+        }
+        // A panic between the take and the write below (wgpu's drop of the
+        // old surface, on a device lost meanwhile) would unwind into
+        // `Drop` with the field moved out: abort instead, as below.
+        struct AbortOnUnwind;
+        impl Drop for AbortOnUnwind {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    log::error!("presentation: the window's surface panicked while let go");
+                    std::process::abort();
+                }
+            }
+        }
+        let unwind = AbortOnUnwind;
+        // SAFETY: the surface is taken out once and `self.surface` is
+        // written again below, on every path that does not abort (a panic
+        // meanwhile aborts: `unwind`), before anything reads it or `Drop`
+        // lets it go.
+        let old = unsafe { std::mem::ManuallyDrop::take(&mut self.surface) };
+        // (the only holder, checked above: the old Vulkan surface, with the
+        // driver's fifo and commit timer of the wl_surface, is gone before
+        // the new one asks for its own)
+        drop(old);
+        // SAFETY: this is the window's renderer (`window` is None for any
+        // other), and the host keeps the window until it is dropped.
+        match unsafe { window.surface() } {
+            Ok(surface) => self.surface = std::mem::ManuallyDrop::new(Arc::new(surface)),
+            Err(e) => {
+                // A Vulkan surface on a live window fails only for want of
+                // memory; with the old one gone there is nothing to present
+                // to, and nothing safe to leave in the field.
+                log::error!("presentation: the window's surface could not be made again: {e}");
+                std::process::abort();
+            }
+        }
+        drop(unwind);
+        Ok(())
+    }
+
+    /// The window configured at `config`, or with sl-ngx's presenter
+    /// running, its swapchain sized: the window is the presenter's then,
+    /// and no swapchain of wgpu's may be made on it (nor while one that
+    /// could not be stopped is left).
+    fn configure_window(&self) {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if let Some(presenter) = &self.fg_presenter {
+            presenter.resize(self.config.width, self.config.height);
+            return;
+        }
+        // (a presenter that could not be stopped may still hold the window:
+        // configured at `config` once a later frame stops it,
+        // `fg_presenter_left_ended`)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if self.fg_presenter_left.is_some() {
+            return;
+        }
+        crate::present::configure(&self.surface, &self.device, &self.config);
+    }
+
+    /// Linux: sl-ngx's presenter started while frame generation runs, or
+    /// Reflex alone ([`Renderer::reflex_alone`]), on a window surface made
+    /// afresh, and stopped when neither does; before the presentation mode
+    /// is set. Once it could not run, frame generation presents the
+    /// prototype's way, and Reflex alone stays off, until neither is
+    /// wanted (a first stall is tried again once, `FG_STALL_RETRY` later).
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn sync_fg_presenter(&mut self) {
+        use crate::dlss_fg::FgRefusal;
+        // (none started while one that could not be stopped is left)
+        if !self.fg_presenter_left_ended() {
+            return;
+        }
+        let alone = self.reflex_alone();
+        // (a presenter running for Reflex alone whose Reflex failed only
+        // forces Fifo and copies each frame: stopped below, Reflex off
+        // until it is next not wanted)
+        if !alone {
+            self.reflex_alone_failed = false;
+        } else if !self.reflex_alone_failed && self.fg_presenter.as_ref().is_some_and(|p| !p.reflex()) {
+            log::error!("DLSS: Reflex failed on sl-ngx's presenter, which ran for it alone: the presenter stops, Reflex stays off");
+            self.reflex_alone_failed = true;
+        }
+        let want = !self.external && (self.fg_on() || (alone && !self.reflex_alone_failed));
+        // (what the presenter's refusal leaves running, for the log)
+        let fallback = if alone {
+            "Reflex stays off"
+        } else {
+            "frame generation presents the prototype's way"
+        };
+        // (the second camera's hold on the surface ends: tried again)
+        if !want || (self.fg_present_refused == Some(FgRefusal::SecondCamera) && Arc::strong_count(&self.surface) == 1) {
+            self.fg_present_refused = None;
+        }
+        if !want {
+            self.fg_stalls = (0, None);
+        }
+        // (a first stall tried again once, a while later: a second keeps
+        // the prototype's way until the setting is next off)
+        if self.fg_present_refused == Some(FgRefusal::Stalled)
+            && let (1, Some(at)) = self.fg_stalls
+            && at.elapsed() >= FG_STALL_RETRY
+        {
+            log::info!("DLSS: sl-ngx's presenter tried once more after its stall");
+            self.fg_present_refused = None;
+            self.fg_stalls.1 = None;
+        }
+        // (a mode forced for this launch, other than the presenter's Fifo,
+        // keeps the window the viewer's: it presents both frames in it)
+        if want
+            && self.fg_present_refused.is_none()
+            && crate::present::forced().is_some_and(|m| m != wgpu::PresentMode::Fifo && self.present_modes.contains(&m))
+        {
+            log::info!("DLSS: AURORA_PRESENT_MODE forces another mode than Fifo: sl-ngx's presenter does not start ({fallback})");
+            self.fg_present_refused = Some(FgRefusal::PresentMode);
+        }
+        let want = want && self.fg_present_refused.is_none();
+        if want == self.fg_presenter.is_some() {
+            return;
+        }
+        if !want {
+            self.stop_fg_presenter(None);
+            return;
+        }
+        if let Err(why) = self.remake_surface() {
+            self.fg_present_refused = Some(if why == SURFACE_SHARED {
+                FgRefusal::SecondCamera
+            } else {
+                FgRefusal::Failed(why.to_string())
+            });
+            log::info!("DLSS: sl-ngx's presenter cannot have the window ({why}): {fallback}");
+            return;
+        }
+        match crate::dlss::Presenter::new(&self.device, &self.lost, &self.surface, &self.config) {
+            Ok(presenter) => {
+                if alone {
+                    log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
+                }
+                self.fg_presenter = Some(presenter);
+                // (the ring made at the next frame)
+                self.fg = None;
+            }
+            Err(why) => {
+                log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
+                self.fg_present_refused = Some(why);
+                crate::present::configure(&self.surface, &self.device, &self.config);
+            }
+        }
+    }
+
+    /// Linux: sl-ngx's presenter stopped (with the reason it failed, if
+    /// it did), its ring let go and the window configured again.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn stop_fg_presenter(&mut self, failed: Option<crate::dlss_fg::FgRefusal>) {
+        if let Some(why) = failed {
+            log::error!("DLSS: sl-ngx's presenter stops: {why:?}; frame generation presents the prototype's way, Reflex alone stays off");
+            if why == crate::dlss_fg::FgRefusal::Stalled {
+                self.fg_stalls = (self.fg_stalls.0 + 1, Some(Instant::now()));
+            }
+            self.fg_present_refused = Some(why);
+        }
+        if let Some(mut presenter) = self.fg_presenter.take() {
+            // (every frame handed over released by it, before the images go)
+            if presenter.end() {
+                self.fg = None;
+                drop(presenter);
+                crate::present::configure(&self.surface, &self.device, &self.config);
+            } else {
+                // Streamline's lock not had: the presenter may still read
+                // the ring, which is left to it (`Presenter::end`), and its
+                // swapchain may still hold the window: configured once a
+                // later frame stops it
+                std::mem::forget(self.fg.take());
+                self.fg_presenter_left = Some(presenter);
+            }
+        }
+    }
+
+    /// Linux: true once no presenter that could not be stopped is left
+    /// (`fg_presenter_left`): tried again here, and the window configured
+    /// when it stops.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn fg_presenter_left_ended(&mut self) -> bool {
+        let Some(presenter) = self.fg_presenter_left.as_mut() else {
+            return true;
+        };
+        if !presenter.end() {
+            return false;
+        }
+        self.fg_presenter_left = None;
+        crate::present::configure(&self.surface, &self.device, &self.config);
+        true
+    }
+
+    /// Frame generation's images made at `size` (the ring handed to
+    /// sl-ngx's presenter, or the prototype's), under the video memory's
+    /// error scope. False, with none, when it refuses them: remembered for
+    /// that size, where frame generation stays off and the frame presents
+    /// as drawn. The images they replace go first (with the presenter, the
+    /// caller has paused it and seen every frame released).
+    fn make_fg(&mut self, size: (u32, u32), format: wgpu::TextureFormat, ring: bool) -> bool {
+        self.fg = None;
+        if self.fg_refused == Some((size, ring)) {
+            return false;
+        }
+        let (made, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            crate::dlss_fg::FrameGen::new(&self.device, &self.queue, size, format, ring)
+        });
+        if self.memory_refused(refused) {
+            log::warn!(
+                "DLSS frame generation: the video memory refused its images at {}x{}: off at this size",
+                size.0,
+                size.1
+            );
+            self.fg_refused = Some((size, ring));
+            return false;
+        }
+        (self.fg, self.fg_refused) = (Some(made), None);
+        true
+    }
+
+    /// Windows: frame generation's image before the interface let go,
+    /// once Streamline is through with it: it reads it at the present, on
+    /// its own queue, which wgpu does not track ([`crate::dlss::after_streamline`]).
+    /// Only after the present that last named it, as every caller is.
+    #[cfg(windows)]
+    fn fg_hudless_drop(&mut self) {
+        if let Some(hudless) = self.fg_hudless.take() {
+            crate::dlss::after_streamline(&self.queue, hudless);
+        }
+    }
+
+    /// Linux: with sl-ngx's presenter, this frame's slot of the ring (made
+    /// or made again at the window's size), once the presenter has read
+    /// what it held. False without the presenter, or when it stopped.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn fg_slot(&mut self) -> bool {
+        let Some(presenter) = &self.fg_presenter else {
+            return false;
+        };
+        let (size, format) = ((self.config.width, self.config.height), self.config.format);
+        if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, true)) {
+            // (the old ring's images may still be read: the presenter
+            // paused, and every frame it took released, before they go)
+            // (a refused pause stopped the presenter: what it took is
+            // never released, so nothing is waited for)
+            let paused = presenter.pause();
+            let refused = paused.refused();
+            let settled = refused.is_none() && presenter.settle();
+            let made = settled && self.make_fg(size, format, true);
+            drop(paused);
+            if !made {
+                use crate::dlss_fg::FgRefusal;
+                let why = if let Some(r) = refused {
+                    FgRefusal::Failed(format!("slngxPresenterPause: {r}"))
+                } else if settled {
+                    FgRefusal::Failed(String::from("the video memory refused its images"))
+                } else {
+                    FgRefusal::Stalled
+                };
+                self.stop_fg_presenter(Some(why));
+                return false;
+            }
+        }
+        let (Some(presenter), Some(fg)) = (&self.fg_presenter, &mut self.fg) else {
+            return false;
+        };
+        let wait = fg.advance();
+        if wait != 0 && !presenter.wait_released(wait) {
+            self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
+            return false;
+        }
+        true
+    }
+
+    /// Linux: this frame handed to sl-ngx's presenter, once submitted:
+    /// the generated frame as shown, if one was made, and the real one.
+    /// True when it was taken (it will be presented).
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn fg_hand_over(&mut self, generated: bool) -> bool {
+        let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
+            return false;
+        };
+        let size = fg.size();
+        let shown = fg.shown().filter(|_| generated).map(|t| (t, size));
+        let r = presenter.hand_over(&self.queue, shown, (fg.real(), size), FG_HAND_OVER_WAIT);
+        match r {
+            Ok(Some(value)) => {
+                fg.handed(value);
+                fg.presented_generated += u64::from(generated);
+                fg.presented_real += 1;
+                true
+            }
+            Ok(None) => {
+                fg.not_taken += 1;
+                false
+            }
+            Err(why) => {
+                self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Failed(why)));
+                false
+            }
+        }
+    }
+
+    /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
+    /// published once a second while it runs on the window (`on`), and
+    /// taken back once it stops.
+    fn publish_fg_status(&mut self, on: bool) {
+        use crate::dlss_fg::{FgStatus, Meter};
+        if !on || self.external {
+            if self.fg_meter.take().is_some() {
+                crate::dlss_fg::set_status(None);
+            }
+            return;
+        }
+        let now = Instant::now();
+        if self.fg_meter.is_none() {
+            let totals = self.fg_totals();
+            self.fg_meter = Some(Meter::new(now, totals));
+            return;
+        }
+        if !self.fg_meter.as_mut().is_some_and(|m| m.frame(now)) {
+            return;
+        }
+        let totals = self.fg_totals();
+        let Some(measured) = self.fg_meter.as_mut().map(|m| m.take(now, totals)) else {
+            return;
+        };
+        #[allow(unused_mut)] // (set by platform below)
+        let mut status = FgStatus {
+            drawn_fps: measured.drawn_fps,
+            shown_fps: measured.shown_fps,
+            per_drawn: measured.per_drawn,
+            ..FgStatus::default()
+        };
+        #[cfg(target_os = "linux")]
+        {
+            use crate::dlss_fg::FgShown;
+            status.shown = FgShown::TwoPresents(None);
+            #[cfg(feature = "dlss")]
+            match &self.fg_presenter {
+                Some(presenter) => {
+                    status.shown = FgShown::Presenter;
+                    status.reflex = presenter.reflex() && presenter.stats().is_some_and(|st| st.low_latency != 0);
+                    status.reflex_failed = presenter.reflex_failed();
+                }
+                None => status.shown = FgShown::TwoPresents(self.fg_present_refused.clone()),
+            }
+        }
+        // (Windows: Streamline paces and counts its presents, `fg_totals`;
+        // Reflex in low-latency mode is what frame generation was allowed
+        // on. Off at this size for want of its image before the interface:
+        // the viewer holds it.)
+        #[cfg(windows)]
+        {
+            use crate::dlss_fg::{FgHeld, FgShown};
+            let size = wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            };
+            status.shown = if self.fg_hudless_refused == Some(size) {
+                FgShown::StreamlineHeld(FgHeld::Memory)
+            } else {
+                self.taa
+                    .as_ref()
+                    .and_then(|t| t.dlss.as_ref())
+                    .map_or(FgShown::Streamline(None), |(d, _)| d.fg_shown())
+            };
+            status.reflex = true;
+        }
+        crate::dlss_fg::set_status(Some(status));
+    }
+
+    /// Linux: Reflex alone as it runs, for Preferences
+    /// (`dlss_fg::reflex_alone`), published when it changes.
+    fn publish_reflex_alone(&mut self) {
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let now = if !self.external && self.reflex_alone() {
+            use crate::dlss_fg::ReflexAlone;
+            Some(match (&self.fg_presenter, &self.fg_present_refused) {
+                // (its presenter stopped on it: `sync_fg_presenter`)
+                _ if self.reflex_alone_failed => ReflexAlone::Failed,
+                (Some(p), _) if p.reflex() => ReflexAlone::Running,
+                (Some(_), _) => ReflexAlone::Failed,
+                (None, Some(why)) => ReflexAlone::Refused(why.clone()),
+                // (not started yet: the next frame's)
+                (None, None) => return,
+            })
+        } else {
+            None
+        };
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let now = None;
+        // (a second camera's or an outside frame's renderer publishes
+        // nothing: the line is the window's)
+        if !self.external && self.reflex_alone_shown.as_ref() != Some(&now) {
+            crate::dlss_fg::set_reflex_alone(now.clone());
+            self.reflex_alone_shown = Some(now);
+        }
+    }
+
+    /// Frame generation's running totals of frames shown and of real
+    /// frames shown: on Linux sl-ngx's presenter's (what the screen showed,
+    /// with present timing; else what it presented), or the prototype's
+    /// presents; on Windows what Streamline presented, and the frames
+    /// drawn while it was asked on.
+    fn fg_totals(&self) -> Option<(u64, u64)> {
+        #[cfg(windows)]
+        if let Some((dlss, _)) = self.taa.as_ref().and_then(|t| t.dlss.as_ref()) {
+            return Some(dlss.fg_totals());
+        }
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if let Some(presenter) = &self.fg_presenter {
+            let st = presenter.stats()?;
+            return Some(if st.present_timing != 0 {
+                (st.generated_shown + st.real_shown, st.real_shown)
+            } else {
+                (st.generated_presented + st.real_presented, st.real_presented)
+            });
+        }
+        self.fg
+            .as_ref()
+            .filter(|_| cfg!(target_os = "linux"))
+            .map(|fg| (fg.presented_generated + fg.presented_real, fg.presented_real))
     }
 
     // ---------------------------------------------------------------- frame
@@ -9635,6 +10452,7 @@ impl Backend {
             outside: Vec::new(),
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
+            lost_textures: std::mem::take(&mut self.lost_textures),
             spent,
         }
     }
@@ -9780,6 +10598,16 @@ impl Backend {
             if self.xr_retry.1.is_some_and(|at| std::time::Instant::now() < at) {
                 return Err(Box::new(packet));
             }
+            // (the mirror presents to the window: sl-ngx's presenter gives
+            // it back before a session is made, or the start waits for a
+            // frame that stops it)
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            if self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some()) {
+                self.stop_fg_presenter(None);
+                if !self.fg_presenter_left_ended() {
+                    return Err(Box::new(packet));
+                }
+            }
             let Some(seed) = self.xr_seed.as_ref() else {
                 return Err(Box::new(packet));
             };
@@ -9797,6 +10625,7 @@ impl Backend {
                 )?;
                 self.vr.set_default_resolution(Some(session.default_resolution));
                 let mut init = (**seed).clone();
+                init.surface = Some(Arc::clone(&self.surface));
                 init.external = true;
                 init.xr = None;
                 init.width = session.width;
@@ -9883,7 +10712,7 @@ impl Backend {
                     self.vr.finish(false);
                 }
                 self.motion_cut = true;
-                crate::present::configure(&self.surface, &self.device, &self.config);
+                self.configure_window();
                 return Err(Box::new(packet));
             }
         };
@@ -10007,7 +10836,7 @@ impl Backend {
             self.adopt_eye_workers(&mut world);
             self.vr.finish(true);
             self.motion_cut = true;
-            crate::present::configure(&self.surface, &self.device, &self.config);
+            self.configure_window();
         } else {
             self.xr_world = Some(world);
         }
@@ -10155,6 +10984,7 @@ impl Backend {
                 return;
             };
             let mut init = (**seed).clone();
+            init.surface = Some(Arc::clone(&self.surface));
             init.external = true;
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             {
@@ -10233,11 +11063,24 @@ impl Backend {
             return;
         };
         let mut init = (**seed).clone();
+        init.surface = Some(Arc::clone(&self.surface));
         init.width = self.config.width;
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
         init.vsync = self.vsync;
         init.scene = scene.clone();
+        // (the new one configures the window: sl-ngx's presenter, which
+        // owns it, stopped first; the new one starts its own. One that
+        // cannot be stopped yet holds the remake to a later frame, before
+        // anything is let go for it)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            self.stop_fg_presenter(None);
+            if !self.fg_presenter_left_ended() {
+                log::info!("renderer: not made again while sl-ngx's presenter still holds the window");
+                return;
+            }
+        }
         // what this one holds for a world it no longer draws is let go
         // first: a card with room for one renderer but not two would
         // otherwise refuse every try (the second camera's renderer too: it
@@ -10494,15 +11337,21 @@ impl Backend {
         // cannot be drawn.
         let t_writes = Instant::now();
         let (recorded, counts) = (writes.bytes(), writes.counts());
-        // its buffer writes copied from one staging buffer (write_staging.rs)
+        // its writes copied from staging buffers of its own (write_staging.rs)
         let mut queue_sink = TrackedSink {
             queue: &self.queue,
             lost: &self.lost,
             frame: index,
         };
-        let mut sink = self.write_staging.sink(&self.device, &mut queue_sink, writes.buffer_bytes() as u64);
+        let mut sink = self.write_staging.sink_with_textures(
+            &self.device,
+            &mut queue_sink,
+            writes.buffer_bytes() as u64,
+            writes.texture_staged_bytes(),
+        );
         writes.replay(&mut sink);
-        let staged = sink.finish();
+        let mut staged = sink.finish_staged();
+        crate::write_staging::merge_slots(&mut self.lost_textures, std::mem::take(&mut staged.lost));
         let replay_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
         let upload_cmds = frame_uploads.take_commands();
         let writes_ms = t_writes.elapsed().as_secs_f32() * 1000.0;
@@ -10511,13 +11360,79 @@ impl Backend {
             // textures, megabytes of records, an arena that grows)
             let [buffers, textures, submits] = counts;
             log::info!(
-                "frame writes took {writes_ms:.1} ms: {} KB in {buffers} buffer ({staged} through the journal staging) and \
-                 {textures} texture writes, {submits} submits ({replay_ms:.1} ms), staged copies finished in {:.1} ms",
+                "frame writes took {writes_ms:.1} ms: {} KB in {buffers} buffer ({} through the journal staging) and \
+                 {textures} texture writes ({} through the journal staging, {} through staging buffers of their own, \
+                 {} of them cut in pieces, {} not made and sent again), {submits} submits ({replay_ms:.1} ms), staged copies finished in {:.1} ms",
                 recorded >> 10,
+                staged.buffers,
+                staged.textures,
+                staged.own,
+                staged.split,
+                staged.refused,
                 writes_ms - replay_ms
             );
         }
+        // DLSS frame generation paces the window under Fifo: set before the
+        // window image is acquired (Linux's; Windows' Streamline paces its
+        // own presents). Not on a lost device: the frame is retired below,
+        // and neither the surface, the presenter nor Streamline is touched
+        if !self.lost.get() && output.is_none() && snapshot.is_none() {
+            // the Reflex mode the frame start gives Streamline when it
+            // changed: the setting's, at least On while frame generation runs
+            // (frame generation wanted, not only running this frame: it
+            // pauses with the window behind, and Windows' may still be on
+            // from the last present; the window's alone, not a second
+            // camera's or an outside frame's renderer)
+            if !self.external {
+                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.settings.frame_generation()));
+            }
+            // Linux: sl-ngx's presenter takes the window, or gives it back;
+            // its frame's token and first markers (Reflex's sleep is the
+            // main thread's, before it reads the next frame's input:
+            // `MainThread::reflex_sleep`)
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            {
+                self.sync_fg_presenter();
+                let token = self.fg_presenter.as_mut().and_then(|p| {
+                    p.begin(index);
+                    p.token()
+                });
+                if let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                    dlss.set_frame_token(token);
+                }
+            }
+            self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
+            // Windows' frame generation, or Reflex alone: the frame's token
+            // and its first markers, before the acquire (Reflex's sleep is
+            // the main thread's, before it reads the next frame's input:
+            // `MainThread::reflex_sleep`)
+            // (no DLSS drawing, nor frame generation wanted: Reflex asked
+            // off, dlss.rs `reflex_rest`; frame generation keeps it through
+            // a resize's frames without DLSS, or a DLSS set aside, as it
+            // needs it whenever it runs)
+            #[cfg(windows)]
+            if !self.external {
+                match self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                    Some((dlss, _)) => dlss.fg_begin(index),
+                    None if !self.settings.frame_generation() => crate::dlss::reflex_rest(&self.device, &self.lost),
+                    None => {}
+                }
+            }
+        }
+        // (frame generation's state is the window's own frames' alone)
+        let window_frame = output.is_none() && snapshot.is_none() && !self.external;
         let t_acquire = Instant::now();
+        // Linux: with sl-ngx's presenter, the frame is drawn into its ring
+        // and handed over at its end, no window image acquired (never on a
+        // lost device: the ring is not made or waited on)
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_presented = !self.lost.get() && output.is_none() && snapshot.is_none() && self.fg_slot();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let fg_presented = false;
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_window_held = self.fg_presenter_left.is_some();
+        #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+        let fg_window_held = false;
         let surface_tex = if self.lost.get() {
             // a lost device: nothing is drawn or presented until the app
             // replaces the renderer, and the frame is retired as a skipped
@@ -10565,12 +11480,24 @@ impl Backend {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })))
+        } else if fg_presented {
+            self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
+        } else if fg_window_held {
+            // (sl-ngx's presenter could not be stopped: its swapchain may
+            // still hold the window, which is not the viewer's to draw to)
+            None
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
                 wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
                     if !self.external {
-                        crate::present::configure(&self.surface, &self.device, &self.config);
+                        // (Windows' frame generation off first: DLSS-G
+                        // guide §17, not while the swapchain is made again)
+                        #[cfg(windows)]
+                        if let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut()) {
+                            dlss.fg_off();
+                        }
+                        self.configure_window();
                     }
                     None
                 }
@@ -10592,10 +11519,36 @@ impl Backend {
             let capture = (wanted == Some(Capture::Full))
                 .then(|| self.encode_capture(&mut encoder, surface_tex.texture(), false))
                 .flatten();
+            // (sl-ngx's presenter: the interface alone, as the real frame)
+            if fg_presented && let Some(fg) = &self.fg {
+                fg.for_presenter(&mut encoder, false);
+            }
             cmds.push(encoder.finish());
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.into_iter().chain(cmds));
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            if fg_presented {
+                stats.presented = self.fg_hand_over(false);
+            }
             if let FrameTarget::Surface(t) = surface_tex {
+                // (Windows' frame generation: off for a present with no
+                // scene, and the frame's markers to its end)
+                #[cfg(windows)]
+                let mut fg_dlss = if self.external {
+                    None
+                } else {
+                    self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
+                };
+                #[cfg(windows)]
+                if let Some(dlss) = &mut fg_dlss {
+                    dlss.fg_off();
+                    dlss.fg_submitted();
+                    dlss.fg_presenting();
+                }
                 self.queue.present(t);
+                #[cfg(windows)]
+                if let Some(dlss) = fg_dlss {
+                    dlss.fg_end();
+                }
                 stats.presented = true;
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
@@ -10603,6 +11556,43 @@ impl Backend {
             let mut result = self.skip(index, stats, None, frame_uploads, spent);
             result.captured = captured;
             return result;
+        }
+        // ---- DLSS frame generation (`fg_on`, dlss_fg.rs): on Linux the
+        // frame is drawn aside, and the window image waits for its end; its
+        // images go when it stops. Windows' Streamline makes its frames at
+        // the present, from the window's image
+        let fg_on = self.fg_on();
+        // (the window's own frames only: a photo's or a caller's frame,
+        // drawn offscreen, leaves the window's frame generation as it is,
+        // its ring maybe still read by the presenter; the second camera
+        // never runs it, nor speaks for the window's frame cap)
+        let fg_linux = cfg!(target_os = "linux") && fg_on && window_frame;
+        // (sl-ngx's presenter for Reflex alone keeps its ring: `fg_presented`)
+        if window_frame && !fg_linux && !fg_presented && self.fg.take().is_some() {
+            log::info!("DLSS frame generation: stopped, images let go");
+        }
+        #[cfg(windows)]
+        if window_frame && !fg_on {
+            self.fg_hudless_drop();
+        }
+        let (surface_tex, fg_held) = match surface_tex {
+            FrameTarget::Surface(t) if fg_linux => {
+                let (size, format) = ((self.config.width, self.config.height), self.config.format);
+                if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, false)) {
+                    self.make_fg(size, format, false);
+                }
+                match &self.fg {
+                    Some(fg) => (FrameTarget::Offscreen(fg.real().clone()), Some(t)),
+                    None => (FrameTarget::Surface(t), None),
+                }
+            }
+            other => (other, None),
+        };
+        // (and runs on it: through the presenter, or the prototype's two
+        // presents; not where the video memory refused its images)
+        let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
+        if window_frame {
+            crate::dlss_fg::set_running(fg_linux);
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
         let t0 = Instant::now();
@@ -15204,6 +16194,61 @@ impl Backend {
         let mut capture = None;
 
         prof.mark("post");
+        // ---- DLSS frame generation (dlss_fg.rs): the window's image
+        // before the interface. Only for a frame DLSS drew,
+        // and not under a modal's blur (the image before the interface is
+        // not blurred: all of it would differ, as if interface)
+        // (sl-ngx's presenter for Reflex alone is handed the real frames
+        // only: nothing is generated, `fg_on` false)
+        let fg_frame = (fg_held.is_some() || (fg_presented && fg_on)) && dlss_cmds.is_some() && self.ui_blur.is_none();
+        if fg_frame {
+            if let Some(fg) = &self.fg {
+                fg.copy_hudless(&self.device, &mut encoder, &surface_view);
+            }
+            prof.mark("fg hudless");
+        } else if let Some(fg) = &mut self.fg {
+            fg.broken();
+        }
+        // Windows' frame generation: the window's image before the
+        // interface, copied as it is (same format, same size), under the
+        // same conditions
+        #[cfg(windows)]
+        let fg_hudless = match &surface_tex {
+            FrameTarget::Surface(t)
+                if fg_on
+                    && self.fg_hold == 0
+                    && dlss_cmds.is_some()
+                    && self.ui_blur.is_none()
+                    && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) =>
+            {
+                let (size, format) = (t.texture.size(), t.texture.format());
+                let apart = crate::dlss_fg::interface_apart();
+                if self.fg_hudless.as_ref().is_none_or(|h| !h.fits(size, format, apart)) && self.fg_hudless_refused != Some(size) {
+                    // checked apart: refused, frame generation is off at
+                    // this size and the frame presents (the old image once
+                    // Streamline is through with it: `fg_hudless_drop`,
+                    // field by field as the frame's closures borrow `self`)
+                    if let Some(old) = self.fg_hudless.take() {
+                        crate::dlss::after_streamline(&self.queue, old);
+                    }
+                    let (made, refused) =
+                        crate::gpu_alloc::scoped(&self.device, || crate::dlss_fg::Interface::new(&self.device, size, format, apart));
+                    if self.memory_refused(refused) {
+                        log::warn!(
+                            "DLSS frame generation: the video memory refused the images before and of the interface: off at this size"
+                        );
+                        self.fg_hudless_refused = Some(size);
+                    } else {
+                        (self.fg_hudless, self.fg_hudless_refused) = (Some(made), None);
+                    }
+                }
+                self.fg_hudless.as_ref().is_some_and(|h| {
+                    h.copy_hudless(&mut encoder, &t.texture);
+                    true
+                })
+            }
+            _ => false,
+        };
         // ---- egui: its meshes, and what it painted for the world (name
         // tags, floating texts), which the HUD attachments cover
         let mut extra_cmds = Vec::new();
@@ -15580,6 +16625,142 @@ impl Backend {
         // for that helper to wake up, for the few commands of the last
         // encoder (finish 0.56 -> 0.51 ms, 1.9 -> 1.6 ms in the longest
         // frame of a second)
+        // ---- DLSS frame generation: the image as shown, then the frame
+        // between the last and this one, last in the frame (its commands
+        // follow the encoder's, which leaves its inputs in their layouts)
+        let mut fg_cmds = Vec::new();
+        let mut fg_generated = false;
+        let mut fg_ran = false;
+        // (its GPU time from here to its last command, after the frame's
+        // last timestamp: `GpuTimer::fg_query`, with the marks)
+        #[cfg(windows)]
+        let fg_windows = !self.external && fg_on;
+        #[cfg(not(windows))]
+        let fg_windows = false;
+        let fg_timed = fg_frame || fg_held.is_some() || fg_presented || fg_windows;
+        let fg_timer_slot = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => {
+                let timed = t.marks && fg_timed;
+                t.slot_fg[slot].set(timed);
+                if timed {
+                    encoder.write_timestamp(&t.fg_query, 0);
+                }
+                timed.then_some(slot)
+            }
+            _ => None,
+        };
+        if fg_frame
+            && let Some(fg) = &mut self.fg
+            && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
+        {
+            fg.copy_back(&self.device, &mut encoder, &present_view);
+            let reset = !fg.chained(index);
+            match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
+                Ok((commands, generated)) => {
+                    fg_ran = true;
+                    fg.runs += 1;
+                    fg.generated += u64::from(generated);
+                    fg_generated = generated;
+                    if fg.runs == 1 || fg.runs.is_multiple_of(600) {
+                        log::info!(
+                            "DLSS frame generation: {} runs, {} frames generated; presented {} generated, {} real; {} not taken by the presenter",
+                            fg.runs,
+                            fg.generated,
+                            fg.presented_generated,
+                            fg.presented_real,
+                            fg.not_taken
+                        );
+                        // (sl-ngx's presenter's own numbers)
+                        #[cfg(all(feature = "dlss", target_os = "linux"))]
+                        if let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line()) {
+                            log::info!("DLSS frame generation: {line}");
+                        }
+                        // (and its pace before the input: dlss.rs `present_pace`)
+                        #[cfg(all(feature = "dlss", target_os = "linux"))]
+                        if let Some(st) = self.fg_presenter.as_ref().and_then(|p| p.pace_stats()) {
+                            log::info!(
+                                "DLSS frame generation: the presenter's pace {}, {} frames paced, {} timed out; frames queued \
+                                 {:.2} ms, the presenter idle {:.2} ms, waiting on the GPU {:.2} ms",
+                                if st.pacing != 0 { "on" } else { "off" },
+                                st.paced_frames,
+                                st.pace_timeouts,
+                                st.queued_ms,
+                                st.idle_ms,
+                                st.ready_wait_ms
+                            );
+                        }
+                    }
+                    fg_cmds.push(commands);
+                }
+                Err(e) => {
+                    fg.broken();
+                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
+                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    }
+                }
+            }
+            prof.mark("fg");
+        }
+        // the window image of the frame's start takes the generated frame,
+        // under the real frame's interface, or the real one when none was made
+        if let (Some(held), Some(fg)) = (&fg_held, &mut self.fg) {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS FG present"),
+            });
+            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated);
+            fg_cmds.push(encoder.finish());
+            if fg_ran {
+                fg_cmds.extend(fg.encode_dump(&self.device));
+            }
+        }
+        // with sl-ngx's presenter, the generated frame under the real
+        // frame's interface into the slot's, then both left for it to read
+        if fg_presented && let Some(fg) = &mut self.fg {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS FG for the presenter"),
+            });
+            if fg_generated && let Some(shown) = fg.shown() {
+                fg.present_into(&self.device, &mut encoder, shown, true);
+            }
+            fg.for_presenter(&mut encoder, fg_generated);
+            fg_cmds.push(encoder.finish());
+            if fg_ran {
+                fg_cmds.extend(fg.encode_dump(&self.device));
+            }
+        }
+        // Windows' frame generation: the interface alone drawn from the
+        // frame as shown, then it and the image before the interface
+        // tagged and the present's options, after the frame's commands
+        // (off without them; its memory kept while the setting is on)
+        #[cfg(windows)]
+        let fg_interface = match (&surface_tex, &self.fg_hudless) {
+            (FrameTarget::Surface(t), Some(interface)) if fg_hudless => {
+                interface.encode_ui(&mut encoder, &t.texture);
+                Some(interface)
+            }
+            _ => None,
+        };
+        #[cfg(windows)]
+        if !self.external
+            && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
+            && let Some(commands) = dlss.fg_present(
+                &mut encoder,
+                fg_interface.map(|i| i.hudless()),
+                fg_interface.and_then(|i| i.ui()),
+                fg_on,
+            )
+        {
+            fg_cmds.push(commands);
+        }
+        if let (Some(t), Some(slot)) = (&self.timer, fg_timer_slot) {
+            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("DLSS FG timer"),
+            });
+            encoder.write_timestamp(&t.fg_query, 1);
+            encoder.resolve_query_set(&t.fg_query, 0..2, &t.fg_resolve, 0);
+            encoder.copy_buffer_to_buffer(&t.fg_resolve, 0, &t.readback[slot].0, GPU_TIMESTAMPS as u64 * 8, 16);
+            fg_cmds.push(encoder.finish());
+        }
         let (pre, post, scene) = self.finishers.pair(enc_pre, encoder, move || enc_scene.finish());
         match (pre, post) {
             (Some(pre), Some(post)) => {
@@ -15588,6 +16769,7 @@ impl Backend {
                     extra_cmds.extend([inputs.finish(), commands]);
                 }
                 extra_cmds.push(post);
+                extra_cmds.extend(fg_cmds);
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
@@ -15618,6 +16800,12 @@ impl Backend {
             upload_cmds.into_iter().chain(extra_cmds).chain(output_transition),
         );
         self.gpu_frames.submitted(index, submission);
+        #[cfg(windows)]
+        if !self.external
+            && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())
+        {
+            dlss.fg_submitted();
+        }
         if self.gpu_frames.enabled {
             // the news as soon as a poll sees the frame done (the start of
             // the next frame's job): a GPU that is not the limit does not
@@ -15629,6 +16817,9 @@ impl Backend {
         self.motion_kept = self.motion_now;
         // staging chunks whose copies are now submitted are mapped again
         frame_uploads.after_submit();
+        if let Some(fg) = &mut self.fg {
+            fg.write_dump(&self.device);
+        }
         // (a face of a 360° capture is on the GPU, with nothing to read)
         let captured = capture.and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
@@ -15659,10 +16850,84 @@ impl Backend {
         self.part_pick.after_submit();
         prof.mark("submit");
         let encode_ms = t0.elapsed().as_secs_f32() * 1000.0;
-        if let FrameTarget::Surface(t) = surface_tex {
-            self.queue.present(t);
+        if fg_presented {
+            // sl-ngx's presenter: both frames, half a frame apart
+            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            {
+                let real_before = self.fg.as_ref().map(|fg| fg.presented_real);
+                stats.presented = self.fg_hand_over(fg_generated);
+                // (Reflex alone, real frames only: the presenter's numbers
+                // at the first frame and each 600th, as frame generation's,
+                // once each: a frame not taken leaves the count where it was)
+                if !fg_on
+                    && let Some(fg) = &self.fg
+                    && reflex_alone_logs(real_before, fg.presented_real)
+                    && let Some(line) = self.fg_presenter.as_ref().and_then(|p| p.stats_line())
+                {
+                    log::info!(
+                        "DLSS Reflex alone: {} frames handed over, {} not taken; {line}",
+                        fg.presented_real,
+                        fg.not_taken
+                    );
+                }
+            }
+            prof.mark("fg hand over");
+            stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
+        } else if let Some(held) = fg_held {
+            // DLSS frame generation: the generated frame, then the real one
+            // in a second window image (under Fifo, a refresh later)
+            self.queue.present(held);
+            if fg_generated {
+                prof.mark("fg present");
+                let second = self.surface.get_current_texture();
+                prof.mark("fg acquire");
+                match second {
+                    wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                        if let Some(fg) = &mut self.fg {
+                            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("DLSS FG present real"),
+                            });
+                            fg.present_into(&self.device, &mut encoder, &t.texture, false);
+                            crate::device_lost::submit_tracked(&self.lost, &self.queue, index, std::iter::once(encoder.finish()));
+                            fg.presented_generated += 1;
+                            fg.presented_real += 1;
+                        }
+                        self.queue.present(t);
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost if !self.external => {
+                        self.configure_window();
+                    }
+                    _ => {}
+                }
+            } else if let Some(fg) = &mut self.fg {
+                fg.presented_real += 1;
+            }
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
+        } else if let FrameTarget::Surface(t) = surface_tex {
+            // (Windows' frame generation: the present's markers around it,
+            // Streamline's frames made in it)
+            #[cfg(windows)]
+            let mut fg_dlss = if self.external {
+                None
+            } else {
+                self.taa.as_mut().and_then(|t| t.dlss.as_mut()).map(|(d, _)| d)
+            };
+            #[cfg(windows)]
+            if let Some(dlss) = &mut fg_dlss {
+                dlss.fg_presenting();
+            }
+            self.queue.present(t);
+            #[cfg(windows)]
+            if let Some(dlss) = fg_dlss {
+                dlss.fg_end();
+            }
+            stats.presented = true;
+            stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
+        }
+        if window_frame {
+            self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
+            self.publish_reflex_alone();
         }
         self.lost.poll(&self.device);
         // a click answered by now goes back with this frame's result
@@ -15707,6 +16972,7 @@ impl Backend {
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
+        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
@@ -15875,9 +17141,32 @@ impl Backend {
     }
 }
 
+/// Linux, Reflex alone: the presenter's numbers go to the log at the
+/// first real frame it took and each 600th, once each: only a frame that
+/// moved the count (`before` is None without frame generation's state yet).
+#[cfg(any(test, all(feature = "dlss", target_os = "linux")))]
+fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
+    before != Some(now) && (now == 1 || (now > 0 && now.is_multiple_of(600)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reflex_alone_logs_once_at_the_first_real_frame_and_each_600th() {
+        // the first frame taken, and each 600th
+        assert!(reflex_alone_logs(Some(0), 1));
+        assert!(reflex_alone_logs(None, 1));
+        assert!(reflex_alone_logs(Some(599), 600));
+        assert!(reflex_alone_logs(Some(1199), 1200));
+        // none before a frame was taken, nor again while the count stays
+        assert!(!reflex_alone_logs(Some(0), 0));
+        assert!(!reflex_alone_logs(None, 0));
+        assert!(!reflex_alone_logs(Some(1), 1));
+        assert!(!reflex_alone_logs(Some(600), 600));
+        assert!(!reflex_alone_logs(Some(1), 2));
+    }
 
     #[test]
     fn the_gbuffer_keeps_8_bits_or_16_on_every_device() {

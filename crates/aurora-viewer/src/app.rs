@@ -1,3 +1,176 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsconsoleutils.cpp, newview/fsconsoleutils.h,
+//   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
+//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llaisapi.cpp, newview/llaisapi.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llavatariconctrl.cpp,
+//   newview/llavatariconctrl.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, newview/llconversationlog.cpp,
+//   newview/llconversationlog.h, llfilesystem/lldir.cpp, llfilesystem/lldir.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfavoritesbar.cpp, newview/llfavoritesbar.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloaterabout.cpp, newview/llfloaterabout.h,
+//   newview/llfloateravatarwelcomepack.cpp,
+//   newview/llfloateravatarwelcomepack.h, newview/llfloaterbuycurrency.cpp,
+//   newview/llfloaterbuycurrency.h, newview/llfloaterbuyland.cpp,
+//   newview/llfloaterbuyland.h, newview/llfloatercamera.cpp,
+//   newview/llfloatercamera.h, newview/llfloaterconversationpreview.cpp,
+//   newview/llfloaterconversationpreview.h,
+//   newview/llfloatercreatelandmark.cpp, newview/llfloatercreatelandmark.h,
+//   newview/llfloaterdestinations.cpp, newview/llfloaterdestinations.h,
+//   newview/llfloaterdisplayname.cpp, newview/llfloaterdisplayname.h,
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h,
+//   newview/llfloaterfixedenvironment.cpp,
+//   newview/llfloaterfixedenvironment.h, newview/llfloatergridstatus.cpp,
+//   newview/llfloatergridstatus.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterjoin.cpp, newview/llfloaterjoin.h,
+//   newview/llfloatermarketplace.cpp, newview/llfloatermarketplace.h,
+//   newview/llfloatermarketplacelistings.cpp,
+//   newview/llfloatermarketplacelistings.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudobject.cpp, newview/llhudobject.h,
+//   newview/llimprocessing.cpp, newview/llimview.cpp, newview/llimview.h,
+//   newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h,
+//   llwindow/llkeyboard.cpp, llwindow/llkeyboard.h,
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/lllandmarkactions.cpp, newview/lllandmarkactions.h,
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/lllogininstance.cpp, newview/lllogininstance.h,
+//   newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmarketplacefunctions.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llmediactrl.cpp, newview/llmediactrl.h,
+//   llprimitive/llmediaentry.cpp, llprimitive/llmediaentry.h,
+//   newview/llmoveview.cpp, newview/llmoveview.h, newview/llnavigationbar.cpp,
+//   newview/llnavigationbar.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llnotificationofferhandler.cpp, newview/llpanelgroupbulkban.cpp,
+//   newview/llpanelgroupbulkban.h, newview/llpanelgroupexperiences.cpp,
+//   newview/llpanelgroupexperiences.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpanelgroupinvite.cpp,
+//   newview/llpanelgroupinvite.h, newview/llpanelgrouplandmoney.cpp,
+//   newview/llpanelgrouplandmoney.h, newview/llpanelgrouproles.cpp,
+//   newview/llpanelgrouproles.h, newview/llpanelland.cpp,
+//   newview/llpanelland.h, newview/llpanelpresetspulldown.cpp,
+//   newview/llpanelpresetspulldown.h, newview/llpanelprimmediacontrols.cpp,
+//   newview/llpanelprimmediacontrols.h, newview/llpanelprofile.cpp,
+//   newview/llpanelprofile.h, newview/llperfstats.cpp,
+//   newview/llprogressview.cpp, newview/llprogressview.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llslurl.cpp,
+//   newview/llslurl.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llteleporthistory.cpp, newview/llteleporthistory.h,
+//   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h,
+//   llprimitive/lltextureentry.cpp, llprimitive/lltextureentry.h,
+//   newview/lltool.cpp, newview/lltool.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h, newview/lltoolcomp.cpp, newview/lltoolface.cpp,
+//   newview/lltoolface.h, newview/lltoolfocus.cpp, newview/lltoolgun.cpp,
+//   newview/lltoolgun.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/lltoolobjpicker.cpp, newview/lltoolobjpicker.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/lltracker.cpp, newview/lltracker.h,
+//   llui/llui.cpp, llui/llui.h, newview/llurlfloaterdispatchhandler.cpp,
+//   newview/llurlfloaterdispatchhandler.h, newview/llvieweraudio.cpp,
+//   newview/llvieweraudio.h, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewercontrol.cpp,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplayname.cpp,
+//   newview/llviewerdisplayname.h, newview/llviewerinput.cpp,
+//   newview/llviewerinventory.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermediafocus.cpp,
+//   newview/llviewermediafocus.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerparcelmedia.cpp,
+//   newview/llviewerparcelmedia.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h,
+//   newview/llvoicewebrtc.cpp, newview/llvoicewebrtc.h, newview/llweb.cpp,
+//   newview/llweb.h, newview/llworldmapmessage.cpp,
+//   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
+//     Copyright (C) 2001-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposestand.cpp, newview/fsfloaterposestand.h
+//     by Cinder Roxley
+//     Beer-Ware Licence (Revision 42)
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/fsfloaterstreamtitle.cpp
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/omnifilterengine.cpp, newview/omnifilterengine.h
+//     Copyright (C) 2025, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/piemenu.cpp, newview/piemenu.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h, newview/rlvenvironment.cpp, newview/rlvenvironment.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/streamtitledisplay.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     Copyright (c) 2013 Cinder Roxley
+//     3-clause BSD
+//   newview/app_settings/key_bindings.xml,
+//   newview/skins/default/xui/en/menu_login.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml,
+//   newview/skins/default/xui/en/panel_preferences_move.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application: window, event loop, screens (login / loading / world).
 
 use crate::agent::MoveInput;
@@ -12,6 +185,7 @@ use crate::ui::{self, Panels, bars::BarAction, chat::ChatUi, login::LoginAction,
 use crate::ui_sound::UiSound;
 use crate::world::World;
 use crate::world::env::Environment;
+use crate::world::rlva::land_gate::GateView;
 use aurora_net::{LoginRequest, NetClient, NetCommand, NetEvent, StartLocation, control};
 use aurora_render::{DrawLists, EguiHandOver, FrameParams, RenderStats, Renderer};
 use glam::{Mat4, Vec3, Vec4};
@@ -122,6 +296,7 @@ mod land_rights;
 mod link_health;
 mod login_favorites;
 mod login_start;
+mod lost_textures;
 mod marketplace_listings;
 mod media_pack;
 mod money_tracker;
@@ -441,6 +616,11 @@ pub struct App {
     /// The window of a lost GPU device, kept on screen until the new one has
     /// presented its first image (gpu_recovery.rs).
     retired_window: Option<Arc<Window>>,
+    /// The staging memory of the renderers a GPU recovery replaced, while a
+    /// job may still hold it (a cache read started before the loss): a quit
+    /// whose wait for the jobs runs out leaves what is still alive of it to
+    /// the process, as it does the current renderer's (`exiting`).
+    retired_staging: Vec<std::sync::Weak<aurora_render::StagingPool>>,
     // Available while a frame borrows Gfx for rendering and dispatches a quit action.
     current_window: Weak<Window>,
     exit_windows_hidden: bool,
@@ -505,6 +685,15 @@ pub struct App {
     vr_restart_offer: bool,
     vr_restart: bool,
     restart_into_vr: bool,
+    /// sl-ngx's update for this viewer version finished (Linux,
+    /// `aurora_render::dlss_update`): its dialog was opened (once per run),
+    /// and what it says while it is open.
+    dlss_update_offered: bool,
+    dlss_update_dialog: Option<aurora_render::DlssUpdate>,
+    /// That dialog's Restart was pressed, or the DLSS installation's
+    /// (dlss_install): the exit under way starts the viewer again
+    /// (main.rs).
+    restart_after_exit: bool,
     /// The renderer was asked to set VR up at its start (`open_renderer`):
     /// otherwise the restart dialog explains that VR is set up only once
     /// used.
@@ -769,7 +958,7 @@ pub struct App {
     /// with both rows under the balance, whatever is saved (the demo's
     /// settings are saved like the user's).
     demo_money_notices: Option<(bool, bool)>,
-    look_focus: Option<Vec3>,
+    look_focus: Option<(Vec3, Option<uuid::Uuid>)>,
     look_cursor: (f32, f32),
     look_root_at: Vec3,
     lr_since: Option<Instant>,
@@ -1099,6 +1288,8 @@ pub struct App {
     music_certificate_said: std::collections::HashSet<String>,
     /// Parcel media and media on a prim (web / video plugins).
     media: crate::media::MediaManager,
+    /// Textures the renderer could not stage, waiting to be sent again.
+    lost_textures: lost_textures::LostTextures,
     media_ui: ui::media::MediaUi,
     /// Cursor asked by the focused media page (link hand, text beam).
     media_cursor: Option<egui::CursorIcon>,
@@ -1251,6 +1442,9 @@ pub struct App {
     place_groups: std::collections::HashSet<uuid::Uuid>,
     /// "About Land".
     land_ui: ui::land::LandUi,
+    /// `@showloc`: the open-time check of About Land and of Region / Estate.
+    land_gate: crate::world::rlva::land_gate::LandGate,
+    region_gate: crate::world::rlva::land_gate::LandGate,
     region_ui: ui::region::RegionUi,
     group_profile_ui: ui::group_profile::GroupProfileUi,
     /// Environment selector and "Personal lighting".
@@ -2012,6 +2206,7 @@ impl App {
             fullscreen_restore: None,
             fullscreen_applied: false,
             retired_window: None,
+            retired_staging: Vec::new(),
             current_window: Weak::new(),
             exit_windows_hidden: false,
             gpu_losses: Default::default(),
@@ -2068,6 +2263,9 @@ impl App {
             vr_restart_offer: false,
             vr_restart: false,
             restart_into_vr: false,
+            dlss_update_offered: false,
+            dlss_update_dialog: None,
+            restart_after_exit: false,
             vr_set_up: false,
             vr_runtime_gone: false,
             vr_at_start: crate::cli::get().vr,
@@ -2429,6 +2627,7 @@ impl App {
             crouch_toggle: Default::default(),
             key_to_name: Vec::new(),
             media,
+            lost_textures: Default::default(),
             media_ui: Default::default(),
             media_cursor: None,
             voice: Default::default(),
@@ -2493,6 +2692,8 @@ impl App {
             lod_infos: Vec::new(),
             place_groups: Default::default(),
             land_ui: Default::default(),
+            land_gate: Default::default(),
+            region_gate: Default::default(),
             region_ui: Default::default(),
             group_profile_ui: Default::default(),
             env_ui: Default::default(),
@@ -3944,6 +4145,7 @@ impl App {
         // the search window's browser and its page, opened with the session
         // that ends here
         self.search_ui = Default::default();
+        self.world.search.set_web_places_session(None);
         self.panels.search = false;
         // Voice controls: closed, and its list (the last session's nearby
         // participants) forgotten
@@ -4710,7 +4912,41 @@ impl App {
                     self.login_form.error = Some(error);
                 }
             }
+            NetEvent::DefaultObjectPermsSent { result } => match result {
+                Ok(()) => {
+                    self.build.default_object_perms_posted = true;
+                    // FSCommon::applyDefaultBuildPreferences: OpenSim keeps
+                    // setting them on each new prim
+                    if self.second_life() {
+                        self.build.default_object_perms = None;
+                    }
+                }
+                // LLFloaterPermsDefault::updateCapCoro: told only once a
+                // post has succeeded (sCapSent)
+                Err(reason) if self.build.default_object_perms_posted => {
+                    self.world.apply(NetEvent::Alert {
+                        message: aurora_i18n::tr!("build-default-object-permissions-failed", reason = reason),
+                    });
+                }
+                Err(_) => {}
+            },
             NetEvent::LoggedIn(l) => {
+                if !self.demo
+                    && let Some(account) = self.legacy_lists_account()
+                {
+                    self.world
+                        .tp_storage
+                        .start_initial_import(account, self.world.chat_log.legacy_apps());
+                }
+                // LLFloaterPermsDefault::sendInitialPerms: posted once the
+                // region's capabilities are in, set on new prims until then
+                let objects = self.settings.inventory.creation_permissions;
+                self.build.default_object_perms = Some(objects.objects);
+                self.build.default_object_perms_posted = false;
+                self.send(NetCommand::SetDefaultObjectPerms {
+                    masks: objects.object_masks(),
+                    initial: true,
+                });
                 self.parcel_music
                     .enter(!self.demo && self.settings.parcel_music_accounts.contains(&l.agent_id));
                 self.session_started(l.session_id);
@@ -6459,13 +6695,22 @@ impl App {
         }
         self.look_at_privacy = Some(privacy);
         // the camera aims at a point (Ctrl+Alt+click, zoom): FOCUS, then CLEAR
-        if self.camera.focus_point() != self.look_focus {
-            self.look_focus = self.camera.focus_point();
+        let focus = self
+            .camera
+            .focus_point()
+            .map(|point| (point, self.camera.look_at_focus_object_id()));
+        if focus != self.look_focus {
+            self.look_focus = focus;
             match (self.look_focus, self.world.main_origin()) {
-                (Some(p), Some((mx, my))) => {
-                    let g = glam::DVec3::new(mx as f64, my as f64, 0.0) + p.as_dvec3();
-                    self.set_look_at(lookat::FOCUS, None, g);
-                }
+                (Some((p, object)), Some((mx, my))) => match object.and_then(|id| lookat::focus_avatar(&self.world.objects, id, me)) {
+                    // the focused object stays the look-at target: another
+                    // avatar's head, or 1 m in front for our own (focus_offset)
+                    Some(avatar) => self.set_look_at(lookat::FOCUS, Some(avatar), lookat::focus_offset(avatar, me)),
+                    None => {
+                        let g = glam::DVec3::new(mx as f64, my as f64, 0.0) + p.as_dvec3();
+                        self.set_look_at(lookat::FOCUS, None, g);
+                    }
+                },
                 _ => self.set_look_at(lookat::CLEAR, None, glam::DVec3::ZERO),
             }
         }
@@ -7825,6 +8070,106 @@ impl App {
         self.restart_into_vr.then_some(self.vr_requested_mode)
     }
 
+    /// A plain restart was asked (sl-ngx's update dialog, the DLSS
+    /// installation), done as the viewer ends (main.rs).
+    pub fn requested_restart(&self) -> bool {
+        self.restart_after_exit
+    }
+
+    /// sl-ngx's update dialog: opened once its update has finished (Linux,
+    /// aurora-render dlss.rs), drawn on every screen, the login's too, since
+    /// the update starts with the viewer. Restart quits through the usual
+    /// exit (the logout first, in the world) and starts the viewer again.
+    fn dlss_update_ui(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.dlss_update_offered {
+            let update = aurora_render::dlss_update();
+            if dlss_update_dialog(&update, aurora_render::dlss_wanted(self.settings.dlss)) {
+                self.dlss_update_offered = true;
+                self.dlss_update_dialog = Some(update);
+            } else if update == aurora_render::DlssUpdate::Running {
+                // the login screen draws only when something moves
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+        }
+        let Some(update) = &self.dlss_update_dialog else {
+            return;
+        };
+        if self.exit_prompt.open || self.interface.ui_off {
+            return;
+        }
+        let Some(body) = ui::options::dlss_update_line(update) else {
+            self.dlss_update_dialog = None;
+            return;
+        };
+        let done = *update == aurora_render::DlssUpdate::Done;
+        let in_world = self.in_world();
+        let mut answer = None;
+        ui::widgets::Modal::new(egui::Id::unique("dlss-update")).show(ctx, |ui| {
+            ui.set_max_width(430.0);
+            ui.heading(if done {
+                aurora_i18n::tr!("dlss-update-title")
+            } else {
+                aurora_i18n::tr!("dlss-update-failed-title")
+            });
+            ui.label(body);
+            if done && in_world {
+                ui.label(aurora_i18n::tr!("dlss-update-logout"));
+            }
+            ui.horizontal(|ui| {
+                let size = egui::vec2(0.0, 28.0);
+                if done {
+                    if ui::widgets::action_button(
+                        ui,
+                        p,
+                        "x",
+                        aurora_i18n::text("dlss-update-later"),
+                        ui::widgets::ActionKind::Flat,
+                        size,
+                    )
+                    .clicked()
+                    {
+                        answer = Some(false);
+                    }
+                    if ui::widgets::action_button(
+                        ui,
+                        p,
+                        "refresh",
+                        aurora_i18n::text("dlss-update-restart"),
+                        ui::widgets::ActionKind::Primary,
+                        size,
+                    )
+                    .clicked()
+                    {
+                        answer = Some(true);
+                    }
+                } else if ui::widgets::action_button(
+                    ui,
+                    p,
+                    "check",
+                    aurora_i18n::text("common-ok"),
+                    ui::widgets::ActionKind::Primary,
+                    size,
+                )
+                .clicked()
+                {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.dlss_update_dialog = None;
+                self.restart_after_exit = true;
+                self.confirm_exit(ui::exit::Action::Quit);
+                // an editor that asked to save first stopped the exit: a
+                // later quit is not a restart
+                self.restart_after_exit = self.exit_prompt.quitting();
+            }
+            Some(false) => self.dlss_update_dialog = None,
+            None => {}
+        }
+    }
+
     /// Just before the app is dropped at exit: leaves the world's objects,
     /// the scene's meshes and egui's texture copies to the system instead of
     /// freeing them one by one on the main thread (`ObjectStore::leak_at_exit`).
@@ -8421,11 +8766,13 @@ impl App {
             stop_mic_when_muted: self.settings.audio.stop_mic_when_muted,
             avatar: (global(self.world.agent.position), self.world.agent.body_rotation()),
             listener: (global(self.camera.position), cam_rot),
+            placed: self.world.agent_placed(),
             call: self.world.calls.active.as_ref().and_then(|c| c.channel.as_ref()),
             regions: &regions,
             // the setting itself, not the circuits' refusal that a crossing
             // lifts: updateNeighboringRegions reads the setting
             no_neighbour_regions: self.settings.no_neighbour_regions,
+            arrived: self.world.movement_complete,
         };
         self.voice.update(inputs);
         // the call's channel: its state and participants (the demo has no
@@ -9082,10 +9429,13 @@ impl App {
         self.flush_build();
         // LLToolSelect::handleObjectSelection turns the avatar to what the
         // Edit tool's click selected (lltoolcomp.cpp: move, rotate, stretch;
-        // not Create, Grab or Land) (app/selection_turn.rs)
+        // not Create, Grab or Land) (app/selection_turn.rs). A press on a
+        // move, rotate or stretch handle is the manipulator's
+        // (LLToolComp*::handleMouseDown), never a selection: the object
+        // under the handle, the floor behind an attachment's arrow for
+        // instance, must not turn us (#4102).
         if let Some(idx) = target
-            && self.build.tool == crate::build::Tool::Edit
-            && !self.build.selection.is_empty()
+            && selection_turn::press_selects(self.build.tool, self.build.manip.drag.is_some(), !self.build.selection.is_empty())
             && let Some(bounds) = self.build.bounds(&self.world, Instant::now())
         {
             self.turn_to_selection(idx, bounds.center);
@@ -10819,6 +11169,9 @@ impl App {
     /// assets and region handles, folders and group names asked by the
     /// lists, region names resolved, parcel requests.
     fn update_places(&mut self) {
+        self.configure_native_places();
+        let cookie = self.media.openid.cookie();
+        self.world.search.poll_web_places(self.net.runtime(), cookie.as_ref());
         let now = Instant::now();
         if self.world.movement_complete
             && let Some(source) = self.demo_place.take()
@@ -11318,6 +11671,14 @@ impl App {
         }
         self.outfit_portrait_demo();
         self.outfit_batch_demo();
+        // AURORA_DEMO_GROUP_PROFILE=<scenario>:sent: the notice written is
+        // sent, then its row clicked, once the list is in (#4325)
+        if self.demo
+            && self.frame_count == 640
+            && let Some((subject, message)) = crate::demo::group::sent_notice()
+        {
+            self.demo_sent_notice(subject, message);
+        }
         // AURORA_DEMO_GROUP_REGION: the Group titles window
         if self.demo && self.frame_count == 600 && crate::demo::group_region::on() {
             self.panels.group_titles = true;
@@ -12885,6 +13246,7 @@ impl App {
             };
             self.scene.particles.sync_clouds(&clouds);
             self.scene.drop_rez_clouds(&self.world);
+            self.send_lost_textures(&mut gfx.renderer);
             self.scene
                 .banlines
                 .update(&mut gfx.renderer, &self.world, self.settings.maps.ban_lines, self.camera.position);
@@ -14731,6 +15093,8 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
+        gfx.renderer
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed));
         let cap = frame_cap(
             &self.settings,
             self.in_front(),
@@ -14771,6 +15135,11 @@ impl App {
                 wait_until(self.frame_start + target);
             }
         }
+        // DLSS, with or without frame generation: sl-ngx's presenter's pace
+        // (Linux), then Reflex's sleep (Linux and Windows), last before the
+        // next frame reads its input, as Reflex wants it; outside Autotune's
+        // frame time, waits like the limiter's
+        gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
         let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
@@ -15786,6 +16155,7 @@ impl App {
         if self.demo && self.frame_count == 60 {
             crate::demo::people::seed(&mut self.world);
             crate::demo::contact_markers::seed(&mut self.world);
+            crate::demo::keywords::seed(&mut self.world);
             crate::demo::friend_location(&mut self.world);
         }
         if self.demo && matches!(self.frame_count, 700 | 720) && crate::demo::friend_join_scenario() {
@@ -16012,9 +16382,10 @@ impl App {
                 self.world.objects.len()
             );
         }
-        // AURORA_DEMO_TEXTURES with AURORA_GPU_OOM: the uploads that waited
+        // AURORA_DEMO_TEXTURES (or the animesh demo) with AURORA_GPU_OOM or
+        // a refused staging buffer: the made textures whose upload waited
         // for video memory get their texels again (`refeed_demo_memory_waits`)
-        if self.demo && self.frame_count.is_multiple_of(30) && crate::demo::texture_stress_count().is_some() {
+        if self.demo && self.frame_count.is_multiple_of(30) {
             self.scene.textures.refeed_demo_memory_waits();
         }
         // AURORA_DEMO_TEXTURES_CHURN=1: stress cubes removed at frame 300
@@ -16182,6 +16553,35 @@ impl App {
                     let p = eyes + rot * Vec3::new(1.0, 2.5, 0.0);
                     let g = glam::DVec3::new(mx as f64 + p.x as f64, my as f64 + p.y as f64, p.z as f64);
                     self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
+                }
+            }
+            // "focus": the camera in front of our face (frame 100), then
+            // focused on a point of our own face (frame 450, the Alt-focus
+            // path): our head and eyes stare 1 m in front, not at that point
+            if mode == "focus" {
+                if self.frame_count == 1 {
+                    self.panels.chat = false;
+                    self.panels.people = false;
+                    self.panels.inventory = false;
+                }
+                let now = Instant::now();
+                let me = self.world.agent_id;
+                // the camera early, so its move has settled before the focus
+                if self.frame_count == 100
+                    && let Some(eyes) = self.scene.eyes_world(&self.world, &me, now)
+                {
+                    let rot = self.world.agent.body_rotation();
+                    self.camera
+                        .set_view(eyes + rot * Vec3::X * 0.7, eyes, &mut self.world.agent, &self.settings.camera);
+                }
+                if self.frame_count == 450
+                    && let Some(idx) = self.world.objects.index_of_uuid(&me)
+                    && let (Some(face), Some(object)) = (
+                        self.scene.eyes_world(&self.world, &me, now),
+                        crate::camera::pick_focus_object(&self.world, idx, now),
+                    )
+                {
+                    self.camera.focus_own_surface(face, Some(object), None, &self.settings.camera);
                 }
             }
             if value.ends_with(",side")
@@ -17334,6 +17734,7 @@ impl App {
                 options.apply(&mut self.settings.build);
                 self.settings.save();
             }
+            BarAction::DefaultPermissions => self.inventory_ui.default_permissions_open = true,
             BarAction::ToggleNameTags => {
                 self.settings.show_name_tags = !self.settings.show_name_tags;
                 self.settings.save();
@@ -18359,9 +18760,19 @@ impl App {
         self.world.login.as_ref().map(|l| l.session_id).filter(|id| !id.is_nil())
     }
 
+    fn configure_native_places(&mut self) {
+        let session = if self.in_world() && self.search_grid() == crate::world::search::SearchGrid::Main {
+            self.search_session()
+        } else {
+            None
+        };
+        self.world.search.set_web_places_session(session);
+    }
+
     /// What the search window asked for.
     fn apply_search_actions(&mut self, ctx: &egui::Context, actions: Vec<ui::search::SearchAction>) {
         use ui::search::SearchAction;
+        self.configure_native_places();
         let mut save = false;
         for a in actions {
             match a {
@@ -18372,8 +18783,40 @@ impl App {
                 SearchAction::Page(tab, forward) => self.world.search.turn_page(tab, forward),
                 SearchAction::Select(tab, key) => self.world.search.select(tab, key),
                 SearchAction::Sort(tab, column) => {
-                    if let Some(list) = self.world.search.list_mut(tab) {
+                    if tab == crate::world::search::Tab::Places && self.world.search.web_places_enabled() {
+                        self.world.search.sort_web_column(column);
+                    } else if let Some(list) = self.world.search.list_mut(tab) {
                         list.sort_by(column);
+                    }
+                }
+                SearchAction::PlacesSort(sort) => self.world.search.sort_web_places(sort),
+                SearchAction::WebPlaceMap(key) => {
+                    if !self.world.rlva.has("showworldmap")
+                        && let Some(location) = self
+                            .world
+                            .search
+                            .list(crate::world::search::Tab::Places)
+                            .and_then(|list| list.web_results.get(&key))
+                            .and_then(|place| crate::slurl::parse(&place.teleport))
+                    {
+                        self.world.map.show_region(&location.region, location.pos);
+                        self.show_world_map();
+                    }
+                }
+                SearchAction::WebPlaceTeleport(key) => {
+                    if let Some(location) = self
+                        .world
+                        .search
+                        .list(crate::world::search::Tab::Places)
+                        .and_then(|list| list.web_results.get(&key))
+                        .and_then(|place| crate::slurl::parse(&place.teleport))
+                        && self.teleport_to_location(location.region, location.pos)
+                    {
+                        match self.settings.search.teleport_action {
+                            1 => self.panels.search = false,
+                            2 => ui::widgets::minimize_floater(ctx, ui::search::WINDOW),
+                            _ => {}
+                        }
                     }
                 }
                 SearchAction::RefreshGroup(id) => self.send(NetCommand::GroupProfileRequest(id)),
@@ -18425,6 +18868,33 @@ impl App {
             let name = self.world.social.name_of(m);
             self.world
                 .system_message(aurora_i18n::tr!("ui-group-admin-ejected", name = name, group = group_name.clone()));
+        }
+    }
+
+    /// `AURORA_DEMO_GROUP_PROFILE=<scenario>:sent`: Send, then a click on
+    /// the row it adds (#4325).
+    fn demo_sent_notice(&mut self, subject: String, message: String) {
+        use ui::group_profile::GroupAction;
+        let group = crate::demo::DEMO_GROUP1;
+        let ctx = self.egui_ctx.clone();
+        let item = None;
+        self.apply_group_actions(
+            &ctx,
+            vec![GroupAction::SendNotice {
+                group,
+                subject,
+                message,
+                item,
+            }],
+        );
+        let row = self
+            .world
+            .group_data
+            .get(&group)
+            .and_then(|d| d.notices.as_ref()?.first().map(|n| n.id));
+        if let Some(notice) = row {
+            self.group_profile_ui.choose_notice(notice);
+            self.apply_group_actions(&ctx, vec![GroupAction::OpenNotice { group, notice }]);
         }
     }
 
@@ -18516,8 +18986,20 @@ impl App {
                         message: text,
                         bucket,
                     });
-                    let me = self.world.notifications.own_name.clone();
-                    self.world.group_data.add_sent_notice(group, subject, me, item.is_some());
+                    let attachment = item.map(|(id, _)| {
+                        self.world
+                            .inventory
+                            .items
+                            .get(&id)
+                            .map_or_else(Default::default, |it| (it.name.clone(), it.asset_type as u8))
+                    });
+                    let sent = crate::world::group_data::SentNotice {
+                        subject,
+                        message,
+                        from: self.world.notifications.own_name.clone(),
+                        attachment,
+                    };
+                    self.world.group_data.add_sent_notice(group, sent);
                 }
                 GroupAction::Invite { group, invites } => {
                     log::info!("group invite: {} resident(s) invited", invites.len());
@@ -18945,6 +19427,14 @@ impl App {
             self.disk_cache.clear();
             self.net.send(NetCommand::ClearObjectCache);
         }
+        #[cfg(any(windows, target_os = "linux"))]
+        if res.restart_for_dlss {
+            self.restart_after_exit = true;
+            self.confirm_exit(ui::exit::Action::Quit);
+            // a quit turned down (unsaved work) leaves no restart for a
+            // later quit
+            self.restart_after_exit = self.exit_prompt.quitting();
+        }
         if res.open_chat_logs
             && let Some(dir) = self.world.chat_log.dir()
         {
@@ -19150,6 +19640,7 @@ impl App {
                 &mut self.settings,
                 self.net.runtime(),
             );
+        self.dlss_update_ui(&ctx, &p);
         // mouselook begun or ended: the windows go or come back, and the
         // fields let the keyboard go (#2897)
         let mouselook = matches!(self.screen, Screen::World) && self.camera.mouselook();
@@ -19672,6 +20163,14 @@ impl App {
                         },
                     );
                 }
+                ui::debug_overlay::draw_hitboxes(
+                    &ctx,
+                    &self.world,
+                    &self.scene,
+                    projector,
+                    self.camera.position,
+                    &self.settings.debug,
+                );
                 aurora_render::end_world_labels(&ctx);
                 ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
                 if self.demo && crate::demo::floating_text::scenario() {
@@ -19777,6 +20276,7 @@ impl App {
                     maturity,
                     position: self.world.agent.position,
                     fps: self.perf.fps,
+                    fg_rates: ui::perf::fg_rates(),
                     flying: self.world.agent.flying,
                     seated: self.world.agent.is_sitting(),
                     clouds_paused: self.photo_clouds_paused() && !self.panels.snapshot,
@@ -19800,6 +20300,14 @@ impl App {
                     status: self.world.status.modes(),
                     local_env: self.world.eep.has_local(),
                     env_keys: self.env_keys(),
+                    toggles: ui::bars::MenuToggles {
+                        picks: self.toolbar_ui.picks_active,
+                        swimming: self.toolbar_ui.movement_active,
+                        water_walk: self.toolbar_ui.water_walk_active,
+                        chat_bar: self.chat_ui.bar_shown(),
+                        gaming_mode: self.gaming_mode.on,
+                        photo_roll_empty: self.snapshots.reel.reel.is_empty(),
+                    },
                     double_click: self.double_click_action(),
                     quickjump: self.settings.quickjump,
                     friends_only: self.world.friends_only(),
@@ -21437,6 +21945,17 @@ impl App {
                 self.show_texture_library(&ctx, &p);
                 // the dual-panel layout, from the toolbar or the window's button
                 self.settings.inventory.dual_panel = self.panels.inventory_dual;
+                // LLFloaterPermsDefault::ok: changed defaults are posted again
+                let objects = self.settings.inventory.creation_permissions;
+                if objects.objects != inventory_preferences.creation_permissions.objects && self.in_world() {
+                    if self.build.default_object_perms.is_some() {
+                        self.build.default_object_perms = Some(objects.objects);
+                    }
+                    self.send(NetCommand::SetDefaultObjectPerms {
+                        masks: objects.object_masks(),
+                        initial: false,
+                    });
+                }
                 self.inventory_ui.preferences_dirty |= self.settings.inventory != inventory_preferences;
                 self.inventory_ui.preferences_dirty |= self.settings.imports != import_preferences;
                 if self.inventory_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
@@ -21509,7 +22028,7 @@ impl App {
                 self.wearable_window(&ctx, &p);
                 self.ao_window(&ctx, &p);
                 t = self.ui_parts.lap(Part::UiInventory, t);
-                let facts = self.context_facts();
+                let mut facts = self.context_facts();
                 let had_menu = self.context_menu.is_some();
                 // Capture-only style override; leave the saved preference intact.
                 let use_pie = if self.demo {
@@ -21521,6 +22040,10 @@ impl App {
                 } else {
                     self.settings.use_pie_menu
                 };
+                // The list menu is a popup, which turns the build tools'
+                // shortcuts off; over the pie menu their own Delete already
+                // deletes the selection the right-click made.
+                facts.delete_key = !(self.build.open && use_pie);
                 if ui::context::show(
                     &ctx,
                     &p,
@@ -21901,55 +22424,101 @@ impl App {
                 }
                 self.world.record_notification_history();
                 t = self.ui_parts.lap(Part::UiMenus, t);
-                let mut open = self.panels.about_land && self.world.rlva_can_view_parcel();
-                // the mini-map's image of the selection's region, for the header
-                let land_map = open
-                    .then(|| self.world.land.sel.as_ref().map(|s| s.handle).or(self.world.main_region))
-                    .flatten()
-                    .and_then(|h| self.minimap_ui.region_image(&ctx, &self.world, &mut self.map_tiles, h));
-                let classic_land = self.classic_land();
-                self.sync_layout_mirrors();
-                if self.land_ui.show(
-                    &ctx,
-                    &p,
-                    &mut self.world,
-                    &self.ui_images,
-                    &self.avatar_pics,
-                    land_map.as_ref(),
-                    &mut self.settings.audio.saved_streams,
-                    self.demo,
-                    classic_land,
-                    &mut open,
-                ) {
-                    self.settings.save();
+                // RlvUIEnabler::filterFloaterShowLoc, asked again for what the window shows
+                self.land_ui.buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
+                let was_waiting = self.land_gate.waiting();
+                let land_view = self.land_gate.step(
+                    "About Land",
+                    self.panels.about_land,
+                    self.world.rlva.has("showloc"),
+                    self.world.rlva_parcel_region(),
+                    || self.world.rlva_parcel_verdict(),
+                    std::time::Instant::now(),
+                );
+                // a request withdrawn while its parcel loaded (the top bar's button
+                // pressed again) leaves that parcel like a refused one
+                let withdrawn = was_waiting && land_view == GateView::Closed;
+                if land_view == GateView::Refused || withdrawn {
+                    self.panels.about_land = false;
+                    // the parcel picked for a refused window (the ground menu's) must
+                    // not stay selected: the next request would be judged on it.
+                    // The Buy access question and the Buy Land window keep the one
+                    // they use, as the floater's close does (EXT-6464).
+                    if !self.land_ui.keeps_selection() {
+                        self.world.land.deselect();
+                    }
                 }
-                self.panels.about_land = open;
+                // a hidden window keeps its request while the parcel arrives, and is
+                // neither drawn nor closed (a close would drop the selection it waits on)
+                let mut open = land_view == GateView::Shown;
+                if land_view == GateView::Hidden {
+                    self.land_ui.pass_while_hidden(&ctx, &p, &mut self.world);
+                }
+                // the layouts the bars' buttons expand, every frame
+                self.sync_layout_mirrors();
+                if land_view != GateView::Hidden {
+                    // the mini-map's image of the selection's region, for the header
+                    let land_map = open
+                        .then(|| self.world.land.sel.as_ref().map(|s| s.handle).or(self.world.main_region))
+                        .flatten()
+                        .and_then(|h| self.minimap_ui.region_image(&ctx, &self.world, &mut self.map_tiles, h));
+                    let classic_land = self.classic_land();
+                    if self.land_ui.show(
+                        &ctx,
+                        &p,
+                        &mut self.world,
+                        &self.ui_images,
+                        &self.avatar_pics,
+                        land_map.as_ref(),
+                        &mut self.settings.audio.saved_streams,
+                        self.demo,
+                        classic_land,
+                        &mut open,
+                    ) {
+                        self.settings.save();
+                    }
+                }
+                // a window closed from inside leaves its request; one that is waiting keeps it
+                self.panels.about_land = open || land_view == GateView::Hidden;
                 // Region / Estate: asked by About Land or the restart notice
                 if ui::region::take_open_request(&ctx) {
                     let id = ui::region::window_id(self.classic_region());
                     ui::widgets::open_floater(&ctx, id, &mut self.panels.region_estate);
                 }
-                let mut open = self.panels.region_estate && self.world.rlva_can_view_region();
-                if open {
-                    self.feed_region_window(&ctx);
+                let region_view = self.region_gate.step(
+                    "Region / Estate",
+                    self.panels.region_estate,
+                    self.world.rlva.has("showloc"),
+                    self.world.main_region,
+                    || self.world.rlva_region_verdict(),
+                    std::time::Instant::now(),
+                );
+                if region_view == GateView::Refused {
+                    self.panels.region_estate = false;
                 }
-                let region_map = open
-                    .then_some(self.world.main_region)
-                    .flatten()
-                    .and_then(|h| self.minimap_ui.region_image(&ctx, &self.world, &mut self.map_tiles, h));
-                if self.region_ui.show(
-                    &ctx,
-                    &p,
-                    &mut self.world,
-                    &self.avatar_pics,
-                    &self.ui_images,
-                    region_map.as_ref(),
-                    &mut self.settings,
-                    &mut open,
-                ) {
-                    self.settings.save();
+                let mut open = region_view == GateView::Shown;
+                if region_view != GateView::Hidden {
+                    if open {
+                        self.feed_region_window(&ctx);
+                    }
+                    let region_map = open
+                        .then_some(self.world.main_region)
+                        .flatten()
+                        .and_then(|h| self.minimap_ui.region_image(&ctx, &self.world, &mut self.map_tiles, h));
+                    if self.region_ui.show(
+                        &ctx,
+                        &p,
+                        &mut self.world,
+                        &self.avatar_pics,
+                        &self.ui_images,
+                        region_map.as_ref(),
+                        &mut self.settings,
+                        &mut open,
+                    ) {
+                        self.settings.save();
+                    }
                 }
-                self.panels.region_estate = open;
+                self.panels.region_estate = open || region_view == GateView::Hidden;
                 match self.region_ui.action.take() {
                     Some(ui::region::RegionAction::AboutLand) => self.open_about_land(),
                     Some(ui::region::RegionAction::WorldMap) => self.show_world_map(),
@@ -22359,6 +22928,15 @@ impl App {
                             self.settings.tp_history_zone = zone;
                             self.settings.save();
                         }
+                        PlacesAction::ImportLegacyHistory => self.open_teleport_history_import(None),
+                        PlacesAction::ChooseLegacyHistoryFolder => {
+                            if self.world.login.is_some() {
+                                self.choose_folder(
+                                    ui::options::Folder::LegacyTeleports(self.world.agent_id),
+                                    ui::options::FolderChoice::Pick,
+                                );
+                            }
+                        }
                     }
                 }
                 // "Search"
@@ -22467,13 +23045,18 @@ impl App {
                     &mut open,
                 );
                 self.panels.world_map = open;
+                let tracker_sort = self.settings.region_tracker_sort;
                 self.region_tracker_ui.show(
                     &ctx,
                     &p,
                     &mut self.world,
                     &mut self.panels.region_tracker,
                     &mut self.panels.world_map,
+                    &mut self.settings.region_tracker_sort,
                 );
+                if self.settings.region_tracker_sort != tracker_sort {
+                    self.settings.save();
+                }
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {
@@ -23772,6 +24355,7 @@ impl ApplicationHandler for App {
                 }
                 self.places_ui.aurora.demo_open = demo_how.split(',').any(|w| w == "open");
                 self.places_ui.demo_classic = demo_how.split(',').any(|w| w == "classic");
+                self.places_ui.demo_import_menu = demo_tab == "history" && demo_how.split(',').any(|w| w == "import-menu");
                 self.places_ui.demo_zone = demo_how.split(',').find_map(|w| match w {
                     "utc" => Some(crate::settings::HistoryZone::Utc),
                     "local" => Some(crate::settings::HistoryZone::Local),
@@ -26260,7 +26844,7 @@ impl ApplicationHandler for App {
                         o.click_action = crate::interaction::code::IGNORE;
                     }
                 }
-                if mode == "media" {
+                if matches!(mode.as_str(), "media" | "media-scale") {
                     let item = self.demo_hud_media(crate::demo::demo_media_page());
                     self.demo_worn_item(item, self.world.agent_id);
                 }
@@ -26298,11 +26882,33 @@ impl ApplicationHandler for App {
         self.hide_windows_for_exit();
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        // The background jobs end before the process does: a texture decode
+        // still running holds the renderer's staging memory, and the last
+        // reference dropped on its thread during `exit` crashed the viewer
+        // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
+        // yet are dropped, apart from the disk cache writes; the others run
+        // and are waited for. The decodes running take milliseconds.
+        let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
-        if !self.blender_live.close_for_exit(Duration::from_secs(3)) {
+        let live_closed = self.blender_live.close_for_exit(Duration::from_secs(3));
+        if !live_closed {
             log::warn!("the LiveMesh preview was still closing at exit");
+        }
+        // A job, or LiveMesh's listener, still running after its wait may
+        // hold the staging memory: one reference left to the process, so
+        // that its last drop, and the device's command pools with it, cannot
+        // happen on that thread during `exit`. The same for the pools of
+        // renderers a GPU recovery replaced, which a job started before the
+        // loss may still hold.
+        if !jobs_done || !live_closed {
+            if let Some(gfx) = &self.gfx {
+                std::mem::forget(gfx.renderer.staging_pool());
+            }
+            for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
+                std::mem::forget(pool);
+            }
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
@@ -27183,12 +27789,54 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
+    frame_cap_paced(
+        s,
+        aurora_render::dlss_fg_running(),
+        focused,
+        headset_engaged,
+        in_world,
+        monitor_hz,
+        timed,
+        fps_limit,
+    )
+}
+
+/// DLSS frame generation runs only while the viewer is in front (its window
+/// or one of its windows outside has the focus), or for a timed run (a
+/// capture, `AURORA_PROFILE`), which may stand behind. Left running behind
+/// another workspace, under Fifo, the window's first images once it was in
+/// front again waited up to 1 s each: the window froze for up to 11 s on
+/// 4 of 10 returns, against 0 of 13 with it stopped behind.
+fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
+    in_front || timed
+}
+
+/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
+#[allow(clippy::too_many_arguments)]
+fn frame_cap_paced(
+    s: &Settings,
+    fg_paced: bool,
+    focused: bool,
+    headset_engaged: bool,
+    in_world: bool,
+    monitor_hz: f32,
+    timed: bool,
+    fps_limit: Option<u32>,
+) -> f32 {
     // The OpenXR frame waiter paces VR. Desktop foreground/background limits
     // must not throttle simulation while the headset is presenting.
     if headset_engaged {
         return fps_limit.map_or(0.0, |limit| limit as f32);
     }
-    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    // DLSS frame generation presents two frames for each drawn, under
+    // Fifo: the screen paces them, and the user's limit would only break
+    // the pairs (aurora-render dlss_fg.rs). The background, test and
+    // out-of-world limits still apply.
+    let mut cap = if s.fps_cap && !fg_paced {
+        s.fps_limit as f32
+    } else {
+        f32::INFINITY
+    };
     if let Some(limit) = fps_limit {
         cap = cap.min(limit as f32);
     }
@@ -27365,11 +28013,39 @@ fn capture_files(path: &std::path::Path, frames: &str) -> Vec<(u64, std::path::P
 /// of this instance is kept (title, frame cap, language, grid), not the
 /// one-time login or start place.
 pub fn restart_with_vr(mode: crate::camera::VrView) {
-    let cli = crate::cli::get();
-    let Ok(exe) = std::env::current_exe() else {
+    let Some(mut command) = restart_command() else {
         log::warn!("restart into VR: the viewer's path is unknown");
         return;
     };
+    let mode = match mode {
+        crate::camera::VrView::FirstPerson => "first-person",
+        crate::camera::VrView::Avatar => "avatar",
+        crate::camera::VrView::Flycam => "flycam",
+    };
+    command.arg("--vr").arg(format!("--vr-mode={mode}"));
+    match command.spawn() {
+        Ok(_) => log::info!("restarting into VR"),
+        Err(e) => log::warn!("restart into VR failed: {e}"),
+    }
+}
+
+/// Start this viewer again as the process ends (a restart asked from a
+/// dialog: the DLSS installation, dlss_install, or sl-ngx's update): the
+/// same identity as `restart_with_vr`.
+pub fn restart_plain() {
+    let Some(mut command) = restart_command() else {
+        log::warn!("restart: the viewer's path is unknown");
+        return;
+    };
+    match command.spawn() {
+        Ok(_) => log::info!("restarting"),
+        Err(e) => log::warn!("restart failed: {e}"),
+    }
+}
+
+fn restart_command() -> Option<std::process::Command> {
+    let cli = crate::cli::get();
+    let exe = std::env::current_exe().ok()?;
     let mut command = std::process::Command::new(exe);
     if let Some(title) = &cli.title {
         command.arg("--title").arg(title);
@@ -27384,26 +28060,41 @@ pub fn restart_with_vr(mode: crate::camera::VrView) {
     if crate::updater::packaged() {
         command.arg("--packaged");
     }
-    let mode = match mode {
-        crate::camera::VrView::FirstPerson => "first-person",
-        crate::camera::VrView::Avatar => "avatar",
-        crate::camera::VrView::Flycam => "flycam",
-    };
-    command.arg("--vr").arg(format!("--vr-mode={mode}"));
-    match command.spawn() {
-        Ok(_) => log::info!("restarting into VR"),
-        Err(e) => log::warn!("restart into VR failed: {e}"),
-    }
+    Some(command)
+}
+
+/// sl-ngx's update opens its dialog once it has finished, built or not,
+/// and only while DLSS is the anti-aliasing chosen: for another, a restart
+/// changes nothing, and Preferences still says it.
+fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> bool {
+    use aurora_render::DlssUpdate;
+    dlss_wanted && matches!(update, DlssUpdate::Done | DlssUpdate::Licence | DlssUpdate::Failed(_))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
+        frame_generation_allowed, fullscreen_shortcut,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn sl_ngx_update_opens_its_dialog_once_finished_and_with_dlss_chosen() {
+        use aurora_render::DlssUpdate;
+        let dialog = super::dlss_update_dialog;
+        // finished: built (restart), or not (what to run)
+        for update in [DlssUpdate::Done, DlssUpdate::Licence, DlssUpdate::Failed("no g++".into())] {
+            assert!(dialog(&update, true), "{update:?} with DLSS chosen");
+            assert!(!dialog(&update, false), "{update:?}: no restart matters without DLSS");
+        }
+        // nothing to say yet, or nothing at all
+        for update in [DlssUpdate::None, DlssUpdate::Running] {
+            assert!(!dialog(&update, true), "{update:?}");
+        }
+    }
 
     #[test]
     fn the_poser_keeps_only_untaken_presses_on_our_own_body() {
@@ -28010,6 +28701,31 @@ mod tests {
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, None), 0.0);
         assert_eq!(frame_cap(&settings, false, false, true, 60.0, false, None), 15.0);
         assert_eq!(frame_cap(&settings, false, true, true, 60.0, false, Some(120)), 120.0);
+    }
+
+    #[test]
+    fn frame_generation_waits_for_the_window_in_front() {
+        assert!(frame_generation_allowed(true, false));
+        assert!(!frame_generation_allowed(false, false), "behind: stopped");
+        assert!(frame_generation_allowed(false, true), "a timed run behind keeps it");
+    }
+
+    #[test]
+    fn frame_generation_sets_the_user_cap_aside() {
+        let capped = Settings {
+            fps_cap: true,
+            fps_limit: 90,
+            background_fps_cap: true,
+            background_fps_limit: 15,
+            ..Settings::default()
+        };
+        // in front, in world: the screen paces the pairs, no cap
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
+        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
+        // the background, out-of-world and process caps stay
+        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
+        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
     }
 
     #[test]

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoicewebrtc.cpp, llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! WebRTC connection to the Second Life voice server.
 //!
 //! The connection life cycle follows `LLVoiceWebRTCConnection::
@@ -494,6 +505,11 @@ impl Playout {
             if gap > 0 {
                 stats.rx_missing(u32::from(gap));
             }
+            // more than is concealed: when the server stopped sending, for
+            // the log of a test (the statistics only count per period)
+            if gap > concealed {
+                log::debug!("voice: {gap} packets missing in a row ({} ms)", u32::from(gap) * 20);
+            }
         }
         self.last_seq = Some(seq);
         stats.rx_packet(self.lag.packet(Instant::now(), packet.header.timestamp));
@@ -916,6 +932,7 @@ async fn session_loop(
                 Some(Cmd::Data(msg)) => {
                     if let (Some(dc), true) = (&data, joined) {
                         let _ = dc.send_text(&msg).await;
+                        log::debug!("voice: mute or volume sent, primary {sent_primary}: {msg}");
                     }
                 }
             },
@@ -945,10 +962,12 @@ async fn session_loop(
                     // connection); the next update says if it is primary.
                     sent_primary = !spatial;
                     let _ = dc.send_text(&protocol::join_message(sent_primary)).await;
+                    log::debug!("voice: join sent, primary {sent_primary} (data channel open)");
                     if spatial {
                         let msg = shared.spatial.lock().take_message(true);
                         if let Some(msg) = msg {
                             let _ = dc.send_text(&msg).await;
+                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
                         }
                     }
                     data = Some(dc);
@@ -957,6 +976,16 @@ async fn session_loop(
                 Some(Event::DataText(text)) => {
                     match protocol::parse_data_message(&text) {
                         Ok(updates) => {
+                            for up in updates.iter().filter(|up| up.joined.is_some() || up.left) {
+                                log::debug!(
+                                    "voice: participant {} {} (heard on the connection with primary {sent_primary})",
+                                    up.agent_id,
+                                    match up.joined {
+                                        Some(primary) if !up.left => format!("joined, primary {primary}"),
+                                        _ => "left".into(),
+                                    }
+                                );
+                            }
                             let reply = {
                                 let prefs = shared.prefs.lock();
                                 let primary_region = shared.primary.load(Ordering::Relaxed);
@@ -967,6 +996,7 @@ async fn session_loop(
                             };
                             if let (Some(reply), Some(dc)) = (reply, &data) {
                                 let _ = dc.send_text(&reply).await;
+                                log::debug!("voice: mute or volume sent, primary {sent_primary}: {reply}");
                             }
                         }
                         Err(e) => log::warn!("voice: bad data channel message: {e}"),
@@ -987,10 +1017,12 @@ async fn session_loop(
                         {
                             let _ = dc.send_text(&protocol::join_message(primary)).await;
                             sent_primary = primary;
+                            log::debug!("voice: join sent, primary {primary}");
                         }
                         let msg = shared.spatial.lock().take_message(false);
                         if let (Some(msg), Some(dc)) = (msg, &data) {
                             let _ = dc.send_text(&msg).await;
+                            log::debug!("voice: position sent, primary {sent_primary}: {msg}");
                         }
                     }
                 }

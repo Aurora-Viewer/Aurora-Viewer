@@ -60,6 +60,10 @@ impl App {
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
         // never again in a run whose runtime closed (`reopen_without_vr`)
         self.vr_set_up = !self.vr_runtime_gone && (crate::cli::get().vr || self.settings.camera.vr_at_start);
+        // DLSS frame generation and Reflex as the settings are now: on
+        // Windows, Streamline loads them with the instance or not at all
+        aurora_render::dlss_fg_at_start(self.settings.dlss_fg);
+        aurora_render::dlss_reflex_at_start(aurora_render::DlssReflex::from_index(self.settings.dlss_reflex));
         let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
@@ -198,6 +202,7 @@ impl App {
             region.terrain_surface.gpu_reset();
         }
         self.media.gpu_reset();
+        self.lost_textures.clear();
         // Blender Live's images first, while the new pool is empty: they are
         // staged here, and no chunk comes back before the next frame
         self.blender_live.gpu_reset(self.scene.textures.staging.clone());
@@ -347,6 +352,10 @@ impl App {
             "GPU recovery: the scene let go of the lost device in {} ms",
             released.elapsed().as_millis()
         );
+        // a job started before the loss may still hold its staging memory
+        // (App::exiting)
+        self.retired_staging.retain(|pool| pool.strong_count() > 0);
+        self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);
