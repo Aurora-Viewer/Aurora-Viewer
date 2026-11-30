@@ -949,7 +949,7 @@ struct Taa {
 /// motion (`Backend::motion_now`): the mesh normals (xy) and each pixel's
 /// screen motion (zw, object.wgsl `depth_normal`). GTAO's normals when its
 /// targets exist (TAA then reads the same), else TAA's own, else the motion
-/// blur's (`Backend::blur_motion`).
+/// blur's (`Backend::prepass_motion`).
 fn motion_view<'a>(
     motion_now: bool,
     targets: &'a Targets,
@@ -1171,9 +1171,8 @@ struct Targets {
     gtao: Option<crate::gtao::Targets>,
     /// The frame groups bind GTAO's occlusion rather than the Legacy one.
     gtao_shown: bool,
-    /// The depth both occlusion methods read: a copy of the prepass with the
-    /// blended faces opaque to the eye drawn over it (`SCREEN_BLEND_ALPHA`,
-    /// #882), when one of them is ready.
+    /// The depth for occlusion, FSR and traced lighting: the prepass with the
+    /// blended faces opaque to the eye drawn over it (`SCREEN_BLEND_ALPHA`).
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The prepass with the blended faces solid to the eye drawn over it
     /// (`SCREEN_SOLID_ALPHA`): the occlusion's depth before the texels
@@ -1362,6 +1361,7 @@ struct Pipelines {
     /// Those opaque to the eye with GTAO's mesh normals, into the
     /// occlusion's depth.
     pre_contact_normal: SidedPipelines,
+    pre_sky_layer: SidedPipelines,
     /// The blended texels solid to the eye (`SCREEN_SOLID_ALPHA`), drawn
     /// first: the solid depth is copied from the result, and `pre_contact`
     /// reads it.
@@ -2425,9 +2425,9 @@ pub(crate) struct Backend {
     dof: Option<crate::dof::Dof>,
     /// Motion blur, made the first time it is on.
     motion_blur: Option<crate::motion_blur::MotionBlurPass>,
-    /// The motion target of the depth prepass while the motion blur reads
+    /// The normals and motion target while traced lighting or motion blur reads
     /// it and neither GTAO nor TAA has one (`motion_view`); its size.
-    blur_motion: Option<((u32, u32), wgpu::TextureView)>,
+    prepass_motion: Option<((u32, u32), wgpu::TextureView)>,
     /// This frame draws the motion blur (`motion_blur_wanted`).
     blur_now: bool,
     /// The sun's and the moon's shafts, made the first time they are on.
@@ -4965,6 +4965,7 @@ impl Backend {
             // what the glass leaves of the traced sun's red, green and blue
             // (rt_shadows.wgsl, common.wgsl `sun_glass`)
             float_tex(31),
+            tex_entry(36, wgpu::TextureSampleType::Uint),
             // GTAO's screen-space indirect light (gtao.rs)
             float_tex(14),
             // how open each place is, from the traced probes (rt_gi.wgsl
@@ -5625,7 +5626,7 @@ impl Backend {
             glow,
             dof: None,
             motion_blur: None,
-            blur_motion: None,
+            prepass_motion: None,
             blur_now: false,
             sun_shafts: None,
             looks: None,
@@ -6901,7 +6902,7 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA)],
+                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
                 ..base("prepass solid", "vs_main", "fs_opaque")
             })
         });
@@ -6975,10 +6976,12 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA)],
+                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
                 ..base("prepass contact normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
+        let pre_sky_layer =
+            std::array::from_fn(|side| pre_n("rt sky layer", "vs_depth_mask_normal", "fs_sky_layer", blend_cull(side != 0)));
         let pre_solid_normal = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 cull: blend_cull(side != 0),
@@ -6986,7 +6989,7 @@ impl Backend {
                 format: Some(crate::gtao::NORMAL_FORMAT),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA)],
+                constants: &[("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA), ("TRACE_RECEIVER_PASS", 1.0)],
                 ..base("prepass solid normals", "vs_depth_mask_normal", "fs_depth_contact_normal")
             })
         });
@@ -7326,6 +7329,7 @@ impl Backend {
             pre_normal_portal: pre_normal_portal.resolve(&mut done),
             pre_contact: pre_contact.resolve(&mut done),
             pre_contact_normal: pre_contact_normal.resolve(&mut done),
+            pre_sky_layer: pre_sky_layer.resolve(&mut done),
             pre_solid: pre_solid.resolve(&mut done),
             pre_solid_normal: pre_solid_normal.resolve(&mut done),
             fsr_blend_normal: fsr_blend_normal.resolve(&mut done),
@@ -7369,7 +7373,7 @@ impl Backend {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ssao"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/ssao.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(crate::SSAO_SHADER.into()),
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ssao"),
@@ -7540,10 +7544,18 @@ impl Backend {
         };
         let ao_override = crate::gtao::Override::from_env();
         let (legacy_ao, gtao_ao) = ao_override.needed(s.ao_method);
-        // FSR reads it too: the blended faces drawn there, with their
-        // motion (`fsr_blend_normal`), keep their history instead of taking
-        // the motion of what lies behind them
-        let ao_depth = ((s.ssao > 0 && (legacy_ao || gtao_ao)) || matches!(s.aa, AntiAliasing::Fsr(_))).then(|| {
+        let rt = crate::rt_shadows::Targets::new(
+            device,
+            w,
+            h,
+            crate::rt_shadows::traced(device, external, s.ray_tracing),
+            s.rt_tuning.gi_step,
+        );
+        // The sun, local lights and GI need the visible receiver even with
+        // AO and contact shadows off (#5004). FSR reads its depth and motion too
+        // (`fsr_blend_normal`), to keep their own history.
+        let ao_or_fsr_depth = (s.ssao > 0 && (legacy_ao || gtao_ao)) || matches!(s.aa, AntiAliasing::Fsr(_));
+        let ao_depth = (ao_or_fsr_depth || rt.is_some()).then(|| {
             // copied in turn for the contact shadows
             let copies = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
             make_view(device, "occlusion depth", w, h, DEPTH_FORMAT, 1, sampled | copies)
@@ -7582,19 +7594,12 @@ impl Backend {
         let contact = crate::contact_shadows::Override::from_env()
             .needed(s.contact_shadows)
             .then(|| contact.targets(device, &depth_ss, DEPTH_FORMAT, w, h));
-        let rt = crate::rt_shadows::Targets::new(
-            device,
-            w,
-            h,
-            crate::rt_shadows::traced(device, external, s.ray_tracing),
-            s.rt_tuning.gi_step,
-        );
         // the blended faces opaque enough are in the occlusion depth when it
         // holds them (`blend_in_ao_depth`)
         let soft = soft
             .filter(|_| soft_wanted(s))
             .map(|soft| soft.targets(device, &depth_ss, ao_depth_view, shadow, atlas, w, h));
-        let solid_depth = (ao_depth.is_some() || contact.is_some()).then(|| {
+        let solid_depth = (ao_or_fsr_depth || contact.is_some()).then(|| {
             make_view(
                 device,
                 "solid depth",
@@ -7720,6 +7725,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 30,
                         resource: wgpu::BindingResource::TextureView(soft.unwrap_or(milky_way)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 36,
+                        resource: wgpu::BindingResource::TextureView(t.rt.as_ref().map_or(milky_way, |r| &r.layer.direct)),
                     },
                     // the fog volume (main view only: the others take the
                     // height fog, `fog_look[2].w`)
@@ -7899,7 +7908,11 @@ impl Backend {
                 .or(t.gtao.as_ref().and_then(|g| g.indirect.as_ref()).map(|i| &i.result))
                 .unwrap_or(&dummies.black);
         // how open each place is (rt_gi.wgsl `cs_gi_sky`; white: open)
-        let open = t.rt.as_ref().and_then(|r| r.gi.as_ref()).map(|g| &g.sky).unwrap_or(&dummies.white);
+        let open =
+            t.rt.as_ref()
+                .and_then(|r| r.gi.as_ref())
+                .map(|g| &g.shading_sky)
+                .unwrap_or(&dummies.white);
         // how open the places the reflections are drawn from are (rt_gi.wgsl
         // `gi_points`)
         let points =
@@ -8556,26 +8569,26 @@ impl Backend {
         }
     }
 
-    /// The motion blur's own motion target, while it draws and neither
+    /// The normals and motion target for traced lighting or motion blur when neither
     /// GTAO nor TAA keeps one (`motion_view`), at the world's size; let go
     /// otherwise. Refused by a full video memory, the blur follows the
     /// camera alone.
-    fn ensure_blur_motion(&mut self) {
+    fn ensure_prepass_motion(&mut self) {
         let shared = self.targets.gtao.is_some() || self.taa.as_ref().is_some_and(|t| t.motion.is_some());
-        if !self.blur_now || shared {
-            self.blur_motion = None;
+        if !self.motion_now || shared {
+            self.prepass_motion = None;
             return;
         }
         let size = self.scene_size();
-        if self.blur_motion.as_ref().is_some_and(|(s, _)| *s == size) {
+        if self.prepass_motion.as_ref().is_some_and(|(s, _)| *s == size) {
             return;
         }
-        self.blur_motion = None;
+        self.prepass_motion = None;
         let lost = self.lost.get();
-        self.blur_motion = extra(&mut self.oom, &self.device, lost, "motion blur motion", |device| {
+        self.prepass_motion = extra(&mut self.oom, &self.device, lost, "prepass normals and motion", |device| {
             let view = make_view(
                 device,
-                "motion blur motion",
+                "prepass normals and motion",
                 size.0,
                 size.1,
                 crate::gtao::NORMAL_FORMAT,
@@ -8603,7 +8616,7 @@ impl Backend {
         if let Some(blur) = &mut self.motion_blur {
             blur.release();
         }
-        self.blur_motion = None;
+        self.prepass_motion = None;
         if let Some(accum) = &mut self.shutter {
             accum.release();
         }
@@ -11839,8 +11852,9 @@ impl Backend {
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
-        self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now;
-        self.ensure_blur_motion();
+        let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
+        self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now || rt_normals;
+        self.ensure_prepass_motion();
         // nothing kept the matrices while nothing read the motion: the
         // first frame that reads it again starts the history again
         self.motion_cut |= self.motion_now && !self.motion_kept;
@@ -12033,7 +12047,9 @@ impl Backend {
             main.light_sets.mode[1] = u32::from(light_culling == LightCulling::Check || f.debug.check_light_sets);
         }
         // (the traced lamps walk the same sets, rt_lights.wgsl `lights_near`)
-        let traced_light_sets = main.light_sets;
+        let mut traced_light_sets = main.light_sets;
+        // The secondary surface's SSAO also needs view depth with light culling off.
+        traced_light_sets.forward = light_tiles::view_forward(fu.view).extend(0.0).to_array();
         stats.light_tiles = light_tiles_on;
         // reflection probes by screen tile and depth, for the main view
         // (probes::tiles), and how its fragments walk them (sample_probes_pair)
@@ -12098,6 +12114,13 @@ impl Backend {
             .get_or_init(|| BlendAo::from_env(std::env::var("AURORA_BLEND_AO").ok().as_deref()))
             .now(std::time::SystemTime::now());
         self.blend_ao_depth = blend_ao == BlendAo::New;
+        // The RT mask replaces the contact mask. A solid texel of a blended
+        // face can receive it even when screen-space contact shadows are off.
+        let rt_blend_receiver = self.rt_now && self.blend_ao_depth && (!self.contact_now || contact_blend);
+        if rt_blend_receiver {
+            main.contact[1] = 1.0;
+            main.light_sets.mode[3] |= 0x400;
+        }
         // AURORA_LEGACY_GLARE=0: the blended legacy faces without the glare
         // of #3259 (object.wgsl LEGACY_GLARE_OFF)
         static GLARE_OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -12169,6 +12192,9 @@ impl Backend {
         let traced_sky = rt_gi_now && self.rt.as_ref().is_some_and(|r| r.sees_the_sky());
         if traced_sky {
             main.light_sets.mode[3] |= 0x100;
+        }
+        if rt_gi_now {
+            main.light_sets.mode[3] |= 0x200;
         }
         // (common.wgsl LOCAL_TRACED, TRACED_LIGHTS_SHIFT, PROJECTORS_TRACED)
         if rt_lights_now {
@@ -13449,7 +13475,7 @@ impl Backend {
             self.motion_now,
             &self.targets,
             self.taa.as_ref(),
-            self.blur_motion.as_ref().map(|(_, v)| v),
+            self.prepass_motion.as_ref().map(|(_, v)| v),
         );
         let normal_target = |load| {
             normals.map(|view| {
@@ -13629,21 +13655,21 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                bind_mesh(&mut pass, &self.groups.a);
-                let solid = if normals.is_some() {
-                    &self.pipelines.pre_solid_normal
-                } else {
-                    &self.pipelines.pre_solid
+                // With AO, FSR or contact shadows, keep the solid texels
+                // apart for fading layers below. RT alone only needs the
+                // nearest receiver opaque to the eye (alpha >= 0.88).
+                let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
+                    (true, true) => (&self.groups.a, &self.pipelines.pre_solid_normal),
+                    (true, false) => (&self.groups.a, &self.pipelines.pre_solid),
+                    (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
+                    (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
                 };
-                // the texels solid to the eye first, kept apart as the
-                // solid depth: a blended fragment must not find the others
-                // when it looks for the surface it lies on
-                draw_sided(&mut pass, solid, rg.blend, 0);
-                draw_under(&mut pass, solid, rg.blend_under);
-                drop(pass);
-                if let Some((solid_tex, _)) = &self.targets.solid_depth {
-                    encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
-                }
+                bind_mesh(&mut pass, group);
+                draw_sided(&mut pass, pipeline, rg.blend, 0);
+                draw_under(&mut pass, pipeline, rg.blend_under);
+            }
+            if let (true, Some((solid_tex, _))) = (blend_in_ao_depth, &self.targets.solid_depth) {
+                encoder.copy_texture_to_texture(tex.as_image_copy(), solid_tex.as_image_copy(), tex.size());
                 // then those opaque to the eye, with their normals
                 if normals.is_some() {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -13812,15 +13838,54 @@ impl Backend {
             crate::rt_shadows::set_raw(rr_on);
         }
 
-        // The depth the ray-traced mask is made from. Where `frame.contact.y`
-        // tells a blended face solid to the eye that the mask is its own
-        // (object.wgsl `contact_share`), it is the solid depth, which holds
-        // those faces: traced from the prepass, the mask held there the
-        // shadow of what lies behind the face.
-        let rt_mask_depth = match &self.targets.solid_depth {
-            Some((_, solid)) if contact_blend && n_blend > 0 => solid,
-            _ => &self.targets.depth_ss,
+        // Trace at the same front surface that will read the sun and lamp
+        // masks. Using the opaque-only prepass projects the box's shadow
+        // onto a head in front of it. In the AO diagnostic modes the
+        // contact pass can still have drawn its own solid depth.
+        let rt_blend_depth = if rt_blend_receiver {
+            self.targets.ao_depth.as_ref()
+        } else if contact_blend {
+            self.targets.solid_depth.as_ref()
+        } else {
+            None
         };
+        let rt_mask_depth = rt_blend_depth
+            .filter(|_| n_blend > 0)
+            .map_or(&self.targets.depth_ss, |(_, view)| view);
+        let layer = self
+            .targets
+            .rt
+            .as_ref()
+            .map(|t| &t.layer)
+            .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
+        if let Some(g) = layer {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("translucent lighting receivers"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &g.surface,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &g.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            draw_sided(&mut pass, &self.pipelines.pre_sky_layer, rg.blend, 0);
+            draw_under(&mut pass, &self.pipelines.pre_sky_layer, rg.blend_under);
+        }
         if let (true, Some(rt), Some(t), Some(faces)) = (self.rt_now, &mut self.rt, &self.targets.rt, &rt_faces) {
             let contact = match (self.contact_now, &self.targets.contact) {
                 (true, Some(c)) => &c.result,
@@ -13844,9 +13909,8 @@ impl Backend {
                 self.motion_now,
                 &self.targets,
                 self.taa.as_ref(),
-                self.blur_motion.as_ref().map(|(_, v)| v),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
             );
-            let rt_motion = rt_motion_drawn.unwrap_or(&self.dummies.black);
             // (the sun's soft shadow too, whether the lights are traced or not)
             let light = crate::rt_shadows::TraceLight {
                 light_sets: traced_light_sets,
@@ -13877,6 +13941,12 @@ impl Backend {
                     &light,
                     &f.lights,
                     rt_mask_depth,
+                    layer.is_some() && rt_blend_receiver,
+                    if self.targets.ao.is_some() && !self.targets.gtao_shown {
+                        self.settings.ssao
+                    } else {
+                        0
+                    },
                     rt_motion_drawn,
                     &self.dummies.black,
                     &scene,
@@ -13884,6 +13954,10 @@ impl Backend {
                     self.settings.rt_tuning,
                 );
                 if rt_gi_now {
+                    // The matte part of a blended face receives the bounce
+                    // at its own depth. The scene copy used to light a hit
+                    // is taken before those faces are drawn.
+                    let receiver = self.targets.ao_depth.as_ref().filter(|_| blend_in_ao_depth);
                     rt.encode_gi(
                         &self.device,
                         &self.queue,
@@ -13892,8 +13966,13 @@ impl Backend {
                         &light,
                         &f.lights[..f.lights.len().min(MAX_LIGHTS)],
                         crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
-                        &self.targets.depth_ss,
-                        rt_motion,
+                        crate::rt_shadows::GiReceivers {
+                            depth: receiver.map_or(&self.targets.depth_ss, |(_, view)| view),
+                            opaque_depth: &self.targets.depth_ss,
+                            motion: rt_motion_drawn,
+                            layer: layer.map(|g| &g.surface),
+                            black: &self.dummies.black,
+                        },
                         &self.targets.scene_copy,
                         &scene,
                         round,
@@ -14851,7 +14930,7 @@ impl Backend {
                             self.motion_now,
                             &self.targets,
                             self.taa.as_ref(),
-                            self.blur_motion.as_ref().map(|(_, v)| v),
+                            self.prepass_motion.as_ref().map(|(_, v)| v),
                         ),
                         &self.dummies.black,
                         &self.targets.scene_copy,
@@ -15746,7 +15825,7 @@ impl Backend {
                     self.motion_now,
                     &self.targets,
                     self.taa.as_ref(),
-                    self.blur_motion.as_ref().map(|(_, v)| v),
+                    self.prepass_motion.as_ref().map(|(_, v)| v),
                 );
                 let blur = self.motion_blur.as_mut().expect("made by motion_blur_targets");
                 post_bg = blur.encode(
@@ -16049,7 +16128,7 @@ impl Backend {
                 self.motion_now,
                 &self.targets,
                 self.taa.as_ref(),
-                self.blur_motion.as_ref().map(|(_, v)| v),
+                self.prepass_motion.as_ref().map(|(_, v)| v),
             );
             debug.encode(
                 &self.device,

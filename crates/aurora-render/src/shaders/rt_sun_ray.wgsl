@@ -1,0 +1,97 @@
+// Sun visibility and transmission for both the primary surface and a fading layer.
+fn sun_direction(light: vec3<f32>, radius: f32, u: vec2<f32>) -> vec3<f32> {
+    var dir = light;
+    if (radius > 0.0) {
+        let side = normalize(cross(dir, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(dir.z) > 0.9)));
+        let up = cross(dir, side);
+        let r = radius * sqrt(u.x);
+        let phi = 6.2831853 * u.y;
+        dir = normalize(dir + (side * cos(phi) + up * sin(phi)) * r);
+    }
+    return dir;
+}
+
+fn sun_ray(origin: vec3<f32>, n: vec3<f32>, dir: vec3<f32>, dist: f32, reach: f32, posed: bool) -> vec4<f32> {
+    // a triangle turned from the sun on a rounded mesh: rt_common.wgsl `shadows`
+    let curved = dot(n, dir) <= 0.0;
+    // the faces turned from the sun let it through (#3895, rt_common.wgsl
+    // `SHADOW_CULL`), but on a curved pixel, whose own mesh `shadows` sorts
+    let flags = select(SHADOW_CULL, RAY_FLAG_NONE, curved) | RAY_FLAG_TERMINATE_ON_FIRST_HIT
+        | select(RAY_FLAG_NONE, RAY_FLAG_FORCE_NO_OPAQUE, curved);
+    // The glass rides along (`sun_meets`): its panes are candidates the
+    // ray weighs and never commits, so what stops the ray is the same as
+    // with the opaque faces alone, and a ray that nothing stops has met
+    // every pane on its way. One traversal of each level instead of two.
+    // Not for a curved pixel, whose ray meets the faces from both sides
+    // where the panes are met from their front (`SHADOW_CULL`): its glass
+    // keeps a ray of its own.
+    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, curved), 0.0, reach, origin, dir);
+    // the masked and blended layers lying on the pixel's surface cast
+    // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
+    // for a curved pixel, turned from the sun
+    let lying = lying_on(n, dir, dist);
+    var shadow = 0.0;
+    var glass = vec3<f32>(1.0);
+    // (one query for both levels: a pass pays for each query it holds)
+    var rq: ray_query;
+    rayQueryInitialize(&rq, scene_tlas, ray);
+    while (rayQueryProceed(&rq)) {
+        if (sun_meets(rayQueryGetCandidateIntersection(&rq), false, dir, n, lying, curved, &glass)) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+        shadow = 1.0;
+    } else if (posed) {
+        rayQueryInitialize(&rq, posed_tlas, ray);
+        while (rayQueryProceed(&rq)) {
+            if (sun_meets(rayQueryGetCandidateIntersection(&rq), true, dir, n, lying, curved, &glass)) {
+                rayQueryConfirmIntersection(&rq);
+            }
+        }
+        if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+            shadow = 1.0;
+        }
+    }
+    // a curved pixel's glass, where nothing stopped its ray: every pane is
+    // a candidate, none is committed
+    if (shadow < 0.5 && curved) {
+        let pane = RayDesc(SHADOW_CULL, GLASS, 0.0, reach, origin, dir);
+        rayQueryInitialize(&rq, scene_tlas, pane);
+        while (rayQueryProceed(&rq)) {
+            let c = rayQueryGetCandidateIntersection(&rq);
+            if (!lies_on(c, false, dir, n, lying)) {
+                glass *= glass_passes(c, false, dir);
+            }
+        }
+        // the moving faces are the posed level's (a pane being carried);
+        // worn glass is not traced yet
+        if (posed) {
+            rayQueryInitialize(&rq, posed_tlas, pane);
+            while (rayQueryProceed(&rq)) {
+                let c = rayQueryGetCandidateIntersection(&rq);
+                if (!lies_on(c, true, dir, n, lying)) {
+                    glass *= glass_passes(c, true, dir);
+                }
+            }
+        }
+    }
+    return vec4<f32>(select(glass, vec3<f32>(0.0), shadow > 0.5), 1.0 - shadow);
+}
+
+// Whether a candidate of the sun's ray stops it: an opaque or masked face
+// as `shadows` says, but a layer lying on the pixel's surface
+// (`lies_on`). A pane of glass (a blended face: the `GLASS` instances,
+// none of them posed or merged, rt_shadows.rs `look`) never does: what it
+// leaves of the light multiplies `glass`, as the ray of its own did.
+fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || lies_on(c, posed, dir, flat, lying)) {
+        return false;
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
+        *glass *= glass_passes(c, posed, dir);
+        return false;
+    }
+    return shadows(c, posed, dir, curved);
+}
