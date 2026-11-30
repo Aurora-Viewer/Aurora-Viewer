@@ -574,7 +574,7 @@ fn base_color(record: u32, uv: vec2<f32>, lod: f32) -> vec4<f32> {
 }
 
 // Whether an alpha-masked face lets a ray through at `uv`: under its
-// cutoff (object.wgsl `mask_color`).
+// cutoff (object.wgsl `mask_coverage`).
 fn masked_out(record: u32, uv: vec2<f32>) -> bool {
     let flags = record_vec(record, RECORD_FLAGS).x;
     if ((flags & FLAG_ALPHA_MASK) == 0u) {

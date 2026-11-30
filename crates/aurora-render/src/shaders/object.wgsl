@@ -1953,23 +1953,23 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
 // The alpha tests of masked faces keep every texel at or above the cutoff,
 // as LL's materialF.glsl and pbropaqueF.glsl (`alpha < minimum_alpha`): a
 // cutoff of 0 draws the whole face, which creators use to show opaque a
-// texture whose alpha channel holds something else.
-fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
+// texture whose alpha channel holds something else. The coverage a texel
+// keeps: 0 drops it (the caller discards), else its alpha-to-coverage share.
+// No discard here: the callers shade only on the branch that keeps the
+// fragment (`fs_mask`).
+fn mask_coverage(rec: DrawRecord, c: vec4<f32>) -> f32 {
     let cutoff = rec.params.w;
     if (cutoff <= 0.0) {
-        return vec4<f32>(c.rgb, 1.0);
+        return 1.0;
     }
     if (!ALPHA_TO_COVERAGE) {
-        if (c.a < cutoff) {
-            discard;
-        }
-        return vec4<f32>(c.rgb, 1.0);
+        // (`c.a < cutoff` drops; a NaN alpha is kept, as before)
+        return select(1.0, 0.0, c.a < cutoff);
     }
     // The Legacy Viewer's alphaMask compares at half an 8-bit step below
     // the cutoff. A flat texel equal to the cutoff covers every sample.
     let edge = cutoff - 1.0 / 512.0;
-    let a = clamp((c.a - edge) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
-    return vec4<f32>(c.rgb, a);
+    return clamp((c.a - edge) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
 }
 
 @fragment
@@ -1978,15 +1978,27 @@ fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     return vec4<f32>(c.color.rgb, 1.0);
 }
 
+// The masked faces: the shading only on the branch that keeps the fragment,
+// the discard on the other, the shape #4945 gave the terrain PBR shader
+// for Apple's shader compiler. Written with the discard before the
+// shading, the lean variants of these pipelines (`SCENE_VARIANT`) were the
+// only ones refused when made one at a time on PR #4687's tester's M4 Max;
+// an M2 Pro made them. A dropped texel still writes nothing, and a kept one
+// the same colour; zero alpha-to-coverage contributes neither colour nor
+// depth, just as discard. `!(alpha <= 0.0)` keeps a NaN alpha, as before.
 @fragment
 fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
+    // (derivatives before the branch)
     let m = eval_material(in, front);
-    // Evaluate derivatives before rejection, but do not light uncovered pixels.
-    // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
-    let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
-    return vec4<f32>(shade_material(in, m).color.rgb, alpha);
+    let alpha = mask_coverage(rec, m.color);
+    var out = vec4<f32>(0.0);
+    if (!(alpha <= 0.0)) {
+        out = vec4<f32>(shade_material(in, m).color.rgb, alpha);
+    } else {
+        discard;
+    }
+    return out;
 }
 
 struct GOut {
@@ -2011,17 +2023,21 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     return o;
 }
 
+// (as fs_mask: the shading only on the branch that keeps the fragment)
 @fragment
 fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let rec = records[in.record];
     let m = eval_material(in, front);
-    let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
-    let s = shade_material(in, m);
+    let alpha = mask_coverage(rec, m.color);
     var o: GOut;
-    o.color = vec4<f32>(s.color.rgb, alpha);
-    o.gbuf = gbuffer(s);
-    o.albedo = vec4<f32>(g_albedo, 1.0);
+    if (!(alpha <= 0.0)) {
+        let s = shade_material(in, m);
+        o.color = vec4<f32>(s.color.rgb, alpha);
+        o.gbuf = gbuffer(s);
+        o.albedo = vec4<f32>(g_albedo, 1.0);
+    } else {
+        discard;
+    }
     return o;
 }
 
