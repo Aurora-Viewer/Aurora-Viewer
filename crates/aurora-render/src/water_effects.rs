@@ -65,6 +65,23 @@ pub struct WaterEffects {
     /// Avatars wet where they were in the water (the viewer's
     /// scene/avatar_wet.rs; no shader bit: a dry avatar has no wet memory).
     pub wet_avatars: bool,
+    /// The wet look's settings (the Sea page's "Wet avatars"): how much
+    /// darker (1 as drawn, up to 1.5) and how much shinier (up to 2) wet
+    /// things get, the beads of water on sealed surfaces (object.wgsl `avatar_wet_on`)
+    /// and the line where the water meets avatars and what stands in it
+    /// (there, and env.wgsl `water_meniscus`); and, for the viewer
+    /// (scene/avatar_wet.rs, avatar_drip.rs), the drips, whether others get
+    /// wet or only the own avatar, how fast it dries (0 quick, 1 normal, 2
+    /// slow) and the test water level (Debug Settings: the own avatar in
+    /// water up to this share of its height, 0 none).
+    pub wet_darken: f32,
+    pub wet_shine: f32,
+    pub wet_beads: bool,
+    pub wet_line: bool,
+    pub wet_drips: bool,
+    pub wet_others: bool,
+    pub wet_drying: u8,
+    pub wet_test_level: f32,
     /// The foam texture's bindless slot (`RainLook::water_foam`), 0 for
     /// none.
     pub foam_texture: u32,
@@ -88,6 +105,14 @@ impl Default for WaterEffects {
             splashes: true,
             bubbles: true,
             wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
             foam_texture: 0,
         }
     }
@@ -101,7 +126,31 @@ pub fn wet_debug() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_WET_DEBUG").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// The Sea page's Shine (0..2) as the shader takes it (object.wgsl
+/// `avatar_wet_on`: 1 this viewer's own look, 2 Radiance's on every
+/// surface, a blend between): its 100 % halfway to Radiance's, the human's
+/// pick on the grid (2026-11-30), its 200 % Radiance's, scaled down below.
+pub fn wet_shine_stage(shine: f32) -> f32 {
+    if shine <= 1.0 {
+        1.5 * shine
+    } else {
+        1.5 + 0.5 * (shine - 1.0).min(1.0)
+    }
+}
+
 impl WaterEffects {
+    /// The wet look's settings for the shader (object.wgsl `avatar_wet_on`,
+    /// `water_fx.wet`): darkening (0..1.5), shine (`wet_shine_stage`), beads
+    /// and the water line (0 or 1).
+    pub fn wet_look(self) -> [f32; 4] {
+        let share = |v: f32, top: f32| if v.is_finite() { v.clamp(0.0, top) } else { 1.0 };
+        [
+            share(self.wet_darken, 1.5),
+            wet_shine_stage(share(self.wet_shine, 2.0)),
+            f32::from(u8::from(self.wet_beads)),
+            f32::from(u8::from(self.wet_line)),
+        ]
+    }
     pub fn flags(self) -> u32 {
         if !self.enabled {
             return 0;
@@ -479,6 +528,7 @@ struct Uniform {
     sea_area: [f32; 4], // sea grid origin xy, extent, caustics' focus
     sea: Sea,           // the wind's sea (water_sea.rs, WaterSea)
     fine: [f32; 4],     // the GPU's finer maps: on, the cascades' tiles (water_ocean_gpu.rs); the foam texture's slot
+    wet: [f32; 4],      // the wet look: darkening, shine, beads, water line (WaterEffects::wet_look)
 }
 
 pub(crate) struct WaterGpu {
@@ -936,6 +986,7 @@ impl WaterGpu {
                 // (a bindless slot, exact as a float)
                 settings.foam_texture as f32,
             ],
+            wet: settings.wet_look(),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         if valid_ground
@@ -1158,6 +1209,18 @@ impl WaterGpu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_shine_s_default_is_halfway_to_radiance_s_and_its_top_radiance_s() {
+        assert_eq!(super::wet_shine_stage(0.0), 0.0);
+        assert_eq!(super::wet_shine_stage(1.0), 1.5, "100 %: halfway");
+        assert_eq!(super::wet_shine_stage(2.0), 2.0, "200 %: Radiance's");
+        assert!(
+            (super::wet_shine_stage(2.0 / 3.0) - 1.0).abs() < 1e-6,
+            "this viewer's own at two thirds"
+        );
+        assert_eq!(super::WaterEffects::default().wet_look()[1], 1.5);
+    }
+
     use super::*;
 
     #[test]

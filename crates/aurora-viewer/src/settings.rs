@@ -4749,6 +4749,21 @@ pub struct WaterEffectsSettings {
     pub bubbles: bool,
     /// Avatars wet where they were in the water (scene/avatar_wet.rs).
     pub wet_avatars: bool,
+    /// The wet look, on the Sea page's "Wet avatars" card
+    /// (aurora_render::WaterEffects `wet_darken` and after): how much
+    /// darker (1 as drawn, up to 1.5) and shinier (up to 2) wet things get, the
+    /// beads, the water line, the drips, whether others get wet, how fast
+    /// it dries (0 quick, 1 normal, 2 slow).
+    pub wet_darken: f32,
+    pub wet_shine: f32,
+    pub wet_beads: bool,
+    pub wet_line: bool,
+    pub wet_drips: bool,
+    pub wet_others: bool,
+    pub wet_drying: u8,
+    /// Debug Settings only, for testing the wet look without water: the own
+    /// avatar in water up to this share of its height (0 none).
+    pub wet_test_level: f32,
 }
 impl Default for WaterEffectsSettings {
     fn default() -> Self {
@@ -4767,6 +4782,14 @@ impl Default for WaterEffectsSettings {
             splashes: true,
             bubbles: true,
             wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         }
     }
 }
@@ -4788,6 +4811,26 @@ impl WaterEffectsSettings {
             splashes: self.splashes,
             bubbles: self.bubbles,
             wet_avatars: self.wet_avatars,
+            wet_darken: if self.wet_darken.is_finite() {
+                self.wet_darken.clamp(0.0, 1.5)
+            } else {
+                1.0
+            },
+            wet_shine: if self.wet_shine.is_finite() {
+                self.wet_shine.clamp(0.0, 2.0)
+            } else {
+                1.0
+            },
+            wet_beads: self.wet_beads,
+            wet_line: self.wet_line,
+            wet_drips: self.wet_drips,
+            wet_others: self.wet_others,
+            wet_drying: self.wet_drying.min(2),
+            wet_test_level: if self.wet_test_level.is_finite() {
+                self.wet_test_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             // (the renderer takes the texture's slot from the frame:
             // RainLook::water_foam)
             foam_texture: 0,

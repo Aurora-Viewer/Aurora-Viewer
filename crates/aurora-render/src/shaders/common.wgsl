@@ -3552,7 +3552,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
 }
 
 // Local water controls and history. Opaque GTAO depth is never overwritten.
-struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, fine: vec4<f32> };
+struct WaterFxControls { area: vec4<f32>, previous: vec4<f32>, clock: vec4<f32>, counts: vec4<u32>, sea_area: vec4<f32>, sea: WaterSea, fine: vec4<f32>, wet: vec4<f32> };
 struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> };
 @group(0) @binding(15) var water_field: texture_2d<f32>;
 @group(0) @binding(16) var<storage, read> water_events: array<WaterFxEvent>;

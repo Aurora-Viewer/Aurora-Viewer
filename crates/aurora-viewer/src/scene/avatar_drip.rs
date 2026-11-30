@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from
+// PyKat Resident's Radiance Viewer, ported with the author's permission
+// (indra/):
+//   newview/rdwetdrip.cpp
+//     Copyright (C) 2026, Radiance Viewer contributors
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// November 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Enhanced water's wet avatars: water dripping off them as they come out
 //! of it. After the drips of PyKat Resident's Radiance Viewer
 //! (rdwetdrip.cpp, originally LGPL 2.1; NOTICE.md): water gathers where the body hangs

@@ -845,10 +845,17 @@ impl Scene {
         let wet_settings = self.avatar_wet.settings;
         let wet_on = wet_settings.is_some_and(|s| s.enabled && s.wet_avatars);
         if wet_on || !self.avatar_wet.is_clear() {
-            let avatars: Vec<Uuid> = world.objects.avatars().map(|(_, o)| o.full_id).collect();
             let settings = wet_settings.unwrap_or_default();
+            // only the own avatar, when others are not to get wet
+            let avatars: Vec<Uuid> = world
+                .objects
+                .avatars()
+                .map(|(_, o)| o.full_id)
+                .filter(|id| settings.wet_others || *id == world.agent_id)
+                .collect();
             let (sea, ground) = (&self.lists.water_sea, &self.lists.water_ground);
             let mut wet = std::mem::take(&mut self.avatar_wet);
+            wet.own = world.agent_id;
             let (clock, eye) = (wet.clock, wet.eye);
             let slots = &self.palette_slots;
             let uploads = wet.update(

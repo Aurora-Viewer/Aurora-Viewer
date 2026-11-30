@@ -23079,6 +23079,7 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                let water_before = self.settings.water_effects.clone();
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,
@@ -23089,9 +23090,16 @@ impl App {
                     &mut lighting,
                     &mut self.settings.weather,
                     &mut self.settings.sea,
+                    // enhanced water's switch and the wet look, on the Sea page
+                    &mut self.settings.water_effects,
                     // the sea drawn now, for the Sea page's preview
                     &self.scene.lists.water_sea,
                 );
+                // applied (to the renderer too) and saved as a change of
+                // Preferences
+                if self.settings.water_effects != water_before {
+                    self.folders.settings_changed = true;
+                }
                 self.panels.environment = open;
                 // the weather saved once a slider is let go
                 if (self.settings.weather != self.weather_saved || self.settings.sea != self.sea_saved)

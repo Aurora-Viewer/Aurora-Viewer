@@ -34,6 +34,12 @@
 //   newview/app_settings/shaders/class1/environment/waterV.glsl
 //     Copyright (C) 2005-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// From PyKat Resident's Radiance Viewer, ported with the author's permission
+// (indra/):
+//   newview/rdwetdrip.cpp
+//   newview/rdwatersplash.cpp
+//     Copyright (C) 2026, Radiance Viewer contributors
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1582,6 +1588,36 @@ fn legacy_water_punctual(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f3
     return clamp(nl * (f * g * d / (4.0 * nl * nv)), vec3<f32>(0.0), vec3<f32>(10.0));
 }
 
+// The water line on what stands in the water, from the water's side
+// (water_pixel): a thin pale line of the sky and the sun in the water
+// climbing it, on the pixels whose scene behind the surface (`d0` at `uv`)
+// lies within about a pixel (`footprint`, m) under it. Only on steep faces
+// standing clear of the terrain under them, within the grid that knows that
+// terrain: never along a beach, nor over a deck awash.
+fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprint:f32)->vec3<f32> {
+    let hit=world_from_depth(uv,d0);
+    let g=water_fx_uv(hit.xy);
+    if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
+    let clearance=surface.z-hit.z;
+    let width=max(0.006,footprint*1.2);
+    if(clearance<-0.01 || clearance>width){return color;}
+    let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
+    if(obstacle<=0.0){return color;}
+    let wall=1.0-smoothstep(0.55,0.8,abs(rain_depth_normal(uv,hit).z));
+    let line=obstacle*wall*(1.0-smoothstep(width*0.5,width,clearance))*water_fx.wet.w;
+    if(line<=0.0){return color;}
+    let v=normalize(frame.camera_pos.xyz-surface);
+    // (the water's curve as it climbs the face: leaning up toward the eye)
+    let curve=normalize(vec3<f32>(v.xy*0.6,1.0));
+    let fres=0.35+0.65*pow(1.0-max(dot(curve,v),0.0),5.0);
+    var glow=sky_color(reflect(-v,curve))*fres;
+    if(frame.sun_dir.w>0.01) {
+        let h=normalize(normalize(frame.sun_dir.xyz)+v);
+        glow+=frame.sun_color.rgb*frame.sun_dir.w*pow(max(dot(curve,h),0.0),80.0)*0.8;
+    }
+    return mix(color,glow,line*0.6);
+}
+
 // The sun glint under which its shadow is not looked up (water_pixel):
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
@@ -2353,6 +2389,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         let heaped=mix(0.8,1.06,heap);
         let tinted=mix(foam_light*heaped,color*1.15+foam_light*0.35,mix(0.42,0.22,heap));
         color=mix(color,tinted,foam*mix(0.82,0.62,foam_age));
+    }
+    // the meniscus where the water meets what stands in it (the Sea page's
+    // "Water line"; an avatar's own is on its body, object.wgsl
+    // `avatar_wet_on`): the water's pixels round the contact, where what is
+    // seen through the surface lies just under it, at the waves' surface
+    // here, ripples and all
+    if(water_fx.wet.w>0.0 && d0>0.0) {
+        color=water_meniscus(color,in.world_pos,uv,d0,footprint);
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The

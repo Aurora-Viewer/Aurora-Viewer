@@ -3,9 +3,12 @@
 //! shaped (settings in `weather/sea.rs`), in cards as the Weather page's
 //! (weather_window.rs), under a profile of the sea drawn now. Aurora's own:
 //! the Legacy Viewer's water has no waves to set. Unlike the weather, the
-//! sea stays the user's whoever sets the weather.
+//! sea stays the user's whoever sets the weather. Enhanced water's own
+//! switch (Preferences › Graphics' too) heads the page, and the wet look on
+//! avatars has its card here.
 
 use super::compass_point;
+use crate::settings::WaterEffectsSettings;
 use crate::theme::Palette;
 use crate::ui::weather_window as card;
 use crate::ui::widgets;
@@ -38,10 +41,13 @@ pub(crate) fn beaufort(speed: f32) -> u32 {
     UPPER.iter().position(|&u| speed < u).unwrap_or(12) as u32
 }
 
-/// The page. `name`: the preset name being typed; `now`: the sea enhanced
-/// water draws now (its profile on top).
-pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &mut String, now: &Sea) {
+/// The page. `water`: enhanced water's settings (its switch, the wet
+/// look); `name`: the preset name being typed; `now`: the sea enhanced water
+/// draws now (its profile on top).
+pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, water: &mut WaterEffectsSettings, name: &mut String, now: &Sea) {
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+    water_card(ui, p, water);
+    ui.add_space(4.0);
     now_card(ui, p, s, now);
     ui.add_space(4.0);
     // two columns where the window has room for them, as the weather's
@@ -54,6 +60,7 @@ pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &m
         shape_card(ui, p, s);
         foam_card(ui, p, s);
         limits_card(ui, p, s);
+        wet_card(ui, p, water);
         return;
     }
     let ppp = ui.ctx().pixels_per_point();
@@ -74,6 +81,8 @@ pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &m
             wind_card(&mut col, p, s);
             col.add_space(4.0);
             presets_card(&mut col, p, s, name);
+            col.add_space(4.0);
+            wet_card(&mut col, p, water);
         } else {
             shape_card(&mut col, p, s);
             col.add_space(4.0);
@@ -84,6 +93,131 @@ pub(super) fn body(ui: &mut egui::Ui, p: &Palette, s: &mut SeaSettings, name: &m
         bottom = bottom.max(col.min_rect().bottom());
     }
     ui.advance_cursor_after_rect(egui::Rect::from_min_max(top_left, egui::pos2(top_left.x + room, bottom)));
+}
+
+/// "Enhanced water": Aurora's water on or off, the switch Preferences ›
+/// Graphics has too, so that the sea set here can be turned on from here.
+fn water_card(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
+    let mut on = water.enabled;
+    let head = card::Head {
+        on: &mut on,
+        tip: aurora_i18n::tr!("water-effects-help"),
+    };
+    card::card(
+        ui,
+        p,
+        "droplet-filled",
+        aurora_i18n::tr!("water-effects-enabled"),
+        Some(head),
+        |ui, on| {
+            water.enabled = on;
+            let text = if on {
+                aurora_i18n::tr!("ui-sea-water-on")
+            } else {
+                aurora_i18n::tr!("ui-sea-water-off")
+            };
+            ui.label(RichText::new(text).size(card::ENDS_SIZE).color(p.muted));
+            // the line where the water meets avatars (on their bodies) and
+            // what stands in it (from the water's side, env.wgsl
+            // `water_meniscus`)
+            ui.add_enabled_ui(on, |ui| {
+                card::switch_row(
+                    ui,
+                    p,
+                    "ripple",
+                    aurora_i18n::tr!("ui-sea-wet-line"),
+                    aurora_i18n::tr!("ui-sea-wet-line-tip"),
+                    &mut water.wet_line,
+                );
+            });
+        },
+    );
+}
+
+/// "Wet avatars": the wet look (scene/avatar_wet.rs, object.wgsl
+/// `avatar_wet_on`): how much darker and shinier wet things get, the beads,
+/// the drips, whether others get wet and how fast it dries.
+fn wet_card(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
+    let mut on = water.wet_avatars;
+    let head = card::Head {
+        on: &mut on,
+        tip: aurora_i18n::tr!("water-effects-wet-avatars-help"),
+    };
+    let enabled = water.enabled;
+    card::card(
+        ui,
+        p,
+        "user-filled",
+        aurora_i18n::tr!("water-effects-wet-avatars"),
+        Some(head),
+        |ui, on| {
+            water.wet_avatars = on;
+            ui.add_enabled_ui(on && enabled, |ui| wet_rows(ui, p, water));
+        },
+    );
+}
+
+fn wet_rows(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
+    percent_row(
+        ui,
+        p,
+        (aurora_i18n::tr!("ui-sea-wet-darken"), aurora_i18n::tr!("ui-sea-wet-darken-tip")),
+        &mut water.wet_darken,
+        0.0..=1.5,
+    );
+    percent_row(
+        ui,
+        p,
+        (aurora_i18n::tr!("ui-sea-wet-shine"), aurora_i18n::tr!("ui-sea-wet-shine-tip")),
+        &mut water.wet_shine,
+        0.0..=2.0,
+    );
+    let mut drying = usize::from(water.wet_drying.min(2));
+    let options = [
+        (aurora_i18n::tr!("ui-sea-wet-drying-quick"), true),
+        (aurora_i18n::tr!("ui-sea-wet-drying-normal"), true),
+        (aurora_i18n::tr!("ui-sea-wet-drying-slow"), true),
+    ];
+    ui.horizontal(|ui| {
+        let label_w = (ui.available_width() * 0.3).min(90.0);
+        card::label(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-sea-wet-drying"),
+            aurora_i18n::tr!("ui-sea-wet-drying-tip"),
+            label_w,
+        );
+        if widgets::segmented(ui, p, &mut drying, &options) {
+            water.wet_drying = drying.min(2) as u8;
+        }
+    });
+    card::switch_row(
+        ui,
+        p,
+        "droplet",
+        aurora_i18n::tr!("ui-sea-wet-beads"),
+        aurora_i18n::tr!("ui-sea-wet-beads-tip"),
+        &mut water.wet_beads,
+    );
+    // (the drips are splashes: none while those are off)
+    ui.add_enabled_ui(water.splashes, |ui| {
+        card::switch_row(
+            ui,
+            p,
+            "droplets",
+            aurora_i18n::tr!("ui-sea-wet-drips"),
+            aurora_i18n::tr!("ui-sea-wet-drips-tip"),
+            &mut water.wet_drips,
+        );
+    });
+    card::switch_row(
+        ui,
+        p,
+        "users",
+        aurora_i18n::tr!("ui-sea-wet-others"),
+        aurora_i18n::tr!("ui-sea-wet-others-tip"),
+        &mut water.wet_others,
+    );
 }
 
 /// "Sea now": the sea drawn now seen from the side, moving, and in words.

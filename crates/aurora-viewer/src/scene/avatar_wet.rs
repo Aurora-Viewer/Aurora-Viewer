@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from
+// PyKat Resident's Radiance Viewer, ported with the author's permission
+// (indra/):
+//   newview/rdwetlook.cpp
+//   newview/app_settings/shaders/class1/deferred/rdWetLookF.glsl
+//     Copyright (C) 2026, Radiance Viewer contributors
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// November 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Enhanced water's wet look on avatars: what went into the water stays
 //! wet a while, by the body part, not by the height (a dipped arm, a
 //! sitting avatar wet up to where the water reached on its pose).
@@ -118,6 +130,10 @@ pub struct AvatarWet {
     pub settings: Option<aurora_render::WaterEffects>,
     pub clock: f32,
     pub eye: Vec3,
+    /// The own avatar: the only one wet when others are not
+    /// (`wet_others`), and the one the test water level wets
+    /// (`wet_test_level`).
+    pub own: Uuid,
     avatars: HashMap<Uuid, Wet>,
     blocks: [Option<Uuid>; AVATAR_WET_BLOCKS],
     last: Option<f32>,
@@ -171,6 +187,9 @@ impl AvatarWet {
             _ => 0.0,
         };
         self.last = Some(time);
+        let settings = self.settings.unwrap_or_default();
+        // how fast it dries: twice as fast, as drawn, or half as fast
+        let pace = [2.0, 1.0, 0.5][usize::from(settings.wet_drying.min(2))];
         if !on {
             self.avatars.clear();
             self.blocks = [None; AVATAR_WET_BLOCKS];
@@ -215,8 +234,15 @@ impl AvatarWet {
             if !low.is_finite() {
                 continue;
             }
+            // the test water level (Debug Settings): the own avatar in still
+            // water up to that share of its skeleton's height, the lowest
+            // joint to the highest
+            let test = (*id == self.own && settings.wet_test_level > 0.0).then(|| low + settings.wet_test_level * (high - low).max(0.3));
             // nothing to do far above the water with nothing wet
-            let still = water(at.truncate());
+            let still = match test {
+                Some(h) => Some((h, h)),
+                None => water(at.truncate()),
+            };
             let dry = self.avatars.get(id).is_none_or(|w| !w.wet());
             if dry && still.is_none_or(|(_, level)| low - REACH_POINT > level + crest + 0.5) {
                 self.avatars.remove(id);
@@ -229,7 +255,7 @@ impl AvatarWet {
             let line = still.map(|(h, _)| {
                 let x = Vec2::X * WAVE_STEP;
                 let y = Vec2::Y * WAVE_STEP;
-                let z = |q: Vec2| water(q).map_or(h, |w| w.0);
+                let z = |q: Vec2| if test.is_some() { h } else { water(q).map_or(h, |w| w.0) };
                 let sx = (z(c + x) - z(c - x)) / (2.0 * WAVE_STEP);
                 let sy = (z(c + y) - z(c - y)) / (2.0 * WAVE_STEP);
                 (h, sx, sy)
@@ -272,7 +298,7 @@ impl AvatarWet {
                         continue;
                     }
                     let below_top = ((high - p.z) / height).clamp(0.0, 1.0);
-                    step(&mut joint.wet[cell], &mut joint.hold[cell], dt, under, DRY_FRONT * below_top);
+                    step(&mut joint.wet[cell], &mut joint.hold[cell], dt * pace, under, DRY_FRONT * below_top);
                     active |= joint.wet[cell] > 0.0;
                     // under the water, short of full: the line's band shows it
                     let target = if under { joint.wet[cell].min(0.9) } else { joint.wet[cell] };
@@ -460,5 +486,83 @@ mod tests {
             |_| Some((20.0, 20.0)),
         );
         assert!(up.is_empty() && wet.is_clear());
+    }
+
+    #[test]
+    fn the_test_level_wets_only_the_own_avatar_without_water() {
+        let (palettes, slots, id) = skeleton(40.0, Vec3::new(0.3, 0.0, -1.0));
+        let stride = aurora_render::PALETTE_STRIDE as usize;
+        let eye = Vec3::new(10.0, 10.0, 40.0);
+        let run = |own: Uuid| {
+            let mut wet = AvatarWet {
+                settings: Some(aurora_render::WaterEffects {
+                    wet_test_level: 0.5,
+                    ..Default::default()
+                }),
+                own,
+                ..Default::default()
+            };
+            for i in 0..10 {
+                wet.update(
+                    true,
+                    i as f32 * 0.1,
+                    &palettes,
+                    stride,
+                    |i| slots.get(i).copied(),
+                    &[id],
+                    eye,
+                    0.2,
+                    |_| None,
+                );
+            }
+            wet
+        };
+        // the root at 40 m, the arm 1 m lower: half its height is 39.5 m
+        let mine = run(id);
+        let joints = &mine.avatars[&id].joints;
+        assert!(
+            joints[1].active && !joints[0].active,
+            "the arm under the test level, the root above"
+        );
+        assert!((mine.entry(&id).0[0] - 39.5).abs() < 1e-4, "its line at the test level");
+        assert!(run(Uuid::nil()).is_clear(), "someone else's avatar stays dry");
+    }
+
+    #[test]
+    fn a_slow_drying_keeps_it_wet_longer() {
+        let left = |drying: u8| {
+            let (palettes, slots, id) = skeleton(21.0, Vec3::new(0.3, 0.0, -1.5));
+            let stride = aurora_render::PALETTE_STRIDE as usize;
+            let eye = Vec3::new(10.0, 10.0, 22.0);
+            let mut wet = AvatarWet {
+                settings: Some(aurora_render::WaterEffects {
+                    wet_drying: drying,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let mut time = 0.0;
+            let mut go = |wet: &mut AvatarWet, level: f32, steps: usize| {
+                for _ in 0..steps {
+                    wet.update(
+                        true,
+                        time,
+                        &palettes,
+                        stride,
+                        |i| slots.get(i).copied(),
+                        &[id],
+                        eye,
+                        0.2,
+                        |_| Some((level, level)),
+                    );
+                    time += 0.1;
+                }
+            };
+            go(&mut wet, 20.0, 5);
+            go(&mut wet, 19.4, 300);
+            wet.avatars[&id].joints[1].wet.iter().sum::<f32>()
+        };
+        let (quick, normal, slow) = (left(0), left(1), left(2));
+        assert!(quick < normal && normal < slow, "{quick} {normal} {slow}");
     }
 }

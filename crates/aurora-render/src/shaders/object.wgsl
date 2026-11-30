@@ -42,6 +42,12 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// From PyKat Resident's Radiance Viewer, ported with the author's permission
+// (indra/):
+//   newview/rdwetlook.cpp
+//   newview/app_settings/shaders/class1/deferred/rdWetLookF.glsl
+//     Copyright (C) 2026, Radiance Viewer contributors
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1346,14 +1352,24 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     let dry = dpdy(in.rest_wet.xyz);
     let dwx = dpdx(in.world_pos);
     let dwy = dpdy(in.world_pos);
+    let dz = fwidth(in.world_pos.z);
     let rec = records[in.record];
     var live = 0.0;
     // in the air (1) or under the water (0)
     var air = 1.0;
+    // the line where the water meets the body now (the Sea page's "Water
+    // line"): a thin meniscus a few millimetres wide, never under a pixel
+    // and a half, along the water line that the waves beside the avatar
+    // tilt and lift each frame (avatar_wet.rs)
+    var meniscus = 0.0;
     if (in.waterline.w > 0.0) {
         let line = in.waterline.x + dot(in.waterline.yz, in.world_pos.xy);
         live = 1.0 - smoothstep(line, line + in.waterline.w, in.world_pos.z);
         air = smoothstep(line - 0.02, line + 0.02, in.world_pos.z);
+        if (water_fx.wet.w > 0.0) {
+            let half = max(0.003, dz * 0.75);
+            meniscus = 1.0 - smoothstep(half, half * 2.0, abs(in.world_pos.z - line - 0.002));
+        }
     }
     if (max(in.rest_wet.w, live) <= 0.002 || hud_pass || (rec.flags.x & FLAG_FULLBRIGHT) != 0u) { return m; }
     // drying in patches: some places hold the water longer than others
@@ -1432,29 +1448,63 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     let wetted = mix(same_hue, deep, 0.15 + 0.25 * cloth);
     let floor_ratio = 1.0 - mix(0.5, 0.65, max(absorb, cloth)) * smoothstep(0.0, 0.33, wd);
     let ratio = dot(wetted, luma) / max(dot(c, luma), 1e-4);
-    m.color = vec4<f32>(wetted * max(floor_ratio / max(ratio, 1e-4), 1.0), m.color.a);
+    // as much of the darkening as the Sea page's "Darkening" asks (1 as
+    // drawn; past it, darker still)
+    let darkened = wetted * max(floor_ratio / max(ratio, 1e-4), 1.0);
+    m.color = vec4<f32>(max(mix(c, darkened, water_fx.wet.x), vec3<f32>(0.0)), m.color.a);
+    // the meniscus: a thin bright line of the sky and the sun in the water's
+    // curve against the body, a darker edge under it
+    if (meniscus > 0.0) {
+        let v = normalize(frame.camera_pos.xyz - in.world_pos);
+        // (its normal leans out and up, as the water's curve climbs the body)
+        let curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+        // (a pale line seen from any side, brighter edge on)
+        let fres = 0.35 + 0.65 * pow(1.0 - max(dot(curve, v), 0.0), 5.0);
+        var glow = sky_color(reflect(-v, curve)) * fres;
+        if (frame.sun_dir.w > 0.01) {
+            let l = normalize(frame.sun_dir.xyz);
+            let h = normalize(l + v);
+            glow += frame.sun_color.rgb * frame.sun_dir.w * pow(max(dot(curve, h), 0.0), 80.0) * 0.8
+                * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
+        }
+        m.emissive += glow * meniscus * m.color.a;
+        m.color = vec4<f32>(m.color.rgb * (1.0 - 0.2 * meniscus), m.color.a);
+    }
     // the shine (rad_wet_shine), in the air only: the film's on what is
     // sealed, a faint sheen on what soaks it up
     // (little sheen on anything that soaks even partly: a knit misjudged as
     // half sealed shone like leather)
-    let shine = avatar_wet_shine(w) * air * mix(0.6, 0.08, smoothstep(0.1, 0.5, absorb)) * select(1.0, 0.6, strand);
-    if (shine <= 0.0) { return m; }
+    // (as much as the Sea page's "Shine" asks, as water_effects.rs
+    // `wet_shine_stage` gives it, its default 1.5: up to 1 this look,
+    // scaled; from 1 to 2 toward Radiance's own on every surface, reached at
+    // 2 (rdWetLookF.glsl rad_wet_pbr, rad_wet_legacy: the
+    // whole shine stage whatever the material, cloth too, its soaked and
+    // fresh roughness 0.12 and 0.03, the film's cover and grain on all), for
+    // the human to compare with its author's wet cloth, 2026-11-30)
+    let strength = water_fx.wet.y;
+    let his = clamp(strength - 1.0, 0.0, 1.0);
+    let ours = mix(0.6, 0.08, smoothstep(0.1, 0.5, absorb)) * select(1.0, 0.6, strand) * min(strength, 1.0);
+    let shine = min(avatar_wet_shine(w) * air * mix(ours, 1.0, his), 2.0);
+    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return m; }
     let sealed = 1.0 - absorb;
     // what soaks even a little is a fabric: its wet sheen soft and dim, its
-    // weave still showing (a wet shirt read as satin)
-    let fabric = smoothstep(0.05, 0.4, max(absorb, cloth));
+    // weave still showing (a wet shirt read as satin); none toward Radiance's
+    let fabric = smoothstep(0.05, 0.4, max(absorb, cloth)) * (1.0 - his);
     let film = smoothstep(0.5, 1.0, w);
-    // a full film hides the relief and the grain
-    let cover = smoothstep(0.9, 1.0, w) * air * sealed;
+    // a full film hides the relief and the grain (on what is sealed; on all
+    // toward Radiance's)
+    let filmed = mix(sealed, 1.0, his);
+    let cover = smoothstep(0.9, 1.0, w) * air * filmed;
     // (half the relief at most: a weave or a skin's pores still show)
     m.n = normalize(mix(m.n, m.geo_n, 0.5 * cover * (1.0 - 0.7 * fabric)));
-    let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * sealed * (1.0 - cover);
+    let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * filmed * (1.0 - cover);
     // beads on what is sealed and solid here, fewer as it dries, none under
     // a full film; faded out where they would be smaller than a few pixels
     var bead = 0.0;
     var rim = 0.0;
     // (only on what is clearly sealed: a cloth that half soaks takes none)
-    let beading = smoothstep(0.4, 0.8, sealed);
+    // (none when the Sea page's "Beads" is off)
+    let beading = smoothstep(0.4, 0.8, sealed) * water_fx.wet.z;
     if (!strand && beading > 0.0 && air > 0.0) {
         // (only where a drop is several pixels across: smaller, each one
         // was a white speck, a skin of pearls)

@@ -212,6 +212,7 @@ impl EnvironmentUi {
         lighting: &mut bool,
         weather: &mut WeatherSettings,
         sea: &mut crate::weather::sea::SeaSettings,
+        water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
     ) -> Vec<EnvAction> {
         let mut out = Vec::new();
@@ -254,7 +255,7 @@ impl EnvironmentUi {
             }
         }
         let mut weather_open = self.weather_open;
-        self.show_weather(ctx, p, weather, sea, sea_now, &mut weather_open);
+        self.show_weather(ctx, p, weather, sea, water, sea_now, &mut weather_open);
         self.weather_open = weather_open;
         out
     }
@@ -272,6 +273,7 @@ impl EnvironmentUi {
         p: &Palette,
         weather: &mut WeatherSettings,
         sea: &mut crate::weather::sea::SeaSettings,
+        water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
         open: &mut bool,
     ) {
@@ -302,7 +304,7 @@ impl EnvironmentUi {
                 egui::ScrollArea::vertical()
                     .id_salt("aurora_weather_sea")
                     .auto_shrink([false, false])
-                    .show(ui, |ui| sea::body(ui, p, sea, &mut self.sea_name, sea_now));
+                    .show(ui, |ui| sea::body(ui, p, sea, water, &mut self.sea_name, sea_now));
                 return None;
             }
             Some(super::weather_window::body(ui, p, weather))

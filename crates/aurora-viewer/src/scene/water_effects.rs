@@ -1164,7 +1164,7 @@ impl Scene {
             effects.crashes.clear();
         }
         // water drips off the wet avatars (avatar_drip.rs)
-        if settings.enabled && settings.wet_avatars && settings.splashes {
+        if settings.enabled && settings.wet_avatars && settings.wet_drips && settings.splashes {
             let avatars: Vec<uuid::Uuid> = world.objects.avatars().map(|(_, o)| o.full_id).collect();
             let slots = &self.palette_slots;
             effects.drip.update(

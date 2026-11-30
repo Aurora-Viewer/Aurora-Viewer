@@ -214,6 +214,7 @@ pub fn update(
         settings.water_effects.absorption = !mode.contains("no-absorption");
         settings.water_effects.fresnel = !mode.contains("no-fresnel");
         settings.water_effects.wet_avatars = !mode.contains("no-wet");
+        settings.water_effects.wet_line = !mode.contains("no-line");
         settings.water_effects.quality = match mode.split(':').next().unwrap_or("") {
             "low" => 0,
             "high" => 2,
@@ -326,6 +327,10 @@ pub fn update(
             (Vec3::new(61.0, 128.7, 22.1), Vec3::new(63.0, 130.0, 19.9))
         } else if mode.contains("avatar") {
             (Vec3::new(58.0, 120.0, 22.0), Vec3::new(60.0, 125.0, 19.7))
+        } else if mode.contains("wet-line") {
+            // the wet look's bathers chest deep in the lagoon, from above
+            // the sea in front of them, for the water line on their bodies
+            (Vec3::new(56.1, 123.5, 20.95), Vec3::new(58.0, 124.1, 20.15))
         } else if mode.contains("wet-close") {
             // close on the sealed suit (the second bather), for its beads
             (Vec3::new(71.4, 123.9, 21.9), Vec3::new(70.0, 123.0, 21.5))
