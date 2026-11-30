@@ -842,7 +842,12 @@ pub fn paste(
     }
     Ok(change)
 }
-pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &HashSet<Uuid>) -> Result<Mutation, String> {
+/// Folder from selection: a new folder in the selection's folder, the
+/// selection moved into it. Port of the Legacy Viewer's
+/// `new_folder_from_selected` (indra/newview/llinventoryfunctions.cpp,
+/// LLInventoryAction::doToSelected): the items must share a folder, and a
+/// worn item is moved like any other (#5001), as a move keeps what is worn.
+pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Result<Mutation, String> {
     let ids = roots(inv, ids);
     let to = ids
         .first()
@@ -856,9 +861,8 @@ pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>, worn: &Ha
         Operation::Folder { id, .. } => *id,
         _ => return Err(aurora_i18n::tr!("common-folder-not-found").into()),
     };
-    let holds_worn = worn_ancestors(inv, worn);
     for id in ids {
-        if !relocatable(inv, id, protected) || holds_worn.contains(&id) {
+        if !relocatable(inv, id, protected) {
             return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").into());
         }
         push_move(inv, id, new, &mut change)?;

@@ -1420,7 +1420,7 @@ pub(super) fn execute(
             st.find_links(id);
         }
         Command::Replace(id) => st.begin_replace_links(id),
-        Command::Group(ids) => submit(rules::group(inv, &ids, &prefs.protected, &facts.worn)),
+        Command::Group(ids) => submit(rules::group(inv, &ids, &prefs.protected)),
         Command::Ungroup(id) => st.dialog = Some(EditDialog::Ungroup(id)),
         Command::Favorite(ids, favorite) => submit(if ids.len() == 1 {
             rules::toggle_favorite(inv, ids[0])

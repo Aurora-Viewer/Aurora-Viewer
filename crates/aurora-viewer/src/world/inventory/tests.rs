@@ -806,7 +806,7 @@ fn restore_uses_the_root_for_a_folder_and_the_original_type_for_a_link() {
 fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     let mut inv = fixture();
     let old = inv.items[&id(8100)].asset_id;
-    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new(), &HashSet::new()).expect("group");
+    let group = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("group");
     let reply = demo_mutate(&mut inv, id(2), group).expect("group reply");
     let grouped = *reply.created.values().next().expect("folder");
     let ungroup = ungroup(&inv, grouped, &HashSet::new(), &HashSet::new()).expect("ungroup");
@@ -814,6 +814,25 @@ fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
     assert_eq!(inv.items[&id(8100)].parent, id(8000));
     assert_eq!(inv.items[&id(8100)].asset_id, old);
     assert_eq!(inv.folders[&grouped].info.parent, system(&inv, 14).expect("trash"));
+}
+
+/// #5001: folder from selection takes worn items like any other, as the
+/// Legacy Viewer's `new_folder_from_selected` has no worn check: `group`
+/// no longer reads what is worn, and the items move (same ids, so they
+/// stay worn); a protected item is still refused.
+#[test]
+fn a_worn_item_can_be_grouped_into_a_new_folder() {
+    let mut inv = fixture();
+    let change = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("grouped");
+    let reply = demo_mutate(&mut inv, id(2), change).expect("group reply");
+    let folder = *reply.created.values().next().expect("folder");
+    assert_eq!((inv.items[&id(8100)].parent, inv.items[&id(8103)].parent), (folder, folder));
+    let protected: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let (moved, other) = (id(8100), id(8103));
+    assert!(
+        group(&inv, &[moved, other], &protected).is_err(),
+        "a protected item is still refused"
+    );
 }
 
 #[test]
