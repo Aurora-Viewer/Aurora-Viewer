@@ -14115,8 +14115,10 @@ What the inventory must show with these scenarios:
   `AURORA_SCENE_VARIANT=refuse` takes as refused the four lean pipelines
   Apple's compiler failed on before their fix (`mask lean v1`, `mask 2s lean
   v1`, `mask lean v3`, `mask 2s lean v3`): the log names those four twice,
-  then `lean scene pipelines ready` and a `scene variant` line follow, and
-  the masked faces draw as without the variable. For a start with an
+  then `lean scene pipelines ready` follows (the set is taken), and the
+  frames take the lean pipelines where the log says `scene variant 1` to
+  `4` (`0` is a frame on the full shader); the masked faces draw as
+  without the variable. For a start with an
   empty Metal shader cache, as after an update, change a constant of
   `object.wgsl` on disk and launch with `AURORA_DEMO_WATER_SHADERS=1`. The
   log also says when the variant changes, and why (`scene variant …`). No

@@ -398,22 +398,30 @@ mod tests {
             assert_eq!(made.len(), 3);
             assert_eq!(refused, vec!["bad".to_owned()], "serial: {serial}");
         }
-        // made one at a time, the refused one takes the pipeline given in
-        // its place, and only it (`ResolveOr`)
-        let instead = make_pipeline(&device, &module, &layout, plain("instead", "fs"));
+        // made one at a time, a refused one takes the pipeline given at its
+        // own place, in nested arrays too (as the lean set's [variant][pipe]),
+        // and only it (`ResolveOr`)
+        let instead: [[wgpu::RenderPipeline; 2]; 2] =
+            [0, 1].map(|i| [0, 1].map(|j| make_pipeline(&device, &module, &layout, plain(&format!("instead {i}{j}"), "fs"))));
         let (made, refused) = checked(true, || {
             let batch = Batch::default();
             let slots = [
-                batch.add(&module, &layout, plain("good 1", "fs")),
-                batch.add(&module, &layout, plain("bad", "fs_missing")),
-                batch.add(&module, &layout, plain("good 2", "fs")),
+                [
+                    batch.add(&module, &layout, plain("good 00", "fs")),
+                    batch.add(&module, &layout, plain("bad 01", "fs_missing")),
+                ],
+                [
+                    batch.add(&module, &layout, plain("bad 10", "fs_missing")),
+                    batch.add(&module, &layout, plain("good 11", "fs")),
+                ],
             ];
             let mut done = batch.run(&device);
-            slots.resolve_or(&mut done, &[instead.clone(), instead.clone(), instead.clone()])
+            slots.resolve_or(&mut done, &instead)
         });
-        assert_eq!(refused, vec!["bad".to_owned()]);
-        assert!(made[1] == instead);
-        assert!(made[0] != instead && made[2] != instead);
+        assert_eq!(refused, vec!["bad 01".to_owned(), "bad 10".to_owned()]);
+        assert!(made[0][1] == instead[0][1] && made[1][0] == instead[1][0]);
+        let others = instead.iter().flatten().collect::<Vec<_>>();
+        assert!(!others.contains(&&made[0][0]) && !others.contains(&&made[1][1]));
         // outside a check, a batch notes nothing (and leaves no check behind)
         let (_, refused) = checked(false, || ());
         assert!(refused.is_empty());
