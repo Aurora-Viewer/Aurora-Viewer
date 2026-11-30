@@ -10160,10 +10160,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   hold's frame and the recovery on (`AURORA_DEMO_JOB_HOLD=300
   AURORA_DEMO_GPU_LOST=400 AURORA_GPU_RECOVERY=1`), the job holds the
   replaced renderer's pool, and the line says `1 of renderers a GPU
-  recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand. Only a
-  hold longer than 5 s runs the wait out: a shorter one ends inside it, and
-  the viewer closes with neither of the last two lines, which does not test
-  what happens when the wait runs out.
+  recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand. A hold
+  well past 5 s (the default 8 s) runs the wait out; one well under it ends
+  inside it, and the viewer closes with neither of the last two lines, which
+  does not test what happens when the wait runs out. Within a few hundredths
+  of a second of 5 s it can go either way: those two lines say which.
 - **`AURORA_GPU_RECOVERY=1` / `=0`**: forces the recovery on or off for the
   launch, whatever Preferences › Graphics › "Reopen after a graphics card
   reset" says (`gpu_recovery`, on by default; `=0` also stops egui's CPU

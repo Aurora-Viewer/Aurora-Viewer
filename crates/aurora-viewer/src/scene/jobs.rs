@@ -639,7 +639,8 @@ impl Jobs {
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
     pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
         self.no_more_frames();
-        self.closing.store(true, Ordering::Relaxed);
+        // Release: whoever sees `closing` set (Acquire) sees `frames_over` too
+        self.closing.store(true, Ordering::Release);
         let busy = self.busy.load(Ordering::Acquire);
         if busy == 0 {
             return true;
@@ -1144,7 +1145,8 @@ mod tests {
         let closing = jobs.closing.clone();
         let releaser = std::thread::spawn(move || {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !closing.load(Ordering::Relaxed) {
+            // (Acquire: the workers let go below also see `frames_over`)
+            while !closing.load(Ordering::Acquire) {
                 assert!(std::time::Instant::now() < until, "the quit never marked the pool as closing");
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -1310,7 +1312,13 @@ mod tests {
             "the quit's wait outlasted the hold"
         );
         let at = entered.recv_timeout(wait).expect("the hold let go");
-        assert!(at.duration_since(quit) >= hold, "the hold did not last its time past the quit");
+        // (20 ms of slack: a sleep may end a little early on the clock
+        // `Instant` reads; without the wait or the sleep it is ~150 ms short)
+        let slack = std::time::Duration::from_millis(20);
+        assert!(
+            at.duration_since(quit) + slack >= hold,
+            "the hold did not last its time past the quit"
+        );
         let _ = release.send(());
         let on = dropped.recv_timeout(wait).expect("the hold ended");
         assert_eq!(on.as_deref(), Some("aurora-demo-hold"));
