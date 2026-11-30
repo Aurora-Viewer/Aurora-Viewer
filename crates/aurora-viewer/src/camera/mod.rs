@@ -1646,6 +1646,9 @@ impl Camera {
         self.focus_object = None;
         self.focus_geom = None;
         self.fov_zoom = 0.0;
+        // resetView's resetCameraRoll (llagentcamera.cpp): the horizon
+        // comes back level, flycam or not
+        self.roll = 0.0;
         if s.reset_on_teleport && self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
@@ -5634,6 +5637,31 @@ mod tests {
         cam.update(&mut w, &s, &frame(1.0 / 60.0));
         assert!(cam.position.distance(w.agent.position) < 10.0);
         assert!(cam.target.distance(w.agent.position) < 3.0);
+    }
+
+    /// A camera rolled with the roll keys comes back level on arrival, as
+    /// resetView's resetCameraRoll does; a teleport inside the region with
+    /// the switch off leaves it as it is (issue #5384: a teleport home
+    /// levelled it before it left, and no longer resets the view).
+    #[test]
+    fn teleport_arrival_levels_a_rolled_camera() {
+        let off = CameraSettings {
+            reset_on_teleport: false,
+            ..Default::default()
+        };
+        let on = CameraSettings::default();
+        let mut cam = Camera {
+            roll: 0.4,
+            ..Default::default()
+        };
+        assert!(cam.flycam.is_none() && cam.flycam_lens.is_none());
+        cam.on_teleport_arrival(&off, true);
+        assert_eq!(cam.roll, 0.4);
+        cam.on_teleport_arrival(&on, true);
+        assert_eq!(cam.roll, 0.0);
+        cam.roll = -0.3;
+        cam.on_teleport_arrival(&off, false);
+        assert_eq!(cam.roll, 0.0);
     }
 
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region
