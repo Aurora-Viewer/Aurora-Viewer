@@ -616,6 +616,11 @@ pub struct App {
     /// The window of a lost GPU device, kept on screen until the new one has
     /// presented its first image (gpu_recovery.rs).
     retired_window: Option<Arc<Window>>,
+    /// The staging memory of the renderers a GPU recovery replaced, while a
+    /// job may still hold it (a cache read started before the loss): a quit
+    /// whose wait for the jobs runs out leaves what is still alive of it to
+    /// the process, as it does the current renderer's (`exiting`).
+    retired_staging: Vec<std::sync::Weak<aurora_render::StagingPool>>,
     // Available while a frame borrows Gfx for rendering and dispatches a quit action.
     current_window: Weak<Window>,
     exit_windows_hidden: bool,
@@ -2201,6 +2206,7 @@ impl App {
             fullscreen_restore: None,
             fullscreen_applied: false,
             retired_window: None,
+            retired_staging: Vec::new(),
             current_window: Weak::new(),
             exit_windows_hidden: false,
             gpu_losses: Default::default(),
@@ -26876,11 +26882,33 @@ impl ApplicationHandler for App {
         self.hide_windows_for_exit();
         #[cfg(windows)]
         crate::slurl_handoff::release();
+        // The background jobs end before the process does: a texture decode
+        // still running holds the renderer's staging memory, and the last
+        // reference dropped on its thread during `exit` crashed the viewer
+        // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
+        // yet are dropped, apart from the disk cache writes; the others run
+        // and are waited for. The decodes running take milliseconds.
+        let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
-        if !self.blender_live.close_for_exit(Duration::from_secs(3)) {
+        let live_closed = self.blender_live.close_for_exit(Duration::from_secs(3));
+        if !live_closed {
             log::warn!("the LiveMesh preview was still closing at exit");
+        }
+        // A job, or LiveMesh's listener, still running after its wait may
+        // hold the staging memory: one reference left to the process, so
+        // that its last drop, and the device's command pools with it, cannot
+        // happen on that thread during `exit`. The same for the pools of
+        // renderers a GPU recovery replaced, which a job started before the
+        // loss may still hold.
+        if !jobs_done || !live_closed {
+            if let Some(gfx) = &self.gfx {
+                std::mem::forget(gfx.renderer.staging_pool());
+            }
+            for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
+                std::mem::forget(pool);
+            }
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
