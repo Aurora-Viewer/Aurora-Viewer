@@ -5206,7 +5206,10 @@ impl App {
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
-                    let frozen = self.photo_world_frozen();
+                    // the "Freeze the world" switch, not a 360° capture's own
+                    // hold: its faces have their own view, and the camera it
+                    // gives back arrives like any other
+                    let frozen = self.snapshots.ui.freeze_world;
                     if self.camera.on_teleport_arrival(&self.settings.camera, local, frozen) {
                         self.director.level_roll_on_close();
                     }
@@ -9715,7 +9718,9 @@ impl App {
             // calls resetView before a teleport home (a null landmark), and
             // no other. Aurora's follow camera orbits without turning the
             // avatar, so that reset turned the avatar to where the camera
-            // looked just before it left. Home is an ordinary teleport here:
+            // looked just before it left; Firestorm's turns it too from a
+            // camera on a point (Alt+click: setFocusOnAvatar's resetAxes,
+            // llagentcamera.cpp). Home is an ordinary teleport here:
             // the camera and the facing follow the arrival, like any other.
             self.begin_teleport(dest, show_progress);
             self.send(command);
@@ -10502,7 +10507,8 @@ impl App {
                 steering,
             );
             // walking with the photo viewfinder open keeps its tilt: the shot
-            // being framed is the viewfinder's, levelled only when it closes
+            // being framed is the viewfinder's, levelled when it closes or by
+            // a teleport's arrival (Camera::on_teleport_arrival)
             if self.viewfinder_on() {
                 self.camera.roll = roll;
             }

@@ -1630,12 +1630,13 @@ impl Camera {
     /// (TELEPORT_START_ARRIVAL's resetView in update_tp_display); Aurora
     /// keeps the orbit, pitch and zoom there when the switch is off.
     ///
-    /// `frozen`: the photo mode's frozen world (FreezeTime). Aurora's own
-    /// choice: the view is reset but a tilted photo view keeps its tilt.
-    /// Firestorm never arrives frozen from a teleport the user starts
-    /// (LLAgent::setTeleportState closes the snapshot floater, which ends
-    /// FreezeTime), and where FreezeTime does last, resetView skips the
-    /// whole reset, its resetCameraRoll with it (llagentcamera.cpp).
+    /// `frozen`: the world frozen with the photo or Director window's
+    /// "Freeze the world" (FreezeTime), not a 360° capture's own hold.
+    /// Aurora's own choice: the view is reset but a tilted photo view keeps
+    /// its tilt. Firestorm ends the snapshot floater's FreezeTime when a
+    /// teleport starts (LLAgent::setTeleportState closes the floater), and
+    /// where FreezeTime lasts, resetView skips its camera reset,
+    /// resetCameraRoll with it (llagentcamera.cpp).
     /// Returns whether the horizon was levelled: the Director's window, which
     /// gives back the roll it opened with, then takes the level one. The
     /// cameras saved to be given back later (appearance editor, VR, outfit
