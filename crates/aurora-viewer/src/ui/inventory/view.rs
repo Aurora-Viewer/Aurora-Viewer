@@ -485,6 +485,11 @@ pub struct InventoryPreferences {
     /// Received, Recent, Worn and Favorites keep their own finder defaults.
     /// The existing filter_defaults setting remains the main inventory's.
     pub tab_filter_defaults: [Filters; 4],
+    /// Which of `tab_filter_defaults` were saved on purpose (Keep by
+    /// default, or Recent's own memory); `false` for settings from before
+    /// it, which load as untouched. An untouched tab starts from its own
+    /// defaults (`start_filters`), the Worn tab without links.
+    pub tab_filters_saved: [bool; 4],
     pub last_logout: i64,
     /// How far back the Recent tab goes, in hours; 0: since the last logout.
     /// The Recent Items panel's own filter keeps its "Since Logoff" or its
@@ -563,6 +568,7 @@ impl Default for InventoryPreferences {
             double_click_add_clothes: false,
             filter_defaults: Filters::default(),
             tab_filter_defaults: Default::default(),
+            tab_filters_saved: [false; 4],
             last_logout: 0,
             recent_hours: 0,
             warn_task_move: true,
@@ -886,22 +892,28 @@ impl InventoryPreferences {
         }
     }
 
-    /// The filters a tab starts from: its saved ones, or its own defaults
-    /// ([`Filters::for_tab`]) while its slot still holds the plain defaults,
-    /// which only Recent's ever changes (`remember_recent_filters`).
+    /// The filters a tab starts from: the ones saved for it (Keep by
+    /// default, Recent's memory), or its own defaults ([`Filters::for_tab`],
+    /// the Worn tab without links) while it was never saved and its slot
+    /// still holds the plain defaults. Settings from before the saved marker
+    /// keep a slot that differs from the plain defaults.
     pub(super) fn start_filters(&self, tab: usize) -> Filters {
         let saved = self.filters_for(tab);
-        if *saved == Filters::default() {
+        let marked = tab > 0 && self.tab_filters_saved[tab.min(4) - 1];
+        if !marked && *saved == Filters::default() {
             Filters::for_tab(tab)
         } else {
             saved.clone()
         }
     }
 
+    /// A tab's saved filters, to change: marked saved, so that what is
+    /// written there is kept even when it equals the plain defaults.
     pub(super) fn filters_for_mut(&mut self, tab: usize) -> &mut Filters {
         if tab == 0 {
             &mut self.filter_defaults
         } else {
+            self.tab_filters_saved[tab.min(4) - 1] = true;
             &mut self.tab_filter_defaults[tab.min(4) - 1]
         }
     }
@@ -2265,6 +2277,31 @@ mod tests {
         assert!(shown.contains(&id(91)), "an advanced Link rule finds it: {shown:?}");
         // the other tabs keep including links
         assert_eq!(Filters::for_tab(0), Filters::default());
+    }
+
+    /// #5100 review: a Worn tab saved with links included (Keep by default)
+    /// keeps them; an untouched one, and settings from before the saved
+    /// marker, start without links; Reset there is the tab's own default,
+    /// no filter.
+    #[test]
+    fn the_worn_tab_keeps_links_saved_on_purpose_and_resets_to_its_default() {
+        let untouched = InventoryPreferences::default();
+        assert_eq!(untouched.start_filters(WORN_TAB).links, Links::Exclude);
+        let old: InventoryPreferences = serde_json::from_str(r#"{"tab_filter_defaults":[{},{},{},{}]}"#).expect("settings from before");
+        assert_eq!(old.start_filters(WORN_TAB).links, Links::Exclude, "loads as untouched");
+        let mut kept = InventoryPreferences::default();
+        // Keep by default with Include chosen on Worn
+        kept.filters_for_mut(WORN_TAB).clone_from(&Filters {
+            links: Links::Include,
+            ..Filters::for_tab(WORN_TAB)
+        });
+        assert_eq!(kept.start_filters(WORN_TAB).links, Links::Include, "saved Include is kept");
+        let reloaded: InventoryPreferences = serde_json::from_str(&serde_json::to_string(&kept).expect("save")).expect("reload");
+        assert_eq!(reloaded.start_filters(WORN_TAB).links, Links::Include, "and survives a reload");
+        // Reset (and Clear) give the tab's own defaults: no filter on Worn
+        let reset = Filters::for_tab(WORN_TAB);
+        assert_eq!(reset.links, Links::Exclude);
+        assert!(!reset.active_in(WORN_TAB));
     }
 
     #[test]

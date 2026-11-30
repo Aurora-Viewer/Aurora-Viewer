@@ -565,7 +565,8 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
-                        *f = Filters::default();
+                        // this tab's own defaults (the Worn tab leaves links out)
+                        *f = Filters::for_tab(st.tab);
                     }
                     // Recent keeps its filters on its own (`remember_recent_filters`).
                     if st.tab != super::RECENT_TAB
