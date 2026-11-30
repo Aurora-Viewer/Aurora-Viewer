@@ -1195,15 +1195,26 @@ mod tests {
         let (tx, dropped) = std::sync::mpsc::channel();
         jobs.hold_past_quit(std::time::Duration::from_millis(300), Named(tx));
         let wait = std::time::Duration::from_secs(10);
+        // One job per worker, meeting at a barrier: they all get past it
+        // only if every worker is free at the same time.
+        let workers = jobs.pool.current_num_threads();
+        let all_free = std::sync::Arc::new(std::sync::Barrier::new(workers));
         let (ran_tx, ran) = std::sync::mpsc::channel();
-        for _ in 0..jobs.pool.current_num_threads() {
-            let ran_tx = ran_tx.clone();
+        for _ in 0..workers {
+            let (ran_tx, all_free) = (ran_tx.clone(), all_free.clone());
             jobs.run(move || {
+                all_free.wait();
                 let _ = ran_tx.send(());
             });
         }
-        for _ in 0..jobs.pool.current_num_threads() {
+        for _ in 0..workers {
             ran.recv_timeout(wait).expect("a pool worker taken by the hold");
+        }
+        // (a job sends before its count is dropped: wait for the last one)
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 1 {
+            assert!(std::time::Instant::now() < until, "the jobs still counted once they ran");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
         assert!(

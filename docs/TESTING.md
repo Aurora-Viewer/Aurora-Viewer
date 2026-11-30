@@ -10157,9 +10157,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   after 5 s: left to the process` and `staging pools left to the process: 1
   of the renderer, 0 of renderers a GPU recovery replaced`; the viewer
   closes about 5 s after the quit with no crash. With a GPU loss after the
-  hold's frame (`AURORA_DEMO_JOB_HOLD=300 AURORA_DEMO_GPU_LOST=400`), the
-  job holds the replaced renderer's pool, and the line says `1 of renderers
-  a GPU recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand.
+  hold's frame and the recovery on (`AURORA_DEMO_JOB_HOLD=300
+  AURORA_DEMO_GPU_LOST=400 AURORA_GPU_RECOVERY=1`), the job holds the
+  replaced renderer's pool, and the line says `1 of renderers a GPU
+  recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand.
 - **`AURORA_GPU_RECOVERY=1` / `=0`**: forces the recovery on or off for the
   launch, whatever Preferences › Graphics › "Reopen after a graphics card
   reset" says (`gpu_recovery`, on by default; `=0` also stops egui's CPU
