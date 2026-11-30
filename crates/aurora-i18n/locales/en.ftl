@@ -17254,3 +17254,6 @@ toolbar-item-source = Inventory item: { $name }
 toolbar-item-place = Looked for by its name in this account’s inventory, in: { $folder }
 toolbar-item-missing = This account has no “{ $name }” in { $folder }.
 toolbar-item-loading = Its folder of the inventory is not loaded yet.
+
+ui-options-friends-sounds = Gesture and attachment sounds from friends only
+ui-options-friends-sounds-help = Hear your own and friends’ gesture and attachment sounds. Ordinary rezzed objects are unaffected. Saved separately for each account.

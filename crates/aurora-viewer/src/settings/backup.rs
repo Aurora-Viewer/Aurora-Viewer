@@ -344,6 +344,9 @@ impl Settings {
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.remember_chat_log_account();
+        if let Some(account) = current.friend_sounds_account {
+            self.select_friend_sounds_account(account);
+        }
     }
 }
 
