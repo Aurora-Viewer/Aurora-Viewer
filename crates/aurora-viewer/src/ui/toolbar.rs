@@ -1103,10 +1103,18 @@ impl ToolbarUi {
     /// Shared final rows of every interface right click: "Interface
     /// locked", the interface edited or not (human request, 2026-11-26),
     /// then "Customize interface".
+    /// Locking closes the menu; unlocking leaves it open, redrawn with the
+    /// rows the lock hid. Locked (outside customization), "Customize
+    /// interface" is hidden too (human request, 2026-11-29).
     pub(crate) fn interface_edit_menu(&mut self, ui: &mut egui::Ui, p: &Palette, command: Option<&str>) {
-        let locked = Self::lock_shown(ui.ctx(), appearance::settings(ui.ctx()).locked);
-        if menu::check(ui, p, "lock-filled", aurora_i18n::tr!("toolbar-interface-locked"), locked, true) {
+        // the frame's lock: set aside (false) while the interface is customized
+        let frame_locked = appearance::settings(ui.ctx()).locked;
+        let locked = Self::lock_shown(ui.ctx(), frame_locked);
+        if menu::check_closes_on(ui, p, "lock-filled", aurora_i18n::tr!("toolbar-interface-locked"), locked) {
             self.pending = Some(Edit::Lock);
+        }
+        if frame_locked {
+            return;
         }
         native_context::start_group(ui, p);
         if native_context::item(ui, p) {
@@ -1182,6 +1190,8 @@ impl ToolbarUi {
     /// stands in, or the drawer or floating block it is the button of, and
     /// "Parent block settings" for the fixed block holding that block's
     /// button; a block's alignment, sizing and displays are in its window.
+    /// Outside "Customize interface", a block offers its type only (human
+    /// request, 2026-11-29).
     pub fn context(&mut self, response: &Response, p: &Palette, bar: Bar, style: Style, button: Option<&ToolButton>, locked: bool) {
         // Buttons such as Favorites also own a left-click dropdown.
         menu::context_menu_of_button(response, p, |ui| {
@@ -1251,6 +1261,12 @@ impl ToolbarUi {
         // an interface's button stands in the Interfaces block, which makes
         // it: it is not removed alone
         let interface = command.starts_with(drawers::INTERFACE_PREFIX);
+        // Locked, the rows the lock would grey out are gone: the button's
+        // own actions only (human request, 2026-11-29).
+        if locked {
+            self.action_options(ui, p, Some(button));
+            return;
+        }
         // the button's own: a drawer's or a floating block's is its block;
         // its shortcut is in "Edit button…" (human request, 2026-11-26)
         if !drawers::is_drawer(command) {
@@ -1269,10 +1285,20 @@ impl ToolbarUi {
         } else {
             settings.drawer_of(command)
         };
-        section(ui, p, aurora_i18n::tr!("toolbar-block-settings"));
+        // outside "Customize interface" only the block's type is offered: no
+        // header over an empty section
+        let offered = self.open
+            || match block {
+                Some(id) => id != drawers::INTERFACES,
+                None => !separator && blocks::kind_offered(settings, &layout, bar, command),
+            };
+        if offered {
+            section(ui, p, aurora_i18n::tr!("toolbar-block-settings"));
+        }
         match block {
             Some(id) => self.drawer_items(ui, p, settings, id, bar, rect, locked),
             // a separator's own: the blocks on each side of it
+            None if separator && !self.open => {}
             None if separator => {
                 let buttons = settings.bar(bar, &layout);
                 if menu::item_if(
@@ -1290,6 +1316,7 @@ impl ToolbarUi {
         // the fixed block holding the button of that block: a drawer's, or
         // a floating block's when that button is the one clicked
         if let Some(id) = block
+            && self.open
             && (id == command || !drawers::is_floating(settings, id))
             && let Some(parent) = settings.location(id, &layout)
             && settings.bar(parent, &layout).iter().any(|button| button.command == id)
@@ -1304,8 +1331,11 @@ impl ToolbarUi {
     /// human request, 2026-11-25).
     pub(super) fn floating_context(&mut self, ui: &mut egui::Ui, p: &Palette, id: &str) {
         let settings = appearance::settings(ui.ctx());
-        section(ui, p, aurora_i18n::tr!("toolbar-block-settings"));
-        self.drawer_items(ui, p, &settings, id, Bar::Top, Rect::NOTHING, settings.locked);
+        // locked, its settings are gone (human request, 2026-11-29)
+        if !settings.locked {
+            section(ui, p, aurora_i18n::tr!("toolbar-block-settings"));
+            self.drawer_items(ui, p, &settings, id, Bar::Top, Rect::NOTHING, false);
+        }
         native_context::start_group(ui, p);
         self.interface_edit_menu(ui, p, Some(id));
     }
@@ -1319,6 +1349,11 @@ impl ToolbarUi {
         if id != drawers::INTERFACES {
             let from = settings.location(id, &Layout::default()).unwrap_or(bar);
             blocks::kind_menu(ui, p, self, settings, id, (!floating).then_some((from, rect)));
+        }
+        // its editor and removal only while the interface is customized,
+        // as a fixed block's (`blocks::group_items`)
+        if !self.open {
+            return;
         }
         if menu::item_if(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-block-edit"), !locked) {
             self.edit_drawer(id);

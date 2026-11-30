@@ -480,6 +480,28 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     .iter()
                     .filter(|(text, _)| text == aurora_i18n::tr!("toolbar-interface-edit"))
                     .collect();
+                // locked, the rows the lock would grey out are gone: the
+                // lock alone ends the menu (human request, 2026-11-29)
+                if locked {
+                    assert!(entries.is_empty(), "no customization entry: {command}, classic={classic}");
+                    menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                    for key in [
+                        "toolbar-button-settings",
+                        "toolbar-button-edit",
+                        "toolbar-remove",
+                        "toolbar-block-settings",
+                        "toolbar-block-kind-fixed",
+                        "toolbar-block-kind-floating",
+                    ] {
+                        let label = aurora_i18n::text(key);
+                        assert!(
+                            !bench.text.iter().any(|(text, _)| text == label || *text == label.to_uppercase()),
+                            "{command}, classic={classic}: {key} hidden while locked"
+                        );
+                    }
+                    assert_eq!(bench.settings, before);
+                    continue;
+                }
                 assert_eq!(entries.len(), 1, "one shared entry: {command}, classic={classic}, locked={locked}");
                 // every right click has the same sections (human request,
                 // 2026-11-26): a button's "Edit button…", no display choice
@@ -497,18 +519,32 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     assert!(edit.y > button_heading.y && entries[0].1.top() > edit.y, "{command}");
                 }
                 // a bar's button and a bar's own control: its removal, then
-                // its block's settings (the main menu's and the bug
-                // report's are islands of their own in the Aurora style)
+                // its block's type (the main menu's and the bug report's are
+                // islands of their own in the Aurora style); the block's
+                // layout rows wait for "Customize interface" (human request,
+                // 2026-11-29)
                 if command == "inventory" || command.starts_with("bar_") {
                     let remove = menu_point(&bench, aurora_i18n::tr!("toolbar-remove"));
                     let block = menu_point(&bench, &aurora_i18n::tr!("toolbar-block-settings").to_uppercase());
-                    let edit = menu_point(&bench, aurora_i18n::tr!("toolbar-block-edit"));
-                    let removal = menu_point(&bench, aurora_i18n::tr!("toolbar-block-remove"));
+                    let floating = menu_point(&bench, aurora_i18n::tr!("toolbar-block-kind-floating"));
                     assert!(
-                        button_heading.y < remove.y && remove.y < block.y && block.y < edit.y && edit.y < removal.y,
+                        button_heading.y < remove.y && remove.y < block.y && block.y < floating.y,
                         "{command}, classic={classic}, locked={locked}"
                     );
-                    assert!(entries[0].1.top() > removal.y, "the shared entry last: {command}");
+                    assert!(entries[0].1.top() > floating.y, "the shared entry last: {command}");
+                    for key in [
+                        "toolbar-edit-split-before",
+                        "toolbar-edit-split-after",
+                        "toolbar-edit-merge-before",
+                        "toolbar-edit-merge-after",
+                        "toolbar-block-edit",
+                        "toolbar-block-remove",
+                    ] {
+                        assert!(
+                            !bench.text.iter().any(|(text, _)| text == aurora_i18n::text(key)),
+                            "{command}: {key} only while customizing"
+                        );
+                    }
                 }
                 if command == "report_bug" {
                     let copy = menu_point(&bench, aurora_i18n::tr!("bug-copy-version"));
@@ -543,6 +579,103 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                 assert_eq!(bench.settings, before, "opening customization never writes the layout");
             }
         }
+    }
+}
+
+/// "Interface locked" closes the menu when it locks, and leaves it open,
+/// with the rows the lock hid back, when it unlocks (human request,
+/// 2026-11-29).
+#[test]
+fn locking_closes_the_right_click_and_unlocking_keeps_it_open_with_its_rows() {
+    for classic in [false, true] {
+        for locked in [false, true] {
+            let mut bench = Bench {
+                native_top: true,
+                menu_open: false,
+                classic,
+                screen: Vec2::new(1920.0, 1080.0),
+                ..Default::default()
+            };
+            bench.settings.compose_top();
+            bench.settings.locked = locked;
+            for _ in 0..4 {
+                bench.frame(Vec::new());
+            }
+            let point = bench
+                .ctx
+                .read_response(bars::tool_button_id("inventory"))
+                .expect("its button")
+                .rect
+                .center();
+            right_click_at(&mut bench, point);
+            let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+            bench.pointer(lock, Some(true));
+            bench.pointer(lock, Some(false));
+            for _ in 0..3 {
+                bench.frame(Vec::new());
+            }
+            assert_eq!(bench.settings.locked, !locked, "classic={classic}");
+            let remove = bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-remove"));
+            if locked {
+                assert!(egui::Popup::is_any_open(&bench.ctx), "unlocking keeps the menu: classic={classic}");
+                assert!(remove, "its rows back: classic={classic}");
+            } else {
+                assert!(!egui::Popup::is_any_open(&bench.ctx), "locking closes it: classic={classic}");
+                assert!(!remove, "classic={classic}");
+            }
+        }
+    }
+}
+
+/// "Customize interface" leaves the right click open, with the rows of
+/// customization in it (human request, 2026-11-29).
+#[test]
+fn customize_interface_keeps_the_right_click_open_with_its_customization_rows() {
+    // a native control (the balance, the clock) is a disabled preview while
+    // editing: its editing target takes its menu over in the same place
+    for (classic, command) in [false, true]
+        .into_iter()
+        .flat_map(|classic| ["inventory", "bar_balance", "bar_clock"].map(|command| (classic, command)))
+    {
+        let mut bench = Bench {
+            native_top: true,
+            menu_open: false,
+            classic,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        bench.settings.locked = false;
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let point = bench
+            .ctx
+            .read_response(bars::tool_button_id(command))
+            .expect("its button")
+            .rect
+            .center();
+        right_click_at(&mut bench, point);
+        let menu_at = egui::Popup::is_any_open(&bench.ctx).then(|| menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked")));
+        let split = aurora_i18n::tr!("toolbar-edit-split-before");
+        assert!(!bench.text.iter().any(|(text, _)| text == split), "classic={classic}");
+        let customize = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-edit"));
+        bench.pointer(customize, Some(true));
+        bench.pointer(customize, Some(false));
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        assert!(bench.state.open, "customization opens: {command}, classic={classic}");
+        assert!(egui::Popup::is_any_open(&bench.ctx), "the menu stays: {command}, classic={classic}");
+        assert!(
+            bench.text.iter().any(|(text, _)| text == split),
+            "its rows show: {command}, classic={classic}"
+        );
+        let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+        assert!(
+            menu_at.is_some_and(|at| (lock.x - at.x).abs() < 1.0),
+            "in the same place: {command}, classic={classic}"
+        );
     }
 }
 
@@ -692,6 +825,23 @@ fn block_settings_remove_only_the_selected_block_and_respect_locks() {
             for locked in [false, true] {
                 let mut bench = block_controls_fixture(bar, classic, locked);
                 let before = bench.settings.clone();
+                if locked {
+                    // locked, the block's settings are gone (human request,
+                    // 2026-11-29)
+                    let point = bench
+                        .ctx
+                        .read_response(bars::tool_button_id("inventory"))
+                        .expect("its button")
+                        .rect
+                        .center();
+                    right_click_at(&mut bench, point);
+                    menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                    let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
+                    assert!(!bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
+                    assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove")));
+                    assert_eq!(bench.settings, before);
+                    continue;
+                }
                 open_block_settings(&mut bench, bar, "inventory");
                 assert_eq!(bench.settings, before, "opening settings never saves");
                 let footer = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-edit"));
@@ -1138,6 +1288,17 @@ fn drawer_context_unfolds_a_separate_block_without_entering_edit_mode() {
             for _ in 0..3 {
                 bench.frame(Vec::new());
             }
+            if locked {
+                // locked, the block's type is gone (human request, 2026-11-29)
+                assert!(
+                    !bench
+                        .text
+                        .iter()
+                        .any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-kind-fixed"))
+                );
+                assert_eq!(bench.settings, before);
+                continue;
+            }
             let unfold = menu_point(&bench, aurora_i18n::tr!("toolbar-block-kind-fixed"));
             bench.pointer(unfold, Some(true));
             bench.pointer(unfold, Some(false));
@@ -1212,8 +1373,25 @@ fn customization_contexts_share_one_final_edit_interface_action_and_preserve_set
                 for _ in 0..3 {
                     bench.frame(Vec::new());
                 }
+                if locked {
+                    // locked, "Customize interface" is gone from the right
+                    // click (human request, 2026-11-29); the main menu's own
+                    // entry stays, so only the menu's column is counted
+                    let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                    assert!(
+                        !bench
+                            .text
+                            .iter()
+                            .any(|(text, rect)| text == aurora_i18n::tr!("toolbar-interface-edit")
+                                && (rect.left() - lock.x).abs() < 120.0
+                                && rect.top() > lock.y),
+                        "{source}, classic={classic}"
+                    );
+                    assert_eq!(bench.settings, before);
+                    continue;
+                }
                 let preceding = aurora_i18n::text(match source {
-                    "drawer" => "toolbar-block-edit",
+                    "drawer" => "toolbar-block-kind-floating",
                     _ => "toolbar-button-edit",
                 });
                 let preceding = bench.text.iter().rev().find(|(text, _)| text == preceding).expect("context row").1;
@@ -3323,6 +3501,8 @@ fn compact_drawer_settings_stay_above_the_panel_and_edit_name_and_inherited_disp
         .map(|command| bars::top::button(command, "folder-filled"))
         .into();
     drawers::set_open(&bench.ctx, &id, true);
+    // "Edit block…" waits for "Customize interface" (human request, 2026-11-29)
+    bench.state.open = true;
     for _ in 0..4 {
         bench.frame(Vec::new());
     }
@@ -3391,6 +3571,8 @@ fn compact_drawer_settings_stay_above_the_panel_and_edit_name_and_inherited_disp
     bench.pointer(choice, Some(false));
     assert_eq!(bench.settings.drawers[&id].mode, ButtonMode::IconsOnly);
     bench.state.drawer_editor = None;
+    // the labels as outside customization
+    bench.state.open = false;
     bench.settings.appearance.insert(
         "inventory".into(),
         appearance::Appearance {
@@ -4721,6 +4903,8 @@ fn a_fixed_blocks_edit_entry_opens_its_settings_window() {
         ..Default::default()
     };
     bench.settings.compose_top();
+    // "Edit block…" waits for "Customize interface" (human request, 2026-11-29)
+    bench.state.open = true;
     for _ in 0..4 {
         bench.frame(Vec::new());
     }
@@ -4813,9 +4997,13 @@ fn a_floating_blocks_right_click_edits_it_and_does_not_delete_it() {
             .iter()
             .any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-kind-floating"))
     );
-    let edit = menu_point(&bench, aurora_i18n::tr!("toolbar-block-edit"));
-    bench.pointer(edit, Some(true));
-    bench.pointer(edit, Some(false));
+    // its editor waits for "Customize interface" (human request, 2026-11-29),
+    // whose window then covers the block: its editor opens from there
+    for key in ["toolbar-block-edit", "toolbar-block-remove"] {
+        assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::text(key)), "{key}");
+    }
+    bench.state.open = true;
+    bench.state.edit_drawer(&id);
     for _ in 0..3 {
         bench.frame(Vec::new());
     }
@@ -5109,7 +5297,9 @@ fn the_interfaces_block_stays_and_only_its_name_and_icon_change() {
         .find(|button| button.command == drawers::INTERFACES)
         .expect("placed");
     assert_eq!(placed.tooltip, "Looks");
-    // its right click has no type to choose
+    // its right click has no type to choose; "Edit block…" waits for
+    // "Customize interface" (human request, 2026-11-29)
+    bench.state.open = true;
     for _ in 0..3 {
         bench.frame(Vec::new());
     }
@@ -5161,8 +5351,10 @@ fn an_interfaces_shortcut_applies_it_from_its_right_click_even_closed() {
         .center();
     right_click_at(&mut bench, point);
     assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-remove")));
+    // its block has no type to choose: no block section outside
+    // "Customize interface" (human request, 2026-11-29)
     let block = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
-    assert!(bench.text.iter().any(|(text, _)| *text == block), "its block's settings");
+    assert!(!bench.text.iter().any(|(text, _)| *text == block), "no empty block section");
     let row = menu_point(&bench, aurora_i18n::tr!("toolbar-button-edit"));
     bench.pointer(row, Some(true));
     bench.pointer(row, Some(false));
@@ -5233,8 +5425,9 @@ fn an_interfaces_shortcut_applies_it_from_its_right_click_even_closed() {
 }
 
 /// A right click shows "Button settings", then "Block settings", then
-/// "Parent block settings" for a block's button standing in a block, the
-/// bars edited or not (human request, 2026-11-26).
+/// "Parent block settings" for a block's button standing in a block (human
+/// request, 2026-11-26), the last one only while the interface is customized
+/// (human request, 2026-11-29).
 #[test]
 fn a_right_click_shows_the_button_its_block_and_the_parent_block_edited_or_not() {
     let headings = |bench: &Bench| {
@@ -5275,8 +5468,12 @@ fn a_right_click_shows_the_button_its_block_and_the_parent_block_edited_or_not()
                 .center();
             right_click_at(&mut bench, point);
             let [button, block, parent] = headings(&bench);
-            let (block, parent) = (block.expect("block settings"), parent.expect("parent block settings"));
-            assert!(block < parent, "editing={editing}, inside={inside}");
+            let block = block.expect("block settings");
+            if editing {
+                assert!(block < parent.expect("parent block settings"), "inside={inside}");
+            } else {
+                assert_eq!(parent, None, "inside={inside}: only while customizing");
+            }
             if inside {
                 assert!(button.expect("button settings") < block, "editing={editing}");
             } else {
@@ -5313,27 +5510,33 @@ fn a_native_controls_right_click_hands_its_choices_to_the_bars() {
             .rect
             .center();
         right_click_at(&mut bench, point);
-        let edit = menu_point(&bench, aurora_i18n::tr!("toolbar-block-edit"));
-        bench.pointer(edit, Some(true));
-        bench.pointer(edit, Some(false));
-        for _ in 0..3 {
-            bench.frame(Vec::new());
+        if editing {
+            let edit = menu_point(&bench, aurora_i18n::tr!("toolbar-block-edit"));
+            bench.pointer(edit, Some(true));
+            bench.pointer(edit, Some(false));
+            for _ in 0..3 {
+                bench.frame(Vec::new());
+            }
+            assert!(
+                bench
+                    .state
+                    .block_editor
+                    .as_ref()
+                    .is_some_and(|(_, command, _)| command == "bar_clock")
+                    || bench.state.drawer_editor.is_some(),
+                "its block's window"
+            );
+            bench.state.block_editor = None;
+            bench.state.drawer_editor = None;
+            for _ in 0..2 {
+                bench.frame(Vec::new());
+            }
+            right_click_at(&mut bench, point);
+        } else {
+            // "Edit block…" waits for "Customize interface" (human request,
+            // 2026-11-29); the menu stays open for its removal
+            assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-edit")));
         }
-        assert!(
-            bench
-                .state
-                .block_editor
-                .as_ref()
-                .is_some_and(|(_, command, _)| command == "bar_clock")
-                || bench.state.drawer_editor.is_some(),
-            "editing={editing}: its block's window"
-        );
-        bench.state.block_editor = None;
-        bench.state.drawer_editor = None;
-        for _ in 0..2 {
-            bench.frame(Vec::new());
-        }
-        right_click_at(&mut bench, point);
         let remove = menu_point(&bench, aurora_i18n::tr!("toolbar-remove"));
         bench.pointer(remove, Some(true));
         bench.pointer(remove, Some(false));

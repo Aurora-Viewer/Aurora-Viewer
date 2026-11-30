@@ -313,6 +313,13 @@ fn float_position(bar: Bar, rect: Rect) -> egui::Pos2 {
     }
 }
 
+/// Whether a fixed block's right click offers its type: a block holding a
+/// drawer stays a fixed block.
+pub(super) fn kind_offered(settings: &ToolbarSettings, layout: &Layout, bar: Bar, command: &str) -> bool {
+    let buttons = settings.bar(bar, layout);
+    edit_mode::group(buttons, command).is_some_and(|range| !buttons[range].iter().any(|button| drawers::is_drawer(&button.command)))
+}
+
 /// A fixed block's part of a right click (human request, 2026-11-26: the
 /// gear gave way to the right click's sections): its type, unless it holds
 /// a drawer, which stays one, its splits and merges, "Edit block…" (its
@@ -335,9 +342,18 @@ pub(super) fn group_items(
     let Some(range) = edit_mode::group(buttons, command) else { return };
     let members = &buttons[range];
     let unlocked = !settings.locked;
-    if !members.iter().any(|button| drawers::is_drawer(&button.command)) {
+    if kind_offered(settings, layout, bar, command) {
         kind_menu(ui, p, toolbar, settings, command, Some((bar, rect)));
+        if !toolbar.open {
+            return;
+        }
         menu::separator(ui, p);
+    }
+    // Outside "Customize interface", a right click keeps the block's type
+    // only (human request, 2026-11-29: the layout rows cluttered every
+    // button's menu); its splits, merges, editor and removal wait for it.
+    if !toolbar.open {
+        return;
     }
     // The block splits at the right-clicked button, before or after it
     // (human request, 2026-11-26: no submenu listing every button).

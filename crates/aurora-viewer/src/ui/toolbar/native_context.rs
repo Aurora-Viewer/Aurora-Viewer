@@ -92,11 +92,31 @@ pub(crate) fn start_group(ui: &mut Ui, p: &Palette) {
 }
 
 /// The same wording, icon and final position, adjacent to button appearance.
+/// It leaves the menu open, redrawn with the customization rows (human
+/// request, 2026-11-29).
 pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ui.ctx()
         .data_mut(|data| data.insert_temp(ui.layer_id().id.with("toolbar_context_footer"), frame));
-    menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
+    let clicked = menu::item_keeps_open(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
+    // A native control is a disabled preview while editing, so its own menu
+    // stops being drawn: its editing target opens the same menu in its place.
+    if clicked
+        && !super::ToolbarUi::editing(ui.ctx())
+        && let Some(command) = target(ui.ctx())
+        && let Some(pos) = egui::Popup::position_of_id(ui.ctx(), ui.layer_id().id)
+    {
+        menu::reopen_at(ui.ctx(), super::edit_mode::native_target_id(&command).with("context_menu"), pos);
+    }
+    // where the demo's right-click scenario clicks it
+    let rect = ui.min_rect();
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            Id::unique("toolbar_context_customize_row"),
+            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 12.0), rect.max),
+        )
+    });
+    clicked
 }
 
 #[derive(Clone)]
@@ -186,6 +206,10 @@ pub(crate) fn dismiss_repeated_click(ctx: &Context) -> bool {
 }
 
 fn request(ui: &mut Ui, p: &Palette, command: Option<String>) {
+    // locked, "Customize interface" is gone (human request, 2026-11-29)
+    if super::appearance::settings(ui.ctx()).locked {
+        return;
+    }
     start_group(ui, p);
     if item(ui, p) {
         ui.ctx().data_mut(|data| data.insert_temp(request_id(), Request { command }));
