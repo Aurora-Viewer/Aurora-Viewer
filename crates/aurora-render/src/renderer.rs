@@ -17438,8 +17438,10 @@ mod tests {
     /// a tenth of a pixel or more (#3649), and identity matrices or the jitter's
     /// sign flipped miss the moving camera. Only the moving cameras depend on
     /// the jitter: on the still one the reprojection is the identity. It pins
-    /// the helpers and the arithmetic; which matrices the render loop passes
-    /// is not covered here.
+    /// the helpers and the arithmetic, through a copy of the shader's lines and
+    /// of the render loop's jitter: which matrices the render loop passes, and a
+    /// change to `taa.wgsl` or to the sign of `taa_jitter` alone, are not
+    /// covered here.
     #[test]
     fn taa_static_reprojection_follows_the_camera_from_the_jittered_sample() {
         use glam::{DMat4, DVec3, DVec4, Vec2};
@@ -17557,6 +17559,10 @@ mod tests {
         assert!(flipped > 0.1, "the jitter's sign flipped: {flipped} px");
         // a reset frame shows the current frame alone
         assert_eq!(taa_uniform(Mat4::IDENTITY, true, size, false, Vec2::ZERO).params[0], 1.0);
+        // otherwise it blends with the history, and the motion flag goes through
+        let moving = taa_uniform(Mat4::IDENTITY, false, size, true, Vec2::ZERO);
+        assert_eq!([moving.params[0], moving.motion[0]], [0.0, 1.0]);
+        assert_eq!(taa_uniform(Mat4::IDENTITY, false, size, false, Vec2::ZERO).motion[0], 0.0);
     }
 
     /// The mirror's blended faces: those it does not see left out, the rigged
