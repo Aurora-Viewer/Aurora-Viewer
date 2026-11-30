@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llhudobject.cpp, newview/llhudobject.h,
+//   newview/llviewerdisplay.cpp, newview/llviewermenu.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h, newview/pipeline.cpp
+//     Copyright (C) 2002-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Hiding the interface: Firestorm's Show User Interface (Alt+Shift+U;
 //! LLViewToggleUI, llviewermenu.cpp, and LLViewerWindow::setUIVisibility,
 //! llviewerwindow.cpp, originally LGPL 2.1) and the bars in mouselook

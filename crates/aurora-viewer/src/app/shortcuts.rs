@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   llui/llmultifloater.cpp, llui/llmultifloater.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The keyboard shortcuts of the Legacy Viewer's menus that run an Aurora
 //! feature reached otherwise from a menu, a window or the toolbar
 //! (menu_viewer.xml accelerators): People on a tab, Contacts, the master
@@ -10,6 +28,28 @@ use crate::camera::CameraPreset;
 use std::time::Instant;
 
 impl App {
+    /// A hidden address field can always be brought back from its configurable
+    /// shortcut. Opening refreshes the SLURL and obeys location privacy.
+    pub(super) fn set_address_bar_visible(&mut self, visible: bool) {
+        self.settings.toolbar.get_or_insert_default().show_address_bar(visible);
+        if visible && let Some(toolbar) = self.settings.toolbar.as_ref() {
+            crate::ui::toolbar::drawers::reveal_navigation(&self.egui_ctx, toolbar);
+        }
+        self.panels.nav_edit = if visible && !self.world.rlva.has("showloc") {
+            Some(crate::slurl::make(&self.world.region_name(), self.world.agent.position))
+        } else {
+            None
+        };
+        self.panels.nav_edit_new = self.panels.nav_edit.is_some();
+        if self.panels.nav_edit.is_none() {
+            self.egui_ctx
+                .memory_mut(|memory| memory.surrender_focus(egui::Id::unique("nav_location_edit")));
+        }
+        if !self.demo {
+            self.settings.save();
+        }
+    }
+
     /// Communicate › Friends / Groups / Contact Sets (togglePeoplePanel,
     /// llviewermenu.cpp): People closes when that tab shows, otherwise it
     /// opens, or expands, on the tab.

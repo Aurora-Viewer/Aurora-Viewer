@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerdisplay.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's per-HUD visual zoom. Simulator transforms remain untouched.
 //! Inventory item UUIDs survive reattachment; object name + creator identify copies
 //! and temporary experience attachments even when there is no inventory item.
@@ -463,7 +475,7 @@ impl World {
 
     /// Only attachments of the local avatar can carry a local zoom.
     pub fn hud_root(&self, mut idx: usize) -> Option<usize> {
-        for _ in 0..16 {
+        for _ in 0..super::objects::MAX_PARENT_DEPTH {
             let o = self.objects.get(idx)?;
             let parent = self.objects.parent_of(o)?;
             let p = self.objects.get(parent)?;

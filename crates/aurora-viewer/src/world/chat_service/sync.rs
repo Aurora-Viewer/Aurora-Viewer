@@ -1,7 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The network half of the manager: the conversation list and one
 //! resident's pass through its history pages. Port of requestList,
 //! processList, syncResident, pace and handleRequestFailure
-//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5).
+//! (indra/newview/llchatservicehistory.cpp, LL viewer 26.5, originally LGPL
+//! 2.1).
 
 use super::manager::{Discovery, Flow, MetaState, PassWait, Phase, Step};
 use super::{Action, Context, Env, LIST_INTERVAL, Manager, PreparedArchive, RATE_LIMIT_DELAY, REQUEST_SPACING, RETRY_DELAY};
@@ -158,6 +170,9 @@ impl Manager {
                 return None;
             }
         };
+        // This notification shares the validated response and the manager's
+        // consent, server mute-list, deletion, epoch and pacing checks.
+        self.rt.outbox.push(Action::ConversationsListed(list.entries.clone()));
         let entries = list.entries;
         let listed: HashSet<Uuid> = entries.iter().map(|e| e.resident_id).collect();
         let mut confirm = false;
