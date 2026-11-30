@@ -172,7 +172,17 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, conf
 /// the device-lost flag then stops every draw, and the recovery leaves the
 /// surface to the process (`Surfaces::leak`). That surface must not be
 /// dropped here, as a swapchain made before the refusal may still hold it.
+///
+/// wgpu waits for the device inside `configure`, and when it then refuses
+/// the swapchain, it drops the buffer-map and work-done callbacks that wait
+/// made due instead of calling them (wgpu-core `configure_surface`): a
+/// readback the viewer goes on with would wait for ever. The same wait made
+/// first calls them, and leaves `configure`'s own only what another thread
+/// submits in between (the whole fix is in wgpu).
 pub(crate) fn try_configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
+    if let Err(e) = device.poll(wgpu::PollType::wait_indefinitely()) {
+        log::warn!("the wait before a swapchain: {e}");
+    }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
     configure(surface, device, config);
     match pollster::block_on(refused.pop()) {
