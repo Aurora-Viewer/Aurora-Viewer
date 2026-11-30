@@ -554,6 +554,22 @@ pub(super) fn paste_ids(
     }
 }
 
+/// Enter alone, under the same conditions as in `shortcuts`: the explorer
+/// runs it while its folder is listed (`aurora::explorer_list`), and the rest
+/// of `shortcuts` after its drop zones, as in every other list.
+pub(super) fn open_shortcut(
+    ui: &mut egui::Ui,
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
+    if list_has_focus(ui, st) && st.rename.is_none() {
+        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
+    }
+}
+
 pub(super) fn shortcuts(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -875,11 +891,13 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
         if matches!(frame, 660 | 690) {
             log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
         }
-        if frame == 680 {
+        // let go of the key two frames on, or a tester's next Enter reads as
+        // a repeat, which Enter does not act on
+        if matches!(frame, 680 | 682) {
             return vec![egui::Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
-                pressed: true,
+                pressed: frame == 680,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             }];
@@ -1463,6 +1481,16 @@ mod tests {
         }
     }
 
+    fn enter_release() -> Event {
+        Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
     fn rename_key(key: egui::Key) -> Event {
         Event::Key {
             key,
@@ -1576,6 +1604,26 @@ mod tests {
                 h.frame(vec![enter_key()]);
                 assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the folder");
                 assert!(h.st.selection.is_empty(), "{width}: nothing is selected inside it");
+                // Two folders selected: Enter goes into the focused one, not
+                // the one with the larger id.
+                let other = id(8030);
+                let mut folder = h.world.inventory.folders[&id(8001)].clone();
+                folder.info.id = other;
+                folder.info.name = "Another folder".into();
+                folder.children.clear();
+                folder.items.clear();
+                h.world.inventory.folders.insert(other, folder);
+                h.world.inventory.folders.get_mut(&id(8000)).expect("parent").children.push(other);
+                h.world.inventory.generation += 1;
+                h.st.browse = id(8000);
+                h.frame(vec![enter_release()]);
+                h.frame(Vec::new());
+                h.select(other, false);
+                h.select(id(8001), true);
+                assert_eq!(h.st.selection, HashSet::from([other, id(8001)]), "{width}");
+                assert_eq!(h.st.selected, Some(id(8001)), "{width}");
+                h.frame(vec![enter_key()]);
+                assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the focused folder");
             } else {
                 h.select(id(8000), false);
                 assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}");
@@ -1584,11 +1632,7 @@ mod tests {
                 assert!(!h.st.plain.is_open(id(8000)), "{classic}, {width}: Enter folds it closed");
                 // let go of the key first: egui reads a press of a key still
                 // held down as a repeat, which Enter does not act on
-                let mut release = enter_key();
-                if let Event::Key { pressed, .. } = &mut release {
-                    *pressed = false;
-                }
-                h.frame(vec![release, enter_key()]);
+                h.frame(vec![enter_release(), enter_key()]);
                 assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: a second Enter opens it");
             }
         }

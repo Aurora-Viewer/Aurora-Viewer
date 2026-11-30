@@ -260,6 +260,18 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
         return;
     }
+    // A single folder list goes into one folder only, as its Open does with
+    // one row selected (`context_catalog/extra.rs`): the focused row when it
+    // is a selected folder, or else the only selected folder.
+    let step_into = if st.lists_flat() {
+        let folders: Vec<_> = ids.iter().copied().filter(|id| inv.folders.contains_key(id)).collect();
+        st.selected.filter(|id| folders.contains(id)).or(match folders[..] {
+            [only] => Some(only),
+            _ => None,
+        })
+    } else {
+        None
+    };
     let mut opened = HashSet::new();
     for &id in &ids {
         if let Some(original) = rules::original(inv, id) {
@@ -269,12 +281,10 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             }
         }
         if inv.folders.contains_key(&id) {
-            // A single folder list steps into a folder; anywhere else Enter
-            // folds it.
+            // A single folder list steps into a folder, below; anywhere else
+            // Enter folds it.
             if st.lists_flat() {
-                st.browse = id;
-                st.selection.clear();
-                st.selected = None;
+                continue;
             } else if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {
@@ -286,6 +296,11 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
         } else {
             context::double_click(inv, id, st, prefs, facts, actions);
         }
+    }
+    if let Some(folder) = step_into {
+        st.browse = folder;
+        st.selection.clear();
+        st.selected = None;
     }
 }
 

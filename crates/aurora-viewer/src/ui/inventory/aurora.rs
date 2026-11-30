@@ -709,10 +709,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
-        // The keys act on the folder listed, as its rows, menus and arrows
-        // do: Enter goes into a folder (`keyboard::open_selected`) instead of
+        // Enter acts on the folder listed, as its rows, menus and arrows do:
+        // it goes into a folder (`keyboard::open_selected`) instead of
         // folding it in the tree hidden behind the explorer (#5376).
-        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+        clipboard::open_shortcut(ui, inv, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -750,10 +750,7 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    // the explorer's folder took its keys while it was listed
-    if !explore {
-        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
-    }
+    clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 
