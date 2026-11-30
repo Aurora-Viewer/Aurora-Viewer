@@ -4712,10 +4712,13 @@ pub fn bottom_bar(
                 } else {
                     32.0
                 };
-                let natural: Vec<f32> = buttons
+                let mut natural: Vec<f32> = buttons
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
+                // the place's name whole before stretch spaces share the rest
+                // (#5338), on this bar too
+                sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
                 let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
                 let mut widths: Vec<f32> = widths
                     .into_iter()

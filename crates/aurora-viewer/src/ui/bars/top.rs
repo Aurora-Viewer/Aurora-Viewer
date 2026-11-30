@@ -203,15 +203,7 @@ pub fn show(
                         .collect();
                     // the place's name whole before stretch spaces share the
                     // rest (#5338); a bar without one is left as it was
-                    if let Some(index) = buttons.iter().position(|button| button.command == "bar_navigation")
-                        && natural[index] > 0.0
-                        && crate::ui::toolbar::structure::stretch(ui.ctx(), buttons)
-                            .iter()
-                            .any(|stretch| *stretch)
-                    {
-                        let want = super::chrome::place_natural(ui.ctx());
-                        sizing::grow_within(&mut natural, index, want, zone.width(), islands::GAP);
-                    }
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, zone.width(), islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
@@ -364,15 +356,7 @@ fn composed(
                         .collect();
                     // the place's name whole before stretch spaces share the
                     // rest (#5338); a bar without one is left as it was
-                    if let Some(index) = buttons.iter().position(|button| button.command == "bar_navigation")
-                        && natural[index] > 0.0
-                        && crate::ui::toolbar::structure::stretch(ui.ctx(), buttons)
-                            .iter()
-                            .any(|stretch| *stretch)
-                    {
-                        let want = super::chrome::place_natural(ui.ctx());
-                        sizing::grow_within(&mut natural, index, want, rect.width() - islands::PAD * 2.0, islands::GAP);
-                    }
+                    sizing::grow_navigation(ui.ctx(), buttons, &mut natural, rect.width() - islands::PAD * 2.0, islands::GAP);
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
