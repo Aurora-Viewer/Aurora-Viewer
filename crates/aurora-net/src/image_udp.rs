@@ -9,6 +9,9 @@
 //   newview/llviewertexture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llviewertexturelist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -360,8 +363,9 @@ impl Fetch {
         self.slots.values().filter(|slot| !slot.header).map(|slot| slot.parts.len()).sum()
     }
 
-    /// `ImageNotInDatabase` from `region` (`LLViewerTextureList` sets the
-    /// image missing). Sticky: there is no retry timer, only a fresh want.
+    /// `ImageNotInDatabase` from `region` (`LLViewerTextureList::
+    /// processImageNotInDatabase`, indra/newview/llviewertexturelist.cpp, sets
+    /// the image missing). Sticky: there is no retry timer, only a fresh want.
     /// An image we never asked for is ignored, as the Legacy Viewer marks
     /// only an image `findImage` knows; so is the answer of a simulator the
     /// image is no longer asked of, and one for an image already complete.
