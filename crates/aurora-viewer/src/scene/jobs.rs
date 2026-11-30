@@ -524,8 +524,9 @@ impl Jobs {
     /// image staged again for drawing): once the quit has drawn its last
     /// frame ([`Self::no_more_frames`]), it does not start, and what it
     /// captured is freed before the quit's wait counts it done. A LiveMesh
-    /// restage could otherwise hold the close up to 1.6 s waiting for
-    /// staging memory no frame will give back.
+    /// restage could otherwise hold the close 100 ms for each image it
+    /// cannot stage (`StagingPool::stage`), waiting for staging memory no
+    /// frame will give back.
     pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
         // (no frame to come: dropped here, on the caller's thread)
         if self.frames_over.load(Ordering::Relaxed) {
@@ -1324,7 +1325,8 @@ mod tests {
         );
         let at = entered.recv_timeout(wait).expect("the hold let go");
         // (20 ms of slack: a sleep may end a little early on the clock
-        // `Instant` reads; without the wait or the sleep it is ~150 ms short)
+        // `Instant` reads; without the wait for the quit it ends 50 ms or
+        // more short, without the sleep about 200 ms)
         let slack = std::time::Duration::from_millis(20);
         assert!(
             at.duration_since(quit) + slack >= hold,

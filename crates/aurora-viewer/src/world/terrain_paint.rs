@@ -35,8 +35,8 @@ pub(super) type PaintJob = Mutex<mpsc::Receiver<Option<PaintMap>>>;
 impl PaintMap {
     /// The staging runs as a job of `jobs`, which the quit waits for
     /// before it drops the renderer (`Jobs::finish_for_exit`): the job holds
-    /// the staging memory. Not started once the quit has begun
-    /// (`Jobs::run_skipped_at_quit`): no frame would draw it.
+    /// the staging memory. Not started once the quit has drawn its last
+    /// frame (`Jobs::run_skipped_at_quit`): no frame would draw it.
     pub fn prepare(&mut self, pool: Arc<StagingPool>, jobs: &Jobs) -> Option<&StagedTexture> {
         if let Some(job) = &mut self.restage {
             match job.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv() {
