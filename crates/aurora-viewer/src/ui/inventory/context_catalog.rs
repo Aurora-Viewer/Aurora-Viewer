@@ -1827,9 +1827,9 @@ mod tests {
     }
     #[test]
     fn the_menus_new_folder_and_create_folder_from_selection_open_its_name() {
-        // menu_create_inventory_item and move_items_to_new_subfolder ask for
-        // the rename (setNeedsAutoRename), through the menu as by the keys
-        // (#5375)
+        // menu_create_inventory_item asks for the rename (setNeedsAutoRename);
+        // a folder made from the selection is named in place
+        // (`context::submit_named`). Both through the menu's command (#5375)
         let item = Uuid::from_u128(8104);
         for key in ["new-folder", "group-selection"] {
             let mut inv = inventory();
