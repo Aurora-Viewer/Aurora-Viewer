@@ -196,7 +196,7 @@ impl Installer {
     /// install up to 180 s) or on a file picker: a thread of its own rather
     /// than the jobs pool, whose jobs the quit waits for
     /// (`Jobs::finish_for_exit`). It holds nothing of the renderer.
-    fn off_frame(&self, work: impl FnOnce() + Send + 'static) {
+    fn off_frame(&self, ctx: egui::Context, work: impl FnOnce() + Send + 'static) {
         let result = self.result.clone();
         if let Err(error) = std::thread::Builder::new().name("aurora-blender-installer".into()).spawn(move || {
             crate::scene::jobs::below_normal_priority();
@@ -204,6 +204,7 @@ impl Installer {
         }) {
             log::warn!("Blender installer could not start: {error}");
             *result.lock() = Some(Completed::Error(error.to_string()));
+            ctx.request_repaint();
         }
     }
 
@@ -215,7 +216,7 @@ impl Installer {
         let result = self.result.clone();
         let ctx = ctx.clone();
         let mut manual = self.manual.clone();
-        self.off_frame(move || {
+        self.off_frame(ctx.clone(), move || {
             manual.extend(remembered());
             manual = unique_executables(manual);
             *result.lock() = Some(Completed::Scan {
@@ -233,7 +234,7 @@ impl Installer {
         let result = self.result.clone();
         let phase = self.phase.clone();
         let ctx = ctx.clone();
-        self.off_frame(move || {
+        self.off_frame(ctx.clone(), move || {
             let completed = (|| {
                 let picker = rfd::FileDialog::new().set_title(aurora_i18n::tr!("blender-live-choose-executable"));
                 #[cfg(windows)]
@@ -269,7 +270,7 @@ impl Installer {
         let result = self.result.clone();
         let phase = self.phase.clone();
         let ctx = ctx.clone();
-        self.off_frame(move || {
+        self.off_frame(ctx.clone(), move || {
             let report = install_selected(&executable, run_bridge, |value| {
                 *phase.lock() = value;
                 ctx.request_repaint();
