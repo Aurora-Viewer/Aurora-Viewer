@@ -49,15 +49,19 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, AssetError> {
     {
         return read_mesh(path);
     }
-    let wav = path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+    let extension = path.extension();
+    let wav = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    let mp3 = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"));
     let (limit, size_error) = if wav {
-        let limit = import_sound::MAX_WAV_FILE_BYTES;
+        let limit = import_sound::MAX_SOUND_FILE_BYTES;
         (limit, AssetError::WavFileSize { limit })
+    } else if mp3 {
+        (import_sound::MAX_SOUND_FILE_BYTES, AssetError::TooLarge("sound file"))
     } else {
         (256 * 1024 * 1024, AssetError::TooLarge("import file"))
     };
     let file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
-    if wav && file.metadata().is_ok_and(|metadata| metadata.len() > limit) {
+    if (wav || mp3) && file.metadata().is_ok_and(|metadata| metadata.len() > limit) {
         return Err(size_error);
     }
     let mut bytes = Vec::new();
@@ -309,13 +313,13 @@ pub(super) fn load(
         .unwrap_or_default();
     let matches_choice = match choice {
         Choice::Texture => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2"),
-        Choice::Sound => extension == "wav",
+        Choice::Sound => matches!(extension.as_str(), "wav" | "mp3"),
         Choice::Animation => matches!(extension.as_str(), "bvh" | "anim"),
         Choice::Material => matches!(extension.as_str(), "gltf" | "glb"),
         Choice::Mesh => matches!(extension.as_str(), "dae" | "gltf" | "glb"),
         Choice::Bulk => matches!(
             extension.as_str(),
-            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "bvh" | "anim" | "dae" | "gltf" | "glb"
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "mp3" | "bvh" | "anim" | "dae" | "gltf" | "glb"
         ),
         Choice::Local => matches!(
             extension.as_str(),
@@ -389,6 +393,15 @@ pub(super) fn load(
         }
         "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" => Source::Texture(Arc::new(import_texture::decode(&data)?)),
         "wav" => Source::Sound(Arc::new(import_sound::decode_wav(&data, sound::SOURCE_LIMIT)?)),
+        "mp3" => {
+            let (mono, source_channels) =
+                aurora_audio::decode_mp3_for_upload(data, sound::SOURCE_LIMIT).map_err(|error| AssetError::invalid(error.to_string()))?;
+            Source::Sound(Arc::new(import_sound::Sound {
+                mono,
+                source_channels,
+                source_bits: None,
+            }))
+        }
         "anim" => {
             let (animation, bytes) = aurora_assets::prepare_animation_upload(&data)?;
             Source::Animation {
@@ -953,12 +966,12 @@ impl Imports {
                 Selection::Files(_) => {
                     let filter: &[&str] = match choice {
                         Choice::Texture => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2"],
-                        Choice::Sound => &["wav"],
+                        Choice::Sound => &["wav", "mp3"],
                         Choice::Animation => &["bvh", "anim"],
                         Choice::Material => &["gltf", "glb"],
                         Choice::Mesh => &["dae", "gltf", "glb"],
                         Choice::Bulk => &[
-                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "bvh", "anim", "dae", "gltf", "glb",
+                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "mp3", "bvh", "anim", "dae", "gltf", "glb",
                         ],
                         Choice::Local => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "dae", "gltf", "glb"],
                     };
@@ -1204,7 +1217,7 @@ mod tests {
             let choice = match ext.as_str() {
                 "dae" if path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_high")) => Choice::Mesh,
                 "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" => Choice::Texture,
-                "wav" => Choice::Sound,
+                "wav" | "mp3" => Choice::Sound,
                 "bvh" | "anim" => Choice::Animation,
                 "gltf" | "glb" => Choice::Material,
                 _ => continue,
@@ -1533,7 +1546,7 @@ mod tests {
     fn long_wav_sources_enable_bounded_splitting_instead_of_uploading_an_oversized_asset() {
         let files = Files::new();
         let mut wav = std::fs::read(files.0.join("sound-demo.wav")).expect("WAV fixture");
-        wav.resize(import_sound::MAX_WAV_FILE_BYTES as usize, 0);
+        wav.resize(import_sound::MAX_SOUND_FILE_BYTES as usize, 0);
         let length = (wav.len() - 44) as u32;
         let frames = length as usize / 4;
         wav[4..8].copy_from_slice(&(length + 36).to_le_bytes());
@@ -1559,13 +1572,41 @@ mod tests {
             180 * 44100..frames
         );
     }
+
+    #[test]
+    fn upload_mp3_uses_the_sound_editor_and_vorbis_upload_path() {
+        let files = Files::new();
+        // Silent MPEG-1 Layer III mono at 44.1 kHz. The 1,200 frames put
+        // this file just over the 30-second Second Life upload limit.
+        let mut frame = [0; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+        std::fs::write(files.0.join("long.MP3"), frame.repeat(1200)).expect("MP3 fixture");
+        for choice in [Choice::Sound, Choice::Bulk] {
+            let entries = files.load("long.MP3", choice);
+            let entry = &entries[0];
+            let Some(Source::Sound(source)) = &entry.source else {
+                panic!("sound")
+            };
+            assert_eq!(source.source_channels, 1);
+            assert_eq!(source.source_bits, None);
+            assert_eq!(entry.sound.options.segment, Some(30.0));
+            assert_eq!(entry.sound.options.pieces(source).expect("pieces"), 2);
+            let first = sound::Options {
+                piece: Some(0),
+                ..entry.sound.options
+            };
+            assert_eq!(first.duration(source), 30.0);
+            let bytes = encode(entry.source.as_ref().unwrap(), Default::default(), first).expect("Vorbis upload");
+            assert!(bytes.starts_with(b"OggS"));
+        }
+    }
     #[test]
     fn oversized_wav_import_reports_the_source_size_limit() {
         let files = Files::new();
         let path = files.0.join("oversized.WAV");
         File::create(&path)
             .expect("WAV fixture")
-            .set_len(import_sound::MAX_WAV_FILE_BYTES + 1)
+            .set_len(import_sound::MAX_SOUND_FILE_BYTES + 1)
             .expect("oversized WAV");
         let prefs = Preferences::default();
         let entries = load_paths(vec![path], Choice::Sound, prefs.texture(), 30, &prefs, false, [true; 5]);
