@@ -695,6 +695,13 @@ mod tests {
         assert!(overlap.is_positive() && on_top(&ctx) == Some(Id::unique("order_front")));
         let grip = pos2(front.right() + 2.0, front.center().y);
         assert!(back.contains(grip) && !front.contains(grip), "{back:?} {front:?}");
+        // #5211: a press there makes the front window active, not the one
+        // behind that egui finds under it; a press on the back window's
+        // body still goes to it, and one on nothing to no window
+        let target = |pos| crate::ui::surface_opacity::press_target(&ctx, pos).map(|layer| layer.id);
+        assert_eq!(target(grip), Some(Id::unique("order_front")));
+        assert_eq!(target(pos2(back.right() - 40.0, back.center().y)), Some(Id::unique("order_back")));
+        assert!(target(pos2(1200.0, 860.0)).is_none_or(|id| id != Id::unique("order_front") && id != Id::unique("order_back")));
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
