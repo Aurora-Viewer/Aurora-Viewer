@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfetchedgltfmaterial.cpp, newview/llfetchedgltfmaterial.h,
+//   newview/llgltfmateriallist.cpp, newview/llgltfmateriallist.h,
+//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Mesh assets, downloaded by parts, and GLTF material assets.
 //!
 //! A mesh drawn below its high level of detail is no longer downloaded
@@ -340,6 +356,17 @@ pub struct MeshStreamer {
 }
 
 impl MeshStreamer {
+    /// At exit: lets go of the loaded meshes without freeing them, as the
+    /// system takes the memory back when the process ends (`ObjectStore::
+    /// leak_at_exit`; the mesh data were most of the 29-34 s of #2894 and
+    /// #3134). The entries save nothing when dropped: the cache files are
+    /// written as the meshes arrive.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.entries));
+        std::mem::forget(std::mem::take(&mut self.by_key));
+        self.todo.clear();
+    }
+
     /// `cache_dir` empty: no disk cache (tests, which run in the crate's
     /// folder: a relative `mesh/` wrote cache files among the sources).
     pub fn new(cache_dir: PathBuf) -> Self {

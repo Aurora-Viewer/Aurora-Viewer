@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llchatservicehistorycore.cpp, newview/llchatservicehistorycore.h,
+//   newview/llimview.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The stitcher of a direct conversation's history: the service archive,
 //! the legacy plaintext transcript and the live rows of the open session,
 //! shown together with every message once. Port of the composition half of

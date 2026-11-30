@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The column at the left of Aurora's medium and wide window: the
 //! shortcuts (the Legacy Viewer's tabs: everything, recent, worn,
 //! favourites, received items), the tree of the folders alone, and the
@@ -511,7 +522,7 @@ pub(super) fn show(
         for id in super::super::rows::folders(&st.view, inv, base, false, prefs.show_library) {
             st.side.set_open(id, open);
             if open {
-                inv.request(id);
+                inv.retry(id);
             }
         }
         collapsed = !open;
@@ -576,6 +587,7 @@ pub(super) fn show(
                 }
             }
             if response.clicked() {
+                inv.open_folder(row.id);
                 browse(st, prefs, row.id);
             }
             if response.double_clicked() && row.branches {
@@ -590,7 +602,7 @@ pub(super) fn show(
                         .get(&row.id)
                         .is_some_and(|f| matches!(f.state, FetchState::Unknown | FetchState::Failed))
                 {
-                    inv.request(row.id);
+                    inv.open_folder(row.id);
                 }
             }
         }

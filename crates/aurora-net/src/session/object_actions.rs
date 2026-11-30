@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLToolGrab messages, LLViewerObject task inventory cap / legacy Xfer
 //! (Firestorm indra/newview, originally LGPL 2.1).
 use super::{Session, emit};
@@ -105,7 +117,9 @@ impl Session<'_> {
                         normal: surface.normal,
                         binormal: surface.binormal,
                     });
-                    self.send(addr, &m, true);
+                    // sent once, unreliable, as send_ObjectGrab_message
+                    // (indra/newview/lltoolgrab.cpp, sendMessage)
+                    self.send(addr, &m, false);
                 }
             }
             NetCommand::ObjectGrabUpdate {
@@ -149,7 +163,8 @@ impl Session<'_> {
                         normal: surface.normal,
                         binormal: surface.binormal,
                     });
-                    self.send(addr, &m, true);
+                    // once, unreliable (send_ObjectDeGrab_message)
+                    self.send(addr, &m, false);
                 }
             }
             NetCommand::RequestTaskInventory { handle, local_id, object } => self.request_task_inventory(*handle, *local_id, *object),
