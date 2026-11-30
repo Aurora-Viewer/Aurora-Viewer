@@ -1486,11 +1486,26 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
     return col;
 }
 
-// ll_local_diffuse and legacy_local_spec in one walk of the fragment's
-// lights: [diffuse with its final_scale, specular and environment before
-// it]. Each sum keeps its own order, so the light is the same as the two
-// walks gave; one walk keeps fewer registers live and reads each light once.
-fn ll_local_legacy(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> mat2x3<f32> {
+// The classic sky's local lights in the lean variants (Metal), in one walk
+// of the fragment's lights: a PBR face's as ll_classic_pbr_local, else a
+// legacy one's as ll_local_diffuse and legacy_local_spec. Gives [diffuse
+// with its final_scale, specular and environment before it] (a PBR face's
+// whole light in the first, with its scale). Each sum keeps its own order,
+// so the light is the same as those walks gave; one walk keeps fewer
+// registers live and reads each light once. With a walk for each kind in
+// one shader, as the pipelines not specialised to a material class have
+// them (`MATERIAL_CLASS` 0), Apple's shader compiler for M3 and later GPUs
+// failed on the classic sky's lean variants ("Failed to encode", PR #4687,
+// also when compiled offline for applegpu_g15 to g17); one walk for both
+// kinds compiles. In a pipeline of one class `pbr` is a constant.
+fn ll_local_classic_lean(pbr: bool, base: vec3<f32>, metallic: f32, roughness_in: f32, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> mat2x3<f32> {
+    // (ll_classic_pbr_local's terms)
+    let roughness = clamp(roughness_in, 0.04, 1.0);
+    let ra = roughness * roughness;
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let diffuse_color = ll_pbr_diffuse_color(base, metallic);
+    let nv = max(dot(n, v), 1e-4);
+    var pbr_col = vec3<f32>(0.0);
     var diffuse = vec3<f32>(0.0);
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
@@ -1503,22 +1518,39 @@ fn ll_local_legacy(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: 
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist < radius) {
-            let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-            let l = to_l / max(dist, 1e-4);
-            let nl = dot(n, l);
-            if (nl > 0.0) {
-                diffuse += lt.color_falloff.rgb / 3.25 * nl * atten * base;
-            }
-            if (shiny) {
-                let s = ll_spec(n, v, l, spec.a) * atten;
-                let sc = clamp(s * lt.color_falloff.rgb / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-                col += sc;
-                add_light_glare(sc);
+            if (pbr) {
+                let ll = to_l / max(dist, 1e-4);
+                let lnl = max(dot(n, ll), 0.0);
+                if (lnl > 0.0) {
+                    let h = normalize(ll + v);
+                    let f = f_schlick(f0, max(dot(v, h), 0.0));
+                    let spec_term = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
+                    let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+                    let intensity = ll_light_atten(dist / radius, lt.color_falloff.w) * lt.color_falloff.rgb;
+                    pbr_col += intensity * clamp(lnl * (diff + spec_term), vec3<f32>(0.0), vec3<f32>(10.0));
+                }
+            } else {
+                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                let l = to_l / max(dist, 1e-4);
+                let nl = dot(n, l);
+                if (nl > 0.0) {
+                    diffuse += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                }
+                if (shiny) {
+                    let s = ll_spec(n, v, l, spec.a) * atten;
+                    let sc = clamp(s * lt.color_falloff.rgb / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+                    col += sc;
+                    add_light_glare(sc);
+                }
             }
         }
     }
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         let at = projector_at(i, world_pos, n, frag);
+        if (pbr) {
+            pbr_col += ll_pbr_light(at, n, v, f0, ra, nv, diffuse_color);
+            continue;
+        }
         diffuse += ll_diffuse_light(at, n, base);
         if (at.atten <= 0.0 || (!shiny && env <= 0.0)) {
             continue;
@@ -1544,6 +1576,9 @@ fn ll_local_legacy(base: vec3<f32>, spec: vec4<f32>, env: f32, n: vec3<f32>, v: 
                 }
             }
         }
+    }
+    if (pbr) {
+        return mat2x3<f32>(pbr_col * ll_local_scale(), vec3<f32>(0.0));
     }
     return mat2x3<f32>(diffuse * ll_local_scale(), col);
 }
@@ -1891,18 +1926,22 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         var local: vec3<f32>;
         if (rec_pbr(rec.flags.x)) {
             col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
-            local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
+            if (!scene_lean()) {
+                local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
+            }
         } else {
             col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
-            if (scene_lean()) {
-                // the same in one walk of the lights (lean variants, Metal)
-                let both = ll_local_legacy(m.color.rgb, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
-                local = both[0] + both[1] * ll_local_scale();
-            } else {
+            if (!scene_lean()) {
                 local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
                     + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();
             }
+        }
+        if (scene_lean()) {
+            // both kinds' in one walk of the lights (lean variants, Metal)
+            let both = ll_local_classic_lean(rec_pbr(rec.flags.x), m.color.rgb, m.metallic, m.roughness, m.legacy_spec, m.legacy_env,
+                                             m.n, v, in.world_pos, in.clip.xy);
+            local = both[0] + both[1] * ll_local_scale();
         }
         col = (col + m.emissive) * ll_final_scale() + local;
         // (ll_haze scales what it is given by a.atten, then adds its glow)
