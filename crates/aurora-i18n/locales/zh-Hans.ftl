@@ -5242,7 +5242,6 @@ ui-options-stream-title-announce = 将标题发送到频道
 ui-options-stream-title-announce-help = 同时在此频道低语标题，供监听的脚本使用
 ui-options-stream-title-channel = 频道
 ui-options-mute-when-minimized = 最小化时静音
-ui-options-mute-when-minimized-help = 查看器最小化到任务栏时完全静音（仅失去焦点不算）。Wayland 上不适用，因为该平台不会告知窗口已最小化
 ui-options-camera-smoothing = 平滑
 build-land-smooth = 平滑
 ui-bars-block-list = 屏蔽列表

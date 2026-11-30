@@ -5354,7 +5354,6 @@ ui-options-stream-title-announce = Wysyłaj tytuł na kanał
 ui-options-stream-title-announce-help = Dodatkowo szepcze tytuł na tym kanale, dla nasłuchujących go skryptów
 ui-options-stream-title-channel = Kanał
 ui-options-mute-when-minimized = Wycisz po zminimalizowaniu
-ui-options-mute-when-minimized-help = Całkowity brak dźwięku, gdy przeglądarka jest zminimalizowana do paska zadań (sama utrata fokusu nie wystarczy). Nie działa w Waylandzie, który nie informuje okna o jego zminimalizowaniu
 ui-options-camera-smoothing = Wygładzanie
 build-land-smooth = Wygładź
 ui-bars-block-list = Lista zablokowanych
