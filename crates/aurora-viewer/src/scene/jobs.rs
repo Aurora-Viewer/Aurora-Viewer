@@ -514,6 +514,24 @@ impl Jobs {
         self.pool.spawn(counted(Busy::new(&self.busy), f));
     }
 
+    /// A [`Self::run`] job whose work only the next frames would use (an
+    /// image staged again for drawing): once the quit has begun, it does
+    /// not start, and what it captured is freed before the quit's wait
+    /// counts it done. A LiveMesh restage could otherwise hold the close up
+    /// to 1.6 s waiting for staging memory no frame will give back.
+    pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
+        // (after the quit's wait: dropped here, on the closing thread)
+        if self.closing.load(Ordering::Relaxed) {
+            return;
+        }
+        let closing = self.closing.clone();
+        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+            if !closing.load(Ordering::Relaxed) {
+                f();
+            }
+        }));
+    }
+
     /// One job per item, queued with a single wake-up of the pool: a burst
     /// of small jobs (the cache reads of a few hundred new textures) costs
     /// the main thread one `spawn` instead of one each.
@@ -1079,6 +1097,13 @@ mod tests {
             k.fetch_add(1, Ordering::Relaxed);
             JobResult::Done
         });
+        let r = ran.clone();
+        let (tx, skipped_dropped) = std::sync::mpsc::channel();
+        let held = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _held = &held;
+            r.store(true, Ordering::Relaxed);
+        });
         // the quit starts while they wait for a thread: the pool's threads
         // are let go once `finish_for_exit` marked the pool as closing
         let closing = jobs.closing.clone();
@@ -1093,6 +1118,8 @@ mod tests {
         assert!(jobs.finish_for_exit(wait));
         releaser.join().expect("the pool marked as closing");
         assert!(!ran.load(Ordering::Relaxed), "a queued job ran after the quit");
+        // (what the skipped job held was freed before the wait returned)
+        assert!(skipped_dropped.try_recv().is_ok(), "a skipped job still held its captures");
         assert_eq!(kept.load(Ordering::Relaxed), 3, "a kept job went unrun");
         assert_eq!(jobs.pending(), 0);
         let (tx, dropped_on) = std::sync::mpsc::channel();
@@ -1100,6 +1127,13 @@ mod tests {
         jobs.spawn(move || {
             let _late = &late;
             JobResult::Done
+        });
+        let on = dropped_on.recv_timeout(wait).expect("dropped");
+        assert_eq!(on, std::thread::current().id());
+        let (tx, dropped_on) = std::sync::mpsc::channel();
+        let late = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _late = &late;
         });
         let on = dropped_on.recv_timeout(wait).expect("dropped");
         assert_eq!(on, std::thread::current().id());
