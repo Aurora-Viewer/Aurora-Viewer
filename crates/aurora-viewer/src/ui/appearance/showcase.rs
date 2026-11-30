@@ -375,8 +375,7 @@ pub(super) fn show(
             .data_mut(|data| data.insert_temp(egui::Id::unique("showcase_rail_handle"), hit));
         if response.double_clicked() {
             st.showcase_rail_width = 0;
-        } else if response.dragged() && response.drag_delta().x != 0.0 {
-            let width = (rail_w + response.drag_delta().x).clamp(RAIL_MIN, rail_max(area.width(), preview_w));
+        } else if let Some(width) = widgets::splitter_width(ui, &response, rail_w, false, RAIL_MIN, rail_max(area.width(), preview_w)) {
             st.showcase_rail_width = width.round() as u16;
         }
     }
@@ -397,8 +396,9 @@ pub(super) fn show(
             .data_mut(|data| data.insert_temp(egui::Id::unique("showcase_preview_handle"), hit));
         if response.double_clicked() {
             st.showcase_preview_width = 0;
-        } else if response.dragged() && response.drag_delta().x != 0.0 {
-            let width = (preview_w - response.drag_delta().x).clamp(PREVIEW_MIN, preview_max(area.width(), rail_w, wide));
+        } else if let Some(width) =
+            widgets::splitter_width(ui, &response, preview_w, true, PREVIEW_MIN, preview_max(area.width(), rail_w, wide))
+        {
             st.showcase_preview_width = width.round() as u16;
         }
     }
@@ -1364,6 +1364,7 @@ mod tests {
                         && expected.iter().all(|id| ids.contains(id))
             )));
         }
+    }
 
     fn frame_at(
         ctx: &egui::Context,
@@ -1447,9 +1448,31 @@ mod tests {
         assert!(st.showcase_rail_width >= (RAIL_W + 40.0) as u16, "the rail widened");
         drag(&ctx, &mut world, &mut st, "showcase_preview_handle", -40.0);
         assert!(st.showcase_preview_width >= (PREVIEW_W + 40.0) as u16, "the preview widened");
+        let hit = handle(&ctx, "showcase_preview_handle");
+        let mut time = 1.0;
+        for pressed in [true, false, true, false] {
+            time += 0.05;
+            frame_at(
+                &ctx,
+                &mut world,
+                &mut st,
+                vec![
+                    egui::Event::PointerMoved(hit.center()),
+                    egui::Event::PointerButton {
+                        pos: hit.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                time,
+            );
+        }
+        assert_eq!(st.showcase_preview_width, 0, "double click restores the preview default");
         let rail = st.showcase_rail_width;
         let hit = handle(&ctx, "showcase_rail_handle");
-        let mut time = 1.0;
+        time += 1.0;
+        frame_at(&ctx, &mut world, &mut st, Vec::new(), time);
         for pressed in [true, false, true, false] {
             time += 0.05;
             frame_at(

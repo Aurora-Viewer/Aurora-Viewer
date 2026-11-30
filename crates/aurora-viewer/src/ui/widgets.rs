@@ -3521,8 +3521,8 @@ pub fn border_stroke(p: &Palette, usual: Stroke) -> Stroke {
 
 /// A vertical splitter between two panels side by side: an 8-point strip in
 /// their gap, dragged to resize one of them and lit in violet while the
-/// pointer is on it. The caller keeps the width and applies the drag, as the
-/// inventory's sidebar, columns and gallery do.
+/// pointer is on it. The caller keeps the width and applies the drag through
+/// `splitter_width`.
 pub(crate) fn splitter(ui: &mut egui::Ui, p: &Palette, hit: egui::Rect, id: egui::Id, tip: impl Into<egui::WidgetText>) -> egui::Response {
     let response = ui
         .interact(hit, id, Sense::click_and_drag())
@@ -3533,6 +3533,25 @@ pub(crate) fn splitter(ui: &mut egui::Ui, p: &Palette, hit: egui::Rect, id: egui
             .vline(hit.center().x, hit.y_range(), border_stroke(p, Stroke::new(1.0, p.violet_light)));
     }
     response
+}
+
+/// The width of the panel a splitter controls while it is dragged, from the
+/// width at the press and the pointer's total horizontal travel: a per-frame
+/// delta rounded to whole points stalls a slow drag at high interface scales.
+/// `invert` widens a panel on the right of its separator (a leftward drag).
+pub(crate) fn splitter_width(ui: &egui::Ui, response: &egui::Response, current: f32, invert: bool, min: f32, max: f32) -> Option<f32> {
+    let key = response.id.with("splitter_start_width");
+    if response.drag_started() {
+        ui.ctx().data_mut(|data| data.insert_temp(key, current));
+    }
+    if !response.dragged() {
+        return None;
+    }
+    let start = ui.ctx().data(|data| data.get_temp::<f32>(key)).unwrap_or(current);
+    let origin = ui.input(|input| input.pointer.press_origin())?;
+    let pos = response.interact_pointer_pos()?;
+    let travel = pos.x - origin.x;
+    Some((if invert { start - travel } else { start + travel }).clamp(min, max))
 }
 
 /// The room a `divider` takes across its line.

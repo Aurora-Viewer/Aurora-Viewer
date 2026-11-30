@@ -1199,6 +1199,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_sidebar_follows_a_slow_drag_at_high_interface_scale() {
+        let mut h = Harness::new(800.0);
+        h.ctx.set_pixels_per_point(2.0);
+        h.frames(8);
+        let start = h
+            .ctx
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique("inventory_sidebar_handle")))
+            .expect("sidebar splitter drawn")
+            .center();
+        h.run(vec![egui::Event::PointerMoved(start)]);
+        h.run(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        for step in [-10.0, -10.5, -11.0] {
+            h.run(vec![egui::Event::PointerMoved(start + egui::vec2(step, 0.0))]);
+        }
+        assert!(
+            (1..186).contains(&h.prefs.explorer.sidebar_width),
+            "half-point steps moved the sidebar: {}",
+            h.prefs.explorer.sidebar_width
+        );
+    }
+
     /// Aurora's window `width` wide in a headless context.
     struct Harness {
         ctx: egui::Context,
