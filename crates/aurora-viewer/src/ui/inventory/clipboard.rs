@@ -1628,6 +1628,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn enter_in_the_legacy_single_folder_window_goes_into_the_folder() {
+        let mut h = Harness::new();
+        h.classic = true;
+        h.st.open_single_folder_window(id(8000));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
+        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert!(window.lists_flat());
+        assert_eq!(window.selected, Some(id(8001)));
+        h.frame(vec![enter_key()]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert_eq!(window.browse, id(8001), "Enter goes into the folder, as a double-click");
+        assert!(window.selection.is_empty(), "nothing is selected inside it");
+    }
+
     /// The Aurora explorer at `width`, listing the right-click tests folder
     /// with a second subfolder (8030) beside `Subfolder` (8001).
     fn explorer_with_two_folders(width: f32) -> Harness {
