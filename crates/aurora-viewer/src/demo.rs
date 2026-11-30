@@ -153,6 +153,10 @@ pub mod delivery;
 /// The Destination Guide made up offline (AURORA_DEMO_DESTINATIONS).
 #[path = "demo_destinations.rs"]
 pub mod destinations;
+/// The teleport arrival effect's drop pod, in the open and under a roof
+/// (AURORA_DEMO_DROP_POD).
+#[path = "demo_drop_pod.rs"]
+pub mod drop_pod;
 #[path = "demo_eep.rs"]
 pub mod eep;
 /// A facial expression and a hand pose (AURORA_DEMO_EMOTE).

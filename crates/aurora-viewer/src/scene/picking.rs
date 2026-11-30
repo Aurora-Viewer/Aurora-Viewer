@@ -632,6 +632,32 @@ impl Scene {
         best
     }
 
+    /// The teleport arrival effects (`crate::arrival`): something solid
+    /// between `from` and `to`, as `covered_above` sees a roof (an object's
+    /// face, not an avatar's nor a rigged mesh), apart from what an avatar
+    /// wears (a hat is no roof).
+    pub fn segment_roofed(&self, world: &World, from: Vec3, to: Vec3) -> bool {
+        let d = to - from;
+        let len = d.length();
+        if len < 0.1 {
+            return false;
+        }
+        let ray = (from, d / len);
+        let mut candidates = Vec::new();
+        self.pick.ray_candidates(ray, &mut candidates);
+        let now = Instant::now();
+        candidates.iter().any(|&idx| {
+            let (Some(g), Some(o)) = (self.gpu.get(idx), world.objects.get(idx)) else {
+                return false;
+            };
+            if g.hud || g.rigged || g.owner_avatar.is_some() || o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !ray_may_hit(g, ray) {
+                return false;
+            }
+            self.face_hit(world, idx, ray, now, false)
+                .is_some_and(|hit| hit.t.is_finite() && hit.t >= 0.0 && hit.t <= len)
+        })
+    }
+
     /// LLToolPipette: sample the texture entry tint of the nearest volume face,
     /// independent of lighting, texture pixels, selection and modify rights.
     /// Candidate bounds and rendered triangles avoid a GPU readback.

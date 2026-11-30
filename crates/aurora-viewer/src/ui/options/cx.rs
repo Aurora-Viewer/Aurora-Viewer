@@ -572,6 +572,24 @@ impl<'a> Cx<'a> {
         self.ui.add_space(4.0);
     }
 
+    /// A warning under the group's title or a row (shown on the page only):
+    /// `note`'s line behind the amber alert glyph, in the normal ink.
+    pub fn warning(&mut self, text: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
+        self.end_block();
+        self.end_line();
+        let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
+        let p = self.p;
+        self.ui.horizontal(|ui| {
+            ui.add_space(x - ui.cursor().left());
+            crate::ui::widgets::glyph(ui, "alert-triangle-filled", p.amber, 13.0);
+            ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(p.ink)).wrap());
+        });
+        self.ui.add_space(4.0);
+    }
+
     /// A two-line status block under a row (shown on the page only): `line`
     /// in the normal ink, `detail` muted below it.
     pub fn status(&mut self, line: &str, detail: &str) {

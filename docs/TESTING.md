@@ -7258,6 +7258,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_BUTTON=1\|mute\|still\|menu` | The Conversations button flashing for nearby chat and an IM, nearby chat left out, Reduce motion, its right-click menu |
 | `AURORA_DEMO_CONV_OPTIONS=aurora\|compact\|bubbles\|legacy[:on][:group\|nova]` | The conversation options of Preferences › Chat: tabs ordered by type, tab names, group moderators, "(You)", system messages in brackets, faded history, opening on offline messages |
 | `AURORA_DEMO_OIIA=<seconds>` | The spinning cat's show, started without its warning from that second of its music, without the video |
+| `AURORA_DEMO_DROP_POD=1\|open\|roof` | The teleport arrival effect's drop pod: a local teleport into the open, then one under a canopy |
 | `AURORA_DEMO_ATTENTION=1\|front\|capture` | Taskbar flashes and system notifications for messages, mentions and offers arriving in the background |
 | `AURORA_DEMO_BUSY_PAUSE=<frame>` | From that frame, the window counts as behind on a busy card: the Render pauses, with its notice and window title, until a click |
 | `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
@@ -8849,6 +8850,27 @@ failure. Grid validation and any paid upload are performed by the human.
   bulge, no outlines and no flash. In a normal run the show
   only starts from its key sequence (`oiia/konami.rs`) and its warning, and
   Stop or Escape ends it.
+- **`AURORA_DEMO_DROP_POD=1|open|roof`**: the teleport arrival effect
+  (`crate::arrival`, Preferences › Just for fun), forced on for the launch.
+  A canopy stands on the plaza; at frame 700 our avatar teleports (a local
+  teleport, so no teleport screen) to an open spot and the drop pod falls
+  with its trail, lands with a dust burst and a short shake of the view
+  (none with Reduce motion), opens its door (our avatar shows by the rez
+  effect's line, about 1.7 s after the teleport), lingers and sinks into the
+  ground, about 3.5 s in all. At frame 1000 it teleports under the canopy:
+  no pod, the rez line alone. `open` and `roof` keep to one of them (at
+  frame 700). The log tells the site found (`arrival effect: site …`, with
+  `sky_open` and the feet's `ground_gap`) and when our avatar shows. To look
+  for: our avatar is never seen before the door opens, never undressed, and
+  a walk key pressed during the fall shows it at once while the pod goes on.
+  With `AURORA_CAPTURE` the effect's clock steps 1/30 s for each picture
+  written (a capture takes longer than a frame), so the pictures are evenly
+  spaced in it: `AURORA_CAPTURE_FRAMES` 700 to 815, every frame, make a
+  30 fps clip. Capture around frames 725 (the fall), 740 (the impact),
+  760 (the open door).
+- **`AURORA_DEMO_OPTIONS=fun:arrival`**: Preferences › Just for fun with
+  the first arrival effect chosen (in the demo's settings only): its help
+  and the amber "Only you see it" warning show under the drop-down.
 - **`AURORA_DEMO_DELIVERY=1|several|open|history`**: the Marketplace inbox
   (Received items) appears at frame 600 with an earlier purchase, which is
   not announced; at 700 a new delivery lands in it the way the server's
@@ -13937,6 +13959,7 @@ What the inventory must show with these scenarios:
 |---|---|
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
+| `AURORA_ARRIVAL_EFFECT=none\|<effect>` | Overrides "Teleport arrival effect" (Preferences › Just for fun) for this launch |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
@@ -14109,7 +14132,13 @@ What the inventory must show with these scenarios:
   normals in its place; by default it keeps its own. `AURORA_DLSS_RR_FAIL=1`
   has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
   super resolution and Preferences shows the refusal and Try again.
-
+- **`AURORA_ARRIVAL_EFFECT=none|<effect>`** (`crate::arrival::Effect::for_launch`):
+  the teleport arrival effect of this launch only, whatever the setting
+  says, so that a test does not change the shared settings. `<effect>` is
+  an effect's name in `arrival::EFFECTS` (case, dashes and spaces aside)
+  or one of its aliases, and plays after each teleport of our own avatar
+  on a grid or in the demo: today `drop-pod` (or `pod`); `1` the first
+  effect; `none` turns it off. Any other value leaves the setting.
 - **`AURORA_DEMO_VIEWER_STATS=1`** (`aurora_net::viewer_stats`,
   `app/viewer_stats.rs`): on the grid the session posts Linden Lab's viewer
   statistics to the region's `ViewerStats` capability once the agent has

@@ -560,7 +560,9 @@ pub fn draw(
             // tags: only @shownametags hides them (RlvActions::canShowNameTag
             // in LLVOAvatar::idleUpdateNameTag), and @shownames their names
             let own = o.full_id == world.agent_id;
-            if own && !show_own {
+            // our avatar is hidden in the teleport arrival effect's drop pod
+            // (`crate::arrival`): its tag comes with it when the door opens
+            if own && (!show_own || scene.arrival_hidden.is_some()) {
                 continue;
             }
             let Some((pos, _, _)) = Scene::object_transform(world, idx, now, 0) else {
