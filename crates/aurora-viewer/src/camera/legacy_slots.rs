@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Aperture Viewer sources (indra/):
+//   newview/llagentcamera.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_phototools_camera.xml
+//   newview/app_settings/settings_per_account.xml
+//     No individual copyright notice in these files; LGPL 2.1 under the
+//     Aperture Viewer repository's LICENSE.
+//
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// November 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Read-only import of Aperture-compatible per-account quick camera slots.
 //! Aperture Viewer: https://github.com/ApertureViewer/Aperture-Viewer
 //! LLAgentCamera::storeCameraPosition / loadCameraPosition and
