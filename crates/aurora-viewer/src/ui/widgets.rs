@@ -153,6 +153,12 @@ pub(crate) fn pointer_on_floater_edge(ctx: &egui::Context, pos: egui::Pos2) -> b
     resize::contains_pointer(ctx, pos)
 }
 
+/// The window whose edge or corner grip holds `pos`, its part outside the
+/// window included (LLResizeBar / LLResizeHandle).
+pub(crate) fn floater_edge_owner_at(ctx: &egui::Context, pos: egui::Pos2) -> Option<egui::LayerId> {
+    resize::owner_at(ctx, pos)
+}
+
 /// Any floater/bare window is moving or resizing, independently of drawing
 /// order. The move ID starts dragging only after the window's click tolerance,
 /// so pointer jitter, child controls and text selection keep their behavior.
