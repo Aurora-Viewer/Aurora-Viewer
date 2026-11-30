@@ -204,6 +204,12 @@ impl Panel<'_> {
         self.state.reveal
     }
 
+    /// Whether the row of `id` was drawn this frame (`Panel::rename`).
+    #[cfg(test)]
+    pub fn drew(&self, id: Uuid) -> bool {
+        self.state.visible.contains(&id)
+    }
+
     /// The tree of rows was drawn this frame: a row revealed but not drawn
     /// (another tab, a filter it does not match) is not scrolled to later,
     /// when the user next shows it. Not called on a frame without the tree

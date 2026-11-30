@@ -1520,12 +1520,15 @@ mod tests {
                 });
             }
             main.windows = windows;
+            if case == "open" {
+                // the mark is the open window's, not the main window's
+                assert!(
+                    !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
+                    "the main window has none"
+                );
+            }
             assert!(take_new_folder(&mut main, &mut dual, window, &change), "{case}");
             assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, {case}");
-            assert!(
-                !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
-                "the main window has none"
-            );
         }
     }
 

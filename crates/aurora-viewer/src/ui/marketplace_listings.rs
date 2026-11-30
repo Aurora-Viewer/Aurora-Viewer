@@ -1251,13 +1251,19 @@ mod tests {
             crate::ui::login::test_output(ctx.run_ui(input, |ui| {
                 listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
             }));
-            panel.revealed()
+            // the reveal left, and whether the lantern's row was drawn
+            (panel.revealed(), panel.drew(demo::LANTERN))
         };
         for _ in 0..2 {
-            assert_eq!(frame(&mut loading, &mut state), Some(demo::LANTERN), "kept while the listings load");
+            assert_eq!(
+                frame(&mut loading, &mut state),
+                (Some(demo::LANTERN), false),
+                "kept while the listings load"
+            );
         }
-        // the lantern was never associated: not on the Listed tab
-        assert_eq!(frame(&mut listed_tab, &mut state), None, "dropped off its tab");
+        // the lantern was never associated: not on the Listed tab, so not
+        // drawn (not scrolled to), and its reveal dropped
+        assert_eq!(frame(&mut listed_tab, &mut state), (None, false), "dropped off its tab");
     }
 
     #[test]
