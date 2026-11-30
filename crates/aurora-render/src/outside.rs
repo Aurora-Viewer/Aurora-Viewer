@@ -198,12 +198,19 @@ impl Surfaces {
                     let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
                         Ok(config) => {
-                            log::info!(
-                                "window outside {key:x}: {} x {}, presentation {:?}",
-                                config.width,
-                                config.height,
-                                config.present_mode
-                            );
+                            // (a lost device gives `Ok` with no
+                            // configuration: the window waits for the
+                            // recovery and is never drawn)
+                            if lost.get() {
+                                log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
+                            } else {
+                                log::info!(
+                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    config.width,
+                                    config.height,
+                                    config.present_mode
+                                );
+                            }
                             self.entries.insert(
                                 key,
                                 Entry {
