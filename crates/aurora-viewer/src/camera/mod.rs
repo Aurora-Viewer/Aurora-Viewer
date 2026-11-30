@@ -1630,8 +1630,12 @@ impl Camera {
     /// (TELEPORT_START_ARRIVAL's resetView in update_tp_display); Aurora
     /// keeps the orbit, pitch and zoom there when the switch is off.
     ///
-    /// `frozen`: the photo mode's frozen world (FreezeTime). resetView skips
-    /// its resetCameraRoll then, so a tilted photo view keeps its tilt.
+    /// `frozen`: the photo mode's frozen world (FreezeTime). Aurora's own
+    /// choice: the view is reset but a tilted photo view keeps its tilt.
+    /// Firestorm never arrives frozen from a teleport the user starts
+    /// (LLAgent::setTeleportState closes the snapshot floater, which ends
+    /// FreezeTime), and where FreezeTime does last, resetView skips the
+    /// whole reset, its resetCameraRoll with it (llagentcamera.cpp).
     /// Returns whether the horizon was levelled: the Director's window, which
     /// gives back the roll it opened with, then takes the level one. The
     /// cameras saved to be given back later (appearance editor, VR, outfit
@@ -1656,9 +1660,9 @@ impl Camera {
         self.focus_object = None;
         self.focus_geom = None;
         self.fov_zoom = 0.0;
-        // resetView's resetCameraRoll (llagentcamera.cpp), outside
-        // FreezeTime: the horizon comes back level, flycam or not, and so
-        // does the roll a Director's track gives back when it lets go
+        // resetView's resetCameraRoll (llagentcamera.cpp): the horizon comes
+        // back level, flycam or not, and so does the roll a Director's track
+        // gives back when it lets go; a frozen world keeps its tilt (above)
         let level = !frozen;
         if level {
             self.roll = 0.0;
@@ -5702,10 +5706,11 @@ mod tests {
 
     /// A camera saved to be given back later (the appearance editor's, VR's)
     /// holding a tilted flycam: the flycam's own up, not `roll`, tilts the
-    /// view, so the arrival it takes ends the flycam and the copy comes back
-    /// level.
+    /// view, so the arrival it takes must end the flycam for the copy to
+    /// come back level (clear_flycam; the levelling of `roll` itself is
+    /// teleport_arrival_levels_a_rolled_camera's).
     #[test]
-    fn a_saved_camera_with_a_tilted_flycam_comes_back_level() {
+    fn a_saved_camera_flycam_ends_on_arrival() {
         let s = CameraSettings::default();
         let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
         let mut cam = Camera::default();

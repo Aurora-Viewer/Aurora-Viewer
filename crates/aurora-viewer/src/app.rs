@@ -5214,7 +5214,8 @@ impl App {
                     // portrait and Avatar Studio give back when they let go
                     // arrive too (a flycam or a tilt kept in one would
                     // otherwise come back with it), like the sit response
-                    // VR's saved camera receives
+                    // VR's saved camera receives; Avatar Studio's is
+                    // usually given back already, when the teleport starts
                     let saved = [
                         self.shape_camera.as_mut(),
                         self.vr_camera.as_mut(),
