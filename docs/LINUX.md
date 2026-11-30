@@ -190,14 +190,24 @@ space or a symbol such as `'`, `&` or `(`: it then opens the link in
 another viewer. Keep the viewer's folder path plain, or open links through
 your desktop (GNOME, KDE and other GLib desktops read such paths).
 
+## Mute when minimised
+
+Preferences › Sound and voice › "Mute when minimised" works on Wayland too,
+where the compositor does not tell a window that it is minimised. The
+viewer counts its window as minimised once the compositor has stopped
+drawing it for three seconds: minimised, on another workspace, or the
+screens asleep while the viewer does not have the focus (some compositors,
+such as GNOME's, also stop drawing a window that another one covers
+entirely). It never does while the session is locked (the `LockedHint` of
+systemd-logind's session): the sound stays on behind the lock screen. The
+sound comes back as soon as the compositor draws the window again. Under
+X11 the viewer reads the window manager's hidden state (X11 is not tested
+yet).
+
 ## Not on Linux yet
 
 - The crash window right after a crash: it opens at the next launch
   instead, and a native crash (a signal) leaves no trace in it.
-- Preferences › Sound and voice › "Mute when minimised" on Wayland: the
-  compositor does not tell a window that it is minimised, so the sound
-  keeps playing. Under X11 the viewer reads the window manager's hidden
-  state (X11 is not tested yet).
 
 ## Building from source
 

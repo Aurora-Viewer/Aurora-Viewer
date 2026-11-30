@@ -13552,7 +13552,22 @@ What the inventory must show with these scenarios:
   transmission must stop until restoration. Switching to another app alone
   must leave playback audible. `off` keeps playback audible while minimized.
   Restoration must preserve the saved channel volumes, mutes and microphone
-  toggle. Debug logging reports `audio: minimized mute true/false`.
+  toggle. Debug logging reports `audio: minimized mute true/false`
+  (`RUST_LOG=info,aurora_viewer::app=debug`).
+  On Wayland the window counts as minimized once the compositor has not
+  drawn it for 3 s (`window_hidden.rs`): minimize it, switch to another
+  workspace, or send it to a special workspace and hide that (Hyprland).
+  The log shows `window: the compositor stopped drawing the main window`,
+  then `window: hidden true, for the mute true`, and playback stops;
+  showing the window again logs `window: the compositor draws the main
+  window again` and playback comes back at once. With the screens asleep
+  (DPMS) while the viewer has the focus, the first line comes but no
+  `hidden true` follows, and playback goes on. A locked
+  session logs `session lock: locked` (logind's `LockedHint`) and
+  `for the mute false`: playback goes on behind the lock screen and after
+  the unlock. `window: shown or hidden as the compositor's frame callbacks
+  tell (Wayland)` at the start says the signal is on; X11 (XWayland)
+  keeps the window manager's minimized state.
 
 - **`AURORA_DEMO_VOICE`**: `speaking` animates the outline of our own name
   tag and of the other avatar's with realistic synthetic levels (0.35 to
