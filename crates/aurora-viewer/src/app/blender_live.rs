@@ -608,7 +608,7 @@ impl App {
         if !self.scene.install_preview_images(&snapshot.images, renderer) {
             let scene = &self.scene;
             self.blender_live
-                .restage_missing(renderer.staging_pool(), |id| scene.has_preview_image(id));
+                .restage_missing(renderer.staging_pool(), &scene.jobs, |id| scene.has_preview_image(id));
             return;
         }
         let scene = &self.scene;
