@@ -268,35 +268,49 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     // one row selected (`context_catalog/extra.rs`): the keyboard's row
     // (Ctrl+↑/↓) or else the clicked one when it is a selected folder or a
     // link to one, as the arrows start from (`select_keys::handle`), or else
-    // the only one. A link that wins shows its folder, as a double-click on
-    // it does (`context::open`); the other folders and links stay shut.
-    let folder_rows: Vec<_> = if st.lists_flat() {
-        let mut seen = HashSet::new();
-        ids.iter()
-            .copied()
-            .filter(|&id| {
-                rules::original(inv, id).is_some_and(|original| {
-                    inv.folders.contains_key(&original)
-                        && (id == original || ids.binary_search(&original).is_err())
-                        && seen.insert(original)
-                })
-            })
-            .collect()
+    // the only folder the selection reaches. Only the rows listed count: the
+    // sidebar changes the folder without clearing the selection. A link that
+    // wins shows its folder, as a double-click on it does (`context::open`);
+    // the other folders and links stay shut.
+    let flat = st.lists_flat();
+    let listed: HashSet<Uuid> = if flat {
+        shown_order(st).iter().copied().collect()
     } else {
-        Vec::new()
+        HashSet::new()
     };
+    let folder_of = |id: Uuid| {
+        listed
+            .contains(&id)
+            .then(|| rules::original(inv, id))
+            .flatten()
+            .filter(|original| inv.folders.contains_key(original))
+    };
+    let selected = |id: &Uuid| ids.binary_search(id).is_ok();
+    // a link stands for its folder, whose own row wins when it is selected
+    // too, as in the loop below
+    let resolve = |id: Uuid| {
+        folder_of(id).map(|folder| {
+            if folder_of(folder).is_some() && selected(&folder) {
+                folder
+            } else {
+                id
+            }
+        })
+    };
+    let targets: HashSet<Uuid> = ids.iter().filter_map(|&id| folder_of(id)).collect();
     let step_into = [st.focus, st.selected]
         .into_iter()
         .flatten()
-        .find(|id| folder_rows.contains(id))
-        .or(match folder_rows[..] {
-            [only] => Some(only),
+        .filter(|id| selected(id))
+        .find_map(resolve)
+        .or_else(|| match targets.iter().copied().collect::<Vec<_>>()[..] {
+            [only] => ids.iter().copied().find(|&id| folder_of(id) == Some(only)).and_then(resolve),
             _ => None,
         });
     let mut opened = HashSet::new();
     for &id in &ids {
         // a single folder list opens one folder or link to one, below
-        if st.lists_flat() && rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original)) {
+        if flat && rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original)) {
             continue;
         }
         if let Some(original) = rules::original(inv, id) {

@@ -557,7 +557,8 @@ pub(super) fn paste_ids(
 /// Enter for the explorer while its folder is listed (`aurora::explorer_list`),
 /// before the rest of `shortcuts` runs after its drop zones, as in every
 /// other list. A Delete pressed in the same frame goes first there, behind
-/// the drops (`shortcuts`), and Enter waits behind it.
+/// the drops (`shortcuts`), and that Enter is dropped. Nothing opens while a
+/// row is being renamed.
 pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -566,7 +567,7 @@ pub(super) fn explorer_open(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    if list_has_focus(ui, st) && !super::delete::pressed(ui) {
+    if list_has_focus(ui, st) && st.rename.is_none() && !super::delete::pressed(ui) {
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
 }
@@ -583,7 +584,7 @@ pub(super) fn shortcuts(
     if !list_has_focus(ui, st) {
         return;
     }
-    let before = actions.len();
+    let delete_pressed = super::delete::pressed(ui);
     if !actions
         .iter()
         .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
@@ -593,9 +594,10 @@ pub(super) fn shortcuts(
     if st.dialog.is_some() || st.rename.is_some() {
         return;
     }
-    if actions.len() > before {
-        // Delete went ahead without a confirmation: an Enter of the same
-        // frame does not open what is going to the Trash.
+    if delete_pressed {
+        // A Delete pressed in the same frame wins, whether it goes ahead, asks
+        // or is refused: an Enter never opens what is going to the Trash, nor
+        // runs after the explorer's folder is no longer listed (`explorer_open`).
         super::keyboard::take_enter(ui);
     } else {
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
@@ -1776,7 +1778,58 @@ mod tests {
                 id(8030),
                 "{width}: Enter goes into the keyboard's folder, not the link's"
             );
+
+            // the clicked link stands for its folder: with the folder
+            // selected too, Enter goes into it; with another link to it, the
+            // clicked link shows it
+            let second = id(8121);
+            let copy = h.world.inventory.items[&link].clone();
+            h.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+                id: second,
+                name: "Second folder link".into(),
+                ..copy
+            }]);
+            h.world.inventory.generation += 1;
+            for also in [id(8001), link] {
+                back_to_the_parent(&mut h);
+                h.select(id(8030), false);
+                h.select(also, true);
+                h.select(second, true);
+                assert_eq!(h.st.selection.len(), 3, "{width}, {also}");
+                assert_eq!(h.st.selected, Some(second), "{width}, {also}");
+                h.frame(vec![enter_key()]);
+                for _ in 0..3 {
+                    h.frame(Vec::new());
+                }
+                if also == id(8001) {
+                    assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the link's folder");
+                } else {
+                    assert_eq!(h.st.browse, id(8000), "{width}");
+                    assert_eq!(h.st.selected, Some(id(8001)), "{width}: the clicked link shows its folder");
+                }
+            }
         }
+    }
+
+    /// The sidebar changes the explorer's folder and keeps the selection: a
+    /// folder selected in the folder left is not listed, and Enter does not
+    /// go into it.
+    #[test]
+    fn enter_in_the_explorer_leaves_a_folder_no_longer_listed() {
+        let mut h = explorer_with_two_folders(800.0);
+        let mut item = h.world.inventory.items[&id(8104)].clone();
+        item.parent = id(8001);
+        h.world.inventory.server_updated(Vec::new(), vec![item]);
+        h.frame(Vec::new());
+        h.select(id(8030), false);
+        h.st.browse = id(8001);
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        h.select(id(8104), true);
+        assert_eq!(h.st.selection, HashSet::from([id(8030), id(8104)]));
+        h.frame(vec![enter_key()]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Enter stays in the folder listed");
     }
 
     #[test]
@@ -1794,7 +1847,7 @@ mod tests {
         }
         h.frame(vec![release.clone(), enter_release()]);
 
-        // with no confirmation Delete goes ahead, and Enter does not go into
+        // with no confirmation Delete goes ahead, and Enter does not open
         // what is going to the Trash
         h.prefs.confirm_delete = false;
         let mut trash = h.world.inventory.folders[&id(8030)].clone();
@@ -1805,12 +1858,6 @@ mod tests {
         h.world.inventory.folders.insert(id(8040), trash);
         h.world.inventory.folders.get_mut(&id(1)).expect("root").children.push(id(8040));
         h.world.inventory.generation += 1;
-        h.select(id(8030), false);
-        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(!actions.is_empty(), "Delete went ahead: {}", h.st.message);
-        assert_eq!(h.st.browse, id(8000), "Enter does not go into the deleted folder");
-        h.frame(vec![release.clone(), enter_release()]);
-        // nor opens an item that is going to the Trash
         h.select(id(8100), false);
         let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
         assert!(
@@ -1819,7 +1866,18 @@ mod tests {
             actions.len(),
             h.st.message
         );
+        h.frame(vec![release.clone(), enter_release()]);
+
+        // a Delete refused (a protected item) drops the Enter of its frame
+        // too, which would otherwise run after the explorer's folder is no
+        // longer listed
+        h.prefs.protected.insert(id(8100));
+        h.select(id(8100), false);
+        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(h.st.dialog.is_none(), "nothing to confirm");
+        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
         h.frame(vec![release, enter_release()]);
+        h.prefs.protected.clear();
         h.prefs.confirm_delete = true;
 
         // Enter then Ctrl+V in one frame: the paste goes into the folder
