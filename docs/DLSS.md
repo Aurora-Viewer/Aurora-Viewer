@@ -23,10 +23,10 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
 ## Install
 
 **From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
-› Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…** under its
-note). The viewer shows NVIDIA's licence; **Accept and install** downloads
-the same files as the setup scripts below, from the same pinned releases
-and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
+› Image › Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…**
+under its note). The viewer shows NVIDIA's licence; **Accept and install**
+downloads the same files as the setup scripts below, from the same pinned
+releases and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
 signature on each DLL), and puts them in the folder (*What is installed,
 and where*). On Windows only the files the viewer uses are read out of
 NVIDIA's Streamline zip, about 58 MB; a proxy that refuses range requests
@@ -55,13 +55,15 @@ viewer again with DLSS chosen.
    the Vulkan headers (Arch: `vulkan-headers`; Debian, Ubuntu:
    `libvulkan-dev`). Already have the SDK? `./dlss-setup.sh --sdk <its folder>`.
 2. Start the viewer (restart it if it was running).
-3. Preferences › Graphics › Anti-aliasing: choose **NVIDIA DLSS**.
-   Its group below, **NVIDIA DLSS**, chooses the mode: how much smaller the
-   world is drawn before DLSS rebuilds it at the window's size (DLAA keeps
-   the window's size), and the model: Automatic lets NVIDIA pick one per
-   mode (a driver update may change it); K, L or M pins one in every mode.
-   DLSS no longer sharpens by itself: Preferences › Graphics › Sharpness
-   (CAS) applies after it, as after TAA.
+3. Preferences › Graphics › Image › Anti-aliasing: choose **NVIDIA DLSS**.
+   Its group below, **NVIDIA DLSS** (there only while NVIDIA DLSS is
+   chosen; FSR's group stands in its place otherwise), chooses the mode:
+   how much smaller the world is drawn before DLSS rebuilds it at the
+   window's size (DLAA keeps the window's size), and the model: Automatic
+   lets NVIDIA pick one per mode (a driver update may change it); K, L or
+   M pins one in every mode. DLSS no longer sharpens by itself:
+   Preferences › Graphics › Image › Sharpness (CAS) applies after it, as
+   after TAA.
 
 NVIDIA graphics cards (RTX) only. On another card, or when the driver does
 not open DLSS, the choice stays greyed with the reason, and the log says why.
@@ -147,7 +149,7 @@ name only (keeping the three newest, so viewers of other versions on the
 PC keep theirs) and replaces the folder's `libnvidia-ngx-dlss*.so` with
 the SDK's. Its output goes to `update.log` in the folder. The new
 sl-ngx is used from the next start; until then the viewer runs with the
-one it loaded. Preferences › Graphics › NVIDIA DLSS says it under
+one it loaded. Preferences › Graphics › Image › NVIDIA DLSS says it under
 **Frame generation**: being built, built (restart to use it), or why not.
 Once it has finished, with DLSS chosen, a dialog says it too, once per
 run: built, with **Restart now** (the viewer quits as usual, logging out
@@ -167,7 +169,7 @@ exit statuses.
 
 ## Ray Reconstruction
 
-With DLSS on, Preferences › Graphics › NVIDIA DLSS › **Ray Reconstruction**
+Preferences › Graphics › Image › NVIDIA DLSS › **Ray Reconstruction**
 (experimental, off by default) has DLSS also denoise the ray-traced
 shadows, lights, indirect light and reflections. The scene pass then draws
 its guides (normals, roughness, metallic and base colour) beside the image.
@@ -236,11 +238,11 @@ resolution there.
 
 ## Frame generation (Linux)
 
-With DLSS on, Preferences › Graphics › NVIDIA DLSS › **Frame generation**
+Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation**
 (experimental, off by default; Windows: *Frame generation on Windows*,
-below) has DLSS make a frame between
-each two the viewer draws, shown before the drawn one. The frame is drawn
-aside, into a texture in the window's format.
+below) has DLSS make a frame between each two the viewer draws, shown
+before the drawn one. The frame is drawn aside, into a texture in the
+window's format.
 
 **sl-ngx's presenter** shows the frames when it can. The viewer lets go of
 the window's surface and makes a new one, which it hands to sl-ngx
@@ -365,12 +367,13 @@ but whether its long-running cleanup then runs has not been checked.
 
 ### Frame generation on Windows (experimental)
 
-Preferences › Graphics › NVIDIA DLSS › **Frame generation** works on
-Windows too, through NVIDIA's own DLSS frame generation in Streamline rather
-than the Linux prototype's two presents: Streamline hooks the window's
-present (the viewer's Vulkan calls already go through `sl.interposer.dll`)
-and presents the generated frames itself, paced on its own queue, with
-Reflex keeping input latency down. Not yet run on Windows.
+Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation** works
+on Windows too, through NVIDIA's own DLSS frame generation in Streamline
+rather than the Linux prototype's two presents: Streamline hooks the
+window's present (the viewer's Vulkan calls already go through
+`sl.interposer.dll`) and presents the generated frames itself, paced on
+its own queue, with Reflex keeping input latency down. Not yet run on
+Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
   starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
@@ -428,7 +431,7 @@ Reflex keeping input latency down. Not yet run on Windows.
 
 ## Reflex (experimental)
 
-Preferences › Graphics › NVIDIA DLSS › **Reflex**, with DLSS chosen:
+Preferences › Graphics › Image › NVIDIA DLSS › **Reflex**:
 Off (the default), On or On + Boost (`RenderSettings::dlss_reflex`;
 `AURORA_DLSS_REFLEX` for one launch). NVIDIA Reflex keeps the graphics card
 from queueing frames ahead of the processor, so input reaches the screen
