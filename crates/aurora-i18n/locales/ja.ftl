@@ -18116,3 +18116,6 @@ import-li-reason-near = ダウンロードの重さで決まっています：�
 import-li-reason-download = ダウンロードの重さで決まっています：表示のためにビューアーが受信するデータです。
 import-li-reason-physics = 物理の重さで決まっています：衝突形状のシミュレーションが重くなっています。
 import-li-levels-head = ダウンロードの重さの内訳
+
+ui-options-friends-sounds = ジェスチャーと装着物の音をフレンドのみに制限
+ui-options-friends-sounds-help = 自分とフレンドのジェスチャー・装着物の音だけを再生します。ワールドに置かれた通常のオブジェクトには影響しません。アカウントごとに保存されます。

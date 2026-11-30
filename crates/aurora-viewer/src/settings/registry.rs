@@ -259,6 +259,8 @@ impl Settings {
     fn keep_session(&mut self, current: &Settings) {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
+        self.friend_sounds_account = current.friend_sounds_account;
+        self.friend_sounds_demo = current.friend_sounds_demo;
         self.autoresponse_account = current.autoresponse_account.clone();
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();

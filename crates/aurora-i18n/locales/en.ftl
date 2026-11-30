@@ -18414,3 +18414,6 @@ import-li-reason-near = Set by the download: mostly the { $level } level, seen f
 import-li-reason-download = Set by the download: the data viewers stream to show it.
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
+
+ui-options-friends-sounds = Gesture and attachment sounds from friends only
+ui-options-friends-sounds-help = Hear your own and friends’ gesture and attachment sounds. Ordinary rezzed objects are unaffected. Saved separately for each account.
