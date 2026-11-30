@@ -49,11 +49,18 @@ const HEADER: &str = "aurora-rlva-masks 1";
 const BUSY_DIALOG: i32 = 20;
 /// The masks kept, the oldest dropped first.
 const MAX_MASKS: usize = 4096;
-/// The service may record an IM up to this long before it was received
-/// (MAX_DELIVERY_DELAY of llchatservicehistorycore.cpp)...
-const MAX_DELIVERY_DELAY: i64 = 60;
-/// ... or this long after (MAX_SERVICE_LEAD).
-const MAX_SERVICE_LEAD: i64 = 5;
+/// The service may record an IM up to this long before it was received.
+/// The LL viewer allows 60 s (MAX_DELIVERY_DELAY of
+/// llchatservicehistorycore.cpp) for any receipt; a masked IM is an online
+/// one, recorded within a second or two of its arrival in the grid test of
+/// #5246, and a wider window reaches the resident's earlier IMs...
+const MAX_DELIVERY_DELAY: f64 = 20.0;
+/// ... or this long after. The LL viewer allows 5 s (MAX_SERVICE_LEAD); the
+/// receipt is stamped on this computer's grid clock, which a grid test of
+/// #5246 found 2 s behind the service's already: a margin of our own.
+const MAX_SERVICE_LEAD: f64 = 15.0;
+/// Rows this close are of one moment (a burst): their pairs may cross.
+const SAME_MOMENT: f64 = 5.0;
 
 /// A row of RLVa's own busy replies: ours, an IM_BUSY_AUTO_RESPONSE, with
 /// one of RLVa's fixed texts in any interface language. The do not disturb
@@ -122,11 +129,17 @@ impl Masks {
     }
 
     /// Give `resident`'s rows of masked IMs the masked text: a row known by
-    /// its id, then each row not known yet to the oldest unclaimed mask its
-    /// time fits, one for one, oldest first. True when a mask took its row
-    /// and the file must be written.
+    /// its id, then the rows not known yet, one for one, each mask to the
+    /// nearest row in time, the nearest pairs first. A mask's own row is
+    /// recorded within a second or two of its receipt; an IM of the same
+    /// resident that was not masked can lie well inside the window, and the
+    /// oldest row first would take it, every later mask taking the row
+    /// before its own and the last one none (a grid test of #5246: the last
+    /// IM of a burst showed, and the one before it was masked). True when a
+    /// mask took its row and the file must be written.
     pub fn apply(&mut self, resident: Uuid, rows: &mut [HistoryRow]) -> bool {
-        let mut claimed = false;
+        // (mask, row) of the page: the rows known by their id first
+        let mut paired: Vec<(usize, usize)> = Vec::new();
         let mut open: Vec<usize> = Vec::new();
         for (pos, row) in rows.iter_mut().enumerate() {
             if row.from_id != resident || row.dialog != 0 {
@@ -135,28 +148,55 @@ impl Masks {
             match self
                 .entries
                 .iter()
-                .find(|m| m.resident == resident && m.msg_id.as_deref() == Some(row.msg_id.as_str()))
+                .position(|m| m.resident == resident && m.msg_id.as_deref() == Some(row.msg_id.as_str()))
             {
-                Some(mask) => row.message.clone_from(&mask.text),
+                Some(index) => {
+                    row.message.clone_from(&self.entries[index].text);
+                    paired.push((index, pos));
+                }
                 None => open.push(pos),
             }
         }
-        if !self.entries.iter().any(|m| m.resident == resident && m.msg_id.is_none()) {
-            return false;
+        // every (distance, mask, row) the window allows; the entries are in
+        // receipt order, so equal distances go to the older mask, then to
+        // the older row
+        let times: Vec<Option<f64>> = rows.iter().map(|row| created_at_seconds(&row.created_at)).collect();
+        let keys: Vec<_> = rows.iter().map(|row| row.key).collect();
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for &pos in &open {
+            let Some(at) = times[pos] else {
+                continue;
+            };
+            for (index, m) in self.entries.iter().enumerate() {
+                let skew = m.received as f64 - at;
+                if m.resident == resident && m.msg_id.is_none() && (-MAX_SERVICE_LEAD..=MAX_DELIVERY_DELAY).contains(&skew) {
+                    pairs.push((skew.abs(), index, pos));
+                }
+            }
         }
-        let secs = |row: &HistoryRow| created_at_seconds(&row.created_at).map(|s| s as i64);
-        open.sort_by_key(|&pos| (secs(&rows[pos]), rows[pos].key));
-        for pos in open {
-            let Some(at) = secs(&rows[pos]) else {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(keys[a.2].cmp(&keys[b.2])));
+        // the IMs reach us in the order the service keeps them: a pair never
+        // crosses another of a different moment, so a mask whose row is not
+        // in the page yet (asked for just before it was recorded) waits for
+        // it instead of taking an older IM of hers; the rows of one burst
+        // may pair in either order, they all take the same line
+        let row_order = |p: usize, q: usize| times[p].zip(times[q]).map(|(a, b)| a.total_cmp(&b).then(keys[p].cmp(&keys[q])));
+        let mut claimed = false;
+        for (_, index, pos) in pairs {
+            if self.entries[index].msg_id.is_some() || paired.iter().any(|&(_, q)| q == pos) {
                 continue;
-            };
-            let Some(mask) = self.entries.iter_mut().find(|m| {
-                m.resident == resident && m.msg_id.is_none() && (-MAX_SERVICE_LEAD..=MAX_DELIVERY_DELAY).contains(&(m.received - at))
-            }) else {
+            }
+            let crosses = paired.iter().any(|&(other, q)| {
+                let apart = times[pos].zip(times[q]).is_some_and(|(a, b)| (a - b).abs() > SAME_MOMENT);
+                apart && row_order(pos, q).is_some_and(|order| order != index.cmp(&other))
+            });
+            if crosses {
                 continue;
-            };
+            }
+            let mask = &mut self.entries[index];
             mask.msg_id = Some(rows[pos].msg_id.clone());
             rows[pos].message.clone_from(&mask.text);
+            paired.push((index, pos));
             claimed = true;
         }
         claimed && self.loaded
@@ -424,6 +464,55 @@ mod tests {
         }
         assert_eq!(m.entries.len(), MAX_MASKS);
         assert_eq!(m.entries[0].received, i64::from(BASE + 10 * 120));
+    }
+
+    /// The grid test of #5246: an IM of hers that was not masked 26 s
+    /// before a burst of three masked ones, each recorded a second after it
+    /// arrived. Oldest first, the visible one took the first mask, each
+    /// mask the row before its own, and the last IM showed.
+    #[test]
+    fn each_mask_takes_its_own_row_not_an_earlier_visible_im() {
+        let mut m = loaded();
+        for received in [BASE, BASE + 5, BASE + 7] {
+            m.note(JANE, received, BLOCKED);
+        }
+        let visible = row(JANE, BASE - 26, "before @recvim", 0);
+        let test = |n: u32, secs: u32| row(JANE, secs, &format!("test {n}"), 0);
+        let mut page = vec![test(3, BASE + 8), test(2, BASE + 6), test(1, BASE + 1), visible.clone()];
+        assert!(m.apply(JANE, &mut page));
+        assert_eq!(texts(&page), [BLOCKED, BLOCKED, BLOCKED, "before @recvim"]);
+
+        // the page asked for before the last one was recorded, a visible IM
+        // of hers 10 s before the burst: the last mask waits for its row,
+        // it takes no other
+        let close = row(JANE, BASE - 10, "just before", 0);
+        let mut m = loaded();
+        for received in [BASE, BASE + 5, BASE + 7] {
+            m.note(JANE, received, BLOCKED);
+        }
+        let mut early = vec![test(2, BASE + 6), test(1, BASE + 1), close.clone()];
+        m.apply(JANE, &mut early);
+        assert_eq!(texts(&early), [BLOCKED, BLOCKED, "just before"]);
+        let mut later = vec![test(3, BASE + 8), test(2, BASE + 6), test(1, BASE + 1), close, visible];
+        m.apply(JANE, &mut later);
+        assert_eq!(texts(&later), [BLOCKED, BLOCKED, BLOCKED, "just before", "before @recvim"]);
+    }
+
+    /// The receipt stamped on this computer's grid clock can run a few
+    /// seconds behind the service's: the row recorded after it still pairs.
+    #[test]
+    fn a_receipt_a_few_seconds_before_its_row_still_pairs() {
+        let mut m = loaded();
+        m.note(JANE, BASE, BLOCKED);
+        let mut page = vec![row(JANE, BASE + 12, "hey", 0)];
+        m.apply(JANE, &mut page);
+        assert_eq!(texts(&page), [BLOCKED]);
+        // further than the margin: another IM
+        let mut m = loaded();
+        m.note(JANE, BASE, BLOCKED);
+        let mut page = vec![row(JANE, BASE + 20, "later", 0)];
+        m.apply(JANE, &mut page);
+        assert_eq!(texts(&page), ["later"]);
     }
 
     /// Two IMs masked in the same second, as a burst arrives: one mask each,

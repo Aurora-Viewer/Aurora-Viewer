@@ -151,8 +151,9 @@ pub fn skewed_live_message(agent: Uuid) -> NetEvent {
 }
 
 /// `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova sends
-/// two live IMs the viewer masks, and the demo service keeps them as the
-/// grid does: their real text, and our busy reply (dialog 20) to each.
+/// an IM before the restriction, then a burst the viewer masks, and the
+/// demo service keeps them as the grid does: their real text, and our busy
+/// reply (dialog 20) to each masked one.
 pub fn service_recvim() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:recvim")
 }
@@ -171,17 +172,41 @@ fn keep_live_row(from: Uuid, name: String, text: String, dialog: i32) {
     }
 }
 
-/// `service:recvim`: Nova's two live IMs, each kept by the demo service
-/// with its real text when it is sent.
-pub fn recvim_messages(agent: Uuid) -> Vec<NetEvent> {
+/// A live IM of Nova's, kept by the demo service with its real text when
+/// it is sent.
+fn live_message(agent: Uuid, text: &str) -> NetEvent {
+    keep_live_row(PEER, peer_name(), text.to_owned(), 0);
+    im(agent, text, false, 0)
+}
+
+/// `service:recvim`: Nova's IM before the restriction, shown as sent.
+pub fn recvim_before(agent: Uuid) -> NetEvent {
+    if let Ok(mut start) = RECVIM_START.lock() {
+        *start = Some(std::time::Instant::now());
+    }
+    live_message(agent, sentences()[1])
+}
+
+/// When `service:recvim`'s first IM was sent; the burst follows it.
+static RECVIM_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// The burst's IMs sent so far.
+static RECVIM_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `service:recvim`'s burst under `@recvim=n`, one IM at a time when it is
+/// due: three IMs 2 s apart, 8 s after the first one, as the grid test of
+/// #5246 sent them (the last one showed while the earlier IM took the first
+/// mask).
+pub fn recvim_burst(agent: Uuid) -> Option<NetEvent> {
+    use std::sync::atomic::Ordering;
+    let start = (*RECVIM_START.lock().ok()?)?;
+    let sent = RECVIM_SENT.load(Ordering::Relaxed);
     let s = sentences();
-    [s[2], s[3]]
-        .into_iter()
-        .map(|text| {
-            keep_live_row(PEER, peer_name(), text.to_owned(), 0);
-            im(agent, text, false, 0)
-        })
-        .collect()
+    let text = [s[2], s[3], s[4]].get(sent).copied()?;
+    if start.elapsed() < Duration::from_secs(8 + 2 * sent as u64) {
+        return None;
+    }
+    RECVIM_SENT.store(sent + 1, Ordering::Relaxed);
+    Some(live_message(agent, text))
 }
 
 /// `service:recvim`: an IM we send Nova is kept by the demo service too,
