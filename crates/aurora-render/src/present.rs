@@ -178,10 +178,20 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, conf
 /// made due instead of calling them (wgpu-core `configure_surface`): a
 /// readback the viewer goes on with would wait for ever. The same wait made
 /// first calls them, and leaves `configure`'s own only what another thread
-/// submits in between (the whole fix is in wgpu).
-pub(crate) fn try_configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
-    if let Err(e) = device.poll(wgpu::PollType::wait_indefinitely()) {
-        log::warn!("the wait before a swapchain: {e}");
+/// submits in between (the whole fix is in wgpu). That wait goes through
+/// [`DeviceLost::poll_with`](crate::device_lost::DeviceLost::poll_with), as
+/// wgpu panics in `poll` on a lost device: a device lost before or during it
+/// gives `Ok` without a configuration, left to the recovery as above.
+pub(crate) fn try_configure(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
+        None => return Ok(()),
+        Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
+        Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
     configure(surface, device, config);

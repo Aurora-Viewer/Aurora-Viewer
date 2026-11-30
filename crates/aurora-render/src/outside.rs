@@ -170,7 +170,14 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
 
 impl Surfaces {
     /// The openings and closings a packet carries, then its frames.
-    pub fn take(&mut self, device: &wgpu::Device, adapter: &wgpu::Adapter, format: wgpu::TextureFormat, packet: Packet) {
+    pub fn take(
+        &mut self,
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        lost: &crate::device_lost::DeviceLost,
+        packet: Packet,
+    ) {
         for change in packet.changes {
             match change {
                 Change::Open {
@@ -188,7 +195,7 @@ impl Surfaces {
                     };
                     // (kept only once configured: a surface wgpu refused
                     // panics at its first draw, `present::try_configure`)
-                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, &config).map(|()| config));
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
                         Ok(config) => {
                             log::info!(

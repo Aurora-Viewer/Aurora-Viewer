@@ -10875,7 +10875,8 @@ impl Backend {
         if self.lost.get() {
             return;
         }
-        self.outside.take(&self.device, &self.st_init.adapter, self.config.format, packet);
+        self.outside
+            .take(&self.device, &self.st_init.adapter, self.config.format, &self.lost, packet);
         let second_view = self.second_view_texture();
         let drawn = self.outside.draw(
             &self.device,
