@@ -1416,6 +1416,34 @@ mod tests {
         );
     }
 
+    /// #4964's "Copy to other groups": each group's window sends its own
+    /// notice (`GroupAction::SendNotice` with its group, app.rs), so each
+    /// group's list shows its own row at once, read from what was sent.
+    #[test]
+    fn a_notice_copied_to_another_group_is_listed_in_each_group() {
+        let mut mgr = GroupMgr::default();
+        let second = Uuid::from_u128(0x4964);
+        for (g, subject) in [(G, "Party"), (second, "Party (copy)")] {
+            mgr.add_sent_notice(
+                g,
+                SentNotice {
+                    subject: subject.into(),
+                    message: "Tonight at 8".into(),
+                    from: "Ann Resident".into(),
+                    attachment: None,
+                },
+            );
+        }
+        for (g, subject) in [(G, "Party"), (second, "Party (copy)")] {
+            let d = mgr.get(&g).expect("group");
+            let row = d.notices.as_ref().and_then(|l| l.first()).cloned().expect("listed at once");
+            assert_eq!(row.subject, subject);
+            assert_eq!(d.sent_notice(row.id).map(|n| n.subject.as_str()), Some(subject));
+            mgr.open_notice(g, row.id);
+            assert!(mgr.take_commands().is_empty(), "read from what was sent, never asked");
+        }
+    }
+
     /// #4964 review: a copy opens up to 10 windows in one frame; their
     /// member lists are asked one at a time, as LLGroupMgr does.
     #[test]
