@@ -347,7 +347,7 @@ impl ListingsUi {
             super::widgets::open_floater(ctx, WINDOW, &mut self.open);
         }
         panel.begin();
-        self.expanded.extend(panel.reveal());
+        self.expanded.extend(panel.take_reveal());
         let work = super::layout::work_area(ctx);
         let size = DEFAULT_SIZE.min(work.size() - Vec2::splat(2.0 * super::layout::GAP)).max(MIN_SIZE);
         let default = Rect::from_min_size((work.center() - size * 0.5).round(), size);

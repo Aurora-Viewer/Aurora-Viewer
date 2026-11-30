@@ -81,18 +81,17 @@ pub(super) fn restrict(c: &mut context_catalog::Catalog, inv: &Inventory, id: Uu
 
 impl InventoryUi {
     /// A folder just created under the Marketplace listings (`id`, the
-    /// server's; `client`, the id the change asked for) is selected in the
-    /// listings window; its name opens for editing when the change was a
-    /// New Folder (`rename`, or the window's own "+", which leaves its mark
-    /// in that window's `new_folder`), never for a paste or a drop.
-    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, client: Uuid, id: Uuid, rename: bool) -> bool {
+    /// server's) is selected in the listings window; its name opens for
+    /// editing when the change was a New Folder or Create folder from
+    /// selection (`rename`), never for a paste or a drop.
+    pub(crate) fn select_created_listing(&mut self, inv: &Inventory, id: Uuid, rename: bool) -> bool {
         if !crate::world::marketplace::root(inv).is_some_and(|root| rules::under(inv, id, root)) {
             return false;
         }
         let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) else {
             return false;
         };
-        if window.state.new_folder.take() == Some(client) || rename {
+        if rename {
             window.state.begin_rename(inv, id);
         } else {
             window.state.show_created(inv, id);
@@ -127,6 +126,12 @@ impl InventoryUi {
         self.clipboard.clone_from(&window.state.clipboard);
         self.cut = window.state.cut;
         self.consume_clipboard |= std::mem::take(&mut window.state.consume_clipboard);
+        // the window's changes are sent from the main inventory's pane: a New
+        // Folder's mark (its "+", its menu, Ctrl+Shift+N) goes there, to be
+        // taken with the change it belongs to (`submit_inventory_edit`)
+        if let Some(id) = window.state.new_folder.take() {
+            self.new_folder = Some(id);
+        }
         self.windows.push(window);
     }
 }
@@ -137,8 +142,10 @@ impl Panel<'_> {
         self.state.visible.clear();
     }
 
-    pub fn reveal(&self) -> impl Iterator<Item = Uuid> + '_ {
-        self.state.reveal_path.iter().copied()
+    /// The ancestors of a row just revealed (`show_created`), to open once:
+    /// taken, so that the user can close them again.
+    pub fn take_reveal(&mut self) -> HashSet<Uuid> {
+        std::mem::take(&mut self.state.reveal_path)
     }
 
     pub fn rename(&mut self, ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid) -> bool {

@@ -903,7 +903,8 @@ pub struct InventoryUi {
     /// The pending change's folder is shown that way (`show_created`).
     pub created_in_all: bool,
     /// Client folder ID of a New Folder command (`context::new_folder`, the
-    /// Marketplace listings' "+"): the one kind of created folder whose name
+    /// Marketplace listings' "+") or of Create folder from selection
+    /// (`context::submit_named`): the one kind of created folder whose name
     /// opens for editing (`finish_created`).
     pub new_folder: Option<Uuid>,
     /// The pending change's folder is `new_folder`'s.
@@ -1363,17 +1364,18 @@ impl InventoryUi {
 
     /// The change `expect_created` saw was accepted (`created`: the
     /// server's ids of its new folders): its folder is selected, in the
-    /// Marketplace listings window for a listing. Only a New Folder's opens
-    /// its name for editing: Firestorm asks for that (`setNeedsAutoRename`)
-    /// for what a New menu creates (menu_create_inventory_item,
+    /// Marketplace listings window for a listing. Only a New Folder's, or
+    /// Create folder from selection's, opens its name for editing:
+    /// Firestorm asks for that (`setNeedsAutoRename`) for what a New menu
+    /// creates (menu_create_inventory_item,
     /// indra/newview/llviewerinventory.cpp; the Marketplace listings' "+",
     /// llfloatermarketplacelistings.cpp), never for a pasted, dropped or
     /// copied folder, whatever it holds (#5375).
     pub fn finish_created(&mut self, inv: &Inventory, created: &HashMap<Uuid, Uuid>) {
-        let Some((client, id)) = self.created_selection.and_then(|client| Some((client, *created.get(&client)?))) else {
+        let Some(id) = self.created_selection.and_then(|client| created.get(&client).copied()) else {
             return;
         };
-        if self.select_created_listing(inv, client, id, self.created_rename) {
+        if self.select_created_listing(inv, id, self.created_rename) {
             return;
         }
         self.show_created(inv, id);
@@ -4861,22 +4863,40 @@ mod tests {
                 window.state.new_folder = Some(*client);
             }
             st.put_listings_panel(window);
-            st.expect_created(&change, None, None);
+            // the window's changes are sent from the main pane, which takes
+            // the mark with the change (`submit_inventory_edit`)
+            let new_folder = std::mem::take(&mut st.new_folder);
+            st.expect_created(&change, None, new_folder);
+            // a second "+" while the first is on its way: refused, its mark
+            // taken with it, the first one's rename kept
+            let mut window = st.take_listings_panel();
+            window.state.new_folder = Some(Uuid::new_v4());
+            st.put_listings_panel(window);
+            assert!(
+                std::mem::take(&mut st.new_folder).is_some(),
+                "the second mark reaches the main pane"
+            );
             // the server's id differs from the one the change asked for
             let id = Uuid::new_v4();
             folder(&mut inv, id, listings, "Listing", -1);
             inv.generation += 1;
             st.finish_created(&inv, &HashMap::from([(*client, id)]));
-            let panel = &st
-                .windows
-                .iter()
-                .find(|w| w.id == listings::PANEL)
-                .expect("the listings window")
-                .state;
+            let mut window = st.take_listings_panel();
+            let panel = &mut window.state;
             assert_eq!(panel.selected, Some(id));
             assert_eq!(panel.rename.as_ref().map(|r| r.id), plus.then_some(id), "plus: {plus}");
             assert!(panel.new_folder.is_none(), "used once");
             assert!(st.rename.is_none() && st.selected.is_none(), "the main inventory is left as it was");
+            // the listing's ancestors open once, and can be closed again
+            let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+            let mut listings_panel = listings::Panel {
+                state: panel,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            assert_eq!(listings_panel.take_reveal().contains(&listings), !plus, "plus: {plus}");
+            assert!(listings_panel.take_reveal().is_empty(), "taken once");
         }
     }
 
