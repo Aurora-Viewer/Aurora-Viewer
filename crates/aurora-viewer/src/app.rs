@@ -9693,14 +9693,12 @@ impl App {
     /// Preflight before UI/simulation side effects, including offline demos.
     fn request_user_teleport(&mut self, command: NetCommand, dest: String, show_progress: bool) -> bool {
         if self.user_teleport_allowed(&command) {
-            if matches!(command, NetCommand::TeleportHome) {
-                // LLAgent::teleportViaLandmark with no landmark (home):
-                // resetView before the request, so a home inside the region
-                // brings the camera back even with "Return after teleporting"
-                // off
-                self.camera
-                    .reset_view(&mut self.world.agent, &self.settings.camera, true, false, false, false);
-            }
+            // A visible difference from Firestorm: LLAgent::teleportViaLandmark
+            // calls resetView before a teleport home (a null landmark), and
+            // no other. Aurora's follow camera orbits without turning the
+            // avatar, so that reset turned the avatar to the camera just
+            // before it left. Home is an ordinary teleport here: the camera
+            // and the facing follow the arrival, like any other.
             self.begin_teleport(dest, show_progress);
             self.send(command);
             true
