@@ -8,6 +8,9 @@
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits
 //     originally LGPL 2.1 or later
+//   newview/llskinningutil.cpp
+//     Copyright (C) 2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
