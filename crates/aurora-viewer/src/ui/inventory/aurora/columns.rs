@@ -295,25 +295,20 @@ pub(super) fn sidebar(ui: &mut egui::Ui, p: &Palette, area: Rect, pane: f32, lay
         egui::pos2(area.left() + width, area.top()),
         egui::pos2(area.left() + width + 8.0, area.bottom()),
     );
-    let response = ui
-        .interact(hit, ui.scope_id().with("inventory_sidebar_resize"), Sense::click_and_drag())
-        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
-        .on_hover_text(aurora_i18n::tr!("inventory-resize-sidebar"));
+    let response = widgets::splitter(
+        ui,
+        p,
+        hit,
+        ui.scope_id().with("inventory_sidebar_resize"),
+        aurora_i18n::tr!("inventory-resize-sidebar"),
+    );
     #[cfg(test)]
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("inventory_sidebar_handle"), hit));
-    if response.hovered() || response.dragged() {
-        ui.painter().vline(
-            hit.center().x,
-            hit.y_range(),
-            widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet_light)),
-        );
-    }
     if response.double_clicked() {
         prefs.sidebar_width = 0;
         default.clamp(140.0, max)
-    } else if response.dragged() && response.drag_delta().x != 0.0 {
-        let width = (width + response.drag_delta().x).clamp(140.0, max);
+    } else if let Some(width) = widgets::splitter_width(ui, &response, width, false, 140.0, max) {
         prefs.sidebar_width = width.round() as u16;
         width
     } else {
@@ -353,8 +348,7 @@ pub(super) fn details(ui: &mut egui::Ui, p: &Palette, area: Rect, prefs: &mut Ex
     if response.double_clicked() {
         prefs.details_width = 0;
         DEFAULT.clamp(MIN, max)
-    } else if response.dragged() && response.drag_delta().x != 0.0 {
-        let width = (width - response.drag_delta().x).clamp(MIN, max);
+    } else if let Some(width) = widgets::splitter_width(ui, &response, width, true, MIN, max) {
         prefs.details_width = width.round() as u16;
         width
     } else {
