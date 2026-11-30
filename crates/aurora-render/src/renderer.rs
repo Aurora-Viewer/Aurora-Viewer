@@ -8547,6 +8547,10 @@ impl Backend {
     /// try: otherwise a card with room for one set but not two would refuse
     /// every try.
     fn rebuild_targets(&mut self) {
+        // (FSR frame generation's pacing thread ended first: it polls the
+        // device beside this work, `quiet_fsr_fg`; the next frame starts it
+        // again at the targets' new size)
+        self.quiet_fsr_fg();
         // (a renderer waiting for its remake draws no world: its targets
         // stay small and the notice stays, whatever asks for them)
         if self.remake {
@@ -11458,6 +11462,11 @@ impl Backend {
             // `MainThread::reflex_sleep`)
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             {
+                // (FSR frame generation's pacing thread first, which holds
+                // the window's surface: DLSS's presenter takes it alone)
+                if self.fg_on() {
+                    self.quiet_fsr_fg();
+                }
                 self.sync_fg_presenter();
                 let token = self.fg_presenter.as_mut().and_then(|p| {
                     p.begin(index);

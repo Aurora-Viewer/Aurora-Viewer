@@ -10063,6 +10063,7 @@ perf-drawn-ms = 描画{ $ms } ms
 monitor-fps-shown = { $fps }ＦＰＳ／{ $shown }
 fg-tag = FG
 fg-tag-tip = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＤＬＳＳが１つ作ります。
+fg-tag-tip-fsr = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＦＳＲが１つ作ります。
 monitor-unit-ms-frame = ㎳/フレーム
 monitor-tile-gpu-sub = 影{ $shadows }・オブジェクト{ $objects }
 monitor-peak = ピーク{ $value }

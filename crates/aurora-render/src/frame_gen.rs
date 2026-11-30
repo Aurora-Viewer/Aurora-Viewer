@@ -233,14 +233,10 @@ impl Pyramid {
                     src_size: [src.0 as i32, src.1 as i32],
                     dst_size: [dst.0 as i32, dst.1 as i32],
                 };
-                let buffer = wgpu::util::DeviceExt::create_buffer_init(
-                    device,
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some(label),
-                        contents: bytemuck::bytes_of(&u),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    },
-                );
+                // (wgpu's `create_buffer_init` panics on a buffer the memory
+                // refused: this one comes back invalid, and the error scope
+                // around the set says so, gpu_alloc.rs)
+                let buffer = crate::gpu_alloc::buffer_init(device, label, bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
                 (buffer, dst)
             })
             .collect();
@@ -362,14 +358,7 @@ impl Flow {
                         [0, 0]
                     },
                 };
-                wgpu::util::DeviceExt::create_buffer_init(
-                    device,
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("frame gen flow level"),
-                        contents: bytemuck::bytes_of(&u),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    },
-                )
+                crate::gpu_alloc::buffer_init(device, "frame gen flow level", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM)
             })
             .collect();
         Flow {
@@ -841,30 +830,32 @@ impl FrameGen {
                 log::warn!("frame gen: out of video memory for the pacing thread's images");
                 return None;
             }
+            if !presenter.running() {
+                // (no thread to present them: the window presents its own)
+                log::warn!("frame gen: the pacing thread could not be started");
+                return None;
+            }
             self.presenter = Some(presenter);
         }
         self.presenter.as_mut().map(|p| p.target(frame))
     }
 
-    /// With `present`, at the end of frame `frame`, drawn into
-    /// `present_target`: the generated frame and the real one to the pacing
-    /// thread.
     /// What frame generation adds to the input's way to the screen (ms):
     /// the real image is presented half a frame after the generated one.
     pub(crate) fn added_latency_ms(&self) -> f32 {
         self.presenter.as_ref().map_or(0.0, |p| p.added_ms())
     }
 
-    /// Whether a generated frame goes before the real one.
-    pub(crate) fn present(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: u64) -> bool {
+    /// At the end of frame `frame`, drawn into `present_target`: the
+    /// generated frame, if one was made, and the real one to the pacing
+    /// thread.
+    pub(crate) fn present(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: u64) {
         let generated = self.generated.take();
         let Some(pr) = self.presenter.as_mut() else {
-            return false;
+            return;
         };
         let picture = generated.and_then(|slot| self.sized.as_ref().map(|s| (&s.result.1, &s.scene[slot].1)));
-        let shown = picture.is_some();
         pr.present(device, queue, frame, picture);
-        shown
     }
 
     fn wanted(&self, frame: u64) -> bool {

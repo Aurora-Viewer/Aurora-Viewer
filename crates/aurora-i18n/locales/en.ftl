@@ -10179,6 +10179,7 @@ perf-drawn-ms = drawn { $ms } ms
 monitor-fps-shown = { $fps } FPS/{ $shown }
 fg-tag = FG
 fg-tag-tip = Frame generation shows these frames: DLSS makes one between each two the viewer draws.
+fg-tag-tip-fsr = Frame generation shows these frames: FSR makes one between each two the viewer draws.
 monitor-unit-ms-frame = ms per frame
 monitor-tile-gpu-sub = Shadows { $shadows } · objects { $objects }
 monitor-peak = peak { $value }

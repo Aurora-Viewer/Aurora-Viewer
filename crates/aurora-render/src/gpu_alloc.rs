@@ -340,8 +340,6 @@ fn invalid_for_memory(line: &str) -> bool {
             .any(|kind| line.starts_with(kind))
 }
 
-/// The error's reason (wgpu's text spreads over several lines, the last
-/// one says most).
 /// What the error scopes around one object caught: its refusal, noted as
 /// the memory's ([`note_full`]) only when it is (an object come back
 /// invalid for another reason turns nothing off).
@@ -361,6 +359,8 @@ fn note_if_memory(oom: Option<&wgpu::Error>, invalid: Option<&wgpu::Error>) {
     }
 }
 
+/// The error's reason (wgpu's text spreads over several lines, the last
+/// one says most).
 fn reason(text: &str) -> String {
     let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines.last().map_or_else(|| text.trim().to_owned(), |l| (*l).to_owned())

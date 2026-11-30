@@ -1,4 +1,4 @@
-// Optical flow for frame interpolation (prototype): AMD FidelityFX Optical
+// Optical flow for FSR frame generation's interpolation: AMD FidelityFX Optical
 // Flow 1.1.2, ported to WGSL from the FidelityFX SDK 1.1.4
 // (sdk/include/FidelityFX/gpu/opticalflow/; Copyright (C) 2024 Advanced
 // Micro Devices, Inc., MIT licence, see NOTICE.md and

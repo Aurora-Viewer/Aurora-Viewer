@@ -1,4 +1,4 @@
-// Frame interpolation (prototype): AMD FidelityFX Frame Interpolation 1.1.3,
+// FSR frame generation's interpolation: AMD FidelityFX Frame Interpolation 1.1.3,
 // ported to WGSL from the FidelityFX SDK 1.1.4
 // (sdk/include/FidelityFX/gpu/frameinterpolation/; Copyright (C) 2024
 // Advanced Micro Devices, Inc., MIT licence, see NOTICE.md and

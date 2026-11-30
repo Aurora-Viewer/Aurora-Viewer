@@ -289,16 +289,15 @@ impl Presenter {
             label: Some("frame gen present"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/frame_gen_present.wgsl").into()),
         });
-        let uniform = wgpu::util::DeviceExt::create_buffer_init(
+        // (not wgpu's `create_buffer_init`, which panics on a refused buffer)
+        let uniform = crate::gpu_alloc::buffer_init(
             device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("frame gen present"),
-                contents: bytemuck::bytes_of(&PresentU {
-                    srgb_target: u32::from(format.is_srgb()),
-                    pad: [0; 3],
-                }),
-                usage: wgpu::BufferUsages::UNIFORM,
-            },
+            "frame gen present",
+            bytemuck::bytes_of(&PresentU {
+                srgb_target: u32::from(format.is_srgb()),
+                pad: [0; 3],
+            }),
+            wgpu::BufferUsages::UNIFORM,
         );
         let reals: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen real", format, size));
         let composed: [_; SLOTS] = std::array::from_fn(|_| image(device, "frame gen composed", format, size));
@@ -470,6 +469,11 @@ impl Presenter {
 }
 
 impl Presenter {
+    /// Whether the pacing thread runs (it could not be started otherwise).
+    pub(crate) fn running(&self) -> bool {
+        self.jobs.is_some()
+    }
+
     /// What frame generation adds to the input's way to the screen (ms).
     pub(crate) fn added_ms(&self) -> f32 {
         self.added_us.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
@@ -560,7 +564,9 @@ static RATES: Mutex<Option<(Instant, f32, f32)>> = Mutex::new(None);
 pub(crate) fn rates() -> Option<(f32, f32)> {
     let rates = *RATES.lock().ok()?;
     rates
-        .filter(|(at, shown, _)| at.elapsed() < Duration::from_secs(2) && *shown > 0.0)
+        // (frames generated: more shown than drawn; none while every frame
+        // resets the interpolation, or nothing is generated)
+        .filter(|(at, shown, drawn)| at.elapsed() < Duration::from_secs(2) && *shown > *drawn)
         .map(|(_, shown, drawn)| (shown, drawn))
 }
 
@@ -599,16 +605,26 @@ impl Pacer {
     /// polled now and then, without blocking, so that the frames' times are
     /// the GPU's (a late stamp would stretch the measured interval, then the
     /// sleeps, then the interval again).
-    fn poll(&self) {
-        let _ = crate::device_lost::poll_guarded(&self.device, wgpu::PollType::Poll);
+    ///
+    /// Not while a surface is being configured (`present::SWAPCHAIN` held:
+    /// the main window's, a window outside it, the VR mirror): wgpu waits
+    /// for the whole device there, and NVIDIA's driver faulted once in a
+    /// poll beside such work (renderer.rs `quiet_fsr_fg`). False once the
+    /// device is lost.
+    fn poll(&self) -> bool {
+        let _configuring = match crate::present::SWAPCHAIN.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+        };
+        crate::device_lost::poll_guarded(&self.device, wgpu::PollType::Poll).is_some()
     }
 
-    /// Until `done` is set, the device polled without blocking: a blocking
-    /// wait on the device holds its locks and would stall the render
-    /// thread's submits (pacing.rs).
-    /// The time the queue was through it (not the time this thread looked:
-    /// a pacing thread running late must not push its aims later still).
-    /// `None` when it is not through after `GPU_WAIT_LIMIT` or the device
+    /// The time wgpu's queue was through `done` (not the time this thread
+    /// looked: a pacing thread running late must not push its aims later
+    /// still), waited for with the device polled without blocking: a
+    /// blocking wait on the device holds its locks and would stall the
+    /// render thread's submits. `None` when it is not through after `GPU_WAIT_LIMIT` or the device
     /// is lost: the second queue must not copy an image the first is still
     /// drawing (its layout is not yet the one the copy says), so that frame
     /// is not shown.
@@ -622,7 +638,7 @@ impl Pacer {
                 log::warn!("frame gen: a frame not through after {GPU_WAIT_LIMIT:?}, not shown");
                 break None;
             }
-            if crate::device_lost::poll_guarded(&self.device, wgpu::PollType::Poll).is_none() {
+            if !self.poll() {
                 break None;
             }
             if let Some(at) = done.get() {

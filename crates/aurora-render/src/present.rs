@@ -156,6 +156,12 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// swapchain again, which no queue may be used beside.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    configure_locked(surface, device, config);
+}
+
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
+/// paused, the surface configured (also [`configure_main`]'s).
+fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
@@ -212,11 +218,10 @@ pub(crate) fn try_configure(
 /// presenting on that swapchain (frame_gen_present.rs).
 pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-    RECREATIONS.fetch_add(1, Ordering::Relaxed);
     MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
     MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
     MAIN_OUTDATED.store(false, Ordering::Relaxed);
-    surface.configure(device, config);
+    configure_locked(surface, device, config);
 }
 
 /// Held while a surface is configured, and by frame generation's pacing

@@ -10184,6 +10184,7 @@ perf-drawn-ms = dessin { $ms } ms
 monitor-fps-shown = { $fps } i/s/{ $shown }
 fg-tag = FG
 fg-tag-tip = La génération d'images affiche ces images : DLSS en crée une entre chaque paire que la visionneuse dessine.
+fg-tag-tip-fsr = La génération d'images affiche ces images : FSR en crée une entre chaque paire que la visionneuse dessine.
 monitor-unit-ms-frame = ms par image
 monitor-tile-gpu-sub = Ombres { $shadows } · objets { $objects }
 monitor-peak = pic { $value }
