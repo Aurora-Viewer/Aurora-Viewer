@@ -81,9 +81,10 @@ pub(super) fn restrict(c: &mut context_catalog::Catalog, inv: &Inventory, id: Uu
 
 impl InventoryUi {
     /// A folder just created under the Marketplace listings (`id`, the
-    /// server's) is selected in the listings window; its name opens for
-    /// editing when the change was a New Folder or Create folder from
-    /// selection (`rename`), never for a paste or a drop.
+    /// server's) is selected in the listings window, its parents opened so
+    /// that it shows; its name opens for editing when the change was a New
+    /// Folder or Create folder from selection (`rename`), never for a paste
+    /// or a drop.
     pub(crate) fn select_created_listing(&mut self, inv: &Inventory, id: Uuid, rename: bool) -> bool {
         if !crate::world::marketplace::root(inv).is_some_and(|root| rules::under(inv, id, root)) {
             return false;
@@ -91,10 +92,9 @@ impl InventoryUi {
         let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) else {
             return false;
         };
+        window.state.show_created(inv, id);
         if rename {
             window.state.begin_rename(inv, id);
-        } else {
-            window.state.show_created(inv, id);
         }
         true
     }
@@ -183,6 +183,11 @@ impl Panel<'_> {
 
     pub fn finish(&mut self, ctx: &egui::Context, inv: &Inventory) {
         finish_hidden_rename(inv, self.state, &mut self.actions);
+        // a row revealed but not drawn (another tab, the filter): not
+        // scrolled to later, when the user next shows it
+        if self.state.reveal.is_some_and(|id| !self.state.visible.contains(&id)) {
+            self.state.reveal = None;
+        }
         self.state.menu_editor.finish_inventory_frame(ctx, &mut self.prefs.context_menus);
     }
 

@@ -401,9 +401,8 @@ impl App {
         undo: Undo,
     ) {
         // a "+" New Folder's marks go with this change only, sent or not
-        let pane = self.inventory_pane(editor);
-        let in_all = std::mem::take(&mut pane.new_folder_in_all);
-        let rename = pane.take_new_folder(&change);
+        let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
+        let rename = take_new_folder(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor, &change);
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -1459,10 +1458,66 @@ fn pane_of<'a>(
     }
 }
 
+/// Whether `change` is a New Folder whose name opens for editing
+/// (`InventoryUi::take_new_folder`): its mark is taken from the pane that
+/// sent it, or from its folder window when that window was closed while the
+/// Marketplace listings asked about the change, since the main window then
+/// answers for it (`pane_of`).
+fn take_new_folder(
+    main: &mut crate::ui::inventory::InventoryUi,
+    dual: &mut crate::ui::inventory::InventoryUi,
+    editor: Uuid,
+    change: &aurora_net::inventory::operations::Mutation,
+) -> bool {
+    let closed = main
+        .windows
+        .iter_mut()
+        .filter(|w| !editor.is_nil() && w.id == editor && !w.open)
+        .any(|w| w.state.take_new_folder(change));
+    closed || pane_of(main, dual, editor).take_new_folder(change)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
+
+    /// A New Folder's mark is found in its folder window, open or closed
+    /// while the Marketplace listings asked about it, and taken once.
+    #[test]
+    fn a_new_folder_keeps_its_mark_when_its_window_closes() {
+        use crate::ui::inventory::InventoryWindow;
+        use aurora_net::inventory::operations::{Mutation, Operation};
+        let (window, client) = (Uuid::from_u128(7), Uuid::from_u128(70));
+        let change = Mutation {
+            operations: vec![Operation::Folder {
+                id: client,
+                parent: Uuid::from_u128(1),
+                name: "New Folder".into(),
+                type_default: -1,
+            }],
+            ..Default::default()
+        };
+        for open in [true, false] {
+            let mut main = InventoryUi::default();
+            let mut dual = InventoryUi::dual_pane();
+            let mut state = InventoryUi::default();
+            state.new_folders.insert(client);
+            main.windows.push(InventoryWindow {
+                id: window,
+                root: Uuid::from_u128(1),
+                additional: false,
+                state: Box::new(state),
+                open,
+            });
+            assert!(take_new_folder(&mut main, &mut dual, window, &change), "open: {open}");
+            assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, open: {open}");
+            assert!(
+                !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
+                "the main window has none"
+            );
+        }
+    }
 
     /// The main window's actions (nil editor) never reach the right pane,
     /// even before it was ever drawn; the right pane's reach only it.

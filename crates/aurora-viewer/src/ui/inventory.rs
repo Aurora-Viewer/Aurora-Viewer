@@ -4940,7 +4940,9 @@ mod tests {
             assert_eq!(panel.rename.as_ref().map(|r| r.id), plus.then_some(id), "plus: {plus}");
             assert!(panel.new_folders.is_empty() && st.new_folders.is_empty(), "used once");
             assert!(st.rename.is_none() && st.selected.is_none(), "the main inventory is left as it was");
-            // the listing's ancestors open once, and can be closed again
+            // the new folder's parents open once, a "+" New Folder's too (its
+            // rename row is drawn only in an open folder), and can be closed
+            // again
             let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
             let mut listings_panel = listings::Panel {
                 state: panel,
@@ -4948,7 +4950,7 @@ mod tests {
                 facts: &facts,
                 actions: Vec::new(),
             };
-            assert_eq!(listings_panel.take_reveal().contains(&listings), !plus, "plus: {plus}");
+            assert!(listings_panel.take_reveal().contains(&listings), "plus: {plus}");
             assert!(listings_panel.take_reveal().is_empty(), "taken once");
         }
     }
@@ -4992,6 +4994,36 @@ mod tests {
         }
         assert!(offset > 70.0 * 20.0, "the row is in view: {offset}");
         assert!(st.reveal.is_none(), "once, so the list can be scrolled away again");
+    }
+
+    #[test]
+    fn a_listing_revealed_on_another_tab_is_not_scrolled_to_later() {
+        // a listing pasted while the listings window shows another tab, or a
+        // filter it does not match: its row is not drawn, and the list does
+        // not jump to it when the user next shows it
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let (inv, ctx) = (Inventory::default(), egui::Context::default());
+        let pasted = Uuid::from_u128(80);
+        for drawn in [false, true] {
+            let mut st = InventoryUi {
+                reveal: Some(pasted),
+                ..Default::default()
+            };
+            let mut panel = listings::Panel {
+                state: &mut st,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            panel.begin();
+            // the rows of this frame (`Panel::rename` is asked for each one)
+            panel.state.visible.extend((0..10u128).map(Uuid::from_u128));
+            if drawn {
+                panel.state.visible.push(pasted);
+            }
+            panel.finish(&ctx, &inv);
+            assert_eq!(st.reveal.is_some(), drawn, "drawn: {drawn}");
+        }
     }
 
     #[test]
