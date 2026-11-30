@@ -4925,6 +4925,13 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                if !self.demo
+                    && let Some(account) = self.legacy_lists_account()
+                {
+                    self.world
+                        .tp_storage
+                        .start_initial_import(account, self.world.chat_log.legacy_apps());
+                }
                 // LLFloaterPermsDefault::sendInitialPerms: posted once the
                 // region's capabilities are in, set on new prims until then
                 let objects = self.settings.inventory.creation_permissions;
@@ -22867,6 +22874,15 @@ impl App {
                             self.settings.tp_history_zone = zone;
                             self.settings.save();
                         }
+                        PlacesAction::ImportLegacyHistory => self.open_teleport_history_import(None),
+                        PlacesAction::ChooseLegacyHistoryFolder => {
+                            if self.world.login.is_some() {
+                                self.choose_folder(
+                                    ui::options::Folder::LegacyTeleports(self.world.agent_id),
+                                    ui::options::FolderChoice::Pick,
+                                );
+                            }
+                        }
                     }
                 }
                 // "Search"
@@ -24280,6 +24296,7 @@ impl ApplicationHandler for App {
                 }
                 self.places_ui.aurora.demo_open = demo_how.split(',').any(|w| w == "open");
                 self.places_ui.demo_classic = demo_how.split(',').any(|w| w == "classic");
+                self.places_ui.demo_import_menu = demo_tab == "history" && demo_how.split(',').any(|w| w == "import-menu");
                 self.places_ui.demo_zone = demo_how.split(',').find_map(|w| match w {
                     "utc" => Some(crate::settings::HistoryZone::Utc),
                     "local" => Some(crate::settings::HistoryZone::Local),
@@ -26768,7 +26785,7 @@ impl ApplicationHandler for App {
                         o.click_action = crate::interaction::code::IGNORE;
                     }
                 }
-                if mode == "media" {
+                if matches!(mode.as_str(), "media" | "media-scale") {
                     let item = self.demo_hud_media(crate::demo::demo_media_page());
                     self.demo_worn_item(item, self.world.agent_id);
                 }

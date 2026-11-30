@@ -1260,6 +1260,7 @@ import-settings-title = Paramètres d’import
 import-texture = Texture
 import-sound = Son
 import-sound-volume = Volume d’import
+import-sound-seek = Déplacer la tête de lecture de l’aperçu
 import-sound-split = Découper en morceaux
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } morceaux · { $first } … { $last }
@@ -1387,6 +1388,10 @@ import-sound-info = { $duration } s · { $channels } { $channels ->
     [one] canal
     *[other] canaux
     } · { $bits } bits
+import-sound-mp3-info = MP3 · { $duration } s · { $channels } { $channels ->
+    [one] canal
+    *[other] canaux
+    }
 import-sound-conversion = Envoi en Vorbis mono à 44 100 Hz.
 import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] articulation
@@ -9258,6 +9263,12 @@ ui-places-all = Tous les lieux
 ui-places-all-hint = Repères, favoris et lieux visités
 ui-places-favorites-hint = Glissez pour changer l’ordre de la barre des favoris
 ui-places-history = Historique
+ui-places-legacy-history-import = Importer depuis les Legacy Viewers détectés
+ui-places-legacy-history-folder = Choisir le dossier du Legacy Viewer…
+ui-places-legacy-history-imported-at-login = { $count ->
+    [one] Un lieu importé depuis l’historique du Legacy Viewer à la connexion.
+   *[other] { $count } lieux importés depuis l’historique du Legacy Viewer à la connexion.
+    }
 ui-places-history-hint = Chaque téléportation, du plus récent au plus ancien
 ui-places-folder-hint = Dossier de repères
 ui-places-folders = Dossiers de repères
@@ -16297,7 +16308,7 @@ ui-options-legacy-lists-help = Ajoute l'historique des téléportations, la list
 ui-options-legacy-lists-button = Importer depuis le Legacy Viewer…
 ui-options-legacy-lists-no-account = Connectez-vous pour importer les listes de ce compte.
 ui-options-legacy-lists-title = Importer depuis le Legacy Viewer
-ui-options-legacy-lists-text = Tout est ajouté aux listes de ce compte et rien n'est retiré ici. Ce que nomme la liste noire des ressources quitte le monde aussitôt. Importer à nouveau ramène ce que vous avez retiré ici.
+ui-options-legacy-lists-policy = Cette fenêtre ajoute les listes sélectionnées à ce compte. L’historique de téléportation peut aussi être importé automatiquement une seule fois, à la première connexion éligible à Second Life. Les anciennes visites supprimées restent supprimées. Réimporter les autres listes peut restaurer des entrées supprimées. Les objets de la liste noire importée quittent aussitôt le monde.
 ui-options-legacy-lists-searching = Recherche des dossiers du Legacy Viewer…
 ui-options-legacy-lists-none = Aucun dossier du Legacy Viewer contenant des listes n'a été trouvé pour ce compte.
 ui-options-legacy-lists-teleports = Historique des téléportations ({ $count })
