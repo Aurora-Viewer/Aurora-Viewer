@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/lldrawpoolavatar.cpp, newview/lldrawpoolavatar.h,
+//   newview/llfloatermap.cpp, newview/llfloatermap.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/lltracker.cpp, newview/lltracker.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewerregion.cpp, newview/llworld.cpp, newview/llworld.h,
+//   newview/llworldmapview.cpp, newview/llworldmapview.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2001-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fspanelradar.cpp, newview/fspanelradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/llnetmap.cpp, newview/llviewerregion.cpp
+//     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Mini-map (LLNetMap): the map server tile under each connected region,
 //! rasterized objects and parcel lines refreshed a few times a second,
 //! avatars with above / below markers, the camera cone, chat rings,
@@ -157,6 +185,9 @@ pub struct MiniMap {
     popup: Option<((f64, f64), Vec<Uuid>)>,
     /// Shift + drag pan in progress.
     dragging: bool,
+    /// Avatars ringed as selected: the People window's map only
+    /// (LLNetMap::setSelected), the floater never sets them.
+    selected: Vec<Uuid>,
 }
 
 /// Map frame: global meters <-> screen points around the camera.
@@ -220,7 +251,7 @@ pub fn avatars(world: &World) -> Vec<(Uuid, Vec3, bool)> {
     let mut out: Vec<(Uuid, Vec3, bool)> = Vec::new();
     for (idx, o) in world.objects.avatars() {
         if o.full_id != world.agent_id
-            && !world.is_mirror(&o.full_id)
+            && !world.is_local_copy(&o.full_id)
             && let Some((p, _, _)) = Scene::object_transform(world, idx, now, 0)
         {
             out.push((o.full_id, p, true));
@@ -268,29 +299,33 @@ fn formatted_avatar_name(
     }
 }
 
-/// A coarse position alone is not evidence that the resident is visible.
-/// A name kept from an earlier encounter cannot establish that either.
-fn visible_avatar<'w>(world: &'w World, id: &Uuid) -> Option<&'w crate::world::objects::Object> {
-    let index = world.objects.index_of_uuid(id)?;
-    let object = world.objects.get(index)?;
-    (object.is_avatar() && world.parcel_object_visible(index)).then_some(object)
-}
-
-fn fallback_name(world: &World, object: &crate::world::objects::Object) -> Option<String> {
-    object
-        .display_name()
+/// The name of a dot while the display-name cache has none: the avatar's
+/// name values when it is loaded, else its legacy name (UUIDNameReply).
+/// Every dot counts, loaded or only known by its coarse location: the Legacy
+/// Viewer names, colours and offers actions for every avatar
+/// LLWorld::getAvatars returns (LLNetMap::draw, handleToolTipAgent and
+/// handleRightMouseDown, indra/newview/llnetmap.cpp), a private parcel's or
+/// one beyond the draw distance included. Parcel privacy hides the avatar
+/// in the world, not on the map (the simulator still sends its location).
+fn fallback_name(world: &World, id: &Uuid) -> Option<String> {
+    world
+        .objects
+        .index_of_uuid(id)
+        .and_then(|index| world.objects.get(index))
+        .filter(|object| object.is_avatar())
+        .and_then(|object| object.display_name())
         .filter(|name| !name.is_empty())
-        .or_else(|| world.social.names.get(&object.full_id).filter(|name| !name.is_empty()).cloned())
+        .or_else(|| world.social.names.get(id).filter(|name| !name.is_empty()).cloned())
 }
 
-/// The colour of a visible avatar's dot: LLNetMap::getAvatarColor (its mark,
-/// its contact set, its relation), or the others' colour while RLVa or the
-/// name settings hide its name (LLNetMap::draw, indra/newview/llnetmap.cpp).
+/// The colour of an avatar's dot: LLNetMap::getAvatarColor (its mark, its
+/// contact set, its relation), or the others' colour while RLVa or the name
+/// settings hide its name (LLNetMap::draw, indra/newview/llnetmap.cpp).
 /// The Dev Toolbox's hitboxes take it too, as LLDrawPoolAvatar::renderAvatars
 /// does (stricter there: the Legacy Viewer's hitbox does not ask RLVa).
-pub(crate) fn avatar_color(world: &World, id: &Uuid, object: &crate::world::objects::Object) -> Color32 {
+pub(crate) fn avatar_color(world: &World, id: &Uuid) -> Color32 {
     if names_allowed(world, id) {
-        super::colors::map_color(world, id, &fallback_name(world, object).unwrap_or_default())
+        super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default())
     } else {
         super::colors::c(super::colors::get().map_other)
     }
@@ -300,19 +335,28 @@ fn names_allowed(world: &World, id: &Uuid) -> bool {
     world.rlva_can_name(*id) && world.social.avatar_names.shows(crate::world::names::NameScope::World, id)
 }
 
-/// The mini-map's "Markers" menu of a dot: for an avatar that is visible
-/// (not one a parcel hides), their name hidden by RLVa or not.
-/// LLNetMap::handleRightMouseDown (indra/newview/llnetmap.cpp) shows
-/// "MarkAvatar" for any agent under the pointer and leaves it out of the
-/// entries `@shownames` greys.
+/// The mini-map's "Markers" menu of a dot: for any avatar on the map, their
+/// name hidden by RLVa or not. LLNetMap::handleRightMouseDown
+/// (indra/newview/llnetmap.cpp) shows "MarkAvatar" for any agent under the
+/// pointer and leaves it out of the entries `@shownames` greys.
 pub(super) fn can_mark(world: &World, id: &Uuid) -> bool {
-    visible_avatar(world, id).is_some()
+    on_map(world, id)
 }
 
+/// `id` has a dot: a loaded avatar or a coarse location (LLWorld::getAvatars).
+fn on_map(world: &World, id: &Uuid) -> bool {
+    *id != world.agent_id
+        && (world
+            .objects
+            .index_of_uuid(id)
+            .and_then(|index| world.objects.get(index))
+            .is_some_and(|object| object.is_avatar())
+            || world.coarse.values().any(|list| list.iter().any(|(coarse, _)| coarse == id)))
+}
+
+/// LLNetMap::handleToolTipAgent: the name cache's name of any dot, asked
+/// for when missing; only RLVa and the name settings hide it.
 fn avatar_name(world: &World, id: &Uuid, format: MiniAvatarNameFormat) -> String {
-    let Some(object) = visible_avatar(world, id) else {
-        return "…".into();
-    };
     let names = &world.social.avatar_names;
     if !names_allowed(world, id) {
         return names.anonymous(id).display_name.clone();
@@ -320,7 +364,7 @@ fn avatar_name(world: &World, id: &Uuid, format: MiniAvatarNameFormat) -> String
     names
         .get(id)
         .map(|name| formatted_avatar_name(name, &names.options, format))
-        .or_else(|| fallback_name(world, object))
+        .or_else(|| fallback_name(world, id))
         .unwrap_or_else(|| "…".into())
 }
 
@@ -460,7 +504,7 @@ mod name_format_tests {
         };
         let format = MiniAvatarNameFormat::DisplayAndLegacy;
         world.social.avatar_names.on_display_names(&[name(first)], &[], Some(3600));
-        assert_eq!(avatar_name(&world, &first, format), "…");
+        // not on the map yet: nothing to mark
         assert!(!can_mark(&world, &first));
         visible_resident(&mut world, first, 1, "", "");
         visible_resident(&mut world, second, 2, "", "");
@@ -563,23 +607,73 @@ mod name_format_tests {
             );
         }
 
-        // The simulator no longer draws this resident. Neither an earlier
-        // display name nor a UUIDNameReply may identify their coarse dot.
+        // RLVa still hides a dot known only by its coarse location.
         world.objects.remove_idx(known_index);
-        world.social.names.insert(known, "John Smith".into());
         world.coarse.insert(1, vec![(known, Vec3::new(1.0, 2.0, 3.0))]);
         for format in FORMATS {
-            assert_eq!(avatar_name(&world, &known, format), "…");
+            assert_eq!(
+                avatar_name(&world, &known, format),
+                world.social.avatar_names.anonymous(&known).display_name
+            );
         }
-        assert!(visible_avatar(&world, &known).is_none());
-        // An unseen resident with no cached name must not start a lookup.
-        let unseen = Uuid::from_u128(44);
+    }
+
+    /// LLNetMap::handleToolTipAgent and handleRightMouseDown name and offer
+    /// the actions of every dot, a private parcel's or one beyond the draw
+    /// distance included (issues #4271 and #4425).
+    #[test]
+    fn a_coarse_only_dot_is_named_and_offers_its_actions_like_the_legacy_viewer() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(1);
+        let (cached, legacy_only, unknown) = (Uuid::from_u128(42), Uuid::from_u128(43), Uuid::from_u128(44));
+        world.coarse.insert(
+            1,
+            vec![
+                (cached, Vec3::new(1.0, 2.0, 3.0)),
+                (legacy_only, Vec3::new(4.0, 5.0, 6.0)),
+                (unknown, Vec3::new(7.0, 8.0, 9.0)),
+            ],
+        );
+        world.social.avatar_names.on_display_names(
+            &[aurora_net::AvatarNameData {
+                id: cached,
+                username: "john.smith".into(),
+                display_name: "Captain Jack".into(),
+                legacy_first: "John".into(),
+                legacy_last: "Smith".into(),
+                ..Default::default()
+            }],
+            &[],
+            Some(3600),
+        );
+        world.social.names.insert(legacy_only, "Other Resident".into());
         let _ = world.social.avatar_names.take_asks();
-        world.social.names.insert(unseen, "Earlier acquaintance".into());
-        for format in FORMATS {
-            assert_eq!(avatar_name(&world, &unseen, format), "…");
+
+        let expected = [
+            "Captain Jack",
+            "John Smith",
+            "Captain Jack (John Smith)",
+            "John Smith (Captain Jack)",
+        ];
+        for (format, name) in FORMATS.into_iter().zip(expected) {
+            assert_eq!(avatar_name(&world, &cached, format), name);
+            assert_eq!(avatar_name(&world, &legacy_only, format), "Other Resident");
+            assert_eq!(avatar_name(&world, &unknown, format), "…");
         }
-        assert!(world.social.avatar_names.take_asks().is_empty());
+        // a missing name is asked for, as LLAvatarNameCache::get does
+        let mut asked = world.social.avatar_names.take_asks();
+        asked.sort();
+        assert_eq!(asked, vec![legacy_only, unknown]);
+
+        for id in [cached, legacy_only, unknown] {
+            assert!(on_map(&world, &id));
+            assert!(can_mark(&world, &id));
+        }
+        // the agent and someone who left the map have no dot
+        assert!(!on_map(&world, &world.agent_id.clone()));
+        world.coarse.clear();
+        assert!(!on_map(&world, &cached));
+        assert!(!can_mark(&world, &cached));
     }
 }
 
@@ -667,6 +761,37 @@ pub fn draw_tracking(painter: &egui::Painter, frame: Rect, at: Pos2, color: Colo
     }
 }
 
+/// How an avatar shows on the map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// Its dot; `ring` when it is selected.
+    Dot { ring: bool },
+    /// Selected and out of view: an arrow on the border.
+    Border,
+}
+
+/// The mark of an avatar at `at` on a map of `frame` (dot radius `r`):
+/// none out of view unless it is selected.
+fn avatar_mark(frame: Rect, at: Pos2, r: f32, selected: bool) -> Option<Mark> {
+    if frame.expand(r).contains(at) {
+        Some(Mark::Dot { ring: selected })
+    } else {
+        selected.then_some(Mark::Border)
+    }
+}
+
+/// The ring of a selected avatar (LLWorldMapView::drawTrackingDot at
+/// relative z 0), in its own colour, around its dot and its above / below
+/// cap (`draw_avatar`). It grows with the dot: the Legacy Viewer's
+/// fixed-size ring vanishes into a dot of the same colour when the map is
+/// zoomed in.
+fn draw_selected(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
+    let capped = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
+    let radius = if capped { r * 1.75 } else { r } + 3.0;
+    painter.circle_stroke(c, radius, Stroke::new(3.5, Color32::from_black_alpha(160)));
+    painter.circle_stroke(c, radius, Stroke::new(2.0, color));
+}
+
 /// White label with a drop shadow (map labels).
 pub fn text_shadow(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text: &str, size: f32, color: Color32) -> Rect {
     let font = egui::FontId::proportional(size);
@@ -712,6 +837,14 @@ pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
 }
 
 impl MiniMap {
+    /// The avatars to ring (LLNetMap::setSelected): the selection of the
+    /// People window's list, given before each frame of its map; an empty
+    /// one clears the rings.
+    pub fn set_selected(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        self.selected.clear();
+        self.selected.extend(ids);
+    }
+
     /// The floater (Ctrl+Shift+M).
     #[allow(clippy::too_many_arguments)]
     pub fn window(
@@ -964,14 +1097,19 @@ impl MiniMap {
         for (id, pos, known) in avatars(world) {
             let g = to_global(world, pos);
             let sp = view.to_screen(g.0, g.1);
-            if !rect.expand(dot_r).contains(sp) {
+            // the avatars selected in People › Near you (LLNetMap::draw,
+            // indra/newview/llnetmap.cpp, fed by FSPanelRadar::onRadarListCommitted,
+            // fspanelradar.cpp): a ring in view, an arrow on the border out of
+            // it. Deliberate differences: every selected avatar is ringed, as
+            // LLPanelPeople::onAvatarListCommitted (llpanelpeople.cpp) did,
+            // where the Legacy Viewer rings only the first selected row
+            // (getSelectedValue); the rings go when the selection is cleared
+            // (the Legacy Viewer keeps the last one); out of view, the
+            // beacon's arrow instead of drawTrackingCircle's arc
+            let Some(mark) = avatar_mark(rect, sp, dot_r, self.selected.contains(&id)) else {
                 continue;
-            }
-            let visible = visible_avatar(world, &id);
-            let col = match visible {
-                Some(object) => avatar_color(world, &id, object),
-                None => super::colors::c(k.map_other),
             };
+            let col = avatar_color(world, &id);
             // unknown height: shown above while the camera is under 1020 m
             let dz = if known {
                 Some(pos.z - cam.pos.z)
@@ -980,13 +1118,22 @@ impl MiniMap {
             } else {
                 None
             };
-            draw_avatar(&painter, sp, dot_r, col, dz);
+            match mark {
+                Mark::Border => {
+                    draw_tracking(&painter, rect, sp, col, 0.0, None);
+                    continue;
+                }
+                Mark::Dot { ring } => {
+                    draw_avatar(&painter, sp, dot_r, col, dz);
+                    if ring {
+                        draw_selected(&painter, sp, dot_r, col, dz);
+                    }
+                }
+            }
             if let Some(m) = pointer {
                 let d = sp.distance(m);
                 if d < dot_r * PICK_SCALE {
-                    if visible.is_some() {
-                        under.push(id);
-                    }
+                    under.push(id);
                     if closest.as_ref().is_none_or(|c| d < c.0) {
                         closest = Some((d, id, pos, known));
                     }
@@ -1120,8 +1267,8 @@ impl MiniMap {
                 ui.close();
                 return;
             };
-            // Recheck the picked avatars while their menu is open: visibility can change.
-            avs.retain(|id| visible_avatar(world, id).is_some());
+            // Recheck the picked avatars while their menu is open: they can leave.
+            avs.retain(|id| on_map(world, id));
             // LLNetMap::handleRightMouseDown greys identity actions for everyone
             // under @shownames, including its exceptions.
             let can_show_names = !world.rlva.has("shownames") && avs.iter().all(|id| names_allowed(world, id));
@@ -1398,8 +1545,9 @@ impl MiniMap {
         Some(id)
     }
 
-    /// The mini-map's image of a region for another window (the header of
-    /// "About Land"): its map tile, else the terrain drawn from
+    /// The mini-map's image of a region for another window (the headers of
+    /// About Land and Region/Estate): its map picture, every 256 m cell
+    /// stitched (`MapTiles::region_picture`), else the terrain drawn from
     /// the heights received (no map server, or the tile is not there yet).
     /// None under RLVa `@showworldmap` or `@showminimap` (`header_image_shown`).
     pub fn region_image(
@@ -1413,7 +1561,13 @@ impl MiniMap {
             return None;
         }
         let (ox, oy) = aurora_net::handle_to_origin(handle);
-        if let Ok(tile) = tiles.get(1, ox / 256, oy / 256, true) {
+        let (size_x, size_y) = world
+            .regions
+            .get(&handle)
+            .map(|region| (region.heightmap.size_x, region.heightmap.size_y))
+            .unwrap_or((256, 256));
+        let (cells_x, cells_y) = super::map_tiles::region_cells(size_x, size_y);
+        if let Ok(tile) = tiles.region_picture(ox / 256, oy / 256, cells_x, cells_y) {
             return Some(tile);
         }
         let region = world.regions.get(&handle)?;
@@ -2001,5 +2155,37 @@ mod rlva_header_tests {
             w.rlva_console_input(&format!("@{rule}=y"));
             assert!(header_image_shown(&w), "{rule} lifted");
         }
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn a_selected_avatar_is_ringed_in_view_and_pointed_at_out_of_it() {
+        let frame = Rect::from_min_max(Pos2::ZERO, pos2(200.0, 150.0));
+        let r = 3.5;
+        assert_eq!(avatar_mark(frame, pos2(100.0, 75.0), r, false), Some(Mark::Dot { ring: false }));
+        assert_eq!(avatar_mark(frame, pos2(100.0, 75.0), r, true), Some(Mark::Dot { ring: true }));
+        // a dot cut by the border is still drawn, with its ring
+        assert_eq!(avatar_mark(frame, pos2(202.0, 75.0), r, true), Some(Mark::Dot { ring: true }));
+        // out of view: an arrow for the selected one only
+        assert_eq!(avatar_mark(frame, pos2(400.0, -50.0), r, true), Some(Mark::Border));
+        assert_eq!(avatar_mark(frame, pos2(400.0, -50.0), r, false), None);
+    }
+
+    #[test]
+    fn clearing_the_selection_clears_the_rings() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut map = MiniMap::default();
+        assert!(map.selected.is_empty(), "the floater rings nobody");
+        map.set_selected([a, b]);
+        assert_eq!(map.selected, [a, b]);
+        map.set_selected([b]);
+        assert_eq!(map.selected, [b]);
+        // unlike the Legacy Viewer, an emptied list leaves no ring behind
+        map.set_selected([]);
+        assert!(map.selected.is_empty());
     }
 }

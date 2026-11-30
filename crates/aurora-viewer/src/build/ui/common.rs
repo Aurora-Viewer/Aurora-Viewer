@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llcolorswatch.h, llui/lllineeditor.cpp,
+//   llui/lllineeditor.h, llmath/llmath.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Small building blocks of the build floater: labels, Firestorm-style
 //! spinners (LLSpinCtrl: drag or type, commit on release / Enter), three-
 //! state check boxes, combo boxes, texture and color swatches.
@@ -107,7 +121,7 @@ pub(crate) fn field_end(ui: &egui::Ui, r: &egui::Response) -> FieldEnd {
         return FieldEnd::Open;
     }
     let ended_id = r.id.with("build_field_ended");
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     if ui.data(|d| d.get_temp::<u64>(ended_id)).is_some_and(|ended| ended + 1 == pass) {
         return FieldEnd::Repeat;
     }
@@ -140,6 +154,27 @@ impl Edit {
 struct SpinnerDrag {
     widget: egui::Id,
     value: f32,
+    changed: bool,
+}
+
+/// Reads a Build number field like LLLineEditor::evaluateFloat
+/// (indra/llui/lllineeditor.cpp): a plain number first, in the interface's
+/// decimal separator, else the text as an LLCalc expression (`1.5+0.25`,
+/// `10/3`, `2*PI`), through the port of the `calc` command. `None` leaves
+/// the value as it was, like a failed evaluation in the Legacy Viewer.
+pub(crate) fn parse_expression(text: &str) -> Option<f64> {
+    if let Some(value) = aurora_i18n::parse_number(text) {
+        return Some(value);
+    }
+    let value = crate::cmdline::calc::eval(text).or_else(|| {
+        // A comma separator becomes the dot LLCalc reads, unless the text
+        // only parses with it as a function's argument separator (above).
+        let separator = aurora_i18n::tr!("number-decimal-separator");
+        (separator != ".")
+            .then(|| crate::cmdline::calc::eval(&text.replace(separator, ".")))
+            .flatten()
+    })?;
+    value.is_finite().then_some(f64::from(value))
 }
 
 pub fn label(ui: &mut egui::Ui, p: &Palette, t: &str) -> egui::Response {
@@ -295,7 +330,7 @@ fn spinner(
     .update_while_editing(false)
     .range(range.clone())
     .clamp_existing_to_range(false)
-    .custom_parser(aurora_i18n::parse_number)
+    .custom_parser(parse_expression)
     .max_decimals(decimals)
     .min_decimals(min_decimals.min(decimals));
     if tentative {
@@ -343,7 +378,17 @@ fn spinner(
     }
     let stepped = stepped && *v != before_step;
     if r.dragged() {
-        ui.data_mut(|data| data.insert_temp(draft_id, SpinnerDrag { widget: r.id, value: *v }));
+        let changed = draft.is_some_and(|d| d.changed) || *v != before;
+        ui.data_mut(|data| {
+            data.insert_temp(
+                draft_id,
+                SpinnerDrag {
+                    widget: r.id,
+                    value: *v,
+                    changed,
+                },
+            )
+        });
     }
     let mut e = Edit {
         changed: stepped,
@@ -358,7 +403,7 @@ fn spinner(
         }
     }
     if r.drag_stopped() {
-        e.changed |= draft.is_some();
+        e.changed |= draft.is_some_and(|d| d.changed);
         e.commit = true;
     }
     // LLSpinCtrl::onEditorCommit (indra/llui/llspinctrl.cpp) commits every
@@ -387,7 +432,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
             [(width - 13.0).max(16.0), height],
             egui::DragValue::new(&mut *v)
                 .update_while_editing(false)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(parse_expression)
                 .speed(0.25)
                 .range(range.clone()),
         );
@@ -1403,5 +1448,19 @@ mod tests {
         }
         assert_eq!(same([1, 1, 1].into_iter()), (Some(1), false));
         assert_eq!(same([1, 2].into_iter()), (Some(1), true));
+    }
+
+    #[test]
+    fn number_fields_evaluate_expressions_like_llcalc() {
+        assert_eq!(parse_expression(" 12.5 "), Some(12.5));
+        assert_eq!(parse_expression("1.5+0.25"), Some(1.75));
+        assert_eq!(parse_expression("2*(3+1)"), Some(8.0));
+        assert!((parse_expression("10/3").unwrap() - 10.0 / 3.0).abs() < 1e-5);
+        assert!((parse_expression("pi").unwrap() - std::f64::consts::PI).abs() < 1e-5);
+        assert_eq!(parse_expression("=4-6"), Some(-2.0));
+        // A failed evaluation keeps the field's value, like evaluateFloat.
+        assert_eq!(parse_expression("1+"), None);
+        assert_eq!(parse_expression("abc"), None);
+        assert_eq!(parse_expression("1/0"), None);
     }
 }

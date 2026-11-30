@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Every control of the Conversations window, pressed through real egui
 //! frames in the four styles: what it asks of the app (`ConvAction`), what
 //! it changes in the window, or the menu it opens.
@@ -18,6 +34,42 @@ const BOB: Uuid = Uuid::from_u128(0xB);
 const GROUP: Uuid = Uuid::from_u128(0x6E);
 const MEETING: Uuid = Uuid::from_u128(0xC0);
 const ALL: [ChatStyle; 4] = [ChatStyle::Aurora, ChatStyle::Compact, ChatStyle::Bubbles, ChatStyle::Legacy];
+
+#[test]
+fn chat_header_username_follows_preferences_and_saved_names_stay_frozen() {
+    let mut h = H::new(ChatStyle::Aurora);
+    let names = &mut h.world.social.avatar_names;
+    names.options.legacy_format = false;
+    names.options.use_display_names = true;
+    names.options.show_usernames = true;
+    names.on_display_names(
+        &[aurora_net::AvatarNameData {
+            id: JANE,
+            username: "janedoe".into(),
+            display_name: "Jane".into(),
+            ..Default::default()
+        }],
+        &[],
+        None,
+    );
+    let mut message = line("Jane", JANE, ChatKind::Im, "/me waves");
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane (janedoe)");
+    assert_eq!(
+        super::line_body(&message, &super::sender_name(&h.world, "", &message)).0,
+        "Jane waves"
+    );
+    message.origin = Origin::Log;
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    // a private conversation's history line: its name resolves, its header
+    // keeps the short form
+    message.private_history = true;
+    assert!(super::cached_line_sender(&h.world, &message).is_some());
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    message.private_history = false;
+    message.origin = Origin::Live;
+    h.world.social.avatar_names.options.show_usernames = false;
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+}
 
 #[test]
 fn teleport_invitation_paints_one_destination_in_every_style() {
@@ -67,6 +119,7 @@ fn line(from: &str, source: Uuid, kind: ChatKind, text: &str) -> ChatLine {
         blocked: false,
         beyond_range: false,
         speaker: Default::default(),
+        private_history: false,
     }
 }
 
@@ -575,6 +628,18 @@ fn the_head_acts() {
             has(&h.take(), |a| matches!(a, ConvAction::Close(id) if *id == BOB)),
             "{style:?}: close"
         );
+        // its neighbour in the list shows next (#4373)
+        let order = if style.workspace() {
+            super::sidebar::tab_order(&h.world, &h.st)
+        } else {
+            super::keys::legacy_order(&h.world, &h.st)
+        };
+        let next = super::keys::after_close(&order, BOB);
+        assert!(next.is_some() && next != Some(BOB), "{style:?}: a conversation beside Bob");
+        assert_eq!(h.st.selected, next, "{style:?}: the neighbour shown");
+        // the harness keeps the closed conversation: back to Bob's
+        h.st.selected = Some(BOB);
+        h.settle();
         h.press(control_id("head-search-filled"));
         assert!(h.st.searches.get(&Some(BOB)).is_some_and(|s| s.find.is_some()), "{style:?}: find");
         h.press(control_id("head-search-filled"));
@@ -869,9 +934,94 @@ fn an_objects_full_size_line_offers_to_ignore_it_in_every_style() {
     }
 }
 
+/// The sender's name keeps its own input when the message's text wraps under
+/// it (#3137: in Compact the text starts after the name on the same row and
+/// comes back under it): the pointing hand over the name, its click opening
+/// the profile, its right click the author's menu; and a drag across the text
+/// copies the message as the transcript writes it, nothing of the name's
+/// widgets added. Aurora, whose text sits under its head, for comparison.
+#[test]
+fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
+    let said = "this message is long enough to wrap onto several rows of the thread, \
+                so that its text goes on under the sender's name and past it, \
+                in the Compact layout as in the Aurora one, for every row it takes";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let fresh = || {
+                let mut h = H::new(style);
+                let message = line("Jane", JANE, ChatKind::Im, said);
+                if let Some(id) = conversation {
+                    h.world.social.session_mut(id).lines = [message].into();
+                } else {
+                    h.world.chat = [message].into();
+                }
+                h.open(conversation);
+                h
+            };
+            let case = format!("{style:?}, {conversation:?}");
+            let mut h = fresh();
+            let text = h.text_rect(said);
+            assert!(text.height() > 30.0, "{case}: the message wraps ({text:?})");
+            let name = h
+                .texts
+                .iter()
+                .rev()
+                .find(|t| t.source == "Jane")
+                .unwrap_or_else(|| panic!("{case}: the name is painted"))
+                .rect;
+            if style == ChatStyle::Compact {
+                assert!(
+                    (name.center().y - text.top()).abs() < 12.0,
+                    "{case}: the name leads the text's first row"
+                );
+                assert!(name.right() <= text.left(), "{case}: the text starts after the name");
+            }
+            // the pointing hand, then a click to the profile
+            h.frame(vec![egui::Event::PointerMoved(name.center())]);
+            let out = h.frame_out(Vec::new());
+            assert_eq!(out.cursor_icon, egui::CursorIcon::PointingHand, "{case}: the hand over the name");
+            h.at(name.center());
+            assert_eq!(
+                crate::ui::profile::take_open_request(&h.frames.ctx),
+                Some(JANE),
+                "{case}: the name's click opens the profile"
+            );
+            // the author's menu
+            let mut h = fresh();
+            h.right_click(name.center());
+            assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{case}: the name's menu");
+            // a drag across the whole text: the transcript's line, no more
+            let mut h = fresh();
+            let message = line("Jane", JANE, ChatKind::Im, said);
+            let expected = format!("{}{said}", super::copy_prefix(&message, &message.from));
+            let (from, to) = (
+                egui::pos2(text.left() + 1.0, text.top() + 6.0),
+                egui::pos2(text.right() + 2.0, text.bottom() - 4.0),
+            );
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for k in 1..=4 {
+                h.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))]);
+            }
+            h.frame(vec![button(to, false)]);
+            let copied = h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            });
+            assert_eq!(copied, Some(expected), "{case}: the drag copies the message");
+        }
+    }
+}
+
 /// A double click on the first or the last word of a message, then Ctrl+C,
 /// copies that word alone: not the line's "[time] Name: " prefix, nor the
-/// whole message.
+/// whole message. A third click copies the message as a drag from the start
+/// of its line does, with the prefix.
 #[test]
 fn a_double_clicked_word_is_copied_alone() {
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
@@ -884,6 +1034,7 @@ fn a_double_clicked_word_is_copied_alone() {
             ] {
                 let mut h = H::new(style);
                 let message = line("Jane", JANE, ChatKind::Im, said);
+                let prefixed = format!("{}{said}", super::copy_prefix(&message, &message.from));
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = [message].into();
                 } else {
@@ -909,6 +1060,59 @@ fn a_double_clicked_word_is_copied_alone() {
                     _ => None,
                 });
                 assert_eq!(copied.as_deref(), Some(word), "{style:?}, {conversation:?}, {said:?}");
+                // a third click selects the whole paragraph, copied as a drag
+                // from the start of the line: with the "[time] Name: " prefix
+                h.frame(vec![button(true)]);
+                h.frame(vec![button(false)]);
+                h.settle();
+                let copied = h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t),
+                    _ => None,
+                });
+                assert_eq!(copied, Some(prefixed), "{style:?}, {conversation:?}, {said:?}");
+            }
+        }
+    }
+}
+
+/// A triple click on a message of two paragraphs, then Ctrl+C: the first
+/// paragraph is copied with the line's "[time] Name: " prefix, the one after
+/// the line break without it.
+#[test]
+fn a_triple_clicked_paragraph_after_a_line_break_is_copied_without_the_prefix() {
+    let said = "first paragraph\nsecond one";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let message = line("Jane", JANE, ChatKind::Im, said);
+            let prefix = super::copy_prefix(&message, &message.from);
+            // the upper and the lower row of the message
+            for (row, expected) in [(0.25, format!("{prefix}first paragraph")), (0.75, "second one".into())] {
+                let mut h = H::new(style);
+                if let Some(id) = conversation {
+                    h.world.social.session_mut(id).lines = [message.clone()].into();
+                } else {
+                    h.world.chat = [message.clone()].into();
+                }
+                h.open(conversation);
+                let text = h.text_rect(said);
+                let pos = egui::pos2(text.left() + 20.0, text.top() + text.height() * row);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                h.frame(vec![egui::Event::PointerMoved(pos)]);
+                for _ in 0..3 {
+                    h.frame(vec![button(true)]);
+                    h.frame(vec![button(false)]);
+                }
+                h.settle();
+                let copied = h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t),
+                    _ => None,
+                });
+                assert_eq!(copied, Some(expected), "{style:?}, {conversation:?}, row {row}");
             }
         }
     }
@@ -1879,6 +2083,202 @@ fn the_message_menu_retains_copy_and_quote_after_eviction() {
     }
 }
 
+/// The field's emoji and GIF pickers (#4867), in every style: a click in a
+/// picker keeps it, the GIF button swaps the emoji picker for its own, and
+/// a click away from the picker closes it, as the chat bar's does.
+#[test]
+fn a_click_away_closes_the_pickers() {
+    let away = egui::pos2(1150.0, 750.0);
+    for style in ALL {
+        let mut h = H::new(style);
+        h.st.gifs.demo = true;
+        h.open(Some(JANE));
+        let (emoji_button, gif_button) = if style.workspace() {
+            (control_id("box-mood-smile-filled"), control_id("box-gif"))
+        } else {
+            (classic_id("mood-smile-filled"), classic_id("gif"))
+        };
+        let picker = |h: &H, name: &str| {
+            h.frames
+                .ctx
+                .memory(|m| m.area_rect(egui::Id::unique((name, Some(JANE)))))
+                .unwrap_or_else(|| panic!("{style:?}: {name} is not shown"))
+        };
+        h.press(emoji_button);
+        assert!(h.st.emoji_open, "{style:?}: the emoji picker opens");
+        // its margin: no emoji under the click
+        let inside = picker(&h, "emoji_picker").left_top() + egui::vec2(3.0, 3.0);
+        assert!(!h.shown(emoji_button).unwrap().contains(away), "{style:?}");
+        h.at(inside);
+        assert!(h.st.emoji_open, "{style:?}: a click in the picker keeps it");
+        h.at(away);
+        assert!(!h.st.emoji_open, "{style:?}: a click away closes the emoji picker");
+        h.press(emoji_button);
+        h.press(gif_button);
+        assert!(h.st.gif_open && !h.st.emoji_open, "{style:?}: the GIF button swaps the pickers");
+        let inside = picker(&h, "gif_picker").left_top() + egui::vec2(3.0, 3.0);
+        h.at(inside);
+        assert!(h.st.gif_open, "{style:?}: a click in the GIF picker keeps it");
+        h.at(away);
+        assert!(!h.st.gif_open, "{style:?}: a click away closes the GIF picker");
+    }
+}
+
+/// The field's pickers in every style (#4867): a press away closes one
+/// before its release, the press that starts a drag included; a click on
+/// its own button closes it, and does not open it again; another
+/// conversation shown, however it came, closes it.
+#[test]
+fn a_press_away_or_another_conversation_closes_the_pickers() {
+    let away = egui::pos2(1150.0, 750.0);
+    for style in ALL {
+        let mut h = H::new(style);
+        h.st.gifs.demo = true;
+        h.open(Some(JANE));
+        let (emoji_button, gif_button) = if style.workspace() {
+            (control_id("box-mood-smile-filled"), control_id("box-gif"))
+        } else {
+            (classic_id("mood-smile-filled"), classic_id("gif"))
+        };
+        h.press(emoji_button);
+        assert!(h.st.emoji_open, "{style:?}: the emoji picker opens");
+        h.press(emoji_button);
+        assert!(!h.st.emoji_open, "{style:?}: its button closes it");
+        h.press(emoji_button);
+        h.frame(vec![egui::Event::PointerMoved(away)]);
+        h.frame(vec![egui::Event::PointerButton {
+            pos: away,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        assert!(!h.st.emoji_open, "{style:?}: a press away closes it, before its release");
+        h.frame(vec![egui::Event::PointerMoved(away + egui::vec2(-40.0, 0.0))]);
+        h.frame(vec![egui::Event::PointerButton {
+            pos: away + egui::vec2(-40.0, 0.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }]);
+        h.settle();
+        for gif in [false, true] {
+            h.press(if gif { gif_button } else { emoji_button });
+            assert!(h.st.emoji_open != gif && h.st.gif_open == gif, "{style:?}: a picker opens");
+            // as a name's menu or a conversation asking for the front does
+            h.st.selected = Some(BOB);
+            h.settle();
+            assert!(!h.st.emoji_open && !h.st.gif_open, "{style:?}: Bob's conversation closes it");
+            h.open(Some(JANE));
+            assert!(!h.st.emoji_open && !h.st.gif_open, "{style:?}: back on Jane's, it stays closed");
+        }
+    }
+}
+
+/// A press on the world closes a picker without leaving it the keyboard
+/// (#4867): the world gives the keyboard up before the frame, the picker's
+/// search takes it back as it draws, and lets it go as the picker closes.
+#[test]
+fn a_press_on_the_world_leaves_the_closed_picker_no_keyboard() {
+    let away = egui::pos2(1150.0, 750.0);
+    for style in ALL {
+        for gif in [false, true] {
+            let mut h = H::new(style);
+            h.st.gifs.demo = true;
+            h.open(Some(JANE));
+            let button = match (style.workspace(), gif) {
+                (true, false) => control_id("box-mood-smile-filled"),
+                (true, true) => control_id("box-gif"),
+                (false, false) => classic_id("mood-smile-filled"),
+                (false, true) => classic_id("gif"),
+            };
+            h.press(button);
+            h.frame(Vec::new());
+            assert!(h.st.emoji_open || h.st.gif_open, "{style:?} gif {gif}: the picker opens");
+            assert!(
+                h.frames.ctx.memory(|m| m.focused()).is_some(),
+                "{style:?} gif {gif}: its search has the keyboard"
+            );
+            // what the world does with the press, before the frame
+            h.frames.ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            h.frame(vec![
+                egui::Event::PointerMoved(away),
+                egui::Event::PointerButton {
+                    pos: away,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+            ]);
+            assert!(
+                !h.st.emoji_open && !h.st.gif_open,
+                "{style:?} gif {gif}: a press on the world closes it"
+            );
+            assert!(
+                h.frames.ctx.memory(|m| m.focused()).is_none(),
+                "{style:?} gif {gif}: the closed picker keeps no keyboard"
+            );
+        }
+    }
+}
+
+/// A quick right click (press and release in one frame, a touchpad tap) on
+/// the GIF button opens its menu in the frame the emoji picker checks the
+/// press: the picker still closes, as a menu egui opens takes no pointer in
+/// its first frame (`egui::Popup` lays it out first), so the press is the
+/// button's (#4867).
+#[test]
+fn a_quick_right_click_on_the_gif_button_closes_the_emoji_picker() {
+    for style in ALL {
+        let mut h = H::new(style);
+        h.st.gifs.demo = true;
+        h.open(Some(JANE));
+        let (emoji_button, gif_button) = if style.workspace() {
+            (control_id("box-mood-smile-filled"), control_id("box-gif"))
+        } else {
+            (classic_id("mood-smile-filled"), classic_id("gif"))
+        };
+        h.press(emoji_button);
+        assert!(h.st.emoji_open, "{style:?}: the emoji picker opens");
+        let pos = h.shown(gif_button).unwrap().center();
+        h.frame(vec![egui::Event::PointerMoved(pos)]);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.frame(vec![button(true), button(false)]);
+        assert!(egui::Popup::is_any_open(&h.frames.ctx), "{style:?}: the GIF button's menu opens");
+        assert!(!h.st.emoji_open, "{style:?}: a quick right click on the GIF button closes it");
+    }
+}
+
+/// A picker open before the window first draws, as the startup demos open
+/// one (`AURORA_DEMO_EMOJI_PICKER`, `AURORA_DEMO_GIFS`), stays open: no
+/// conversation was shown before, so none changed (#4867).
+#[test]
+fn a_picker_open_before_the_first_frame_stays_open() {
+    for style in ALL {
+        for gif in [false, true] {
+            let mut h = H::new(style);
+            h.st.gifs.demo = true;
+            assert!(h.st.picker_view.is_none(), "{style:?}: not drawn yet");
+            h.st.selected = Some(JANE);
+            h.st.emoji_open = !gif;
+            h.st.gif_open = gif;
+            h.settle();
+            assert!(h.st.emoji_open != gif && h.st.gif_open == gif, "{style:?}: the picker stays open");
+            h.st.selected = Some(BOB);
+            h.settle();
+            assert!(!h.st.emoji_open && !h.st.gif_open, "{style:?}: another conversation closes it");
+        }
+    }
+}
+
 /// The field (Aurora, Compact): emoji, the volume's menu, inventory,
 /// channel, send.
 #[test]
@@ -2560,6 +2960,18 @@ fn the_window_of_tabs_still_acts() {
             has(&h.take(), |a| matches!(a, ConvAction::Close(id) if *id == BOB)),
             "{style:?}: close"
         );
+        // its neighbour in the list shows next (#4373)
+        let order = if style.workspace() {
+            super::sidebar::tab_order(&h.world, &h.st)
+        } else {
+            super::keys::legacy_order(&h.world, &h.st)
+        };
+        let next = super::keys::after_close(&order, BOB);
+        assert!(next.is_some() && next != Some(BOB), "{style:?}: a conversation beside Bob");
+        assert_eq!(h.st.selected, next, "{style:?}: the neighbour shown");
+        // the harness keeps the closed conversation: back to Bob's
+        h.st.selected = Some(BOB);
+        h.settle();
         h.press(classic_id("phone-filled"));
         assert!(
             has(&h.take(), |a| matches!(a, ConvAction::Call(id) if *id == BOB)),
@@ -2811,4 +3223,248 @@ fn ooc_shortcut_keeps_bar_channel_focus_and_event_volume() {
             assert!(h.st.input.is_empty());
         }
     }
+}
+
+/// An emote's sender is clickable like a header's name in every style
+/// (#4757): clicking the name in "/me waves" opens their profile.
+#[test]
+fn an_emotes_sender_opens_their_profile_in_every_style() {
+    for style in ALL {
+        let mut h = H::new(style);
+        h.world
+            .conversation_line(GROUP, line("Jane", JANE, ChatKind::Im, "/me waves at everyone"));
+        h.open(Some(GROUP));
+        h.settle();
+        // the conversation's line, not the sidebar's preview of it
+        let body = h
+            .texts
+            .iter()
+            .rfind(|t| t.rect.left() > 150.0 && t.source.ends_with("waves at everyone"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "{style:?}: the emote's action is painted: {:?}",
+                    h.texts.iter().map(|t| &t.source).collect::<Vec<_>>()
+                )
+            });
+        // the sender's name, drawn on the action's own line
+        let name = h
+            .texts
+            .iter()
+            .filter(|t| t.source == "Jane")
+            .min_by(|a, b| {
+                (a.rect.center().y - body.rect.center().y)
+                    .abs()
+                    .total_cmp(&(b.rect.center().y - body.rect.center().y).abs())
+            })
+            .filter(|t| (t.rect.center().y - body.rect.center().y).abs() <= 3.0);
+        assert!(name.is_some(), "{style:?}: the emote's sender sits on its line");
+        let at = name.map_or(egui::pos2(body.rect.left() + 4.0, body.rect.center().y), |t| t.rect.center());
+        h.at(at);
+        assert_eq!(
+            crate::ui::profile::take_open_request(&h.frames.ctx),
+            Some(JANE),
+            "{style:?}: clicking the emote's sender opens the profile"
+        );
+    }
+}
+
+/// The emote's sender leads where its header's name does and no further.
+/// In the nearby chat the profile is asked for as the world names people,
+/// the scope `@shownames` rules (`ProfileUi::open_in` refuses a resident it
+/// hides, as for the header's name); an object's emote asks for no profile.
+#[test]
+fn an_emotes_sender_follows_its_headers_link_in_the_nearby_chat() {
+    const THING: Uuid = Uuid::from_u128(0x0b1ec7);
+    for style in ALL {
+        for (from, source, kind) in [
+            ("Jane", JANE, ChatKind::Local(aurora_net::ChatType::Normal)),
+            ("Worn Thing", THING, ChatKind::Object(aurora_net::ChatType::Normal)),
+        ] {
+            let mut h = H::new(style);
+            h.world.chat.push_back(line(from, source, kind, "/me waves at everyone"));
+            h.open(None);
+            h.settle();
+            let body = h
+                .texts
+                .iter()
+                .rfind(|t| t.rect.left() > 150.0 && t.source.ends_with("waves at everyone"))
+                .unwrap_or_else(|| panic!("{style:?} {from}: the emote's action is painted"))
+                .rect;
+            // the name before the action, on its line (the action's rows
+            // start at the line's left, as the name does)
+            let name = h
+                .texts
+                .iter()
+                .filter(|t| t.source == from && (t.rect.center().y - body.center().y).abs() <= 3.0 && t.rect.left() <= body.left())
+                .max_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+                .unwrap_or_else(|| panic!("{style:?} {from}: the emote's sender sits on its line"))
+                .rect;
+            h.at(name.center());
+            let asked = crate::ui::profile::take_open_request_in(&h.frames.ctx);
+            if source == JANE {
+                assert_eq!(
+                    asked,
+                    Some((crate::world::names::NameScope::World, JANE)),
+                    "{style:?}: the nearby chat asks as the world names people"
+                );
+            } else {
+                assert_eq!(asked, None, "{style:?}: an object has no profile");
+            }
+        }
+    }
+}
+
+/// The rects a frame filled with `fill`, and the texts it painted with the
+/// rows of each (in screen points).
+fn fills_and_text_rows(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> (Vec<egui::Rect>, Vec<(String, Vec<egui::Rect>)>) {
+    fn walk(shape: &egui::Shape, fill: egui::Color32, rects: &mut Vec<egui::Rect>, texts: &mut Vec<(String, Vec<egui::Rect>)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, rects, texts)),
+            egui::Shape::Rect(r) if r.fill == fill => rects.push(r.rect),
+            egui::Shape::Text(t) => texts.push((
+                t.galley.job.text.clone(),
+                t.galley.rows.iter().map(|row| row.rect().translate(t.pos.to_vec2())).collect(),
+            )),
+            _ => {}
+        }
+    }
+    let (mut rects, mut texts) = (Vec::new(), Vec::new());
+    for s in shapes {
+        walk(&s.shape, fill, &mut rects, &mut texts);
+    }
+    (rects, texts)
+}
+
+fn row_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 240.0))),
+        ..Default::default()
+    }
+}
+
+/// A selected web link that starts on the row of a compact line's name and
+/// goes on under it (#3137) has its selection under each of its rows: the
+/// one rect around them covered the name before it.
+#[test]
+fn a_selected_link_that_wraps_leaves_the_name_before_it_clear() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let label = "a link written with many words, long enough to start after the name and to go on under it on the rows below";
+    let mut name = egui::Rect::NOTHING;
+    let mut out = ctx.run_ui(row_input(), |ui| {
+        super::select::row(ui, 1, Some(0..label.chars().count()), true, |ui| {
+            super::select::colors(p.teal, p.ink);
+            crate::ui::emoji::text_rows_continued(ui, 13.5, |ui| {
+                name = ui.label("The sender's name").rect;
+                super::web_link(ui, &p, "https://example.org/", label, 13.5, Default::default());
+            });
+        });
+    });
+    out.textures_delta.clear();
+    let _ = super::select::take_drawn();
+    let (selected, _) = fills_and_text_rows(&out.shapes, p.teal);
+    assert!(selected.len() >= 2, "one background per row of the link: {selected:?}");
+    for rect in &selected {
+        assert!(!rect.shrink(0.5).intersects(name), "{rect:?} is over the name {name:?}");
+    }
+    let first = selected[0];
+    assert!(
+        first.left() >= name.right() && first.center().y < name.bottom(),
+        "{first:?} after {name:?}"
+    );
+    assert!(
+        selected[1..]
+            .iter()
+            .any(|r| r.left() < name.right() && r.top() >= name.bottom() - 1.0),
+        "a row of the link is under the name: {selected:?}"
+    );
+}
+
+/// A message read from right to left, in a compact row (#3137): its first
+/// row stands between the name and the right edge, where it is read from,
+/// and its next rows come back under the name, over the whole width. It
+/// wrapped in a column after the name. A click at the right end of its
+/// first row is at its first character.
+#[test]
+fn a_right_to_left_message_wraps_under_the_name_of_its_compact_row() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let said = "שלום לכולם כאן היום אני כותב הודעה ארוכה מאוד שעוברת כמה שורות בשיחה כדי לראות איך היא נשברת                 ואיך השורות הבאות שלה חוזרות מתחת לשם השולח ומשתמשות בכל רוחב החלון עד הקצה השמאלי שלו";
+    let (mut name, mut right) = (egui::Rect::NOTHING, 0.0);
+    let mut out = ctx.run_ui(row_input(), |ui| {
+        super::select::row(ui, 1, None, true, |ui| {
+            crate::ui::emoji::text_rows_continued(ui, 13.5, |ui| {
+                right = ui.max_rect().right();
+                name = ui.label("The sender's name").rect;
+                emoji.rich_text(ui, said, 13.5, p.ink, false);
+            });
+        });
+    });
+    out.textures_delta.clear();
+    let drawn = super::select::take_drawn();
+    let (_, texts) = fills_and_text_rows(&out.shapes, p.teal);
+    let rows = &texts
+        .iter()
+        .find(|(text, _)| text.contains('ש'))
+        .unwrap_or_else(|| panic!("the message is painted: {texts:?}"))
+        .1;
+    assert!(rows.len() >= 3, "the message wraps: {rows:?}");
+    for (r, row) in rows.iter().enumerate() {
+        assert!((row.right() - right).abs() < 1.0, "row {r} ends at the right edge {right}: {row:?}");
+        assert!(row.left() >= right - 380.0 - 0.5, "row {r} stays in the row: {row:?}");
+    }
+    assert!(
+        rows[0].left() >= name.right() && rows[0].center().y < name.bottom(),
+        "the first row is after the name {name:?}: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[1..]
+            .iter()
+            .any(|row| row.left() < name.right() && row.top() >= name.bottom() - 1.0),
+        "a row comes back under the name {name:?}: {rows:?}"
+    );
+    let (point, _) = super::select::hit(&drawn, egui::pos2(right - 1.0, rows[0].center().y)).expect("a line is drawn");
+    assert!(point.at <= 1, "the right end of the first row is the start of the text: {point:?}");
+}
+
+/// A message of emoji alone, drawn large, in a compact row: the name stays
+/// on the line of the time, as before a message of text, not in the middle
+/// of the pictures (it stood 9 points lower than the time).
+#[test]
+fn the_name_of_a_message_of_emoji_alone_stays_on_the_line_of_its_time() {
+    let offset = |said: &str| {
+        let mut h = H::new(ChatStyle::Compact);
+        h.st.timestamps_im = true;
+        h.world.social.session_mut(JANE).lines = [line("Jane", JANE, ChatKind::Im, said)].into();
+        h.open(Some(JANE));
+        let name = h
+            .texts
+            .iter()
+            .rev()
+            .find(|t| t.source == "Jane")
+            .unwrap_or_else(|| panic!("{said}: the name is painted"))
+            .rect;
+        let time = h
+            .texts
+            .iter()
+            .rev()
+            .find(|t| t.source.contains(':') && t.rect.right() <= name.left() && (t.rect.center().y - name.center().y).abs() < 40.0)
+            .unwrap_or_else(|| panic!("{said}: the time is painted before the name"))
+            .rect;
+        name.center().y - time.center().y
+    };
+    assert!(
+        crate::ui::emoji::Emoji::load().message_size("😀😀", 13.5) > 13.5,
+        "a message of emoji alone is drawn large"
+    );
+    let (text, emoji) = (offset("hello there"), offset("😀😀"));
+    // (the name's row is in the middle of the time's line: at the top of
+    // the column, it stood 2.5 points above the time)
+    assert!(text.abs() <= 1.0, "the name is {text} under the time before a text");
+    assert!(
+        (emoji - text).abs() <= 0.5,
+        "the name is {emoji} under the time, {text} before a text"
+    );
 }

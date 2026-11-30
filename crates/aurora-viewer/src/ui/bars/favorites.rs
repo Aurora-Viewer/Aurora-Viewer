@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfavoritesbar.cpp, newview/llfavoritesbar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_favorites.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The favourites of the islands, in the three ways the human can choose
 //! (Preferences › Interface › "Favourites access"): the place island's
 //! button and its menu (F1, the default), a row of pills under the islands
@@ -588,10 +602,18 @@ fn pill_width(ui: &egui::Ui, fav: &Favorite) -> f32 {
 /// rectangle.
 pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: Rect) -> (Rect, Option<BarAction>) {
     let mut out = None;
+    let editing = crate::ui::toolbar::ToolbarUi::intercepting(ctx);
+    // A moved navigation block keeps its favourites inside the viewport.
+    let (anchor, above, _) = crate::ui::widgets::popup_vertical(ctx.content_rect(), under, ROW_HEIGHT, super::islands::MARGIN);
+    let top = if above { anchor - ROW_HEIGHT } else { anchor };
+    let bounds = row_bounds(under, view.folded);
+    let rect = bounds.translate(Vec2::new(0.0, top - bounds.top()));
     if view.folded {
         // a tab under the place island's left end
-        let rect = row_bounds(under, true);
         area(ctx, p, "favorites_tab", rect, |ui| {
+            if editing {
+                crate::ui::toolbar::edit_mode::preview(ui);
+            }
             let slot = rect.shrink2(Vec2::new(PAD, (ROW_HEIGHT - PILL_H) / 2.0));
             let resp = ui.interact(slot, Id::unique("bars_favorites_unfold"), Sense::click());
             slot_face(ui, p, slot, resp.hovered(), false);
@@ -607,8 +629,10 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
         });
         return (rect, out.map(BarAction::from));
     }
-    let rect = row_bounds(under, false);
     area(ctx, p, "favorites_row", rect, |ui| {
+        if editing {
+            crate::ui::toolbar::edit_mode::preview(ui);
+        }
         mark_shown(ui.ctx());
         let back = ui.interact(rect, Id::unique("bars_favorites_row_back"), Sense::click());
         row_menu(&back, p, view, &mut out);

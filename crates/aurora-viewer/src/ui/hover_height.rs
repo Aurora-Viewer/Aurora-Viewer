@@ -1,7 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterhoverheight.cpp, newview/llfloaterhoverheight.h
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterHoverHeight (Firestorm llfloaterhoverheight.cpp, LGPL 2.1).
 use super::widgets::{self, ActionKind, Floater};
 use crate::theme::Palette;
 use crate::world::hover_height::{self, HoverHeight, Posture};
+
+/// The window id of Hover Height.
+pub const WINDOW: &str = "hover_height";
 
 pub struct HoverHeightOptions<'a> {
     pub camera: &'a mut bool,
@@ -57,7 +71,7 @@ impl HoverHeightUi {
         let enabled = enabled && height.ready();
         let mut preferences_changed = false;
         Floater::new(
-            "hover_height",
+            WINDOW,
             aurora_i18n::tr!("ui-context-hover-height"),
             egui::pos2(480.0, 100.0),
             egui::vec2(440.0, if neutral_pose_test.is_some() { 368.0 } else { 332.0 }),

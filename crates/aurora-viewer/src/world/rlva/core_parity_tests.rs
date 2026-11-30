@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvextensions.cpp, newview/rlvfloaters.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvcommon.cpp, newview/rlvenvironment.cpp, newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The command core against the Legacy Viewer: parsing, the dictionary, the
 //! login, the order of the replies and the debug output (RlvCommand,
 //! RlvBehaviourDictionary and RlvHandler, indra/newview/rlvhelper.cpp and
@@ -265,6 +288,26 @@ fn core_g10_uuid_options_take_the_legacy_forms_only() {
     let cut: String = id.chars().take(35).collect();
     say(&mut r, A, &format!("@recvimfrom:{cut}=n"));
     assert_eq!(held(&r, "recvimfrom"), 0, "35 characters with the last dash read a wrong digit");
+}
+
+/// RlvBehaviourHandler<RLV_BHVR_SETOVERLAY_TOUCH>::onCommand
+/// (rlvhandler.cpp) never reads its option: with one, the restriction is
+/// still held and still blocks the touch through the overlay.
+#[test]
+fn core_setoverlay_touch_takes_any_option() {
+    let mut r = enabled();
+    say(&mut r, A, "@setoverlay_touch:anything=n");
+    say(&mut r, B, "@setoverlay_touch=n");
+    let held = |r: &Rlva| {
+        r.rules_for("setoverlay_touch", Uuid::nil())
+            .map(|(source, _)| source)
+            .collect::<Vec<_>>()
+    };
+    let mut sources = held(&r);
+    sources.sort();
+    assert_eq!(sources, [A, B]);
+    say(&mut r, A, "@setoverlay_touch:anything=y");
+    assert_eq!(held(&r), [B]);
 }
 
 /// RlvExtGetSet: convertToBOOL takes "t" and "f", convertToU32 wraps a

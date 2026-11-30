@@ -136,6 +136,7 @@ impl Imports {
         world: &crate::world::World,
         inventory: &crate::ui::inventory::InventoryPreferences,
     ) {
+        self.sync_image_limits(prefs);
         self.load_preferences = prefs.clone();
         if self.busy() || self.confirm {
             return;
@@ -399,7 +400,7 @@ pub(super) fn discover(root: &Path) -> Result<Vec<(PathBuf, Vec<String>)>, Strin
             } else if meta.is_file()
                 && child.path().extension().is_some_and(|e| {
                     [
-                        "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "bvh", "anim", "dae", "gltf", "glb",
+                        "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "mp3", "bvh", "anim", "dae", "gltf", "glb",
                     ]
                     .iter()
                     .any(|ext| e.eq_ignore_ascii_case(ext))

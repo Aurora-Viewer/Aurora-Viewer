@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslpreproc.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpreviewscript.cpp,
+//   newview/llpreviewscript.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Script editor actions, permission checks and offline simulated assets.
 
 use super::*;
@@ -662,6 +678,21 @@ impl App {
     pub(super) fn apply_script_action(&mut self, action: Action) {
         match action {
             Action::Debug => self.script_editors.open_debug(),
+            Action::Rename { target, name } => {
+                // Permissions are rechecked when the UI action is executed.
+                if self.script_info(target).is_some_and(|info| info.can_edit) {
+                    if target.object.is_nil() {
+                        let inv = &self.world.inventory;
+                        if rules::renameable(inv, target.item)
+                            && let Ok(change) = rules::patch(inv, target.item, aurora_llsd::llsd_map! { "name" => name })
+                        {
+                            self.edit_inventory(change, false, Uuid::nil());
+                        }
+                    } else if let Some(idx) = self.world.objects.index_of_uuid(&target.object) {
+                        self.build.rename_item(&self.world, idx, target.item, &name);
+                    }
+                }
+            }
             Action::Include { request, name } => {
                 // of the scripts of that name, the one the include may use
                 // most (FSLSLPreprocessor::findInventoryByName takes the

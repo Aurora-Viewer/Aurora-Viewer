@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Live interface and text scaling without feeding the resized control back into its gesture.
 //! The Legacy Viewer defers resolution updates to LLFloaterPreference::apply
 //! (llfloaterpreference.cpp); Aurora keeps a physical reference while dragging.
@@ -195,7 +207,7 @@ impl ScaleSlider {
             ),
             Kind::Text => (1.0, "×", 2..=2, aurora_i18n::tr!("ui-options-text-size"), ""),
         };
-        let frame = ui.ctx().cumulative_frame_nr();
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let previous = *saved;
         let had_gesture = self.gesture.is_some();
         let mut gesture = self

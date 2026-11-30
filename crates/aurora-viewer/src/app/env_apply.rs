@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   newview/llfloatereditenvironmentbase.cpp,
+//   newview/llfloatereditenvironmentbase.h,
+//   newview/llfloatereditextdaycycle.cpp,
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterfixedenvironment.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llpanelenvironment.cpp,
+//   newview/llsettingsvo.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The environment editors and the parcel or region environment: "Apply To
 //! Parcel / Region" (LLFloaterEditEnvironmentBase::doApplyEnvironment), the
 //! day cycle editor's parcel and region contexts (About Land's "Custom",
@@ -228,8 +253,40 @@ impl App {
                     self.panels.time_of_day = 0;
                 }
                 EnvAction::Preset(n) => self.panels.time_of_day = n,
+                EnvAction::SaveParcel => self.world.save_parcel_environment(),
+                EnvAction::ForgetParcel => self.world.parcel_env.forget_here(),
             }
         }
+    }
+
+    /// The environments saved for parcels, each frame.
+    pub(super) fn parcel_environment_frame(&mut self) {
+        use crate::ui::environment::ParcelChoice;
+        use crate::world::parcel_env::Outcome;
+        match self.world.parcel_environment_frame() {
+            Outcome::Nothing => {}
+            Outcome::Saved(entry) => {
+                log::info!(
+                    "environment saved for parcel {} of region {}",
+                    entry.place.local_id,
+                    entry.place.region
+                );
+            }
+            Outcome::NotSaved => self.env_alert(
+                aurora_i18n::tr!("common-environment"),
+                aurora_i18n::tr!("parcel-environment-not-saved"),
+            ),
+            Outcome::Left => self.env_alert(aurora_i18n::tr!("common-environment"), aurora_i18n::tr!("parcel-environment-left")),
+        }
+        let saved_here = self.world.parcel_env.saved_here();
+        let savable = self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
+        self.env_ui.parcel_choice = if saved_here && !(savable && self.world.parcel_environment_changed()) {
+            ParcelChoice::Saved
+        } else if savable {
+            ParcelChoice::Save
+        } else {
+            ParcelChoice::Nothing
+        };
     }
 
     /// The sunbeacon / moonbeacon settings, saved when changed.

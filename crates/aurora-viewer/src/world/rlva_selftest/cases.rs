@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/llviewermenu.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Phase 1: what can be checked without acting in-world. A: each rule is
 //! issued through the real controller and the answer is read from the same
 //! predicates the interface and the send boundary use, nothing being sent.
@@ -896,6 +912,23 @@ fn round_trips() -> Vec<Case> {
                 vec![
                     Step::Say(Who::Controller, "@attach:{f}/tagged=force"),
                     Step::Expect("the tagged object on Tail Tip, the former one off", tagged_replaced_b()),
+                ],
+                take_off(&[It::Tagged]).into(),
+            ]),
+        ),
+        case(
+            "C2d",
+            "a replacing wear under a lock of its own refuses nothing (#3633)",
+            steps(vec![
+                vec![no_foreign_tail()],
+                take_off(&[It::Tagged]).into(),
+                wear(It::B, POINT_B).into(),
+                vec![
+                    // the HUD locks itself, as the tester's script does
+                    Step::Say(Who::Controller, "@detach=n"),
+                    Step::Say(Who::Controller, "@attach:{f}/tagged=force"),
+                    Step::Expect("the tagged object on Tail Tip, the former one off", tagged_replaced_b()),
+                    Step::Say(Who::Controller, "@detach=y"),
                 ],
                 take_off(&[It::Tagged]).into(),
             ]),

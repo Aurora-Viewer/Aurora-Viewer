@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/daeexport.cpp
+//     Copyright (C) 2013 Latif Khalifa
+//     Authors: Latif Khalifa, Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/fsexportperms.cpp
+//     Copyright (C) 2013 Cinder Biscuits
+//     Authors: Cinder Biscuits
+//     originally LGPL 2.1 or later
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object › Save as › Collada / OBJ on the app's side: the window opened on
 //! the menu's selection, the rights read again as properties, shapes and
 //! texture comments arrive, then Save as: the file dialog, the shapes
@@ -176,13 +198,7 @@ impl App {
                 map.into_iter().chain(faces)
             })
             .collect();
-        let cx = Context::new(
-            self.world.agent_id,
-            grid,
-            self.world.prim_limits().max,
-            &self.world.inventory,
-            &assets,
-        );
+        let cx = Context::new(self.world.agent_id, grid, &self.world.inventory, &assets);
         let mut total = 0;
         let mut waiting = false;
         let mut allowed = Vec::new();

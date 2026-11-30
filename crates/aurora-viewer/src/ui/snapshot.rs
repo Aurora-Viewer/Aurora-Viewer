@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo window, anchored on the right of the world (Firestorm's
 //! snapshot floater, floater_snapshot.xml / panel_snapshot_local.xml, laid
 //! out for photographers: preview with its guide, proportions and sizes in
@@ -54,6 +67,8 @@ pub struct SnapshotUi {
     pub looks: super::looks_editor::LooksUi,
     /// The user's 3D tables, by file name (`snapshot::luts`).
     pub lut_names: Vec<String>,
+    /// The slot of each look's catalogue picture (`snapshot::look_thumbs`).
+    pub thumbs: std::collections::HashMap<String, usize>,
     /// The 360° format: the shutter takes a panorama. Not kept between
     /// sessions, like the destination: Ctrl+` and the reel keep taking
     /// ordinary photos.
@@ -948,11 +963,14 @@ impl SnapshotUi {
 
         let filter = ui.cursor();
         section(ui, p, "color-filter", aurora_i18n::tr!("photo-looks"));
+        let thumb = |id: &str| self.thumbs.get(id).copied();
         let opts = super::looks_editor::Options {
             list_height: 220.0,
+            height: None,
             compare: false,
             luts: &self.lut_names,
             pano: self.pano,
+            thumb: &thumb,
         };
         self.looks.show(ui, p, super::looks_editor::Stack::photo(s), opts, out);
         if std::mem::take(&mut self.looks.reveal) {

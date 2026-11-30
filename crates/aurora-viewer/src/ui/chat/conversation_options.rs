@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llimview.cpp, llui/llurlentry.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Legacy Viewer's conversation options that Aurora lacked, from its
 //! Preferences › Chat (skins/default/xui/en/panel_preferences_chat.xml,
 //! defaults from app_settings/settings.xml):
@@ -31,7 +49,6 @@ use crate::ui::fonts::TextEmphasis;
 use crate::world::names::{AvatarName, NameOptions};
 use crate::world::{ChatKind, ChatLine, Origin};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::RwLock;
 use uuid::Uuid;
@@ -287,13 +304,12 @@ pub(super) fn you(s: &Settings, line: &ChatLine) -> Option<&'static str> {
     (s.show_you && line.kind.is_own() && line.origin == Origin::Live).then(|| aurora_i18n::tr!("ui-chat-you-name"))
 }
 
-/// A system line's text, in brackets with the option.
-pub(super) fn system_text<'a>(s: &Settings, text: &'a str) -> Cow<'a, str> {
-    if s.system_brackets {
-        Cow::Owned(format!("[{text}]"))
-    } else {
-        Cow::Borrowed(text)
-    }
+/// Whether a system line is drawn in brackets: the option, but never the
+/// radar's own lines. FSChatHistory::appendMessage leaves CHAT_TYPE_RADAR out
+/// (`chat.mChatType != CHAT_TYPE_RADAR`), and appends `[` and `]` as their
+/// own runs, outside the text its links are found in.
+pub(super) fn system_brackets(s: &Settings, radar: bool) -> bool {
+    s.system_brackets && !radar
 }
 
 /// The colour of a history line, faded.
@@ -403,6 +419,7 @@ mod tests {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         }
     }
 
@@ -452,11 +469,13 @@ mod tests {
     }
 
     #[test]
-    fn system_lines_get_brackets_with_the_option() {
+    fn system_lines_get_brackets_with_the_option_but_never_the_radars() {
         let mut s = Settings::DEFAULT;
-        assert_eq!(system_text(&s, "Nova is online."), "Nova is online.");
+        assert!(!system_brackets(&s, false), "off by default");
         s.system_brackets = true;
-        assert_eq!(system_text(&s, "Nova is online."), "[Nova is online.]");
+        assert!(system_brackets(&s, false));
+        // the radar's alerts, and friends online or offline (CHAT_TYPE_RADAR)
+        assert!(!system_brackets(&s, true));
     }
 
     #[test]

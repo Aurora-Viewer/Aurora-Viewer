@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   llinventory/llinventory.cpp, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/lloutfitgallery.cpp,
+//   newview/lloutfitgallery.h, newview/llviewerinventory.cpp,
+//   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outfit selection and COF changes, port of LLAppearanceMgr::updateCOF,
 //! updateIsDirty and makeNewOutfitLinks (indra/newview/llappearancemgr.cpp,
 //! originally LGPL 2.1). Required body parts survive an outfit replacement.
@@ -64,8 +88,9 @@ pub enum Action {
     /// The photo mode, square, for an outfit's picture.
     OutfitPhotoMode(Uuid),
     /// The batch portraits' window, over these outfits (the showcase's,
-    /// in its order).
-    OutfitBatch(Vec<Uuid>),
+    /// in its order), and the folder of My Outfits they were chosen from
+    /// (the showcase filtered to it), named in the window.
+    OutfitBatch(Vec<Uuid>, Option<Uuid>),
     Wear(Uuid, bool),
     WearOutfits {
         folders: Vec<Uuid>,
@@ -284,6 +309,40 @@ pub(super) fn item_link(it: &InvItem) -> OutfitLink {
     }
 }
 
+/// Keep the selected outfit link for clothing. The original still supplies
+/// the wearable type, permissions and the target of the new COF link.
+pub fn wear_entry(inv: &Inventory, entry: Uuid, original: Uuid) -> Uuid {
+    if entry != original
+        && inv.items.get(&original).is_some_and(|it| it.asset_type == 5)
+        && inv.items.get(&entry).is_some_and(|link| {
+            link.asset_type == 24
+                && link.asset_id == original
+                && inv
+                    .folders
+                    .get(&link.parent)
+                    .is_some_and(|f| f.info.type_default == FT_OUTFIT && !f.library)
+        })
+        && !super::inventory::actions::library(inv, original)
+    {
+        entry
+    } else {
+        original
+    }
+}
+
+/// The Aurora bridge, which never belongs to an outfit: the Legacy Viewer
+/// skips its own when it links an outfit's items (`FSLSLBridge::
+/// currentFullName` in LLAppearanceMgr's link loops) and leaves the worn one
+/// out of the outfit's "changed" check (FIRE-3018, LLAppearanceMgr::
+/// updateIsDirty), indra/newview/llappearancemgr.cpp. Saved into an outfit,
+/// another viewer would wear it with that outfit, next to its own bridge
+/// (#4865); an outfit backup leaves it out too (`outfit_backup.rs`).
+pub(crate) fn is_bridge(inv: &Inventory, target: Uuid) -> bool {
+    inv.items
+        .get(&target)
+        .is_some_and(|it| it.asset_type == 6 && it.name == super::bridge::NAME)
+}
+
 pub fn dirty(inv: &Inventory) -> bool {
     let Some((cof, base)) = cof(inv).zip(base(inv)) else {
         return false;
@@ -292,6 +351,10 @@ pub fn dirty(inv: &Inventory) -> bool {
         let mut keys: Vec<_> = folder_links(inv, id)
             .into_iter()
             .filter(|l| !l.folder && inv.items.get(&l.target).is_some_and(|it| matches!(it.asset_type, 5 | 6 | 13 | 21)))
+            // the worn bridge is no change to the outfit; one an older save
+            // put into the outfit is (only the COF's is dropped, as
+            // updateIsDirty does with getBridge's id), so that Save takes it out
+            .filter(|l| id != cof || !super::bridge::own_bridge(inv, l.target))
             // read as the Legacy Viewer holds them (LLInventoryItem::fromLLSD):
             // an outfit saved before the links went out in plain ASCII is
             // not a change
@@ -321,6 +384,23 @@ pub fn complete(inv: &Inventory, folder: Uuid) -> bool {
         && folder_links(inv, folder)
             .iter()
             .all(|l| l.folder || inv.items.contains_key(&l.target) || inv.broken(&l.target))
+}
+
+/// Readiness for an explicit wear only. Saving and exporting still use
+/// `complete` so they do not treat unavailable metadata as absent.
+pub fn complete_for_wear(inv: &Inventory, folder: Uuid) -> bool {
+    loaded(inv, folder)
+        && folder_links(inv, folder).iter().all(|link| {
+            link.folder || inv.items.contains_key(&link.target) || inv.broken(&link.target) || inv.can_skip_wear_original(&link.target)
+        })
+}
+
+fn require_wear_complete(inv: &Inventory, folder: Uuid) -> Result<(), String> {
+    if complete_for_wear(inv, folder) {
+        Ok(())
+    } else {
+        Err(aurora_i18n::tr!("world-appearance-this-outfit-s-inventory-is-still-loading").into())
+    }
 }
 
 /// `folder_links` without the links to a broken original, which are skipped
@@ -372,7 +452,7 @@ pub fn missing_targets(inv: &Inventory, folder: Uuid) -> impl Iterator<Item = Uu
         .filter_map(|id| inv.items.get(id))
         .filter(move |it| it.parent == folder && it.asset_type == 24 && !it.asset_id.is_nil())
         .map(|it| it.asset_id)
-        .filter(|target| !inv.items.contains_key(target) && !inv.missing_items.contains(target))
+        .filter(|target| !inv.items.contains_key(target) && !inv.broken(target))
 }
 
 /// One FetchInventory2 request for these items, none when there are none.
@@ -409,7 +489,7 @@ pub fn prepare_contents(inv: &mut Inventory, agent: Uuid, folder: Uuid) -> Vec<N
             }
         }
         if inv.queue.len() < 16 {
-            inv.request(id);
+            inv.retry(id);
         }
     }
     if missing.is_empty() {
@@ -429,13 +509,18 @@ pub fn wearable_contents(inv: &Inventory, folder: Uuid) -> Result<Vec<OutfitLink
     let mut pending = vec![folder];
     let mut seen = HashSet::new();
     let mut links = Vec::new();
+    let mut skipped = false;
     while let Some(id) = pending.pop() {
         if !seen.insert(id) {
             return Err(aurora_i18n::tr!("world-appearance-cycle-in-outfit-folders").into());
         }
         let f = inv.folders.get(&id).ok_or(aurora_i18n::tr!("common-folder-not-found"))?;
-        require_complete(inv, id)?;
+        require_wear_complete(inv, id)?;
         for link in usable_links(inv, id).into_iter().filter(|l| !l.folder) {
+            if inv.can_skip_wear_original(&link.target) {
+                skipped = true;
+                continue;
+            }
             let item = inv
                 .items
                 .get(&link.target)
@@ -445,6 +530,9 @@ pub fn wearable_contents(inv: &Inventory, folder: Uuid) -> Result<Vec<OutfitLink
             }
         }
         pending.extend(f.children.iter().copied());
+    }
+    if skipped && links.is_empty() {
+        return Err(aurora_i18n::tr!("world-appearance-this-outfit-s-inventory-is-still-loading").into());
     }
     let mut targets = HashSet::new();
     links.retain(|l| targets.insert(l.target));
@@ -470,7 +558,7 @@ fn base_link(inv: &Inventory, id: Uuid) -> OutfitLink {
 }
 
 /// Take items off the planned COF: clothing and attachments only, a body
-/// part is replaced, never removed.
+/// part is replaced, never removed, and the viewer's bridge stays.
 fn remove_links(inv: &Inventory, current: &mut Vec<OutfitLink>, ids: Vec<Uuid>) -> Result<(), String> {
     let mut removable = HashSet::new();
     for id in ids {
@@ -485,14 +573,69 @@ fn remove_links(inv: &Inventory, current: &mut Vec<OutfitLink>, ids: Vec<Uuid>) 
         if !matches!(it.asset_type, 5 | 6 | 21) {
             return Err(aurora_i18n::tr!("world-appearance-this-item-cannot-be-taken-off").into());
         }
-        removable.insert(id);
+        // LLAppearanceMgr::removeItemsFromAvatar skips the viewer's own
+        // bridge without a word (indra/newview/llappearancemgr.cpp): Take
+        // off on it, or on a selection holding it, leaves it worn.
+        if !super::bridge::own_bridge(inv, id) {
+            removable.insert(id);
+        }
     }
     current.retain(|l| l.folder || !removable.contains(&l.target));
     Ok(())
 }
 
+/// A COF that replaces the outfit keeps the viewer's worn bridge, as
+/// LLAppearanceMgr::updateCOF adds `FSLSLBridge::getBridge` to the objects
+/// of a wear that does not append (indra/newview/llappearancemgr.cpp):
+/// its existing link, else a new one for the bridge that arrived worn.
+fn keep_bridge(inv: &Inventory, current: &[OutfitLink], worn: &HashMap<Uuid, u8>, next: &mut Vec<OutfitLink>) {
+    let linked = current
+        .iter()
+        .filter(|l| !l.folder && super::bridge::own_bridge(inv, l.target))
+        .cloned();
+    let arrived = worn
+        .keys()
+        .filter(|id| super::bridge::own_bridge(inv, **id))
+        .filter_map(|id| inv.items.get(id).map(item_link));
+    for link in linked.chain(arrived) {
+        if !next.iter().any(|l| l.target == link.target) {
+            next.push(link);
+        }
+    }
+}
+
+/// What a clothing item put on the planned COF does to the layers already
+/// worn of its wearable type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layers {
+    /// Goes on top of them (Add).
+    Add,
+    /// Takes the top one off (Wear): LLAppearanceMgr::wearItemsOnAvatar
+    /// with `replace` (indra/newview/llappearancemgr.cpp).
+    ReplaceTop,
+    /// Takes every one off: an RLVa forced wear that replaces
+    /// (RlvForceWear::addWearable, indra/newview/rlvhelper.cpp, forceRemove).
+    ReplaceAll,
+}
+
+/// Port of LLWearableData::canAddWearable (indra/llappearance/llwearabledata.cpp)
+/// for clothing of wearable type `kind`, on the planned COF: one physics
+/// layer at most, other clothing below MAX_CLOTHING_LAYERS (60) in all.
+fn can_add_clothing(inv: &Inventory, links: &[OutfitLink], kind: u32) -> bool {
+    let mut clothing = links
+        .iter()
+        .filter(|l| !l.folder)
+        .filter_map(|l| inv.items.get(&l.target))
+        .filter(|it| it.asset_type == 5);
+    if kind == u32::from(crate::physics_editor::KIND) {
+        !clothing.any(|it| it.flags & 0xff == kind)
+    } else {
+        clothing.count() < 60
+    }
+}
+
 /// Put one item on the planned COF. A body part always replaces its type;
-/// `replace_layer` clears the item's clothing layer first; `replace` sends
+/// clothing treats the layers of its type as `layers` says; `replace` sends
 /// an attachment to its point instead of adding it there.
 fn wear_link(
     inv: &Inventory,
@@ -500,7 +643,7 @@ fn wear_link(
     worn: &HashMap<Uuid, u8>,
     seen: &mut HashSet<Uuid>,
     request: WearRequest,
-    replace_layer: bool,
+    layers: Layers,
 ) -> Result<(), String> {
     let id =
         super::inventory::actions::original(inv, request.item).ok_or(aurora_i18n::tr!("world-appearance-this-item-has-not-loaded-yet"))?;
@@ -517,14 +660,43 @@ fn wear_link(
     {
         return Err(aurora_i18n::tr!("world-appearance-this-item-cannot-be-worn").into());
     }
-    if it.asset_type == 13 || (replace_layer && it.asset_type == 5) {
-        current.retain(|l| {
-            l.folder
-                || inv
-                    .items
-                    .get(&l.target)
-                    .is_none_or(|old| old.asset_type != it.asset_type || old.flags & 0xff != it.flags & 0xff)
-        });
+    let kind = it.flags & 0xff;
+    let same_type = |l: &OutfitLink| {
+        !l.folder
+            && inv
+                .items
+                .get(&l.target)
+                .is_some_and(|old| old.asset_type == it.asset_type && old.flags & 0xff == kind)
+    };
+    if it.asset_type == 13 {
+        current.retain(|l| !same_type(l));
+    }
+    // Port of the AT_CLOTHING case of LLAppearanceMgr::wearItemsOnAvatar
+    // (indra/newview/llappearancemgr.cpp): Wear, or a layer the type cannot
+    // take any more, takes off only the top layer of the type
+    // (getWearableItemID(type, wearable_count - 1)), never the ones under it
+    // (#4260). An item already worn changes nothing (isLinkedInCOF; RLVa
+    // keeps it too).
+    if it.asset_type == 5 && !current.iter().any(|l| !l.folder && l.target == id) {
+        if layers == Layers::ReplaceAll {
+            current.retain(|l| !same_type(l));
+        }
+        let has_room = can_add_clothing(inv, current, kind);
+        if layers == Layers::ReplaceTop || !has_room {
+            let top = current
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| same_type(l))
+                .max_by_key(|(_, l)| layer_rank(l, kind))
+                .map(|(i, _)| i);
+            if let Some(top) = top {
+                current.remove(top);
+            } else if !has_room {
+                // At the total limit there is no layer of this type to replace.
+                // Refuse before a COF write rather than removing an unrelated layer.
+                return Err(aurora_i18n::tr!("world-appearance-clothing-layers-full").into());
+            }
+        }
     }
     if request.replace && it.asset_type == 6 {
         // Point zero uses the last saved point (LLObjectBridge::mAttachPt).
@@ -545,7 +717,17 @@ fn wear_link(
         }
     }
     if !current.iter().any(|l| l.target == id) {
-        current.push(item_link(it));
+        let mut link = item_link(it);
+        if wear_entry(inv, request.item, id) != id {
+            let source = &inv.items[&request.item];
+            // link_inventory_array (llviewerinventory.cpp) takes the clicked
+            // link's actual description. An unplaced link sorts by name.
+            link.desc.clone_from(&source.desc);
+            if let Some(order) = layer_order(&source.desc, kind) {
+                restore_layer(inv, current, &mut link, source.parent, kind, order);
+            }
+        }
+        current.push(link);
     }
     Ok(())
 }
@@ -576,7 +758,14 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
         ));
     }
     let cof = cof(inv).ok_or(aurora_i18n::tr!("world-appearance-the-current-outfit-folder-is-unavailable"))?;
-    require_complete(inv, cof)?;
+    if matches!(
+        action,
+        Action::Wear(..) | Action::WearOutfits { .. } | Action::WearContents { .. } | Action::Revert
+    ) {
+        require_wear_complete(inv, cof)?;
+    } else {
+        require_complete(inv, cof)?;
+    }
     // the rewritten COF drops its broken links
     warn_broken(inv, cof);
     let mut current = usable_links(inv, cof);
@@ -671,7 +860,9 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 version: 1,
                 ..Default::default()
             });
+            // (`resolve` leaves out a bridge a backup made before #4865 holds)
             change.links = links.clone();
+            keep_bridge(inv, &original_current, worn, &mut links);
             links.push(OutfitLink {
                 target: id,
                 name,
@@ -708,6 +899,9 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 }
             }
             let links: Vec<_> = current.iter().filter(|l| !l.folder).cloned().collect();
+            // the outfit's links leave the bridge out; the COF keeps it, so
+            // that it stays worn
+            let outfit_links: Vec<_> = links.iter().filter(|l| !is_bridge(inv, l.target)).cloned().collect();
             if let Some(name) = name {
                 crate::text_validation::require(crate::text_validation::Policy::Ascii, &name)?;
                 let name = name.trim();
@@ -725,7 +919,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                     version: 1,
                     ..Default::default()
                 });
-                change.links = links.clone();
+                change.links = outfit_links;
                 let mut cof_links = links;
                 cof_links.push(OutfitLink {
                     target: id,
@@ -738,7 +932,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
             } else {
                 change.folder = destination.ok_or(aurora_i18n::tr!("world-appearance-save-the-outfit-with-save-as-first"))?;
                 require_complete(inv, change.folder)?;
-                change.links = links;
+                change.links = outfit_links;
                 change.links.extend(
                     usable_links(inv, change.folder)
                         .into_iter()
@@ -778,7 +972,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 if !seen.insert(*id) {
                     continue;
                 }
-                require_complete(inv, *id)?;
+                require_wear_complete(inv, *id)?;
                 warn_broken(inv, *id);
                 links.extend(if contents {
                     wearable_contents(inv, *id)?
@@ -786,10 +980,16 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                     usable_links(inv, *id)
                 });
             }
+            let skipped = links.iter().any(|link| !link.folder && inv.can_skip_wear_original(&link.target));
             let mut next: Vec<_> = links
                 .into_iter()
-                .filter(|l| !l.folder && inv.items.get(&l.target).is_none_or(|it| it.asset_type != 0))
+                .filter(|l| {
+                    !l.folder && !inv.can_skip_wear_original(&l.target) && inv.items.get(&l.target).is_none_or(|it| it.asset_type != 0)
+                })
                 .collect();
+            if skipped && next.is_empty() {
+                return Err(aurora_i18n::tr!("world-appearance-this-outfit-s-inventory-is-still-loading").into());
+            }
             if next
                 .iter()
                 .any(|l| inv.items.get(&l.target).is_none_or(|it| !matches!(it.asset_type, 5 | 6 | 13 | 21)))
@@ -823,6 +1023,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                                         .is_some_and(|n| n.asset_type == 5 && n.flags & 0xff == it.flags & 0xff)
                                 })
                         })))
+                    || inv.can_skip_wear_original(&old.target) && old.inv_type == 18
                     || inv.items.get(&old.target).is_some_and(|it| {
                         it.asset_type == 13
                             && !next.iter().any(|l| {
@@ -855,6 +1056,9 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
             } {
                 next.push(base_link(inv, base));
             }
+            if !append {
+                keep_bridge(inv, &original_current, worn, &mut next);
+            }
             change.links = next;
         }
         Action::Revert => {
@@ -882,7 +1086,8 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
             for request in wear {
                 // RLVa already chose replace or add per item (the first
                 // clothing of a layer replaces, the next ones add).
-                wear_link(inv, &mut current, worn, &mut seen, request, request.replace)?;
+                let layers = if request.replace { Layers::ReplaceAll } else { Layers::Add };
+                wear_link(inv, &mut current, worn, &mut seen, request, layers)?;
             }
             change.links = current;
         }
@@ -892,7 +1097,8 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 Action::RemoveOutfits(ids) => ids,
                 _ => unreachable!(),
             };
-            // takeOffOutfit never removes the four required body parts, and
+            // takeOffOutfit never removes the four required body parts nor
+            // the bridge (its `FSLSLBridge::currentFullName` check), and
             // takes any folder: a demo or a delivery, not only a saved outfit
             // (#1849).
             let mut removable = HashSet::new();
@@ -902,7 +1108,9 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
                 removable.extend(
                     wearable_contents(inv, id)?
                         .iter()
-                        .filter(|l| !l.folder && inv.items.get(&l.target).is_some_and(|it| it.asset_type != 13))
+                        .filter(|l| {
+                            !l.folder && !is_bridge(inv, l.target) && inv.items.get(&l.target).is_some_and(|it| it.asset_type != 13)
+                        })
                         .map(|l| l.target),
                 );
             }
@@ -921,19 +1129,22 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
             let mut seen = HashSet::new();
             let mut replaced_clothing = HashSet::new();
             for id in ids {
-                let layer = super::inventory::actions::original(inv, id)
+                let original = super::inventory::actions::original(inv, id);
+                // An item already worn is skipped before needs_to_replace
+                // (isLinkedInCOF), so it never uses up its type's turn.
+                let worn_already = original.is_some_and(|id| current.iter().any(|l| !l.folder && l.target == id));
+                let layer = original
                     .and_then(|id| inv.items.get(&id))
                     .map(|it| (it.asset_type, it.flags & 0xff));
-                // The first clothing of a layer replaces, the next ones add.
-                let replace_layer = replace && layer.is_some_and(|(kind, layer)| kind != 5 || replaced_clothing.insert(layer));
-                wear_link(
-                    inv,
-                    &mut current,
-                    worn,
-                    &mut seen,
-                    WearRequest { item: id, replace, point },
-                    replace_layer,
-                )?;
+                // The first clothing of a type replaces its top layer, the
+                // next ones add (needs_to_replace, llappearancemgr.cpp).
+                let layers = if replace && !worn_already && layer.is_some_and(|(kind, layer)| kind != 5 || replaced_clothing.insert(layer))
+                {
+                    Layers::ReplaceTop
+                } else {
+                    Layers::Add
+                };
+                wear_link(inv, &mut current, worn, &mut seen, WearRequest { item: id, replace, point }, layers)?;
             }
             change.links = current;
         }
@@ -998,7 +1209,7 @@ pub fn plan(inv: &Inventory, action: Action, worn: &HashMap<Uuid, u8>) -> Result
         | Action::OutfitSnapshot(_)
         | Action::OutfitPortrait(_)
         | Action::OutfitPhotoMode(_)
-        | Action::OutfitBatch(_)
+        | Action::OutfitBatch(..)
         | Action::Category(..)
         | Action::Folders(_)
         | Action::DeleteFromOutfit { .. }
@@ -1129,32 +1340,69 @@ fn drop_coalesced(inv: &Inventory, links: &mut Vec<OutfitLink>) {
 /// WearablesOrderComparator: ties then go by name. The outfit lists and the
 /// layers worn share this order, so a list shows what the avatar wears.
 pub fn layer_rank(link: &OutfitLink, kind: u32) -> (u32, String) {
-    let order = link
-        .desc
-        .strip_prefix('@')
+    (layer_order(&link.desc, kind).unwrap_or(u32::MAX), link.name.to_lowercase())
+}
+
+fn layer_order(desc: &str, kind: u32) -> Option<u32> {
+    desc.strip_prefix('@')
         .and_then(|s| s.parse::<u32>().ok())
         .filter(|order| order / 100 == kind)
-        .unwrap_or(u32::MAX);
-    (order, link.name.to_lowercase())
+}
+
+/// Removing a layer renumbers the COF. Use the saved outfit's other layers
+/// as bounds so adding them back one at a time also works in reverse order.
+/// Keep the relative order of everything the resident is already wearing.
+fn restore_layer(inv: &Inventory, current: &mut [OutfitLink], new: &mut OutfitLink, outfit: Uuid, kind: u32, order: u32) {
+    let saved: HashMap<_, _> = inv.folders[&outfit]
+        .items
+        .iter()
+        .filter_map(|id| inv.items.get(id))
+        .filter(|it| it.parent == outfit && it.asset_type == 24)
+        .filter_map(|it| Some((it.asset_id, layer_order(&it.desc, kind)?)))
+        .collect();
+    let worn = ordered_layers(inv, current, kind);
+    let mut lower = 0;
+    let mut upper = worn.len();
+    for (i, link) in worn.iter().enumerate() {
+        if let Some(&place) = saved.get(&link.target) {
+            if place < order {
+                lower = i + 1;
+            } else if place > order {
+                upper = upper.min(i);
+            }
+        }
+    }
+    let mut slot = ((order % 100) as usize).min(worn.len());
+    // If the resident reversed the saved neighbours, keep their current
+    // order and insert at the saved index among the remaining layers.
+    if lower <= upper {
+        slot = slot.clamp(lower, upper);
+    }
+    for (index, link) in worn.into_iter().enumerate() {
+        link.desc = format!("@{}", kind * 100 + (index + usize::from(index >= slot)) as u32);
+    }
+    new.desc = format!("@{}", kind * 100 + slot as u32);
+}
+
+fn ordered_layers<'a>(inv: &Inventory, links: &'a mut [OutfitLink], kind: u32) -> Vec<&'a mut OutfitLink> {
+    let mut layers: Vec<_> = links
+        .iter_mut()
+        .filter(|l| {
+            !l.folder
+                && inv
+                    .items
+                    .get(&l.target)
+                    .is_some_and(|it| it.asset_type == 5 && it.flags & 0xff == kind)
+        })
+        .collect();
+    layers.sort_by_cached_key(|l| layer_rank(l, kind));
+    layers
 }
 
 fn normalize_layers(inv: &Inventory, links: &mut [OutfitLink]) {
     for kind in 4..=16 {
-        let mut indices: Vec<_> = links
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| {
-                !l.folder
-                    && inv
-                        .items
-                        .get(&l.target)
-                        .is_some_and(|it| it.asset_type == 5 && it.flags & 0xff == kind)
-            })
-            .map(|(i, l)| (i, layer_rank(l, kind)))
-            .collect();
-        indices.sort_by(|a, b| a.1.cmp(&b.1));
-        for (order, (i, _)) in indices.iter().enumerate() {
-            links[*i].desc = format!("@{}", kind * 100 + order as u32);
+        for (order, link) in ordered_layers(inv, links, kind).into_iter().enumerate() {
+            link.desc = format!("@{}", kind * 100 + order as u32);
         }
     }
 }
@@ -1570,6 +1818,47 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
     let mut current = all;
     current.push(base_link(inv, outfits[3]));
     demo_replace(inv, agent, cof, &current);
+}
+
+/// Make `id` Aurora's own bridge (`bridge::own_bridge`) in a demo outfit
+/// inventory: an object named like it, owned by `agent`, in `#Aurora` under
+/// the root. A new `id` copies the demo's mesh hair. Linked nowhere.
+#[cfg(test)]
+pub(crate) fn seed_bridge(inv: &mut Inventory, agent: Uuid, id: Uuid) {
+    use super::inventory::Folder;
+    let (root, aurora) = (inv.root, Uuid::from_u128(0xB410));
+    let folder = |id, parent, name: &str| Folder {
+        info: InvFolder {
+            id,
+            parent,
+            name: name.into(),
+            type_default: -1,
+            version: 1,
+            ..Default::default()
+        },
+        children: Vec::new(),
+        items: Vec::new(),
+        state: FetchState::Fetched,
+        library: false,
+    };
+    inv.owner = agent;
+    inv.folders
+        .entry(root)
+        .or_insert_with(|| folder(root, Uuid::nil(), "My Inventory"))
+        .children
+        .push(aurora);
+    inv.folders.insert(aurora, folder(aurora, root, super::bridge::FOLDER));
+    let mut item = inv
+        .items
+        .get(&id)
+        .or_else(|| inv.items.get(&Uuid::from_u128(717)))
+        .expect("a demo object")
+        .clone();
+    if let Some(old) = inv.folders.get_mut(&item.parent) {
+        old.items.retain(|i| *i != id);
+    }
+    (item.id, item.parent, item.name, item.owner) = (id, aurora, super::bridge::NAME.into(), agent);
+    inv.add_items(vec![item]);
 }
 
 /// `AURORA_DEMO_APPEARANCE=broken`: the third outfit and the current
@@ -2264,6 +2553,54 @@ mod tests {
         assert!(change.links.iter().any(|l| l.target == gone));
     }
 
+    /// An outfit whose every link is broken (an OpenSim outfit of deleted
+    /// items) is still worn, as updateCOF does: the current body parts stay,
+    /// the clothing and attachments go, the outfit becomes the base outfit,
+    /// and no link to a missing original is sent (the read-back would wait
+    /// for it).
+    #[test]
+    fn an_outfit_of_broken_links_keeps_the_body_parts_and_sends_no_broken_link() {
+        let mut inv = fixture();
+        let outfit = Uuid::from_u128(704);
+        let cof = cof(&inv).expect("COF");
+        let gone: Vec<_> = folder_links(&inv, outfit)
+            .into_iter()
+            .filter(|l| !l.folder)
+            .map(|l| l.target)
+            // the current body parts stay in the inventory
+            .filter(|target| {
+                !(inv.items.get(target).is_some_and(|it| it.asset_type == 13)
+                    && folder_links(&inv, cof).iter().any(|l| l.target == *target))
+            })
+            .collect();
+        assert!(!gone.is_empty());
+        for id in &gone {
+            inv.items.remove(id);
+        }
+        inv.items_missing(gone.clone());
+        let body: Vec<_> = folder_links(&inv, cof)
+            .into_iter()
+            .filter(|l| inv.items.get(&l.target).is_some_and(|it| it.asset_type == 13))
+            .map(|l| l.target)
+            .collect();
+        assert!(!body.is_empty());
+        let (change, sync) = plan(&inv, Action::Wear(outfit, false), &HashMap::new()).expect("worn without the missing items");
+        assert!(sync);
+        assert!(change.links.iter().all(|l| !gone.contains(&l.target)), "no broken link is sent");
+        for id in &body {
+            assert!(change.links.iter().any(|l| l.target == *id), "body part {id} kept");
+        }
+        assert!(
+            change
+                .links
+                .iter()
+                .all(|l| l.folder || inv.items.get(&l.target).is_some_and(|it| it.asset_type == 13)),
+            "clothing and attachments taken off: {:?}",
+            change.links
+        );
+        assert!(change.links.iter().any(|l| l.folder && l.target == outfit), "the base outfit");
+    }
+
     #[test]
     fn a_broken_link_in_the_current_outfit_no_longer_blocks_outfit_changes() {
         let mut inv = fixture();
@@ -2299,9 +2636,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_item_reads_are_retried_then_count_as_broken() {
+    fn failed_item_reads_exhaust_their_budget_without_declaring_a_broken_link() {
         let mut inv = fixture();
         let id = Uuid::from_u128(723);
+        let original = inv.items.get(&id).expect("fixture original").clone();
         inv.items.remove(&id);
         for _ in 1..super::super::inventory::ITEM_FETCH_ATTEMPTS {
             inv.items_failed(&[id]);
@@ -2310,9 +2648,49 @@ mod tests {
             assert!(!complete(&inv, Uuid::from_u128(704)));
         }
         inv.items_failed(&[id]);
-        assert!(inv.broken(&id));
+        assert!(!inv.broken(&id));
         assert!(inv.take_item_retries().is_empty());
-        assert!(complete(&inv, Uuid::from_u128(704)));
+        assert!(
+            !complete(&inv, Uuid::from_u128(704)),
+            "temporary unavailability must not silently remove an outfit original"
+        );
+        let outfit = Uuid::from_u128(704);
+        assert!(plan(&inv, Action::Wear(outfit, false), &HashMap::new()).is_err());
+        inv.set_background_idle(true);
+        let (change, _) = plan(&inv, Action::Wear(outfit, false), &HashMap::new()).expect("wear the available items");
+        assert!(!change.links.iter().any(|link| link.target == id));
+        assert!(change.links.iter().any(|link| !link.folder));
+        assert!(folder_links(&inv, outfit).iter().any(|link| link.target == id));
+        assert!(!inv.broken(&id));
+
+        inv.add_items(vec![original]);
+        let (change, _) = plan(&inv, Action::Wear(outfit, false), &HashMap::new()).expect("wear the recovered original");
+        assert!(change.links.iter().any(|link| link.target == id));
+    }
+
+    #[test]
+    fn entirely_unreadable_outfit_cannot_replace_the_current_outfit() {
+        let mut inv = fixture();
+        let outfit = Uuid::from_u128(704);
+        let targets: Vec<_> = folder_links(&inv, outfit)
+            .into_iter()
+            .filter(|link| !link.folder)
+            .map(|link| link.target)
+            .collect();
+        assert!(!targets.is_empty());
+        for id in &targets {
+            inv.items.remove(id);
+        }
+        for _ in 0..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&targets);
+        }
+        inv.set_background_idle(true);
+        assert!(plan(&inv, Action::Wear(outfit, false), &HashMap::new()).is_err());
+        assert!(wearable_contents(&inv, outfit).is_err());
+
+        inv.expire_given_up(std::time::Instant::now() + crate::world::inventory::ITEM_GIVE_UP);
+        assert!(targets.iter().all(|id| inv.can_skip_wear_original(id) && !inv.broken(id)));
+        assert!(plan(&inv, Action::Wear(outfit, false), &HashMap::new()).is_err());
     }
 
     #[test]
@@ -2704,6 +3082,215 @@ mod tests {
         link.desc = "@1501".into();
         assert!(dirty(&inv), "another layer is still a change");
     }
+    /// #4865: the worn Aurora bridge is never saved into an outfit (Save as
+    /// or Save), stays linked in the COF, and is no change to the outfit,
+    /// as the Legacy Viewer treats its own (FSLSLBridge, llappearancemgr.cpp).
+    #[test]
+    fn the_worn_bridge_is_never_saved_into_an_outfit() {
+        let mut inv = fixture();
+        let cof_id = cof(&inv).expect("COF");
+        let changed_before = dirty(&inv);
+        // a worn object and its COF link, copied as the bridge
+        let link = inv
+            .items
+            .values()
+            .find(|it| it.parent == cof_id && it.asset_type == 24 && inv.items.get(&it.asset_id).is_some_and(|o| o.asset_type == 6))
+            .expect("a worn object's COF link")
+            .clone();
+        let bridge = Uuid::from_u128(0xB41D);
+        seed_bridge(&mut inv, Uuid::from_u128(1), bridge);
+        let mut bridge_link = link.clone();
+        bridge_link.id = Uuid::from_u128(0xB41E);
+        bridge_link.asset_id = bridge;
+        bridge_link.name = crate::world::bridge::NAME.into();
+        inv.folders.get_mut(&cof_id).expect("COF").items.push(bridge_link.id);
+        inv.items.insert(bridge_link.id, bridge_link);
+        assert!(
+            folder_links(&inv, cof_id).iter().any(|l| l.target == bridge),
+            "the bridge is linked in the COF"
+        );
+        assert_eq!(dirty(&inv), changed_before, "the worn bridge is no change to the outfit");
+        let (change, _) = plan(&inv, Action::Save(Some("With the bridge worn".into())), &HashMap::new()).expect("save as");
+        assert!(!change.links.iter().any(|l| l.target == bridge), "not in the new outfit");
+        assert!(change.links.iter().any(|l| l.target == link.asset_id), "the other object is");
+        let (_, cof_links) = change.cof.as_ref().expect("COF rewritten");
+        assert!(cof_links.iter().any(|l| l.target == bridge), "still linked in the COF: still worn");
+        demo_mutate(&mut inv, Uuid::from_u128(1), &change).expect("mutation");
+        assert!(!dirty(&inv), "saved, with the bridge still worn");
+        let (change, _) = plan(&inv, Action::Save(None), &HashMap::new()).expect("save");
+        assert!(!change.links.iter().any(|l| l.target == bridge), "nor saved into the worn outfit");
+        // (a COF that does not change is not rewritten: the bridge's link stays)
+        assert!(
+            change
+                .cof
+                .as_ref()
+                .is_none_or(|(_, links)| links.iter().any(|l| l.target == bridge)),
+            "the bridge stays linked in the COF"
+        );
+        // a worn bridge whose COF link is missing, saved from the worn list
+        let worn = HashMap::from([(bridge, 31u8)]);
+        let cof_id = cof(&inv).expect("COF");
+        inv.items.retain(|_, it| !(it.parent == cof_id && it.asset_id == bridge));
+        let (change, _) = plan(&inv, Action::Save(Some("Worn list".into())), &worn).expect("save from worn");
+        assert!(!change.links.iter().any(|l| l.target == bridge));
+        let (_, cof_links) = change.cof.as_ref().expect("COF rewritten");
+        assert!(cof_links.iter().any(|l| l.target == bridge), "the worn bridge gets its COF link");
+    }
+
+    /// #4865, review: an outfit an older save put the bridge into is a
+    /// change, so that Save can take it out (updateIsDirty drops only the
+    /// COF's bridge), and Save does.
+    #[test]
+    fn an_outfit_holding_the_bridge_can_be_saved_clean() {
+        let mut inv = fixture();
+        let (cof_id, base_id) = (cof(&inv).expect("COF"), base(&inv).expect("worn outfit"));
+        let (change, _) = plan(&inv, Action::Save(None), &HashMap::new()).expect("save");
+        demo_mutate(&mut inv, Uuid::from_u128(1), &change).expect("mutation");
+        assert!(!dirty(&inv));
+        let object = inv
+            .items
+            .values()
+            .find(|it| it.parent == cof_id && it.asset_type == 24 && inv.items.get(&it.asset_id).is_some_and(|o| o.asset_type == 6))
+            .expect("a worn object's COF link")
+            .clone();
+        let bridge = Uuid::from_u128(0xB41D);
+        seed_bridge(&mut inv, Uuid::from_u128(1), bridge);
+        for (n, folder) in [(0xB41E, cof_id), (0xB41F, base_id)] {
+            let mut link = object.clone();
+            link.id = Uuid::from_u128(n);
+            link.parent = folder;
+            link.asset_id = bridge;
+            inv.folders.get_mut(&folder).expect("folder").items.push(link.id);
+            inv.items.insert(link.id, link);
+        }
+        assert!(dirty(&inv), "the saved bridge is a change: Save is offered");
+        let (change, _) = plan(&inv, Action::Save(None), &HashMap::new()).expect("save");
+        assert!(!change.links.iter().any(|l| l.target == bridge), "and Save takes it out");
+    }
+
+    /// Aurora's bridge linked in `folder`, by a link like the worn objects'.
+    fn link_bridge(inv: &mut Inventory, bridge: Uuid, link: u128, folder: Uuid) {
+        let cof_id = cof(inv).expect("COF");
+        let mut entry = inv
+            .items
+            .values()
+            .find(|it| it.parent == cof_id && it.asset_type == 24 && inv.items.get(&it.asset_id).is_some_and(|o| o.asset_type == 6))
+            .expect("a worn object's COF link")
+            .clone();
+        (entry.id, entry.parent, entry.asset_id) = (Uuid::from_u128(link), folder, bridge);
+        entry.name = crate::world::bridge::NAME.into();
+        inv.folders.get_mut(&folder).expect("folder").items.push(entry.id);
+        inv.items.insert(entry.id, entry);
+    }
+
+    /// #4865, review: a wear that replaces the outfit keeps the bridge
+    /// linked in the COF, as updateCOF adds `FSLSLBridge::getBridge` to the
+    /// objects of every wear that does not append; its sync never takes it
+    /// off. A look-alike outside `#Aurora`, or someone else's, is an
+    /// ordinary object.
+    #[test]
+    fn replacing_the_outfit_keeps_the_bridge_in_the_cof() {
+        let mut inv = fixture();
+        let cof_id = cof(&inv).expect("COF");
+        let bridge = Uuid::from_u128(0xB41D);
+        seed_bridge(&mut inv, Uuid::from_u128(1), bridge);
+        let outfit = Uuid::from_u128(703);
+        let actions = |inv: &Inventory| {
+            vec![
+                Action::Wear(outfit, false),
+                Action::WearOutfits {
+                    folders: vec![outfit, Uuid::from_u128(704)],
+                    append: false,
+                },
+                Action::WearContents {
+                    folder: outfit,
+                    mode: WearMode::ReplaceOutfit,
+                },
+                Action::Revert,
+                Action::ImportJson {
+                    backup: Box::new(super::super::outfit_backup::Backup::capture(inv, outfit, &HashMap::new()).expect("backup")),
+                    name: "Imported".into(),
+                    partial: false,
+                },
+            ]
+        };
+        let cof_of = |change: &OutfitMutation| match &change.cof {
+            Some((_, links)) => links.clone(),
+            None => change.links.clone(),
+        };
+        // linked in the COF
+        link_bridge(&mut inv, bridge, 0xB41E, cof_id);
+        for action in actions(&inv) {
+            let name = format!("{action:?}");
+            let (change, _) = plan(&inv, action, &HashMap::new()).expect("wear");
+            assert_eq!(cof_of(&change).iter().filter(|l| l.target == bridge).count(), 1, "{name}");
+            if change.cof.is_some() {
+                assert!(!change.links.iter().any(|l| l.target == bridge), "{name}: not in the outfit");
+            }
+        }
+        // worn, its COF link not made yet
+        inv.items.remove(&Uuid::from_u128(0xB41E));
+        inv.folders
+            .get_mut(&cof_id)
+            .expect("COF")
+            .items
+            .retain(|i| *i != Uuid::from_u128(0xB41E));
+        let worn = HashMap::from([(bridge, 31u8)]);
+        for action in actions(&inv) {
+            let name = format!("{action:?}");
+            let (change, _) = plan(&inv, action, &worn).expect("wear");
+            assert!(cof_of(&change).iter().any(|l| l.target == bridge), "{name}");
+        }
+        // neither linked nor worn: nothing to keep
+        let (change, _) = plan(&inv, Action::Wear(outfit, false), &HashMap::new()).expect("wear");
+        assert!(!change.links.iter().any(|l| l.target == bridge));
+        // adding keeps the whole COF anyway, once
+        link_bridge(&mut inv, bridge, 0xB41E, cof_id);
+        let (change, _) = plan(&inv, Action::Wear(outfit, true), &worn).expect("add");
+        assert_eq!(change.links.iter().filter(|l| l.target == bridge).count(), 1);
+        // a look-alike: its name, outside `#Aurora`
+        inv.items.get_mut(&bridge).expect("bridge").parent = inv.root;
+        let (change, _) = plan(&inv, Action::Wear(outfit, false), &worn).expect("wear");
+        assert!(!change.links.iter().any(|l| l.target == bridge), "replaced like any object");
+        // someone else's copy in `#Aurora`
+        let item = inv.items.get_mut(&bridge).expect("bridge");
+        (item.parent, item.owner) = (Uuid::from_u128(0xB410), Uuid::from_u128(2));
+        let (change, _) = plan(&inv, Action::Wear(outfit, false), &worn).expect("wear");
+        assert!(!change.links.iter().any(|l| l.target == bridge), "not the agent's bridge");
+    }
+
+    /// #4865, review: Take off and Detach skip the bridge without a word
+    /// (removeItemsFromAvatar), and taking off an outfit an older save put
+    /// it into leaves it worn (takeOffOutfit's `currentFullName` check).
+    #[test]
+    fn taking_off_never_removes_the_bridge() {
+        let mut inv = fixture();
+        let (cof_id, base_id) = (cof(&inv).expect("COF"), base(&inv).expect("worn outfit"));
+        let bridge = Uuid::from_u128(0xB41D);
+        seed_bridge(&mut inv, Uuid::from_u128(1), bridge);
+        link_bridge(&mut inv, bridge, 0xB41E, cof_id);
+        link_bridge(&mut inv, bridge, 0xB41F, base_id);
+        let earrings = Uuid::from_u128(718);
+        // (the plan writes the clothing's layer order into the descriptions)
+        let targets = |links: &[OutfitLink]| links.iter().map(|l| l.target).collect::<HashSet<_>>();
+        let before = targets(&usable_links(&inv, cof_id));
+        let (change, _) = plan(&inv, Action::Remove(bridge), &HashMap::new()).expect("take off");
+        assert_eq!(targets(&change.links), before, "the bridge alone: nothing changes");
+        // its link, as the COF list selects it
+        let (change, _) = plan(&inv, Action::Remove(Uuid::from_u128(0xB41E)), &HashMap::new()).expect("take off");
+        assert_eq!(targets(&change.links), before);
+        let (change, _) = plan(&inv, Action::RemoveItems(vec![earrings, bridge]), &HashMap::new()).expect("take off");
+        assert!(change.links.iter().any(|l| l.target == bridge), "the bridge stays");
+        assert!(!change.links.iter().any(|l| l.target == earrings), "the rest goes");
+        let (change, _) = plan(&inv, Action::RemoveOutfit(base_id), &HashMap::new()).expect("take off the outfit");
+        assert!(change.links.iter().any(|l| l.target == bridge), "the outfit's bridge stays worn");
+        assert!(!change.links.iter().any(|l| l.target == earrings));
+        // a look-alike outside `#Aurora` is taken off like any object
+        inv.items.get_mut(&bridge).expect("bridge").parent = inv.root;
+        let (change, _) = plan(&inv, Action::Remove(bridge), &HashMap::new()).expect("take off");
+        assert!(!change.links.iter().any(|l| l.target == bridge));
+    }
+
     #[test]
     fn body_parts_cannot_be_removed_and_unloaded_outfits_cannot_be_worn() {
         let mut inv = fixture();
@@ -2820,6 +3407,195 @@ mod tests {
             assert!(change.links.iter().any(|l| l.target == Uuid::from_u128(999)));
             assert!(change.links.iter().any(|l| l.target == Uuid::from_u128(710)), "body preserved");
         }
+    }
+
+    /// A copy of the Freckles tattoo of `seed_demo_layers` as another
+    /// clothing item of wearable type `kind`, in the inventory.
+    fn clothing(inv: &mut Inventory, id: u128, kind: u32, name: &str) -> Uuid {
+        let item = InvItem {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            desc: String::new(),
+            flags: kind,
+            ..inv.items[&Uuid::from_u128(724)].clone()
+        };
+        inv.add_items(vec![item]);
+        Uuid::from_u128(id)
+    }
+
+    fn wear(inv: &Inventory, item: Uuid, replace: bool) -> Vec<Uuid> {
+        let (change, _) = plan(inv, Action::WearItem { item, replace, point: 0 }, &HashMap::new()).expect("wear");
+        change.links.iter().filter(|l| !l.folder).map(|l| l.target).collect()
+    }
+
+    #[test]
+    fn saved_outfit_layers_return_in_order_when_added_individually() {
+        let agent = Uuid::from_u128(1);
+        let mut inv = fixture();
+        seed_demo_layers(&mut inv, agent);
+        let cof = cof(&inv).expect("COF");
+        let folder = Uuid::from_u128(702);
+        let tattoos = [714, 724, 725].map(Uuid::from_u128);
+        let links = folder_links(&inv, cof);
+        demo_replace(&mut inv, agent, folder, &links);
+        let entries = tattoos.map(|id| {
+            inv.folders[&folder]
+                .items
+                .iter()
+                .copied()
+                .find(|entry| inv.items[entry].asset_id == id)
+                .unwrap()
+        });
+        let bare: Vec<_> = links.into_iter().filter(|l| !tattoos.contains(&l.target)).collect();
+        for permutation in [[2, 1, 0], [1, 0, 2], [0, 2, 1], [1, 2, 0], [2, 0, 1], [0, 1, 2]] {
+            demo_replace(&mut inv, agent, cof, &bare);
+            for i in permutation {
+                let (change, _) = plan(&inv, Action::Add(entries[i]), &HashMap::new()).expect("add saved layer");
+                demo_mutate(&mut inv, agent, &change).expect("acknowledged COF");
+            }
+            let mut result = folder_links(&inv, cof);
+            let worn: Vec<_> = ordered_layers(&inv, &mut result, 14).iter().map(|l| l.target).collect();
+            assert_eq!(worn, tattoos, "added in order {permutation:?}");
+        }
+    }
+
+    #[test]
+    fn wear_uses_the_clicked_outfits_slot_after_replacing_the_top_layer() {
+        let agent = Uuid::from_u128(1);
+        let mut inv = fixture();
+        seed_demo_layers(&mut inv, agent);
+        let [bottom, middle, top] = [714, 724, 725].map(Uuid::from_u128);
+        let new = clothing(&mut inv, 9000, 14, "Zebra");
+        // The original and the two outfits all give the same item different places.
+        inv.items.get_mut(&new).unwrap().desc = "@1402".into();
+        for (folder, desc, expected) in [
+            (702, "@1400", vec![new, bottom, middle]),
+            (703, "@1401", vec![bottom, new, middle]),
+            (704, "@500", vec![bottom, middle, new]),
+            (705, "creator text", vec![bottom, middle, new]),
+        ] {
+            let folder = Uuid::from_u128(folder);
+            let mut saved = item_link(&inv.items[&new]);
+            saved.desc = desc.into();
+            demo_replace(&mut inv, agent, folder, &[saved]);
+            let entry = inv.folders[&folder].items[0];
+            let action = Action::WearItem {
+                item: entry,
+                replace: true,
+                point: 0,
+            };
+            let (mut change, _) = plan(&inv, action, &HashMap::new()).expect("wear saved layer");
+            let worn: Vec<_> = ordered_layers(&inv, &mut change.links, 14).iter().map(|l| l.target).collect();
+            assert_eq!(worn, expected);
+            assert!(!change.links.iter().any(|l| l.target == top || l.target == entry));
+            assert_eq!(inv.items[&entry].desc, desc);
+        }
+        assert_eq!(inv.items[&new].desc, "@1402");
+    }
+
+    #[test]
+    fn wear_replaces_only_the_top_layer_of_its_type_while_add_keeps_them_all() {
+        // #4260, LLAppearanceMgr::wearItemsOnAvatar: Wear takes off the top
+        // layer of the type (Lipstick, @1402), never the tattoos under it
+        let mut inv = fixture();
+        seed_demo_layers(&mut inv, Uuid::from_u128(1));
+        let (star, freckles, lipstick) = (Uuid::from_u128(714), Uuid::from_u128(724), Uuid::from_u128(725));
+        let third = clothing(&mut inv, 9990, 14, "Third tattoo");
+        let worn = wear(&inv, third, true);
+        assert!(worn.contains(&star) && worn.contains(&freckles) && worn.contains(&third));
+        assert!(!worn.contains(&lipstick), "the top layer is replaced");
+        let worn = wear(&inv, third, false);
+        assert!(
+            [star, freckles, lipstick, third].iter().all(|id| worn.contains(id)),
+            "Add keeps every layer"
+        );
+        // a layer already worn changes nothing (isLinkedInCOF)
+        let before = wear(&inv, freckles, false);
+        assert_eq!(wear(&inv, freckles, true), before);
+        assert!(before.contains(&lipstick));
+        // nor does it use up the type's replace in a selection: the new
+        // tattoo still replaces the top layer, Lipstick itself
+        let (change, _) = plan(
+            &inv,
+            Action::WearItems {
+                items: vec![lipstick, third],
+                replace: true,
+                point: 0,
+            },
+            &HashMap::new(),
+        )
+        .expect("wear selection");
+        let worn: Vec<_> = change.links.iter().filter(|l| !l.folder).map(|l| l.target).collect();
+        assert!(worn.contains(&star) && worn.contains(&freckles) && worn.contains(&third));
+        assert!(!worn.contains(&lipstick), "the worn item is skipped, the new one replaces the top");
+    }
+
+    #[test]
+    fn a_type_that_cannot_take_another_layer_replaces_its_top_one_even_on_add() {
+        // LLWearableData::canAddWearable: one physics layer, and 60 clothing
+        // layers in all, whatever their types
+        let mut inv = fixture();
+        seed_demo_layers(&mut inv, Uuid::from_u128(1));
+        let agent = Uuid::from_u128(1);
+        let cof = cof(&inv).expect("COF");
+        let physics = clothing(&mut inv, 9980, 15, "Physics");
+        let mut links = folder_links(&inv, cof);
+        links.push(item_link(&inv.items[&physics]));
+        demo_replace(&mut inv, agent, cof, &links);
+        let other = clothing(&mut inv, 9981, 15, "Other physics");
+        let worn = wear(&inv, other, false);
+        assert!(
+            worn.contains(&other) && !worn.contains(&physics),
+            "a second physics layer replaces the first"
+        );
+
+        let count = |inv: &Inventory, links: &[OutfitLink]| {
+            links
+                .iter()
+                .filter(|l| inv.items.get(&l.target).is_some_and(|it| it.asset_type == 5))
+                .count()
+        };
+        let mut links = folder_links(&inv, cof);
+        let missing = 60 - count(&inv, &links);
+        for n in 0..missing {
+            let alpha = clothing(&mut inv, 9000 + n as u128, 13, &format!("Alpha {n}"));
+            links.push(item_link(&inv.items[&alpha]));
+        }
+        demo_replace(&mut inv, agent, cof, &links);
+        assert_eq!(count(&inv, &folder_links(&inv, cof)), 60);
+        let missing_kind = (4..=16)
+            .find(|kind| {
+                !links.iter().any(|l| {
+                    inv.items
+                        .get(&l.target)
+                        .is_some_and(|it| it.asset_type == 5 && it.flags & 0xff == *kind)
+                })
+            })
+            .expect("a clothing type absent from this outfit");
+        let first = clothing(&mut inv, 9991, missing_kind, "First of this type");
+        for replace in [false, true] {
+            let result = plan(
+                &inv,
+                Action::WearItem {
+                    item: first,
+                    replace,
+                    point: 0,
+                },
+                &HashMap::new(),
+            );
+            assert!(result.is_err(), "a full outfit cannot add its first layer of an unrelated type");
+        }
+        let tattoo = clothing(&mut inv, 9990, 14, "Third tattoo");
+        let worn = wear(&inv, tattoo, false);
+        assert!(worn.contains(&tattoo));
+        assert!(!worn.contains(&Uuid::from_u128(725)), "the top tattoo makes room");
+        assert!(worn.contains(&Uuid::from_u128(724)) && worn.contains(&Uuid::from_u128(714)));
+        assert_eq!(
+            worn.iter()
+                .filter(|id| inv.items.get(id).is_some_and(|it| it.asset_type == 5))
+                .count(),
+            60
+        );
     }
 
     #[test]

@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   newview/llpanelpermissions.cpp, newview/llpanelpermissions.h,
+//   newview/llpanelprofile.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llsidepaneltaskinfo.cpp,
+//   newview/llsidepaneltaskinfo.h, llui/llurlentry.cpp,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h, newview/roles_constants.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/skins/default/xui/en/menu_url_group.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! General tab (LLPanelPermissions, indra/newview/llpanelpermissions.cpp,
 //! originally LGPL 2.1): name, description, creator / owner / previous
 //! owner, group, share / deed, click action, sale, object key, search,
@@ -162,9 +186,24 @@ fn bit(state: (u32, u32), b: u32) -> (bool, bool) {
 
 /// A clickable name (agent or group SLURL of the panel).
 fn name_link(ui: &mut egui::Ui, p: &Palette, name: &str) -> bool {
+    name_response(ui, p, name).clicked()
+}
+
+/// The label of [`name_link`], for a row that also has a right-click menu.
+fn name_response(ui: &mut egui::Ui, p: &Palette, name: &str) -> egui::Response {
     ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.violet_light)).sense(egui::Sense::click()))
         .on_hover_text(aurora_i18n::tr!("build-ui-general-open-profile"))
-        .clicked()
+}
+
+/// A group's name link, with the shared right-click menu of a group link
+/// (`context::group_link_menu`, menu_url_group.xml); returns whether it was
+/// clicked (the group's profile).
+fn group_link(ui: &mut egui::Ui, p: &Palette, world: &mut World, id: Uuid) -> bool {
+    let name = world.land.group_name(&id, &world.groups.groups);
+    let label = name.clone().unwrap_or_else(|| aurora_i18n::tr!("common-loading").into());
+    let resp = name_response(ui, p, &label);
+    crate::ui::context::group_link_menu(&resp, p, world, id, name.as_deref());
+    resp.clicked()
 }
 
 /// Which Legacy window's `@shownames` test the rows of the panel follow.
@@ -233,13 +272,6 @@ fn open_profile(ctx: &egui::Context, requests: &mut Vec<Request>, world: &World,
     } else {
         crate::ui::profile::request_open_in(ctx, NameScope::Roster, id);
     }
-}
-
-fn group_name(world: &mut World, id: Uuid) -> String {
-    world
-        .land
-        .group_name(&id, &world.groups.groups)
-        .unwrap_or_else(|| aurora_i18n::tr!("common-loading").into())
 }
 
 /// The shared General editor and its detached property dialogs must use
@@ -340,9 +372,10 @@ pub(crate) fn property_dialogs(ctx: &egui::Context, p: &Palette, tool: &mut Buil
 
 fn name_description_fields(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &World, props: &[ObjectProps], modify: bool) {
     let legacy = super::legacy::active(ui);
-    for (field, title, limit, description) in [
-        ("name", aurora_i18n::tr!("common-name-2"), 63, false),
-        ("desc", aurora_i18n::tr!("common-description"), 127, true),
+    use super::name_focus::Which;
+    for (field, which, title, limit, description) in [
+        ("name", Which::Name, aurora_i18n::tr!("common-name-2"), 63, false),
+        ("desc", Which::Desc, aurora_i18n::tr!("common-description"), 127, true),
     ] {
         let current = if props.len() == 1 {
             if description {
@@ -362,10 +395,19 @@ fn name_description_fields(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool,
             };
             let width = ui.available_width();
             // Read only without the modify right, still selectable.
+            // Stable id, scoped to this window (Object > Profile draws
+            // General too): an empty click focuses this row (name_focus,
+            // LLLineEditor::setFocus when select_on_focus is set).
+            let field_id = super::name_focus::field_id(ui, which);
             let r =
                 crate::ui::widgets::restricted_text_field(ui, modify, &mut v, crate::ui::widgets::TextPolicy::PrintableNoPipe, |b, _| {
-                    egui::TextEdit::singleline(b).desired_width(width).char_limit(limit).hint_text(hint)
+                    egui::TextEdit::singleline(b)
+                        .id(field_id)
+                        .desired_width(width)
+                        .char_limit(limit)
+                        .hint_text(hint)
                 });
+            super::name_focus::shown(ui, which, &r, modify, &v);
             if description {
                 r.clone().on_hover_text(aurora_i18n::tr!("build-ui-general-127-bytes-maximum"));
             } else {
@@ -485,8 +527,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             if !owners_identical {
                 text(ui, p, aurora_i18n::tr!("status-multiple"));
             } else if group_owned {
-                let name = group_name(world, first.group_id);
-                if name_link(ui, p, &name) {
+                if group_link(ui, p, world, first.group_id) {
                     tool.ui.requests.push(Request::GroupProfile(first.group_id));
                 }
             } else if person_link(ui, p, world, names, NameScope::Owner, first.owner_id) {
@@ -502,7 +543,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 // group's id included
                 text(ui, p, &world.rlva_anonymous(first.last_owner_id).display_name);
             } else if first.last_owner_id == first.group_id {
-                if name_link(ui, p, &group_name(world, first.group_id)) {
+                if group_link(ui, p, world, first.group_id) {
                     tool.ui.requests.push(Request::GroupProfile(first.group_id));
                 }
             } else if person_link(ui, p, world, names, NameScope::Owner, first.last_owner_id) {
@@ -511,8 +552,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         });
         row(ui, p, aurora_i18n::tr!("common-group-2"), identity_width, |ui| {
             if same(&|x| x.group_id) && !first.group_id.is_nil() {
-                let name = group_name(world, first.group_id);
-                if name_link(ui, p, &name) {
+                if group_link(ui, p, world, first.group_id) {
                     tool.ui.requests.push(Request::GroupProfile(first.group_id));
                 }
             } else {
@@ -687,8 +727,15 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             crate::ui::widgets::divider(ui, p);
         }
         ui.horizontal(|ui| {
-            if legacy && ui.button(aurora_i18n::tr!("build-legacy-copy-keys")).clicked() {
-                tool.ui.requests.push(Request::CopyKeys);
+            if legacy {
+                let copy = ui.button(aurora_i18n::tr!("build-legacy-copy-keys"));
+                if copy.clicked() {
+                    tool.ui.requests.push(Request::CopyKeys {
+                        feedback: copy.id,
+                        anchor: copy.rect,
+                    });
+                }
+                crate::ui::widgets::copied_feedback(ui.ctx(), p, copy.id, super::window_rect(ui.ctx()));
             }
             let roots = tool.roots(world);
             let (search, search_mixed) = super::common::same(
@@ -765,7 +812,7 @@ fn ownership_permissions(
     let everyone = perm_state(&refs, |x| x.everyone_mask);
     let next = perm_state(&refs, |x| x.next_owner_mask);
     let first_column_width = (!super::legacy::active(ui)).then(|| {
-        let text_width = [aurora_i18n::tr!("common-move"), aurora_i18n::tr!("common-edit")]
+        let text_width = [aurora_i18n::tr!("common-move"), aurora_i18n::tr!("common-modify")]
             .into_iter()
             .map(|caption| {
                 egui::WidgetText::from(RichText::new(caption).size(12.0))
@@ -806,7 +853,7 @@ fn ownership_permissions(
             let (v, t) = bit(next, mask);
             // Transfer remains enabled by the next owner's Copy bit (LLPanelPermissions).
             let (caption, tentative, enabled) = match mask {
-                perm::MODIFY => (aurora_i18n::tr!("common-edit"), t, next_ok && base.0 & perm::MODIFY != 0),
+                perm::MODIFY => (aurora_i18n::tr!("common-modify"), t, next_ok && base.0 & perm::MODIFY != 0),
                 perm::COPY => (
                     aurora_i18n::tr!("common-copy-2"),
                     t || !can_copy,

@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, llui/llurlentry.cpp,
+//   llui/llurlentry.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The `secondlife:///app/...` commands of a text (`slapp.rs`): the label
 //! each one shows, its tooltip and its right-click menu (LLUrlEntryGroup,
 //! LLUrlEntryParcel, LLUrlEntryObjectIM, LLUrlEntryInventory,
@@ -146,6 +166,7 @@ fn resolved(world: &World, want_names: &mut HashSet<Uuid>, link: &AppLink) -> Op
         // Human-requested fallback: an unsupported URI has no destination
         // name to resolve. Keep the actual address in the copy-link menu.
         AppLink::AreaSearch(_) => aurora_i18n::tr!("toolbar-command-area-search").to_owned(),
+        AppLink::Preferences(path) => crate::ui::options::setting_link_label(path),
         AppLink::Unsupported => aurora_i18n::tr!("ui-chat-applink-unsupported-label").to_owned(),
         _ => return None,
     })
@@ -201,6 +222,7 @@ pub(super) fn tooltip(link: &AppLink) -> &'static str {
         AppLink::WorldMap { .. } => aurora_i18n::tr!("ui-chat-applink-map-tip"),
         AppLink::Chat { .. } => aurora_i18n::tr!("ui-chat-applink-chat-tip"),
         AppLink::Search { .. } | AppLink::AreaSearch(_) => aurora_i18n::tr!("ui-chat-applink-search-tip"),
+        AppLink::Preferences(_) => aurora_i18n::tr!("ui-chat-applink-preferences-tip"),
         AppLink::Blocked(_) => aurora_i18n::tr!("ui-chat-applink-blocked-tip"),
         AppLink::Unsupported => aurora_i18n::tr!("ui-chat-applink-unsupported-tip"),
     }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llapp.cpp, llcommon/llapp.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Small platform boundary: wait on the actual process, not a reused PID.
 //! The native exception hook only writes to a pre-opened file; it does not
 //! start processes, take application locks, initialize symbols or use the GPU.
@@ -95,7 +106,11 @@ mod platform {
         let mut code = 1;
         // SAFETY: valid process handle and output pointer.
         anyhow::ensure!(unsafe { GetExitCodeProcess(process.0, &mut code) } != 0, "cannot query viewer exit");
-        if super::super::should_report(dir, code) {
+        if super::super::should_report(dir, code)
+            && !super::super::ended_by_update(dir, code, || {
+                aurora_updater::install::ended_by_update(super::super::UPDATE_ROLLBACK_WAIT)
+            })
+        {
             super::super::preserve(dir, code)?;
             super::super::show_once(dir)?;
         } else {
@@ -821,7 +836,7 @@ mod ending {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    pub use super::super::linux::{Thread, demo_exception, named_threads, out_of_memory, write_stack};
+    pub use super::super::linux::{Thread, demo_exception, named_threads, out_of_memory, reclaim, reclaim_lasting, write_stack};
     use std::path::Path;
     pub fn install(dir: &Path) -> anyhow::Result<()> {
         super::ending::install(dir)?;

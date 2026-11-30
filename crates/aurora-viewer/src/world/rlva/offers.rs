@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llimprocessing.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvinventory.cpp, newview/rlvinventory.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Give-to-#RLV routing from RlvGiveToRLVOffer (rlvinventory.cpp, LGPL 2.1).
 //! Acceptance is still a native inventory offer answer. Filing starts only
 //! after that answer and, for scripted gifts, the matching delivery transaction.
@@ -488,10 +505,17 @@ impl crate::world::World {
                 .observe(im, notification, self.rlva.preferences.allow_shared_offers)
     }
 
-    /// isGiveToRLVOffer: retain consent even when shared filing is disabled
-    /// or its bounded queue is full.
+    /// RlvInventory::isGiveToRLVOffer (rlvinventory.cpp), which keeps an
+    /// offer out of the automatic acceptance (inventory_offer_handler,
+    /// llimprocessing.cpp): a "#RLV/~" folder, while giving to #RLV is
+    /// allowed (RestrainedLoveForbidGiveToRLV off) and #RLV exists. Otherwise
+    /// it is an ordinary offer. A full queue still asks.
     pub(crate) fn rlva_inventory_offer_needs_confirmation(&self, im: &InstantMessage) -> bool {
-        self.rlva.enabled() && im.binary_bucket.first().copied() == Some(8) && name(im, im.dialog == im::TASK_INVENTORY_OFFERED).is_some()
+        self.rlva.enabled()
+            && self.rlva.preferences.allow_shared_offers
+            && super::inventory::shared_root(&self.inventory).is_some()
+            && im.binary_bucket.first().copied() == Some(8)
+            && name(im, im.dialog == im::TASK_INVENTORY_OFFERED).is_some()
     }
 
     pub(crate) fn rlva_shared_offer_answer(&mut self, notification: u64, commands: &mut [NetCommand]) {

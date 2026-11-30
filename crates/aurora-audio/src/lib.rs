@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer audio output engine.
 //!
 //! * A mixer with Second Life's volume channels, as in Firestorm's audio
@@ -44,6 +55,7 @@ mod resample;
 mod reverb;
 mod stream;
 mod tls;
+mod voice_route;
 mod wind;
 
 use std::sync::Arc;
@@ -52,7 +64,7 @@ use crossbeam_channel::{Sender, bounded};
 use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
-pub use decode::SoundClip;
+pub use decode::{SoundClip, decode_mp3_for_upload};
 pub use devices::{DeviceLister, DeviceLists, input_devices, output_devices};
 pub use mixer::{Channel, ChannelSettings, ENGINE_SAMPLE_RATE, MAX_RATE, MIN_RATE};
 pub use output::OutputInfo;
@@ -61,6 +73,7 @@ pub use record::{Block as RecordBlock, RECORD_BLOCK, RecordTap};
 pub use reverb::ReverbParams;
 pub use stream::{StreamError, StreamStatus};
 pub use tls::CertificateIssue;
+pub use voice_route::{VoiceStream, voice_stream_for};
 pub use wind::WindTarget;
 
 use mixer::{ClipVoice, Command, Mixer, PcmSource, SharedParams, WorldVoice};
@@ -163,6 +176,17 @@ impl AudioEngine {
     /// falls back to the default (logged).
     pub fn set_output_device(&self, name: Option<String>) {
         self.inner.output.set_device(name);
+    }
+
+    /// Routes voice to `name` when it differs from the active main output.
+    /// `None`, an empty name, or the main output's current device keeps voice
+    /// on the main stream. The voice sink remains connected while the route
+    /// changes. If the requested device is unavailable, voice falls back to
+    /// the main stream and the request is retried when output devices change,
+    /// and on a timer with a backoff (2 s doubling to 30 s) while the device
+    /// stays listed.
+    pub fn set_voice_output_device(&self, name: Option<String>) {
+        self.inner.output.set_voice_device(name.filter(|name| !name.is_empty()));
     }
 
     /// Sets a channel volume (linear, clamped to 0..=1).

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Lock-free network counters shared with the UI.
 
 use parking_lot::Mutex;
@@ -92,6 +104,11 @@ pub struct NetStats {
     /// TEXTURE_NETWORK_DATA_RECEIVED and LLMeshRepository::sBytesReceived).
     pub texture_bytes: AtomicU64,
     pub mesh_bytes: AtomicU64,
+    /// Bytes of the object update packets, and of the terrain, wind and
+    /// cloud layer packets, as received (the statistics' gTotalObjectData
+    /// and gTotalWorldData; `viewer_stats::Download`).
+    pub object_bytes: AtomicU64,
+    pub world_bytes: AtomicU64,
     /// Oldest change of the control flags not sent yet (`note_controls`).
     control_changed: Mutex<Option<Instant>>,
     /// Longest wait of a control change before its AgentUpdate, and longest

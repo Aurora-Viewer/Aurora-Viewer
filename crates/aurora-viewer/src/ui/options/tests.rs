@@ -41,6 +41,116 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
     assert!(!frame(&mut st), "the row still waits once the list is there");
 }
 
+/// The Online status menu's "Auto-reply messages…" opens the tab that holds
+/// the auto-reply texts, and asks for their first row.
+#[test]
+fn auto_reply_messages_open_the_away_and_replies_tab() {
+    assert_eq!(
+        super::pages::tabs(Page::Chat)[super::AWAY_AND_REPLIES_TAB],
+        aurora_i18n::tr!("ui-options-tab-away-and-replies")
+    );
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("autoresponse.dnd_text".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Chat, super::AWAY_AND_REPLIES_TAB, Some(_)))));
+    st.open_auto_replies();
+    assert_eq!((st.page, st.tab), (Page::Chat, super::AWAY_AND_REPLIES_TAB));
+    assert_eq!(
+        st.reveal,
+        Some((
+            Page::Chat,
+            super::AWAY_AND_REPLIES_TAB,
+            aurora_i18n::tr!("ui-options-in-do-not-disturb-mode")
+        ))
+    );
+}
+
+#[test]
+fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let original = settings.chat_timestamps_nearby;
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+
+    st.open_setting("chat_timestamps_nearby".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Chat, 0, Some(_)))));
+    assert!(st.pending_setting.is_none());
+    assert_eq!(settings.chat_timestamps_nearby, original);
+    assert!(!result.changed);
+
+    // A setting inside a collapsed cog also opens its parent.
+    st.open_setting("name_tag_show_seconds".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
+    assert!(st.open_parent.is_some());
+}
+
+#[test]
+fn a_dotted_preference_link_finds_its_graphics_tab_and_translated_label() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("parcel_visibility.mode".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Graphics, 6, Some(RowFlash::Link(_))))));
+    assert_eq!(
+        setting_link_label("parcel_visibility.mode"),
+        format!(
+            "{} › {}",
+            aurora_i18n::tr!("common-preferences"),
+            aurora_i18n::tr!("parcel-visibility-mode")
+        )
+    );
+    assert!(!result.setting_unavailable);
+}
+
+#[test]
+fn unavailable_preference_links_preserve_the_current_search_and_show_a_notice_once() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        page: Page::Sound,
+        query: "volume".into(),
+        ..Default::default()
+    };
+    settings.chat_style = crate::settings::ChatStyle::Legacy;
+    for path in ["removed.setting", "keybinds", "audio.ui", "show_recent_emojis"] {
+        st.open_setting(path.into());
+        for expected_notice in [true, false] {
+            let mut result = OptionsResult::default();
+            run_ui(&ctx, egui::RawInput::default(), |ui| {
+                count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+            });
+            assert_eq!(result.setting_unavailable, expected_notice, "{path}");
+            assert!(st.go_to.is_none());
+            assert_eq!(st.page, Page::Sound);
+            assert_eq!(st.query, "volume");
+        }
+    }
+}
+
 #[test]
 fn opening_preferences_focuses_search_without_taking_it_back() {
     let mut frames = Frames::new();
@@ -156,6 +266,7 @@ const BEFORE: &[&str] = &[
     "ui_scale",
     "use_pie_menu",
     "snap_windows",
+    "window_display_recovery",
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
@@ -176,6 +287,7 @@ const BEFORE: &[&str] = &[
     "confirm_object_bonus",
     "confirm_return_to_owner",
     "confirm_attachment_drop",
+    "confirm_close_all_ims",
     "confirm_script_modify",
     "region_check_texture_heights",
     "sim_version_alert",
@@ -247,6 +359,7 @@ const BEFORE: &[&str] = &[
     "chat_bar",
     "chat_toast_seconds",
     "chat_console_max_lines",
+    "chat_lines_direction",
     "chat_bubbles",
     "chat_bubbles_hide_console",
     "typing_bubbles",
@@ -290,7 +403,6 @@ const BEFORE: &[&str] = &[
     "reopen_ims",
     "log_dated_names",
     "log_import_at_login",
-    "log_legacy_layout",
     "autoresponse",
     "mute_all_groups",
     "mute_groups_without_notices",
@@ -366,6 +478,8 @@ const BEFORE: &[&str] = &[
     "classic_pay_window",
     "legacy_money_tracker",
     "classic_controls",
+    "compact_controls",
+    "compact_movement_controls",
     "classic_restart_alert",
     "classic_rez_effect",
     "classic_hover_tips",
@@ -651,6 +765,18 @@ fn the_sound_page_puts_push_to_talk_back_only() {
 }
 
 #[test]
+fn voice_output_device_has_its_own_sound_preference() {
+    let paths = collected();
+    assert!(paths.contains(&(Page::Sound, "audio.voice_output_device".into())), "{paths:?}");
+    let mut settings = Settings::default();
+    let label = cx::fold(aurora_i18n::tr!("ui-options-voice-output"));
+    assert!(
+        counts(&mut settings, &label).hits(Page::Sound) >= 1,
+        "Voice output row is searchable"
+    );
+}
+
+#[test]
 fn the_moved_settings_reset_with_their_new_page() {
     let mut s = Settings::default();
     s.water_effects.enabled = true;
@@ -779,7 +905,11 @@ fn every_page_names_its_tabs() {
     assert_eq!(Page::parse("9"), None, "the former Debug page is the Dev Toolbox");
     assert_eq!(
         Page::Graphics.tabs()[5..],
-        [aurora_i18n::tr!("ui-options-smoothness"), aurora_i18n::tr!("region-parcels")]
+        [
+            aurora_i18n::tr!("ui-options-smoothness"),
+            aurora_i18n::tr!("region-parcels"),
+            aurora_i18n::tr!("ui-options-tab-ray-tracing")
+        ]
     );
 }
 
@@ -1687,6 +1817,8 @@ fn the_demo_opens_the_page_asked() {
     demo(&mut st, "0:tonemap");
     assert_eq!(st.page, Page::Graphics);
     assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
+    demo(&mut st, "graphics/4:reflex");
+    assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
     demo(&mut st, "graphics:search=ombre");
     assert_eq!(st.query, "ombre");
     demo(&mut st, "7:voice");
@@ -1781,6 +1913,61 @@ fn the_graphics_card_group_shows_the_startup_notice() {
             assert_eq!(shows(text), shown == Some(text), "{text} with {notice:?}");
         }
     }
+}
+
+/// Graphics › Light › Ray tracing: the rows are there whatever the graphics
+/// card, and the reason it cannot trace shows under the group's title, only
+/// when there is one.
+#[test]
+fn the_ray_tracing_group_says_why_the_card_cannot_trace() {
+    use aurora_render::RayTracingSupport as Support;
+    let tab = 7;
+    let unsupported = aurora_i18n::tr!("ui-options-ray-tracing-unsupported").to_string();
+    let vr = aurora_i18n::tr!("ui-options-ray-tracing-vr").to_string();
+    let row = aurora_i18n::tr!("ui-options-ray-traced-shadows").to_string();
+    for (support, shown) in [
+        (Support::Unsupported, Some(&unsupported)),
+        (Support::Vr, Some(&vr)),
+        (Support::NotOpened, None),
+        (Support::Ready, None),
+    ] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        st.ray_tracing = support;
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, tab, Vec::new());
+        }
+        let shows = |text: &str| texts.iter().any(|t| t.source == text);
+        assert!(shows(&row), "the ray tracing row is on the Ray tracing tab with {support:?}");
+        for text in [&unsupported, &vr] {
+            assert_eq!(shows(text), shown == Some(text), "{text} with {support:?}");
+        }
+        // nothing traced by default, and nothing here changes it
+        assert_eq!(s.ray_tracing, crate::settings::RayTracingSettings::OFF);
+    }
+    // found by the words people type, its options behind the cog too
+    let mut s = Settings::default();
+    assert!(counts(&mut s, "raytracing").hits(Page::Graphics) >= 1);
+    s.ray_tracing.reflections = true;
+    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 1);
+}
+
+/// Deluxe (RT) is out of reach, with the Ray tracing tab's reason, where the
+/// card cannot trace; elsewhere it can be chosen.
+#[test]
+fn deluxe_rt_says_why_the_card_cannot_take_it() {
+    use aurora_render::RayTracingSupport as Support;
+    assert_eq!(
+        super::deluxe_rt_blocked(Support::Unsupported),
+        Some(aurora_i18n::tr!("ui-options-ray-tracing-unsupported"))
+    );
+    assert_eq!(
+        super::deluxe_rt_blocked(Support::Vr),
+        Some(aurora_i18n::tr!("ui-options-ray-tracing-vr"))
+    );
+    assert_eq!(super::deluxe_rt_blocked(Support::Ready), None);
+    assert_eq!(super::deluxe_rt_blocked(Support::NotOpened), None);
 }
 
 /// Accessibility gathers rows of other pages: each one is drawn there, and
@@ -1893,6 +2080,8 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
 fn the_confirmations_page_lists_every_question_and_warning() {
     use aurora_i18n::tr;
     let mut frames = Frames::new();
+    // This fixture draws the entire page without the preferences window's scroll area.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.gpu_driver_dismissed = "32.0.15.6094".into();
     s.debug_settings_warning_ignored = true;
@@ -1903,6 +2092,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
     }
     let shows = |key: &str| texts.iter().any(|t| t.source == key);
     for key in [
+        tr!("ui-chat-confirm-close-all-ims"),
         tr!("task-transfer-warn-move"),
         tr!("task-transfer-warn-scripted"),
         tr!("ui-options-confirm-no-transfer-settings"),
@@ -1914,6 +2104,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
         tr!("ui-options-fly-override-caution"),
         tr!("ui-options-driver-warning"),
         tr!("ui-options-skipped-update"),
+        tr!("ui-options-warn-live-preview"),
         "32.0.15.6094",
     ] {
         assert!(shows(key), "{key} on Confirmations");
@@ -1948,7 +2139,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
         })
         .expect("a Show again button")
         .rect;
-    assert!(again.bottom() < 900.0, "the button is on the test screen");
+    assert!(again.bottom() < frames.screen_size.y, "the button is on the test screen");
     for events in click(again.center()) {
         page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Confirmations, 0, events);
     }
@@ -2360,4 +2551,297 @@ fn the_selected_system_font_stays_in_view() {
         texts = draw(vec![], &mut state, &mut settings);
     }
     assert!(drawn(&texts, "Font 35"), "the list opens on the chosen font");
+}
+
+#[test]
+fn legacy_layout_status_shows_shared_folder_append_rule_and_login_prompt() {
+    fn render(s: &mut Settings, st: &mut OptionsUi) -> Vec<String> {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let d = Settings::default();
+        let mut r = OptionsResult::default();
+        frames
+            .run(Vec::new(), |ui| {
+                ui.set_width(700.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut cx = Cx::new(ui, p, s, &d, st, &mut r, Mode::Show, "");
+                run_page(&mut cx, Page::Chat, Some(3));
+            })
+            .into_iter()
+            .map(|t| t.source)
+            .collect()
+    }
+
+    let mut s = Settings::default();
+    let mut st = OptionsUi::default();
+    let no_account_line = aurora_i18n::tr!("ui-options-chat-logs-no-account");
+    let append_line = aurora_i18n::tr!("ui-options-chat-logs-legacy-append-only");
+    let sharing_line = aurora_i18n::tr!("ui-options-chat-logs-legacy-sharing", folder = "jane_doe");
+    let switch_label = aurora_i18n::tr!("ui-options-chat-logs-switch-to", folder = "jane_doe");
+    let rejected_line = aurora_i18n::tr!("ui-options-chat-logs-other-account", folder = "other_resident");
+
+    // Logged out: Account folder row prompts login and no sharing status or switch offer is shown
+    let off_texts = render(&mut s, &mut st);
+    assert!(off_texts.iter().any(|t| t == no_account_line), "{off_texts:?}");
+    assert!(!off_texts.iter().any(|t| t == &sharing_line));
+    assert!(!off_texts.iter().any(|t| t == &switch_label));
+
+    // Logged in on Aurora's default folder: sharing status stays absent and login note clears
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let default_texts = render(&mut s, &mut st);
+    assert!(!default_texts.iter().any(|t| t == no_account_line));
+    assert!(!default_texts.iter().any(|t| t == &sharing_line));
+
+    // Sharing an empty or existing Legacy folder shows sharing status & append-only rule
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/SecondLife/jane_doe"));
+    let logged_in_texts = render(&mut s, &mut st);
+    assert!(logged_in_texts.iter().any(|t| t == &sharing_line), "{logged_in_texts:?}");
+    assert!(logged_in_texts.iter().any(|t| t == append_line), "{logged_in_texts:?}");
+
+    // A Legacy Viewer's folder picked: the question, with Share and Cancel
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let question = aurora_i18n::tr!("ui-options-chat-logs-legacy-found", folder = "jane_doe", count = 3);
+    st.chat_log_share_offer = Some(crate::ui::options::ShareOffer {
+        root: std::path::PathBuf::from("/data/SecondLife"),
+        folder: "jane_doe".into(),
+        count: 3,
+    });
+    let question_texts = render(&mut s, &mut st);
+    for line in [
+        question.as_str(),
+        aurora_i18n::tr!("common-share"),
+        aurora_i18n::tr!("common-cancel"),
+    ] {
+        assert!(question_texts.iter().any(|t| t == line), "{line:?} in {question_texts:?}");
+    }
+    assert!(!question_texts.iter().any(|t| t == &sharing_line));
+    // a Legacy root without the account's folder yet: the same question, worded for it
+    st.chat_log_share_offer = Some(crate::ui::options::ShareOffer {
+        root: std::path::PathBuf::from("/data/SecondLife"),
+        folder: "jane_doe".into(),
+        count: 0,
+    });
+    let empty_question = aurora_i18n::tr!("ui-options-chat-logs-legacy-folder-found", folder = "jane_doe");
+    let empty_texts = render(&mut s, &mut st);
+    assert!(empty_texts.iter().any(|t| t == &empty_question), "{empty_texts:?}");
+    st.chat_log_share_offer = None;
+
+    // Foreign folder rejected while on default folder: warning callout & switch button render
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    st.chat_log_status = rejected_line.clone();
+    st.chat_log_status_warn = true;
+    st.chat_log_switch_offer = Some((std::path::PathBuf::from("/data/SecondLife"), "jane_doe".into()));
+    let offer_texts = render(&mut s, &mut st);
+    assert!(offer_texts.iter().any(|t| t == &rejected_line), "{offer_texts:?}");
+    assert!(offer_texts.iter().any(|t| t == &switch_label), "{offer_texts:?}");
+
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut r = OptionsResult::default();
+    let shapes = frames.shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Show, "");
+        run_page(&mut cx, Page::Chat, Some(3));
+    });
+    assert!(
+        shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Rect(rect)
+                if rect.fill == p.warn.gamma_multiply(0.16) && rect.stroke.color == p.warn.gamma_multiply(0.75)
+        )),
+        "expected the shared warning notice around rejected folder status"
+    );
+}
+
+#[test]
+fn dated_files_is_greyed_while_sharing_and_keeps_its_value() {
+    // Chat › History as painted
+    fn frame(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let p = crate::theme::Theme::default().palette();
+        let d = Settings::default();
+        let mut r = OptionsResult::default();
+        frames.shapes(events, |ui| {
+            ui.set_width(700.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            count(ui, &p, s, &d, st, &mut r);
+            let mut cx = Cx::new(ui, p, s, &d, st, &mut r, Mode::Show, "");
+            run_page(&mut cx, Page::Chat, Some(3));
+        })
+    }
+    fn settled(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi) -> Vec<egui::Shape> {
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame(frames, s, st, Vec::new());
+        }
+        shapes
+    }
+    // the switch at the right of the Dated files label: its place and its
+    // face (a disabled switch is painted faded)
+    fn switch(shapes: &[egui::Shape]) -> (egui::Pos2, egui::Color32) {
+        let label = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("ui-options-chat-logs-dated") => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("the row of Dated files");
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == crate::ui::widgets::SWITCH_SIZE
+                        && r.rect.left() > label.right()
+                        && (r.rect.center().y - label.center().y).abs() < 2.0 =>
+                {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+            .map(|(rect, fill)| (rect.center(), fill))
+            .expect("its switch")
+    }
+    fn shown(shapes: &[egui::Shape], text: &str) -> bool {
+        shapes
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == text))
+    }
+    let hint = aurora_i18n::tr!("ui-options-chat-logs-dated-shared");
+    let mut frames = Frames::new();
+    let mut s = Settings::default();
+    let mut st = OptionsUi {
+        chat_log_dir: Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni")),
+        ..Default::default()
+    };
+
+    // Aurora's own folder: the switch works, no hint
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    assert!(!shown(&shapes, hint));
+    for events in click(switch(&shapes).0) {
+        frame(&mut frames, &mut s, &mut st, events);
+    }
+    assert!(s.log_dated_names, "turned on in Aurora's own folder");
+    let (_, on) = switch(&settled(&mut frames, &mut s, &mut st));
+
+    // sharing: greyed, the click changes nothing, and the sharing status
+    // says why
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/SecondLife/jane_doe"));
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    let (at, greyed) = switch(&shapes);
+    assert_ne!(greyed, on, "the switch is painted greyed");
+    assert!(shown(&shapes, hint), "the hint under the sharing status");
+    for events in click(at) {
+        frame(&mut frames, &mut s, &mut st, events);
+    }
+    assert!(s.log_dated_names, "the stored value is kept while sharing");
+
+    // sharing stopped: the same value applies again
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    assert_eq!(switch(&shapes).1, on);
+    assert!(!shown(&shapes, hint));
+    assert!(s.log_dated_names);
+}
+
+#[test]
+fn clicking_switch_to_offer_updates_account_folder_row() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let icons = Icons::load(&ctx, None);
+    let mut settings = Settings::default();
+    let mut st = OptionsUi::default();
+    let initial_dir = std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni");
+    let switched_root = std::path::PathBuf::from("/data/SecondLife");
+    let switched_dir = switched_root.join("jane_doe");
+    st.open(Page::Chat, 3);
+    st.chat_log_dir = Some(initial_dir.clone());
+    st.chat_log_status = aurora_i18n::tr!("ui-options-chat-logs-other-account", folder = "other_resident");
+    st.chat_log_status_warn = true;
+    st.chat_log_switch_offer = Some((switched_root.clone(), "jane_doe".into()));
+
+    let switch_label = aurora_i18n::tr!("ui-options-chat-logs-switch-to", folder = "jane_doe");
+    let default_label = aurora_i18n::tr!("ui-options-default-folder");
+    let mut draw = |events: Vec<egui::Event>, settings: &mut Settings, st: &mut OptionsUi| {
+        let mut accepted = false;
+        let shapes = frames.shapes(events, |ui| {
+            let mut open = true;
+            let res = show(ui.ctx(), &p, &icons, settings, st, &mut open);
+            accepted |= res.accept_chat_log_offer;
+        });
+        let texts: Vec<(String, egui::Rect)> = shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        (accepted, texts)
+    };
+
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        (_, texts) = draw(Vec::new(), &mut settings, &mut st);
+    }
+    let initial_text = initial_dir.to_string_lossy().into_owned();
+    assert!(texts.iter().any(|(t, _)| t == &initial_text), "{texts:?}");
+    let button_rect = texts
+        .iter()
+        .find(|(t, _)| t == &switch_label)
+        .expect("Switch to button in Preferences › Chat")
+        .1;
+
+    let pos = button_rect.center();
+    let pointer_button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut accepted = false;
+    for events in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(true)],
+        vec![pointer_button(false)],
+    ] {
+        let (clicked, latest) = draw(events, &mut settings, &mut st);
+        accepted |= clicked;
+        texts = latest;
+    }
+    assert!(accepted, "clicking {switch_label:?} should set accept_chat_log_offer");
+
+    settings.chat_log_location = switched_root.to_string_lossy().into_owned();
+    st.chat_log_dir = Some(switched_dir.clone());
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_switch_offer = None;
+    st.set_chat_log_status(aurora_i18n::tr!("ui-options-chat-logs-legacy-sharing", folder = "jane_doe"), false);
+
+    for _ in 0..3 {
+        (_, texts) = draw(Vec::new(), &mut settings, &mut st);
+    }
+    let switched_text = switched_dir.to_string_lossy().into_owned();
+    assert!(
+        texts.iter().any(|(t, _)| t == &switched_text),
+        "expected switched path {switched_text:?} in Account folder row, got {texts:?}"
+    );
+    assert!(!texts.iter().any(|(t, _)| t == &initial_text), "{texts:?}");
+    assert!(!texts.iter().any(|(t, _)| t == &switch_label), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == default_label), "{texts:?}");
 }

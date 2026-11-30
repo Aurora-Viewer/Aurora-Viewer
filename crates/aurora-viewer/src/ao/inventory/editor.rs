@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AOEngine::getGroupFolderName / getTrackFolderName and saveGroup / saveTrack
 //! (Firestorm indra/newview/aoengine.cpp, originally LGPL 2.1).
 //! Guided native combinations preserve these folder formats.
@@ -34,7 +49,7 @@ fn name_available(c: Option<&StateConfig>, name: &str, except: Option<Uuid>) -> 
         c.steps.iter().any(|s| s.group && Some(s.id) != except && s.name == name)
             || c.tracks.iter().any(|t| Some(t.id) != except && t.name == name)
     }) {
-        return Err(aurora_i18n::tr!("ao-combine-name-exists").into());
+        return Err(aurora_i18n::tr!("ao-stack-name-exists").into());
     }
     Ok(name)
 }

@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscontactsfriendsmenu.cpp, newview/fsscrolllistctrl.cpp
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
+//     Copyright (c) 2015 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarmenu.cpp, llui/fsregistrarutils.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llpanelpeoplemenus.cpp
+//     Copyright (C) 2001-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The menu of several residents chosen in a list (Ctrl / Shift): Firestorm's
 //! multiple-selection menus of People › Nearby and of the radar
 //! (menu_people_nearby_multiselect.xml, menu_fs_radar_multiselect.xml,

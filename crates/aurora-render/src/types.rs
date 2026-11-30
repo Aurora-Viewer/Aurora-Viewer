@@ -1,3 +1,34 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl,
+//   newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llface.cpp, newview/llface.h, llprimitive/llmaterial.cpp,
+//   llprimitive/llmaterial.h, llprimitive/llmodel.cpp, llprimitive/llmodel.h,
+//   llprimitive/llprimitive.cpp, llprimitive/llprimitive.h,
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h, llmath/llvolume.cpp,
+//   llmath/llvolume.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/app_settings/shaders/class1/avatar/objectSkinV.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyV.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl
+//     Copyright (C) 2005-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llvopartgroup.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Plain data shared between the world and the renderer.
 
 use crate::HudView;
@@ -215,6 +246,14 @@ pub mod flags {
     /// Bit of flags[3], above packed texture animation: local studio scenery
     /// is excluded from the avatar's temporary white reveal.
     pub const STUDIO_STAGE: u32 = 1 << 29;
+    /// Bit of flags[3], above the layer rank: the visible-surface pick
+    /// (Alt-focus, `fs_pick_visible`) keeps the face's clear texels. Set
+    /// for a legacy material in emissive mask mode whatever the face's
+    /// alpha, as LLVOVolume::lineSegmentIntersect ignores texture alpha
+    /// there, also where `EMISSIVE_MASK` is dropped for a transparent face.
+    pub const PICK_IGNORES_ALPHA: u32 = 1 << 28;
+    /// Bit 27 of flags[3]. World clicks skip this volume outside Build.
+    pub const IGNORE_OBJECT_PICK: u32 = 1 << 27;
 }
 
 pub const PORTAL_HALF_WIDTH: f32 = 1.0;
@@ -406,6 +445,10 @@ impl DrawRecord {
     /// flags[3]'s texture-animation mode and dimensions.
     pub fn set_world_blend_pick(&mut self, enabled: bool) {
         self.flags[3] = (self.flags[3] & !flags::WORLD_BLEND_PICK) | if enabled { flags::WORLD_BLEND_PICK } else { 0 };
+    }
+
+    pub fn set_ignore_object_pick(&mut self, ignored: bool) {
+        self.flags[3] = (self.flags[3] & !flags::IGNORE_OBJECT_PICK) | if ignored { flags::IGNORE_OBJECT_PICK } else { 0 };
     }
 
     /// Layer rank (0..=`flags::LAYER_RANK_MAX`) of a face that may lie
@@ -662,6 +705,8 @@ pub struct DrawLists {
     pub water_ground: crate::WaterGround,
     /// Rain prototype: the terrain's heights around the camera.
     pub rain_ground: crate::RainGround,
+    /// Aurora Weather's fog: the ground it pools on.
+    pub fog_ground: FogGround,
     /// Sorted back to front, the first `blend_depth` apart (below).
     pub blend: Vec<DrawCmd>,
     /// The blended faces under the water while the camera is above it, back
@@ -762,6 +807,10 @@ pub struct DrawLists {
     /// The poser subject's skinned faces, while a part is hovered: the part
     /// is kept on them by its joints (`FrameParams::part_joints`).
     pub part_faces: Vec<DrawCmd>,
+    /// LiveMesh's Fit lab (fit_clip.rs): the garment's faces, and the
+    /// faces of the bodies that wear it, on the avatars it is checked on.
+    pub fit_garment: Vec<DrawCmd>,
+    pub fit_body: Vec<DrawCmd>,
     /// Impostor pictures to take this frame (at most `IMPOSTOR_CAPTURES`).
     pub impostor_captures: Vec<ImpostorCapture>,
     /// Impostor cards to draw.
@@ -837,6 +886,8 @@ impl DrawLists {
         self.select_pattern.clear();
         self.hud_select_pattern.clear();
         self.part_faces.clear();
+        self.fit_garment.clear();
+        self.fit_body.clear();
     }
     /// Make `self` a copy of `src`, keeping the memory `self` already has:
     /// the lists of a frame packet, filled again every frame.
@@ -882,6 +933,7 @@ impl DrawLists {
         self.water_contacts.clone_from(&src.water_contacts);
         self.water_ground.clone_from(&src.water_ground);
         self.rain_ground.clone_from(&src.rain_ground);
+        self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
         self.glow_alpha.clone_from(&src.glow_alpha);
         self.debug_red.clone_from(&src.debug_red);
@@ -896,6 +948,8 @@ impl DrawLists {
         self.select_pattern.clone_from(&src.select_pattern);
         self.hud_select_pattern.clone_from(&src.hud_select_pattern);
         self.part_faces.clone_from(&src.part_faces);
+        self.fit_garment.clone_from(&src.fit_garment);
+        self.fit_body.clone_from(&src.fit_body);
         self.impostor_captures.clone_from(&src.impostor_captures);
         self.impostor_sprites.clone_from(&src.impostor_sprites);
         self.gpu = src.gpu;
@@ -940,6 +994,7 @@ impl DrawLists {
         self.water_contacts.clear();
         self.water_ground = Default::default();
         self.rain_ground = Default::default();
+        self.fog_ground = Default::default();
         self.glow.clear();
         self.blend_glow.clear();
         self.blend_double_sided.clear();
@@ -957,6 +1012,8 @@ impl DrawLists {
         self.select_pattern.clear();
         self.hud_select_pattern.clear();
         self.part_faces.clear();
+        self.fit_garment.clear();
+        self.fit_body.clear();
         self.impostor_captures.clear();
         self.impostor_sprites.clear();
         self.gpu = None;
@@ -983,10 +1040,13 @@ impl DrawLists {
     }
 }
 
-/// One camera-facing particle quad (instance data, 48 bytes).
+/// One particle quad (instance data, 80 bytes): facing the camera, or for a
+/// ribbon (`particle_flags::RIBBON`) the segment between two links, flat in
+/// the world.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable, Default)]
 pub struct ParticleInstance {
+    /// The quad's centre; for a ribbon, the particle's end of the segment.
     pub pos: [f32; 3],
     /// Bindless texture slot.
     pub texture: u32,
@@ -995,9 +1055,18 @@ pub struct ParticleInstance {
     pub flags: u32,
     /// Straight RGBA, sRGB encoded.
     pub color: [u8; 4],
-    /// Orientation axis for ribbons / velocity-aligned particles.
+    /// Orientation axis of a velocity-aligned particle or of a line; for a
+    /// ribbon, the width of the particle's end: its direction, as long as
+    /// the ribbon is wide there.
     pub axis: [f32; 3],
     pub glow: f32,
+    /// Ribbons: the parent's end of the segment, and its glow.
+    pub prev_pos: [f32; 3],
+    pub prev_glow: f32,
+    /// Ribbons: the width of the parent's end, as `axis` is the particle's.
+    pub prev_axis: [f32; 3],
+    /// Ribbons: the colour of the parent's end, as `color`.
+    pub prev_color: [u8; 4],
 }
 
 pub mod particle_flags {
@@ -1005,7 +1074,7 @@ pub mod particle_flags {
     pub const EMISSIVE: u32 = 1;
     /// Additive blending (destination factor ONE).
     pub const ADDITIVE: u32 = 2;
-    /// Quad stretched along its world-space `axis` (ribbons).
+    /// Quad facing the camera, stretched along its world-space `axis`.
     pub const AXIS: u32 = 4;
     /// Velocity-oriented billboard: project its axis onto the viewing plane.
     pub const FOLLOW_VELOCITY: u32 = 8;
@@ -1013,6 +1082,11 @@ pub mod particle_flags {
     /// soft across its width only, so that segments end to end make one
     /// unbroken line instead of a string of beads.
     pub const LINE: u32 = 16;
+    /// A ribbon's segment, flat in the world between the particle's end
+    /// (`pos`, `axis`, `color`, `glow`) and its parent's (`prev_*`), as
+    /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
+    /// and does not fade where it lies on a surface.
+    pub const RIBBON: u32 = 32;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1024,6 +1098,17 @@ pub struct PointLight {
     pub falloff: f32,
     /// A light with a texture lights its frustum only, through the texture.
     pub projector: Option<Projector>,
+    /// Half the diagonal of the prim the light shines from (m): what lies
+    /// that near the light (its bulb, its lamp's body) does not shadow it in
+    /// the traced light (rt_lights.wgsl). 0 for lights of no prim.
+    pub source_radius: f32,
+    /// What the light shines from, the same number at every frame, for what
+    /// follows a light from a frame to the next (how far it moved, for the
+    /// history of its traced shadow): its prim's object index plus one, the
+    /// `CullFace::object` of the prim's faces plus one, which its traced
+    /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
+    /// which stay where they are.
+    pub source_id: u32,
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
@@ -1198,6 +1283,366 @@ pub enum AoMethod {
     Gtao { quality: u8 },
 }
 
+/// How finely the G-buffer keeps the normals the reflections read
+/// (Preferences › Graphics › Reflections; renderer.rs `gbuf_format`). The
+/// Legacy Viewer keeps its deferred normals in 16 bits whatever is drawn
+/// (LLPipeline::addDeferredAttachments, indra/newview/pipeline.cpp); Aurora
+/// keeps them so where it shows, and lets the user decide.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NormalPrecision {
+    /// High while the reflections are traced, Standard otherwise: a traced
+    /// ray shows the steps of 8 bits as terraces on a smooth face, where
+    /// the screen-space reflections' own march hides them (measured: little
+    /// to see between the two).
+    #[default]
+    Auto,
+    /// 8 bits per channel.
+    Standard,
+    /// 16 bits per channel: 4 bytes more per pixel and per sample.
+    High,
+}
+
+impl NormalPrecision {
+    /// Whether the G-buffer keeps 16 bits per channel. `ssr`: the
+    /// reflections are on (a G-buffer the rain alone asks for wets the
+    /// ground and mirrors nothing: 8 bits); `traced`: they are traced on
+    /// this device.
+    pub fn high(self, ssr: bool, traced: bool) -> bool {
+        ssr && match self {
+            NormalPrecision::Auto => traced,
+            NormalPrecision::Standard => false,
+            NormalPrecision::High => true,
+        }
+    }
+}
+
+/// What is ray-traced (rt_shadows.rs), on a device opened with ray
+/// queries ([`RayTracingSupport`]): Preferences › Graphics › Ray tracing,
+/// experimental and off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RayTracing {
+    /// The sun's and the moon's shadows of the main view, in the shadow
+    /// maps' place (with the sun shadows only). The others trace the scene
+    /// it builds: none without it.
+    pub shadows: bool,
+    /// The local lights' shadows.
+    pub lights: bool,
+    /// The indirect light, in the screen-space one's place.
+    pub indirect: bool,
+    /// The reflections, in the screen-space ones' place (with `ssr` only).
+    pub reflections: bool,
+}
+
+/// What Preferences › Graphics › Ray tracing sets of the traced shadows
+/// beside the effects ([`RayTracing`]): nothing a change of it makes anew.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RtTuning {
+    /// The sun's shadows' softness: the size of the disc its rays aim at,
+    /// 1 the real sun's (half a degree), 0 sharp.
+    pub sun_softness: f32,
+    /// The lamps' shadows' softness: their size, 1 as rt_lights.wgsl
+    /// measures it from the prim (`light_size`), 0 sharp.
+    pub lamp_softness: f32,
+    /// How many of the frame's first lights (the nearest and brightest,
+    /// `LightList`'s order) cast traced shadows; the others light
+    /// unshadowed, as the Legacy Viewer's point lights.
+    pub lamps: u32,
+    /// The lamps' cost against their noise, for the ray tracing quality
+    /// (rt_shadows.rs `LampQuality`; the defaults are its High, the
+    /// pass as it was before them): the lights a pixel weighs to draw the
+    /// one it traces, when more reach it (rt_lights.wgsl `candidates`, 1 to
+    /// 8), the neighbours whose samples it reuses (`neighbours`, 0 to 4),
+    /// and the denoiser's à-trous passes over their share (1 to 4).
+    pub lamp_candidates: u32,
+    pub lamp_reuse: u32,
+    pub lamp_denoise: u32,
+    /// The projectors cast traced shadows (the Legacy Viewer's "Sun/Moon +
+    /// Projectors" shadow detail, Aurora's projector shadows option).
+    pub projectors: bool,
+    /// The traced indirect light's global illumination probes (gi.rs):
+    /// more bounces, and the sky's light shut out of closed rooms.
+    /// `AURORA_GI=0` leaves them out whatever this says.
+    pub probes: bool,
+    // The traced indirect light's cost, set by the ray tracing quality
+    // (High is the default, as before the qualities: Medium 3, 1024, 2;
+    // Low 4, 512, 1). Each lowers its cost and keeps it on.
+    /// The screen pixels a side of a traced pixel of the indirect light
+    /// (rt_gi.wgsl `params.grid`): 2, one ray for each 2x2; 3 and 4 trace a
+    /// ninth and a sixteenth of the screen's pixels, upsampled through the
+    /// depth as at 2. Every pass of it follows (the reuse, the denoiser, the
+    /// probes' sight of the sky). Changing it makes its textures anew.
+    pub gi_step: u32,
+    /// The global illumination probes updated a frame (gi.rs `BUDGET` at
+    /// most): fewer, and each follows a change of the light more slowly.
+    pub gi_probe_updates: u32,
+    /// The neighbours whose picks the indirect light's reuse weighs
+    /// (rt_gi.wgsl `NEIGHBOURS`, 1 or 2): one shadow ray each.
+    pub gi_neighbours: u32,
+}
+
+impl Default for RtTuning {
+    fn default() -> Self {
+        RtTuning {
+            sun_softness: 1.0,
+            lamp_softness: 1.0,
+            lamps: 64,
+            lamp_candidates: 8,
+            lamp_reuse: 4,
+            lamp_denoise: 4,
+            projectors: true,
+            probes: true,
+            gi_step: 2,
+            gi_probe_updates: crate::gi::BUDGET,
+            gi_neighbours: 2,
+        }
+    }
+}
+
+/// The traced indirect light's knobs of each ray tracing quality, Low,
+/// Medium then High (`RtTuning::gi_step`, `gi_probe_updates`,
+/// `gi_neighbours`): High is the image before the qualities. Medium traces
+/// 4/9 of its rays and Low a quarter; Low also updates a quarter of the
+/// probes a frame and weighs one neighbour's pick.
+pub const GI_QUALITIES: [(u32, u32, u32); 3] = [
+    (4, crate::gi::BUDGET / 4, 1),
+    (3, crate::gi::BUDGET / 2, 2),
+    (2, crate::gi::BUDGET, 2),
+];
+
+impl RtTuning {
+    /// This tuning with the traced indirect light of quality `quality`
+    /// (0 Low, 1 Medium, 2 High; past 2, High): [`GI_QUALITIES`].
+    pub fn with_gi_quality(self, quality: usize) -> Self {
+        let (gi_step, gi_probe_updates, gi_neighbours) = GI_QUALITIES[quality.min(GI_QUALITIES.len() - 1)];
+        RtTuning {
+            gi_step,
+            gi_probe_updates,
+            gi_neighbours,
+            ..self
+        }
+    }
+
+    /// `AURORA_RT_GI_QUALITY=low|medium|high` (docs/TESTING.md): the
+    /// indirect light's quality for this launch, to measure each.
+    pub fn gi_quality_from_env() -> Option<usize> {
+        gi_quality_named(std::env::var("AURORA_RT_GI_QUALITY").ok()?.as_str())
+    }
+}
+
+fn gi_quality_named(name: &str) -> Option<usize> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "low" => Some(0),
+        "medium" => Some(1),
+        "high" => Some(2),
+        _ => None,
+    }
+}
+
+/// Whether the device can ray-trace: what Preferences › Graphics › Ray
+/// tracing shows of the graphics card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RayTracingSupport {
+    /// The device was opened with ray queries: the options apply at once.
+    Ready,
+    /// The graphics card has ray queries and the device was opened without
+    /// them, for a launch that never traces (`AURORA_RT_SHADOWS=0`).
+    NotOpened,
+    /// The device is the VR runtime's: no ray tracing in a run set up for
+    /// VR.
+    Vr,
+    /// The graphics card or its driver has no ray queries.
+    #[default]
+    Unsupported,
+}
+
+/// The model DLSS draws with (NVIDIA's render presets, Streamline's
+/// `sl::DLSSPreset`): NVIDIA's own choice per mode by
+/// default (K for DLAA, Quality and Balanced, M for Performance, L for
+/// Ultra Performance in SDK 310.6), which a driver update may change; a
+/// named one is pinned in every mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssModel {
+    #[default]
+    Default,
+    /// Preset K: the best image of the lighter models.
+    K,
+    /// Preset L: sharper and steadier, at a higher cost (RTX 40 and later).
+    L,
+    /// Preset M: close to L's image at nearer K's cost (RTX 40 and later).
+    M,
+}
+
+impl DlssModel {
+    /// Its `sl::DLSSPreset` value.
+    pub fn preset(self) -> u32 {
+        match self {
+            DlssModel::Default => 0,
+            DlssModel::K => 11,
+            DlssModel::L => 12,
+            DlssModel::M => 13,
+        }
+    }
+}
+
+/// The model DLSS Ray Reconstruction draws with (`RenderSettings::dlss_rr`;
+/// NVIDIA's `NVSDK_NGX_RayReconstruction_Hint_Render_Preset`
+/// in `nvsdk_ngx_defs_dlssd.h`): NVIDIA's own choice by default, F (RR 2)
+/// with driver 310.9.0 (DLSS's on-screen indicator); D
+/// and E are the first transformer models, E the one for a depth-of-field
+/// guide, which Aurora does not give it (its depth of field comes after the
+/// upscale). A, B and C were removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssRrModel {
+    #[default]
+    Default,
+    D,
+    E,
+    F,
+}
+
+impl DlssRrModel {
+    /// Its `NVSDK_NGX_RayReconstruction_Hint_Render_Preset` value.
+    pub fn preset(self) -> u32 {
+        match self {
+            DlssRrModel::Default => 0,
+            DlssRrModel::D => 4,
+            DlssRrModel::E => 5,
+            DlssRrModel::F => 6,
+        }
+    }
+}
+
+/// NVIDIA Reflex with DLSS (`RenderSettings::dlss_reflex`; `sl::ReflexMode`
+/// in sl_reflex.h): the renderer waits before it reads the input so that
+/// the GPU's queue stays short, Boost also keeps the GPU's clocks up. Frame
+/// generation needs at least On, which it runs whatever this says
+/// ([`DlssReflex::with_fg`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DlssReflex {
+    #[default]
+    Off,
+    On,
+    Boost,
+}
+
+impl DlssReflex {
+    /// What runs: frame generation running raises Off to On (NVIDIA's
+    /// DLSS-G guide: Reflex in low-latency mode whenever frame generation
+    /// is on); On and Boost stay as chosen.
+    pub fn with_fg(self, fg: bool) -> Self {
+        if fg { self.max(DlssReflex::On) } else { self }
+    }
+
+    /// Its `sl::ReflexMode` value: eOff, eLowLatency, eLowLatencyWithBoost.
+    pub fn sl_mode(self) -> u32 {
+        match self {
+            DlssReflex::Off => 0,
+            DlssReflex::On => 1,
+            DlssReflex::Boost => 2,
+        }
+    }
+
+    /// The viewer's setting for the mode ([`DlssReflex::from_index`]'s).
+    pub fn index(self) -> u8 {
+        self as u8
+    }
+
+    /// The viewer's setting (0 Off, 1 On, 2 On + Boost); anything else Off.
+    pub fn from_index(i: u8) -> Self {
+        match i {
+            1 => DlssReflex::On,
+            2 => DlssReflex::Boost,
+            _ => DlssReflex::Off,
+        }
+    }
+
+    /// `AURORA_DLSS_REFLEX`'s value: `0`/`off`, `1`/`on`, `2`/`boost`
+    /// (any case); None for anything else, empty included.
+    pub fn parse(v: &str) -> Option<Self> {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" => Some(DlssReflex::Off),
+            "1" | "on" => Some(DlssReflex::On),
+            "2" | "boost" => Some(DlssReflex::Boost),
+            _ => None,
+        }
+    }
+}
+
+/// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
+/// DLSS is in builds with the `dlss` feature only, from files the user
+/// adds (`dlss.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DlssSupport {
+    /// The device was opened with the DLSS extensions: the setting applies at
+    /// once.
+    Ready,
+    /// `AURORA_DLSS=0` kept Streamline out for this run.
+    Off,
+    /// The user's files are there and the device was opened without Streamline
+    /// (not an NVIDIA card, or the driver refused it): the log says why.
+    NoDevice,
+    /// The user's files are not in the folder (`GpuInfo::dlss_folder`).
+    NoFiles,
+    /// The device was opened for DLSS, but Streamline would not start, make DLSS
+    /// or evaluate it: FSR draws, and the log says why. Changes while the
+    /// viewer runs ([`crate::dlss_support`]); Preferences' button tries
+    /// again ([`crate::dlss_retry`]).
+    Failed,
+    /// The user's files are there, but the VR headset's device was opened
+    /// without the DLSS extensions (Streamline's query failed for it): FSR draws
+    /// while the headset owns the device, and the log says why.
+    Vr,
+    /// The user's files are there, but the device was opened after a
+    /// device loss without Streamline: Streamline was still busy on the lost device, in
+    /// a call that had not returned, and is not called beside it; or a
+    /// render thread was left behind in a GPU call, its DLSS kept (for the
+    /// rest of the run). FSR draws until the viewer restarts (or, after a
+    /// loss, another device opens). On Windows also after a loss that left
+    /// Streamline started on the lost device: the next device opens with the
+    /// extensions, but DLSS stays off until the viewer restarts.
+    Busy,
+    /// A build without the `dlss` feature.
+    #[default]
+    NotBuilt,
+}
+
+/// Why Streamline said DLSS frame generation cannot run on this device
+/// (`slIsFeatureSupported`, and on Windows Reflex): what Preferences says
+/// under the setting in place of a reason it cannot know
+/// ([`crate::dlss_fg_unavailable`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssFgUnavailable {
+    /// Windows' hardware-accelerated GPU scheduling is off
+    /// (`eErrorOSDisabledHWS`).
+    GpuSchedulingOff,
+    /// Windows is older than 10 20H1 (`eErrorOSOutOfDate`).
+    WindowsOutOfDate,
+    /// The NVIDIA driver is too old for it (`eErrorDriverOutOfDate`).
+    DriverOutOfDate,
+    /// The DLSS folder has no frame generation library, or it would not
+    /// load (`eErrorFeatureMissing`, `eErrorFeatureFailedToLoad`).
+    FilesMissing,
+    /// The graphics card has no frame generation
+    /// (`eErrorAdapterNotSupported`, `eErrorFeatureNotSupported`).
+    Card,
+    /// Any other answer: its `sl::Result` name, for the user to pass on.
+    Other(&'static str),
+}
+
+/// What drew a frame in FSR's place ([`RenderStats::dlss_drawing`]): the
+/// setting still says FSR 3.1 (DLSS is a choice inside it, and FSR draws
+/// whenever DLSS cannot), so the reports name what drew instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlssDrawing {
+    /// DLSS super resolution, from a smaller render size.
+    Dlss,
+    /// DLAA: DLSS at the display size (render scale 100 %).
+    Dlaa,
+    /// DLSS Ray Reconstruction, at any render size: it also denoises the
+    /// traced lighting.
+    Rr,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RenderSettings {
     /// Requested per-eye XR size, bounded by runtime limits.
@@ -1210,6 +1655,23 @@ pub struct RenderSettings {
     pub aa: AntiAliasing,
     /// With FSR: RCAS's strength (0..1), none without RCAS.
     pub fsr_sharpness: Option<f32>,
+    /// With FSR: NVIDIA DLSS draws the upscaled frame in FSR's place, when
+    /// the device was opened for it (`DlssSupport::Ready`).
+    pub dlss: bool,
+    /// With DLSS: its Ray Reconstruction denoises the ray-traced light in
+    /// the renderer's place, from guides the scene pass draws
+    /// ([`Self::rr_guides`]).
+    pub dlss_rr: bool,
+    /// With DLSS: its frame generation shows a frame made between each two
+    /// drawn, paced by the screen ([`Self::frame_generation`]).
+    pub dlss_fg: bool,
+    /// With DLSS: NVIDIA Reflex, at least On while frame generation runs
+    /// ([`DlssReflex::with_fg`]).
+    pub dlss_reflex: DlssReflex,
+    /// The model DLSS draws with.
+    pub dlss_model: DlssModel,
+    /// The model Ray Reconstruction draws with, when it draws.
+    pub dlss_rr_model: DlssRrModel,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -1248,6 +1710,11 @@ pub struct RenderSettings {
     pub mirror_scale: f32,
     /// Screen-space reflections on glossy surfaces.
     pub ssr: bool,
+    /// The precision of the normals they read.
+    pub normal_precision: NormalPrecision,
+    pub ray_tracing: RayTracing,
+    /// The traced shadows' softness and lamps.
+    pub rt_tuning: RtTuning,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -1269,9 +1736,37 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
-    /// The frame draws the G-buffer (normal, roughness, metallic).
+    /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
+    /// or the rain; the renderer draws it for Ray Reconstruction's guides
+    /// too (renderer.rs, `rr_wanted`).
     pub fn gbuffer(&self) -> bool {
         self.ssr || self.rain_surfaces
+    }
+
+    /// DLSS Ray Reconstruction is asked for (`dlss_rr`, unless
+    /// `AURORA_DLSS_RR` says otherwise): DLSS draws the FSR frames on a
+    /// device opened with Ray Reconstruction's extensions. The renderer
+    /// draws its guides, the G-buffer with a base colour beside it, when Streamline
+    /// has not refused it and something is traced (renderer.rs,
+    /// `rr_wanted`); super resolution draws otherwise.
+    pub fn rr_guides(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::rr_wanted(self.dlss_rr)
+            && crate::dlss::rr_device()
+    }
+
+    /// DLSS frame generation runs (`dlss_fg`, unless `AURORA_DLSS_FG` says
+    /// otherwise): DLSS draws the FSR frames and Streamline, started on the
+    /// device, supports it. On Linux (sl-ngx, a prototype) the renderer
+    /// draws the frame aside and presents two, under Fifo (dlss_fg.rs); on
+    /// Windows Streamline, which loaded it at its start, makes the frames
+    /// at the present (dlss.rs, `Dlss::fg_present`).
+    pub fn frame_generation(&self) -> bool {
+        matches!(self.aa, AntiAliasing::Fsr(_))
+            && crate::dlss::wanted(self.dlss)
+            && crate::dlss::fg_wanted(self.dlss_fg)
+            && crate::dlss::fg_ready()
     }
 }
 
@@ -1287,6 +1782,12 @@ impl Default for RenderSettings {
             // for, not the viewer's default (SMAA, in its own settings)
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
+            dlss: false,
+            dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: DlssReflex::Off,
+            dlss_model: DlssModel::Default,
+            dlss_rr_model: DlssRrModel::Default,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
@@ -1301,6 +1802,9 @@ impl Default for RenderSettings {
             water_reflection_scale: 0.25,
             mirror_scale: 0.25,
             ssr: false,
+            normal_precision: NormalPrecision::default(),
+            ray_tracing: RayTracing::default(),
+            rt_tuning: RtTuning::default(),
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
@@ -1598,6 +2102,64 @@ impl Default for RainLook {
     }
 }
 
+/// How Aurora Weather's fog is drawn (fog.rs): its cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FogTier {
+    /// Height fog worked out on each surface, no volume: nearly free.
+    Height,
+    /// The froxel volume, lit by the sun (its shadows: god rays) and the sky.
+    Volumetric,
+    /// The volume lit by the local lights too (neon through fog).
+    #[default]
+    VolumetricLights,
+}
+
+/// Aurora Weather's fog for a frame (fog.rs). `FrameParams::fog` None: no
+/// fog, nothing allocated nor run, the image of before.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogLook {
+    pub tier: FogTier,
+    /// The weather's quality (0 low, 1 medium, 2 high): the volume's
+    /// resolution and reach.
+    pub quality: u32,
+    /// How thick, 0..1 (the slider; fog.rs `base_extinction`).
+    pub density: f32,
+    /// The region's sky haze scales it: a hazy sky, a thicker fog.
+    pub from_sky: bool,
+    /// How fast it thins with height above the ground it pools on (m: the
+    /// height over which it falls to a third).
+    pub height: f32,
+    /// Its own colour (linear RGB, the light it scatters); None: white, the
+    /// sky's light alone colours it as it does the haze.
+    pub color: Option<[f32; 3]>,
+    /// The scattering's lean toward the light (Henyey-Greenstein g, 0
+    /// even to 0.9 a tight glow around each light).
+    pub anisotropy: f32,
+    /// How far the wind has carried it (m, world x and y).
+    pub drift: [f32; 2],
+    /// Seconds of the UTC day: the noise's slow change, the same for every
+    /// viewer at the same moment.
+    pub clock: f32,
+    /// The south-west corner of the camera's region on the grid (m): the
+    /// noise is anchored to the grid, the same wisps at the same place.
+    pub region_origin: [f64; 2],
+}
+
+/// Aurora Weather's fog: the ground it pools on, in a square around the
+/// camera (`FOG_GROUND_SIZE` cells a side, row by row from `origin`). Per
+/// cell: x the terrain (or the water above it), y that ground smoothed over
+/// tens of metres, the level the fog fills up to. Empty: none (the camera's
+/// ground level everywhere).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FogGround {
+    pub origin: [f32; 2],
+    pub extent: f32,
+    pub heights: std::sync::Arc<[[f32; 2]]>,
+}
+
+/// Cells a side of [`FogGround`].
+pub const FOG_GROUND_SIZE: u32 = 256;
+
 /// A photo drawn in tiles reads GTAO's depth of the whole photo beyond
 /// each tile: a tile drawn alone has no scene past its guard band, and near
 /// the camera GTAO's radius (0.73 m) spans thousands of pixels, so its
@@ -1643,6 +2205,9 @@ pub struct FrameParams {
     /// as a selection's halo with a light tint inside.
     pub part_joints: [u32; 8],
     pub part_color: [f32; 4],
+    /// LiveMesh's Fit lab clipping map on `fit_body` (fit_clip.rs): off
+    /// when None.
+    pub fit_clip: Option<crate::FitClipParams>,
     /// Palette-joint part classes (0 occluder, 1 body, 2 face, 3/4 hands,
     /// 5 wings, 6 tail), eight four-bit classes per word. The shader sums
     /// each part's weights and interpolates them before picking a part.
@@ -1670,6 +2235,11 @@ pub struct FrameParams {
     pub photo_scale: f32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
+    /// A photo is being drawn in parts (the viewer's photo job, from its
+    /// first part asked to its last taken), the frames between its parts
+    /// included: the renderer keeps the pipelines and the captures'
+    /// Ray Reconstruction state it began with until it is over.
+    pub photo_job: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -1704,6 +2274,9 @@ pub struct FrameParams {
     /// Aurora's bloom (bloom.rs): the share of the light over the
     /// threshold spread around the bright parts, 0 = off.
     pub bloom: f32,
+    /// Aurora's sun and moon shafts (sun_shafts.rs): their strength, 0 =
+    /// off (`AURORA_SUN_RAYS` overrides it).
+    pub sun_rays: f32,
     pub water_height: f32,
     pub shadows: bool,
     /// Distance covered by the shadow cascades.
@@ -1740,6 +2313,8 @@ pub struct FrameParams {
     pub debug: DebugRender,
     /// Depth of field (RenderDepthOfField); None: off, at no cost.
     pub dof: Option<DepthOfField>,
+    /// Motion blur (motion_blur.rs, Aurora's own); None: off, at no cost.
+    pub motion_blur: Option<MotionBlur>,
     /// A cut-out photo (cutout.rs): no sky, terrain or water, no glow, and
     /// what is drawn keeps its coverage, in the snapshot's alpha or over a
     /// checkerboard on the live view.
@@ -1769,12 +2344,20 @@ pub struct FrameParams {
     /// The sky's rendering type is hidden (the viewer's Advanced ›
     /// Rendering types): the view starts from `clear_color` instead.
     pub hide_sky: bool,
+    /// Hide the water's optical effects with its surface (Advanced › Rendering types).
+    pub hide_water: bool,
     /// The photo's look (looks.rs), over the image once tone mapped; None:
     /// none, at no cost.
     pub look: Option<crate::looks::PhotoLook>,
+    /// The photo filters' catalogue pictures (look_thumbs.rs): a new still
+    /// and one look drawn on it; None: none, at no cost (their images are
+    /// let go after a while).
+    pub look_thumbs: Option<crate::look_thumbs::ThumbRequest>,
     /// Volumetric clouds in the place of the Legacy Viewer's flat layer
     /// (clouds.rs); None: the Legacy layer, with nothing else running.
     pub clouds: Option<CloudsFrame>,
+    /// Aurora Weather's fog (fog.rs); None: none, at no cost.
+    pub fog: Option<FogLook>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -1828,6 +2411,20 @@ pub struct DepthOfField {
     /// Focus peaking (the photo viewfinder's manual focus): the sharp
     /// edges painted this linear colour.
     pub peaking: Option<[f32; 3]>,
+}
+
+/// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
+/// Aurora's own: the Legacy Viewer draws none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MotionBlur {
+    /// How much of each pixel's motion since the last frame the blur
+    /// spreads: the shutter's open time over the frame's time (0.5: a
+    /// 180° shutter).
+    pub scale: f32,
+    /// The longest streak, as a share of the image's height.
+    pub max_share: f32,
+    /// Samples of the gather along the motion.
+    pub samples: u32,
 }
 
 /// Views shown instead of the image, and checks painted over it
@@ -1946,11 +2543,17 @@ pub struct RenderStats {
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
-    /// None until the backend has answered a frame.
+    /// None until the backend has answered a frame, and while pipelines
+    /// compile (a set for another G-buffer format leaves them as asked).
     pub settings: Option<RenderSettings>,
     /// Aurora Weather: snow lies on the ground (local or the region's), as
     /// the footprints' map and the snow cover read it.
     pub snow_lying: bool,
+    /// DLSS drew this frame (a skipped frame: the last one that reached
+    /// the upscale), and in which mode; None when FSR or another
+    /// anti-aliasing did (the setting alone cannot tell: FSR stands in
+    /// for a DLSS that failed or is still being made).
+    pub dlss_drawing: Option<DlssDrawing>,
     pub draws: u32,
     pub shadow_draws: u32,
     pub shadow: ShadowStats,
@@ -1968,6 +2571,10 @@ pub struct RenderStats {
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
     /// the photo's).
     pub gpu_pixels: u64,
+    /// The GPU time a photo of `gpu_pixels` is planned by: `gpu_ms`, and
+    /// the rounds a photo's traced passes run that the view's frame does
+    /// not (the ray-traced lamps' shadows and indirect light).
+    pub gpu_photo_ms: Option<f32>,
     /// Video memory the render targets that follow the image's size take
     /// for each of its pixels, with the MSAA samples, the effects and the
     /// TAA history of the current settings: measured with wgpu's counters
@@ -2022,6 +2629,11 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of DLSS frame generation's work (ms): its copies, the
+    /// generation, the interface mix and the copies for sl-ngx's
+    /// presenter, after the frame's own GPU time and not in it (None in a
+    /// frame without it, or without timestamps between passes)
+    pub gpu_fg: Option<f32>,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water
@@ -2029,8 +2641,9 @@ pub struct RenderStats {
     pub gpu_effects: Option<[f32; 4]>,
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
-    /// lying), the drops and flakes with the distant layers.
-    pub gpu_weather: Option<[f32; 4]>,
+    /// lying), the drops and flakes with the distant layers, the fog's
+    /// volume.
+    pub gpu_weather: Option<[f32; 5]>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
@@ -2045,6 +2658,11 @@ pub struct RenderStats {
     pub ui_shapes: u32,
     pub ui_meshes: u32,
     pub ui_vertices: u32,
+    /// Windows of the interface outside the viewer's drawn after this
+    /// frame (outside.rs), and the render thread's time on them (ms),
+    /// their swapchains' images and presentations included.
+    pub outside_windows: u32,
+    pub outside_ms: f32,
     /// Draw commands recorded (multi-draws, fullscreen and sprite draws).
     pub draw_calls: u32,
     /// Bytes of draw records and joint palettes sent to the GPU this frame.
@@ -2120,7 +2738,8 @@ pub enum GpuElement {
     /// Blended faces and particles.
     Transparent,
     /// Aurora Weather: the shelter map, the memories, the wet ground and
-    /// the snow lying, the drops and flakes (`RenderStats::gpu_weather`).
+    /// the snow lying, the drops and flakes, the fog's volume
+    /// (`RenderStats::gpu_weather`).
     Weather,
     /// Glow, TAA, tone mapping, SMAA.
     Post,
@@ -2156,6 +2775,71 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    /// Frame generation raises Reflex Off to On and leaves the user's On or
+    /// Boost; without it the choice holds, Off included.
+    #[test]
+    fn frame_generation_runs_reflex_at_least_on() {
+        use super::DlssReflex::{Boost, Off, On};
+        assert_eq!(super::DlssReflex::default(), Off);
+        assert_eq!(Off.with_fg(true), On);
+        assert_eq!(On.with_fg(true), On);
+        assert_eq!(Boost.with_fg(true), Boost);
+        for mode in [Off, On, Boost] {
+            assert_eq!(mode.with_fg(false), mode);
+        }
+        // sl::ReflexMode's values, in the setting's order
+        assert_eq!([Off, On, Boost].map(super::DlssReflex::sl_mode), [0, 1, 2]);
+        assert_eq!([0, 1, 2, 3, 255].map(super::DlssReflex::from_index), [Off, On, Boost, Off, Off]);
+    }
+
+    /// `AURORA_DLSS_REFLEX` takes the numbers and the names, in any case;
+    /// anything else (empty included) leaves the setting alone.
+    #[test]
+    fn the_reflex_override_reads_numbers_and_names() {
+        use super::DlssReflex::{Boost, Off, On};
+        for (v, mode) in [("0", Off), ("off", Off), ("1", On), (" On ", On), ("2", Boost), ("BOOST", Boost)] {
+            assert_eq!(super::DlssReflex::parse(v), Some(mode), "{v}");
+        }
+        for v in ["", " ", "3", "low", "on+boost"] {
+            assert_eq!(super::DlssReflex::parse(v), None, "{v}");
+        }
+    }
+
+    #[test]
+    fn the_normals_keep_16_bits_for_the_reflections_that_show_it() {
+        use super::NormalPrecision::{Auto, High, Standard};
+        assert_eq!(super::NormalPrecision::default(), Auto);
+        // Automatic: with the traced reflections only
+        assert!(Auto.high(true, true));
+        assert!(!Auto.high(true, false));
+        // the user's choice holds either way
+        assert!(High.high(true, false) && High.high(true, true));
+        assert!(!Standard.high(true, true) && !Standard.high(true, false));
+        // without the reflections (the G-buffer of the rain alone), 8 bits
+        for precision in [Auto, Standard, High] {
+            assert!(!precision.high(false, true) && !precision.high(false, false), "{precision:?}");
+        }
+    }
+
+    /// High is the default (the image before the qualities); each quality
+    /// is cheaper than the one above.
+    #[test]
+    fn gi_qualities_go_down_from_high() {
+        let high = super::RtTuning::default();
+        assert_eq!(high.with_gi_quality(2), high);
+        assert_eq!(high.with_gi_quality(9), high);
+        let low = high.with_gi_quality(0);
+        assert_eq!((low.gi_step, low.gi_probe_updates, low.gi_neighbours), (4, 512, 1));
+        assert_eq!((low.lamps, low.probes), (high.lamps, high.probes));
+        for q in 0..2 {
+            let (a, b) = (super::GI_QUALITIES[q], super::GI_QUALITIES[q + 1]);
+            assert!(a.0 > b.0 && a.1 < b.1 && a.2 <= b.2, "{a:?} {b:?}");
+        }
+        assert_eq!(super::gi_quality_named(" Medium "), Some(1));
+        assert_eq!(super::gi_quality_named("low"), Some(0));
+        assert_eq!(super::gi_quality_named("ultra"), None);
+    }
+
     use super::*;
 
     #[test]
@@ -2655,5 +3339,114 @@ mod tests {
         assert_eq!(flags::STUDIO_STAGE & flags::WORLD_BLEND_PICK, 0);
         assert_eq!(flags::OBJECT_MASK_PICK & flags::WORLD_BLEND_PICK, 0);
         assert_eq!(flags::STUDIO_STAGE & (flags::LAYER_RANK_MAX << flags::LAYER_RANK_SHIFT), 0);
+        let others = flags::STUDIO_STAGE
+            | flags::OBJECT_MASK_PICK
+            | flags::WORLD_BLEND_PICK
+            | (flags::LAYER_RANK_MAX << flags::LAYER_RANK_SHIFT)
+            | 0x00ff_ffff;
+        assert_eq!(flags::PICK_IGNORES_ALPHA & others, 0);
+        assert_eq!(flags::IGNORE_OBJECT_PICK & (others | flags::PICK_IGNORES_ALPHA), 0);
+        let common = include_str!("shaders/common.wgsl");
+        assert!(common.contains(&format!("const FLAG_IGNORE_OBJECT_PICK: u32 = {}u;", flags::IGNORE_OBJECT_PICK)));
+    }
+
+    /// The visible-surface pick reads the bit with the same value, in the
+    /// same flags word, instead of the emissive mask flag.
+    #[test]
+    fn pick_ignores_alpha_bit_matches_wgsl() {
+        let common = include_str!("shaders/common.wgsl");
+        assert!(common.contains(&format!("const FLAG_PICK_IGNORES_ALPHA: u32 = {}u;", flags::PICK_IGNORES_ALPHA)));
+        let object = include_str!("shaders/object.wgsl");
+        let start = object.find("fn fs_pick_visible(").expect("fs_pick_visible");
+        let body = &object[start..start + object[start..].find("\n}").expect("end")];
+        assert!(body.contains("(rec.flags.w & FLAG_PICK_IGNORES_ALPHA) == 0u"));
+        assert!(!body.contains("FLAG_EMISSIVE_MASK"));
+    }
+
+    /// The flags the shaders test in `frame.light_mode.z`, by name, with
+    /// their value. The low byte is a number, not a flag: left out.
+    fn light_mode_flags(sources: &[&str]) -> Vec<(String, u32)> {
+        const READ: &str = "light_mode.z & ";
+        let mut names: Vec<&str> = Vec::new();
+        for src in sources {
+            for (at, _) in src.match_indices(READ) {
+                let rest = &src[at + READ.len()..];
+                let end = rest
+                    .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+                    .unwrap_or(rest.len());
+                let name = &rest[..end];
+                if name.starts_with(|c: char| c.is_ascii_uppercase()) && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
+            .into_iter()
+            .map(|name| {
+                let declared = format!("const {name}: u32 = 0x");
+                let value = sources.iter().find_map(|src| {
+                    let rest = &src[src.find(&declared)? + declared.len()..];
+                    u32::from_str_radix(&rest[..rest.find('u')?], 16).ok()
+                });
+                (
+                    name.to_owned(),
+                    value.unwrap_or_else(|| panic!("{name} is declared in hexadecimal")),
+                )
+            })
+            .collect()
+    }
+
+    /// The pairs of `flags` that have a bit in common.
+    fn sharing_a_bit(flags: &[(String, u32)]) -> Vec<(&str, &str)> {
+        let mut pairs = Vec::new();
+        for (k, (a, bits)) in flags.iter().enumerate() {
+            for (b, other) in &flags[k + 1..] {
+                if bits & other != 0 {
+                    pairs.push((a.as_str(), b.as_str()));
+                }
+            }
+        }
+        pairs
+    }
+
+    /// Each flag of `frame.light_mode.z` has a bit of its own. Two changes
+    /// that each take the next free one merge without a conflict, and each
+    /// option then turns the other on.
+    #[test]
+    fn the_flags_of_the_light_mode_word_share_no_bit() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders");
+        let sources: Vec<String> = std::fs::read_dir(&dir)
+            .expect("the shaders' folder")
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|path| path.extension().is_some_and(|e| e == "wgsl"))
+            .map(|path| std::fs::read_to_string(&path).expect("a shader's source"))
+            .collect();
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let flags = light_mode_flags(&sources);
+        assert!(flags.len() >= 16, "the flags are found: {flags:?}");
+        for (name, bits) in &flags {
+            assert_eq!(bits.count_ones(), 1, "{name} is one bit");
+            assert!(*bits > 0xff, "{name} is clear of the view's number");
+        }
+        assert_eq!(sharing_a_bit(&flags), []);
+        // the traced lights' count, a number in the word's top bits, takes
+        // none of theirs either (common.wgsl `light_traced`)
+        let common = include_str!("shaders/common.wgsl");
+        let number = |name: &str| -> u32 {
+            let declared = format!("const {name}: u32 = ");
+            let rest = &common[common.find(&declared).expect(name) + declared.len()..];
+            let digits = rest[..rest.find('u').expect(name)].trim_start_matches("0x");
+            u32::from_str_radix(digits, if rest.starts_with("0x") { 16 } else { 10 }).expect(name)
+        };
+        let count = number("TRACED_LIGHTS_BITS") << number("TRACED_LIGHTS_SHIFT");
+        assert!(number("TRACED_LIGHTS_BITS") + 1 >= 64, "the 64 lamps of High fit");
+        for (name, bits) in &flags {
+            assert_eq!(bits & count, 0, "{name} is clear of the traced lights' count");
+        }
+
+        let clash = "const A: u32 = 0x800000u;\nconst B: u32 = 0x800000u;\nconst C: u32 = 0x400u;\n\
+                     if ((frame.light_mode.z & A) != 0u && (frame.light_mode.z & 0xffu) == 1u) {}\n\
+                     if ((frame.light_mode.z & B) != 0u || (frame.light_mode.z & C) != 0u) {}";
+        assert_eq!(sharing_a_bit(&light_mode_flags(&[clash])), [("A", "B")]);
     }
 }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimagefilter.cpp, llimage/llimagefilter.h
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photo looks: the Legacy Viewer's snapshot filters (the Filter list of
 //! its photo window), drawn on the GPU in the frame, so that the live view
 //! of the photo mode shows them and the photo is drawn with them. Port of
@@ -46,8 +57,10 @@ pub const MAX_OPS: usize = 64;
 /// Layers of a frame at most.
 pub const MAX_LAYERS: usize = 8;
 /// Passes of a frame at most (one per convolution, and the first of each
-/// layer).
-const MAX_PASSES: usize = 128;
+/// layer): room for `MAX_LAYERS` of the heaviest look, the viewer letting
+/// the same look be stacked as often as there are layers
+/// (`eight_of_the_heaviest_look_fit_in_a_frame`).
+const MAX_PASSES: usize = 256;
 /// Histogram curves of one look at most.
 const MAX_CURVES: usize = 8;
 /// Histogram curves of a frame at most.
@@ -395,6 +408,30 @@ pub struct PhotoLook {
     /// The focus distance of the depth operations (m); None: the scene's at
     /// the middle of the photo.
     pub focus: Option<f32>,
+}
+
+impl PhotoLook {
+    /// A look that changes nothing (one layer at 0 %): the frame routed
+    /// through the looks' input, where the catalogue pictures' still is
+    /// taken (look_thumbs.rs).
+    pub(crate) fn pass_through(size: (u32, u32)) -> PhotoLook {
+        PhotoLook {
+            layers: vec![LookLayer {
+                ops: vec![LookOp::Brightness {
+                    step: 0.0,
+                    alpha: [0.0; 3],
+                }]
+                .into(),
+                intensity: 0.0,
+                lut: None,
+            }],
+            compare: None,
+            image: [0.0, 0.0, size.0 as f32, size.1 as f32],
+            scale: 1.0,
+            hold: false,
+            focus: None,
+        }
+    }
 }
 
 /// Frames the images of the passes are kept after the last look (the

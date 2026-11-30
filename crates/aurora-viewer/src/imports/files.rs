@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/lldaeloader.cpp, llprimitive/lldaeloader.h,
+//   llprimitive/llgltfmaterial.cpp, llprimitive/llgltfmaterial.h,
+//   newview/lllocalbitmaps.cpp, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, newview/lltexturectrl.cpp,
+//   newview/llviewermenufile.cpp
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native file selection and validated loading, off the frame thread.
 
 use super::*;
@@ -21,21 +36,69 @@ enum Selection {
 }
 
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, AssetError> {
+    if path.extension().is_some_and(|e| {
+        ["png", "jpg", "jpeg", "bmp", "tga", "j2c", "j2k", "jp2"]
+            .iter()
+            .any(|ext| e.eq_ignore_ascii_case(ext))
+    }) {
+        return read_image(path);
+    }
     if path
         .extension()
         .is_some_and(|e| ["dae", "gltf", "glb"].iter().any(|ext| e.eq_ignore_ascii_case(ext)))
     {
         return read_mesh(path);
     }
+    let extension = path.extension();
+    let wav = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    let mp3 = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"));
+    let (limit, size_error) = if wav {
+        let limit = import_sound::MAX_SOUND_FILE_BYTES;
+        (limit, AssetError::WavFileSize { limit })
+    } else if mp3 {
+        (import_sound::MAX_SOUND_FILE_BYTES, AssetError::TooLarge("sound file"))
+    } else {
+        (256 * 1024 * 1024, AssetError::TooLarge("import file"))
+    };
     let file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
+    if (wav || mp3) && file.metadata().is_ok_and(|metadata| metadata.len() > limit) {
+        return Err(size_error);
+    }
     let mut bytes = Vec::new();
-    file.take(256 * 1024 * 1024 + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| AssetError::invalid("file read failed"))?;
-    if bytes.len() > 256 * 1024 * 1024 {
-        return Err(AssetError::TooLarge("import file"));
+    if bytes.len() as u64 > limit {
+        return Err(size_error);
     }
     Ok(bytes)
+}
+
+fn read_image(path: &Path) -> Result<Vec<u8>, AssetError> {
+    // A large uncompressed local source is still a valid 1K/2K upload.
+    // Reserve fallibly, including when the file grows while being read;
+    // format and pixel-layout validation belongs to import_texture::decode.
+    let mut file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
+    let size = file
+        .metadata()
+        .ok()
+        .and_then(|metadata| usize::try_from(metadata.len()).ok())
+        .ok_or_else(|| AssetError::invalid("image file size cannot be read"))?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| AssetError::invalid("not enough memory to read image file"))?;
+    let mut block = [0_u8; 64 * 1024];
+    loop {
+        let length = file.read(&mut block).map_err(|_| AssetError::invalid("file read failed"))?;
+        if length == 0 {
+            return Ok(bytes);
+        }
+        bytes
+            .try_reserve(length)
+            .map_err(|_| AssetError::invalid("not enough memory to read image file"))?;
+        bytes.extend_from_slice(&block[..length]);
+    }
 }
 
 fn read_mesh(path: &Path) -> Result<Vec<u8>, AssetError> {
@@ -71,6 +134,7 @@ fn read_document(path: &Path, external: bool) -> Result<Vec<u8>, AssetError> {
 pub(super) fn load_error(error: AssetError) -> String {
     match error {
         AssetError::GltfResourceSize { bytes, limit } => aurora_i18n::tr!("import-gltf-resource-limit", bytes = bytes, limit = limit),
+        AssetError::WavFileSize { limit } => aurora_i18n::tr!("import-wav-file-size-limit", limit = limit / (1024 * 1024)),
         error => error.to_string(),
     }
 }
@@ -249,13 +313,13 @@ pub(super) fn load(
         .unwrap_or_default();
     let matches_choice = match choice {
         Choice::Texture => matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2"),
-        Choice::Sound => extension == "wav",
+        Choice::Sound => matches!(extension.as_str(), "wav" | "mp3"),
         Choice::Animation => matches!(extension.as_str(), "bvh" | "anim"),
         Choice::Material => matches!(extension.as_str(), "gltf" | "glb"),
         Choice::Mesh => matches!(extension.as_str(), "dae" | "gltf" | "glb"),
         Choice::Bulk => matches!(
             extension.as_str(),
-            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "bvh" | "anim" | "dae" | "gltf" | "glb"
+            "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" | "wav" | "mp3" | "bvh" | "anim" | "dae" | "gltf" | "glb"
         ),
         Choice::Local => matches!(
             extension.as_str(),
@@ -329,6 +393,15 @@ pub(super) fn load(
         }
         "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" => Source::Texture(Arc::new(import_texture::decode(&data)?)),
         "wav" => Source::Sound(Arc::new(import_sound::decode_wav(&data, sound::SOURCE_LIMIT)?)),
+        "mp3" => {
+            let (mono, source_channels) =
+                aurora_audio::decode_mp3_for_upload(data, sound::SOURCE_LIMIT).map_err(|error| AssetError::invalid(error.to_string()))?;
+            Source::Sound(Arc::new(import_sound::Sound {
+                mono,
+                source_channels,
+                source_bits: None,
+            }))
+        }
         "anim" => {
             let (animation, bytes) = aurora_assets::prepare_animation_upload(&data)?;
             Source::Animation {
@@ -664,14 +737,18 @@ impl Imports {
         Some(entry_id)
     }
     pub fn map_file(&mut self, id: Uuid, slot: usize, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
-        let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
+        let Some(request) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .and_then(|entry| entry.begin_map_file_request(slot))
+        else {
             return;
         };
-        let generation = entry.preview_generation;
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
-            if let Some(path) = rfd::FileDialog::new()
+            let result = if let Some(path) = rfd::FileDialog::new()
                 .set_title(aurora_i18n::tr!("import-choose-files"))
                 .add_filter(
                     aurora_i18n::tr!("import-texture"),
@@ -679,17 +756,19 @@ impl Imports {
                 )
                 .pick_file()
             {
-                let result = read(&path)
+                read(&path)
                     .and_then(|data| import_texture::decode_map(&data))
                     .map(|pixels| {
                         let mut image = local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
                         image.path = Some(path);
-                        image
+                        Some(image)
                     })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(Worker::Map(id, generation, slot, result));
-                wake.request_repaint();
-            }
+                    .map_err(|e| e.to_string())
+            } else {
+                Ok(None)
+            };
+            let _ = tx.send(Worker::Map(id, request, slot, result));
+            wake.request_repaint();
         });
     }
     pub fn mesh_file(&mut self, id: Uuid, level: usize, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
@@ -726,13 +805,18 @@ impl Imports {
             wake.request_repaint();
         });
     }
-    pub fn reload(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
-        if self.busy() {
-            return;
-        }
-        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.reloading && !e.from_live) else {
-            return;
+    /// Whether a reload started. Local previews never join an upload, so a
+    /// running one does not hold their reload back (see choose_local_files).
+    pub fn reload(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
+        let busy = self.busy();
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id && !e.reloading && !e.from_live && (e.local || !busy))
+        else {
+            return false;
         };
+        entry.material_map_requests = [None; 4];
         entry.reloading = true;
         entry.status = Status::Preparing;
         let path = entry.path.clone();
@@ -768,10 +852,11 @@ impl Imports {
                         }
                         entries
                     })
-                    .map_err(|e| e.to_string()),
+                    .map_err(load_error),
             ));
             wake.request_repaint();
         });
+        true
     }
     pub fn choose_files(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
         if !self.busy() {
@@ -881,12 +966,12 @@ impl Imports {
                 Selection::Files(_) => {
                     let filter: &[&str] = match choice {
                         Choice::Texture => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2"],
-                        Choice::Sound => &["wav"],
+                        Choice::Sound => &["wav", "mp3"],
                         Choice::Animation => &["bvh", "anim"],
                         Choice::Material => &["gltf", "glb"],
                         Choice::Mesh => &["dae", "gltf", "glb"],
                         Choice::Bulk => &[
-                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "bvh", "anim", "dae", "gltf", "glb",
+                            "tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "wav", "mp3", "bvh", "anim", "dae", "gltf", "glb",
                         ],
                         Choice::Local => &["tga", "bmp", "jpg", "jpeg", "png", "j2c", "j2k", "jp2", "dae", "gltf", "glb"],
                     };
@@ -940,6 +1025,37 @@ pub(super) fn load_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_uncompressed_image_over_256_mib_loads_and_resizes_before_upload() {
+        use std::io::Write;
+        let files = Files::new();
+        let path = files.0.join("large.TGA");
+        let mut header = [0_u8; 18];
+        header[2] = 2;
+        header[12..14].copy_from_slice(&8192_u16.to_le_bytes());
+        header[14..16].copy_from_slice(&8192_u16.to_le_bytes());
+        header[16] = 32;
+        header[17] = 0x28;
+        let mut file = File::create(&path).expect("large image fixture");
+        file.write_all(&header).expect("TGA header");
+        file.set_len(18 + 8192 * 8192 * 4).expect("zero-filled RGBA pixels");
+        drop(file);
+        let prefs = Preferences::default();
+        let entries = load(&path, Choice::Texture, prefs.texture(), 30, &prefs, false).expect("large file import");
+        let Some(Source::Texture(source)) = &entries[0].source else {
+            panic!("texture source")
+        };
+        assert_eq!((source.width, source.height, source.components), (8192, 8192, 4));
+        let options = import_texture::Options {
+            max_width: 1024,
+            max_height: 1024,
+            ..Default::default()
+        };
+        let pixels = import_texture::prepare(source, options).expect("resize large source");
+        assert_eq!((pixels.width, pixels.height, pixels.components), (1024, 1024, 4));
+        assert!(pixels.data.iter().all(|&value| value == 0));
+    }
 
     #[test]
     fn material_file_and_folder_imports_keep_more_than_256_files_and_512_entries() {
@@ -1101,7 +1217,7 @@ mod tests {
             let choice = match ext.as_str() {
                 "dae" if path.file_stem().is_some_and(|s| s.to_string_lossy().ends_with("_high")) => Choice::Mesh,
                 "png" | "jpg" | "jpeg" | "bmp" | "tga" | "j2c" | "j2k" | "jp2" => Choice::Texture,
-                "wav" => Choice::Sound,
+                "wav" | "mp3" => Choice::Sound,
                 "bvh" | "anim" => Choice::Animation,
                 "gltf" | "glb" => Choice::Material,
                 _ => continue,
@@ -1289,12 +1405,150 @@ mod tests {
             watch.paths
         );
     }
+    /// LLLocalBitmap::updateSelf: an export caught half written keeps the
+    /// last good texture and is retried, a change seen while a reload runs
+    /// is not lost, and the same entry is updated in place.
+    #[test]
+    fn local_texture_reloads_retry_a_half_written_export_and_never_skip_a_change() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let path = files.0.join("texture-demo.png");
+        let mut entries = load(&path, Choice::Texture, Default::default(), 30, &Preferences::default(), true).expect("local texture");
+        localize(&mut entries, &Preferences::default());
+        let id = entries[0].id;
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        let width = |imports: &Imports| match &imports.entries[0].source {
+            Some(Source::Texture(image)) => image.width,
+            _ => panic!("texture source"),
+        };
+        let original = width(&imports);
+        let watch = |imports: &mut Imports| {
+            let paths = imports.entries[0].watch.as_ref().expect("watch").paths.clone();
+            imports
+                .tx
+                .send(Worker::Watch(id, super::super::local::stamp(&paths)))
+                .expect("send");
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            for _ in 0..1000 {
+                if !imports.entries[0].reloading {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                imports.poll(&ctx, &jobs, &world, &Default::default());
+            }
+            assert!(!imports.entries[0].reloading, "reload finishes");
+        };
+
+        // A change noticed while a reload is running stays unseen until the
+        // next check, instead of being taken as loaded.
+        image::save_buffer(&path, &[90u8; 8 * 8 * 4], 8, 8, image::ColorType::Rgba8).expect("export");
+        let before = imports.entries[0].watch.as_ref().expect("watch").stamp.clone();
+        imports.entries[0].reloading = true;
+        let paths = imports.entries[0].watch.as_ref().expect("watch").paths.clone();
+        imports
+            .tx
+            .send(Worker::Watch(id, super::super::local::stamp(&paths)))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(imports.entries[0].watch.as_ref().expect("watch").stamp, before);
+        imports.entries[0].reloading = false;
+        watch(&mut imports);
+        assert_eq!(width(&imports), 8, "the next check loads the export");
+        assert_eq!(imports.entries.len(), 1);
+        assert_eq!(imports.entries[0].id, id, "updated in place");
+
+        // Half written: the last good texture stays, without an error, and
+        // the unchanged file is tried again at each check.
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").expect("partial export");
+        for attempt in 1..=super::super::local::RELOAD_RETRIES {
+            watch(&mut imports);
+            assert_eq!(width(&imports), 8);
+            assert!(matches!(imports.entries[0].status, Status::Ready), "attempt {attempt}");
+            assert_eq!(imports.entries[0].watch.as_ref().expect("watch").failures, attempt);
+        }
+        // Once finished, the export loads into the same entry.
+        image::save_buffer(&path, &[200u8; 4 * 4 * 4], 4, 4, image::ColorType::Rgba8).expect("export");
+        watch(&mut imports);
+        assert_eq!(width(&imports), 4);
+        assert_eq!(imports.entries[0].watch.as_ref().expect("watch").failures, 0);
+        assert_ne!(original, 4);
+
+        // A file that stays unreadable shows its error once the retries are
+        // spent, and is not reloaded again until it changes.
+        std::fs::write(&path, b"broken").expect("broken export");
+        for _ in 0..=super::super::local::RELOAD_RETRIES {
+            watch(&mut imports);
+        }
+        assert!(matches!(imports.entries[0].status, Status::Error(_)));
+        assert_eq!(width(&imports), 4, "the face keeps the last good texture");
+        let watched = imports.entries[0].watch.as_ref().expect("watch");
+        assert_eq!(
+            watched.stamp,
+            super::super::local::stamp(&watched.paths),
+            "given up until the next change"
+        );
+    }
+    /// A press on Reload answers at once: a broken file shows its error
+    /// without the watch's quiet retries, and a good one is not loaded a
+    /// second time by the next check.
+    #[test]
+    fn a_manual_reload_shows_a_broken_file_at_once_and_is_not_repeated_by_the_watch() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let path = files.0.join("texture-demo.png");
+        let mut entries = load(&path, Choice::Texture, Default::default(), 30, &Preferences::default(), true).expect("local texture");
+        localize(&mut entries, &Preferences::default());
+        let id = entries[0].id;
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        let settle = |imports: &mut Imports| {
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            for _ in 0..1000 {
+                if !imports.entries[0].reloading {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                imports.poll(&ctx, &jobs, &world, &Default::default());
+            }
+            assert!(!imports.entries[0].reloading, "reload finishes");
+        };
+
+        // A changed export, reloaded by hand: the next check finds nothing new.
+        image::save_buffer(&path, &[90u8; 8 * 8 * 4], 8, 8, image::ColorType::Rgba8).expect("export");
+        assert!(imports.reload(id, &jobs, &ctx), "manual reload starts");
+        settle(&mut imports);
+        assert!(matches!(imports.entries[0].status, Status::Ready));
+        let paths = imports.entries[0].watch.as_ref().expect("watch").paths.clone();
+        imports
+            .tx
+            .send(Worker::Watch(id, super::super::local::stamp(&paths)))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(!imports.entries[0].reloading, "the watch does not load the same file again");
+
+        // A broken file, reloaded by hand: its error shows on the first press.
+        std::fs::write(&path, b"broken").expect("broken export");
+        assert!(imports.reload(id, &jobs, &ctx), "manual reload starts");
+        settle(&mut imports);
+        assert!(matches!(imports.entries[0].status, Status::Error(_)), "the error shows at once");
+        assert_eq!(imports.entries[0].watch.as_ref().expect("watch").failures, 0, "no quiet retry");
+    }
     #[test]
     fn long_wav_sources_enable_bounded_splitting_instead_of_uploading_an_oversized_asset() {
         let files = Files::new();
         let mut wav = std::fs::read(files.0.join("sound-demo.wav")).expect("WAV fixture");
-        let length = 44100_u32 * 70 * 4;
-        wav.resize(length as usize + 44, 0);
+        wav.resize(import_sound::MAX_SOUND_FILE_BYTES as usize, 0);
+        let length = (wav.len() - 44) as u32;
+        let frames = length as usize / 4;
         wav[4..8].copy_from_slice(&(length + 36).to_le_bytes());
         wav[40..44].copy_from_slice(&length.to_le_bytes());
         std::fs::write(files.0.join("long.wav"), wav).expect("long fixture");
@@ -1303,19 +1557,63 @@ mod tests {
         let Some(Source::Sound(source)) = &entry.source else {
             panic!("sound")
         };
-        assert_eq!(source.duration(), 70.0);
+        assert_eq!(source.mono.len(), frames);
         assert_eq!(entry.sound.options.segment, Some(30.0));
-        assert_eq!(entry.sound.options.pieces(source).expect("pieces"), 3);
+        assert_eq!(entry.sound.options.pieces(source).expect("pieces"), 7);
         assert!(entry.sound.options.importable(source, 30));
         assert!(!sound::Options::default().importable(source, 30));
         assert_eq!(
             sound::Options {
-                piece: Some(2),
+                piece: Some(6),
                 ..entry.sound.options
             }
-            .duration(source),
-            10.0
+            .range(source)
+            .expect("last piece"),
+            180 * 44100..frames
         );
+    }
+
+    #[test]
+    fn upload_mp3_uses_the_sound_editor_and_vorbis_upload_path() {
+        let files = Files::new();
+        // Silent MPEG-1 Layer III mono at 44.1 kHz. The 1,200 frames put
+        // this file just over the 30-second Second Life upload limit.
+        let mut frame = [0; 417];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x90, 0xC0]);
+        std::fs::write(files.0.join("long.MP3"), frame.repeat(1200)).expect("MP3 fixture");
+        for choice in [Choice::Sound, Choice::Bulk] {
+            let entries = files.load("long.MP3", choice);
+            let entry = &entries[0];
+            let Some(Source::Sound(source)) = &entry.source else {
+                panic!("sound")
+            };
+            assert_eq!(source.source_channels, 1);
+            assert_eq!(source.source_bits, None);
+            assert_eq!(entry.sound.options.segment, Some(30.0));
+            assert_eq!(entry.sound.options.pieces(source).expect("pieces"), 2);
+            let first = sound::Options {
+                piece: Some(0),
+                ..entry.sound.options
+            };
+            assert_eq!(first.duration(source), 30.0);
+            let bytes = encode(entry.source.as_ref().unwrap(), Default::default(), first).expect("Vorbis upload");
+            assert!(bytes.starts_with(b"OggS"));
+        }
+    }
+    #[test]
+    fn oversized_wav_import_reports_the_source_size_limit() {
+        let files = Files::new();
+        let path = files.0.join("oversized.WAV");
+        File::create(&path)
+            .expect("WAV fixture")
+            .set_len(import_sound::MAX_SOUND_FILE_BYTES + 1)
+            .expect("oversized WAV");
+        let prefs = Preferences::default();
+        let entries = load_paths(vec![path], Choice::Sound, prefs.texture(), 30, &prefs, false, [true; 5]);
+        assert!(matches!(
+            &entries[0].status,
+            Status::Error(message) if message == &aurora_i18n::tr!("import-wav-file-size-limit", limit = 32)
+        ));
     }
     #[test]
     fn disk_files_follow_filters_codecs_and_mesh_reload() {
