@@ -1681,7 +1681,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             }
             // Aurora's own: the constellations over the real night sky,
             // held by @setenv like the weather beside it
-            if menu::item_if(ui, p, "sparkles-filled", aurora_i18n::tr!("ui-bars-constellations"), free) {
+            if menu::command(ui, p, "ui-bars-constellations").item_if("sparkles-filled", aurora_i18n::tr!("ui-bars-constellations"), free) {
                 *action = BarAction::Constellations;
             }
             // Firestorm's Phototools "New preset" buttons (World.EnvPreset)
