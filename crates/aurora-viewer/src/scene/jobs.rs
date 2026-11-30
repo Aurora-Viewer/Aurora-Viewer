@@ -326,8 +326,9 @@ pub struct Jobs {
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
-    /// Set once no frame will be drawn again, from the start of the
-    /// shutdown (before its saves) or at the latest with `closing`: a
+    /// Set once no frame will be drawn again: once a confirmed quit has
+    /// drawn its last frame, or at the latest at the start of the shutdown
+    /// (before its saves), and with `closing` in any case. A
     /// `run_skipped_at_quit` job not started yet goes without running.
     frames_over: Arc<AtomicBool>,
 }
@@ -520,13 +521,13 @@ impl Jobs {
     }
 
     /// A [`Self::run`] job whose work only the next frames would use (an
-    /// image staged again for drawing): once the shutdown has begun
-    /// ([`Self::no_more_frames`]), it does not start, and what it captured
-    /// is freed before the quit's wait counts it done. A LiveMesh restage
-    /// could otherwise hold the close up to 1.6 s waiting for staging memory
-    /// no frame will give back.
+    /// image staged again for drawing): once the quit has drawn its last
+    /// frame ([`Self::no_more_frames`]), it does not start, and what it
+    /// captured is freed before the quit's wait counts it done. A LiveMesh
+    /// restage could otherwise hold the close up to 1.6 s waiting for
+    /// staging memory no frame will give back.
     pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
-        // (once the shutdown began: dropped here, on the caller's thread)
+        // (no frame to come: dropped here, on the caller's thread)
         if self.frames_over.load(Ordering::Relaxed) {
             return;
         }
