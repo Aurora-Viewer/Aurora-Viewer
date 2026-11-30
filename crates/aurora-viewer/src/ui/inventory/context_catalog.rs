@@ -1826,6 +1826,48 @@ mod tests {
         }
     }
     #[test]
+    fn the_menus_new_folder_and_create_folder_from_selection_open_its_name() {
+        // menu_create_inventory_item and move_items_to_new_subfolder ask for
+        // the rename (setNeedsAutoRename), through the menu as by the keys
+        // (#5375)
+        let item = Uuid::from_u128(8104);
+        for key in ["new-folder", "group-selection"] {
+            let mut inv = inventory();
+            let mut st = InventoryUi::default();
+            st.selection.insert(item);
+            st.selected = Some(item);
+            let (mut prefs, facts) = (InventoryPreferences::default(), facts());
+            let mut menu = build(&inv, item, &st, &prefs, &facts);
+            let entry = menu.entries.iter().find(|entry| entry.id == key).expect(key);
+            assert!(entry.enabled, "{key}");
+            let Kind::Action(index) = entry.kind else {
+                panic!("{key} is an action")
+            };
+            let mut command = menu.commands[index].take();
+            let mut actions = Vec::new();
+            let ctx = egui::Context::default();
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                let command = command.take().expect("its command, run once");
+                execute(command, ui, &inv, &mut st, &mut prefs, &facts, &mut actions);
+            }));
+            let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+                panic!("{key}: one inventory change");
+            };
+            // what `App::submit_inventory_edit` and `inventory_result` do
+            let rename = st.take_new_folder(&change);
+            st.expect_created(&change, None, rename);
+            let agent = inv.owner;
+            let reply = rules::demo_mutate(&mut inv, agent, change).expect("the demo applies the change");
+            st.finish_created(&inv, &reply.created);
+            let id = st.selected.expect("the new folder is selected");
+            assert!(inv.folders.contains_key(&id), "{key}: a folder");
+            assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "{key}: its name opens for editing");
+            if key == "group-selection" {
+                assert_eq!(inv.items.get(&item).map(|it| it.parent), Some(id), "the selection moved into it");
+            }
+        }
+    }
+    #[test]
     fn creation_on_an_item_uses_its_actual_parent_and_library_commands_remain_disabled_after_moving() {
         let mut inv = inventory();
         let id = Uuid::from_u128(8104);
