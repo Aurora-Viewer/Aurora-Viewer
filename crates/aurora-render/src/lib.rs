@@ -394,6 +394,8 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
+const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
+
 #[cfg(test)]
 mod shader_tests {
     use crate::pipeline_cache::CachedPipelines;
@@ -1318,7 +1320,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     #[test]
     fn ssao_shader_is_valid() {
-        validate(include_str!("shaders/ssao.wgsl"));
+        validate(crate::SSAO_SHADER);
     }
 
     #[test]
