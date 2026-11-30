@@ -657,6 +657,7 @@ fn row_presented(
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
     }
+    let sense = if click_guarded(ui.ctx()) { Sense::hover() } else { sense };
     if !filter_row(ui, p, label) {
         return hidden(ui);
     }
@@ -1133,7 +1134,32 @@ pub fn item_keeps_open(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> boo
     let key = keep_open_id(ui.layer_id());
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        ui.ctx().data_mut(|d| d.insert_temp(click_guard_id(), pos));
+    }
     response.clicked()
+}
+
+fn click_guard_id() -> Id {
+    Id::unique("menu_click_guard")
+}
+
+/// The menu redrawn under a row that keeps it open puts other rows under
+/// the pointer: a second click without moving would choose one of them (a
+/// quick double click on "Customize interface" locking the interface).
+/// Rows take no click until the pointer leaves the spot of that click
+/// (human request, 2026-11-29).
+fn click_guarded(ctx: &egui::Context) -> bool {
+    let Some(at) = ctx.data(|d| d.get_temp::<egui::Pos2>(click_guard_id())) else {
+        return false;
+    };
+    let still = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|pos| pos.distance_sq(at) <= 16.0);
+    if !still {
+        ctx.data_mut(|d| d.remove::<egui::Pos2>(click_guard_id()));
+    }
+    still
 }
 
 /// A toolbar catalogue command with a right-click action to add or remove

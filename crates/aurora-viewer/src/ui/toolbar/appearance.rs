@@ -305,7 +305,7 @@ impl ToolbarUi {
     /// "Edit button…": its window, the same for every button, a menu row's
     /// and an interface's included (human request, 2026-11-26).
     pub(super) fn edit_button_item(&mut self, ui: &mut egui::Ui, p: &Palette, button: &ToolButton, key: &str, locked: bool) {
-        if menu::item_if(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit"), !locked) {
+        if !locked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit")) {
             self.appearance_editor.select_as(button, key);
         }
     }

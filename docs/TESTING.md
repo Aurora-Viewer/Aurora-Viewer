@@ -6723,10 +6723,13 @@ Objects outside the viewer's received scene cannot be enumerated by this window.
 
 `AURORA_DEMO_TOOLBAR=contexts-bug|contexts-menu|contexts-navigation|contexts-status|contexts-balance|contexts-clock|contexts-fps|contexts-media|contexts-music|contexts-volume|contexts-notifications|contexts-inventory`
 right-clicks the actual control at frame 400. Every context has the same
-sections, the bars edited or not: the control's own actions, Button settings
-(Edit button…, Remove this button), Block settings, Parent block settings for a
-block's button standing in a block, then Customize interface last; a bar's own
-control (address bar, clock, volume…) included. Bug version copying and bell
+sections: the control's own actions, Button settings (Remove this button),
+Block settings with the block's type, Interface locked, then Customize
+interface last; a bar's own control (address bar, clock, volume…) included.
+Split, merge, Edit block…, Remove block and Parent block settings show only
+while the interface is customized, where Customize interface is gone. A row
+that can never be chosen (a type the block cannot take) is not listed, and
+locked, the settings and Customize interface are hidden. Bug version copying and bell
 DND must only run when chosen. `contexts-icons-inventory` opens the Edit button
 window at frame 450 (name, icon, shortcut, display with Inherited first),
 clicks its icon at frame 500 and filters the icon picker beside the window to

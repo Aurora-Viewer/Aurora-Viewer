@@ -95,9 +95,7 @@ pub(crate) fn start_group(ui: &mut Ui, p: &Palette) {
 /// It leaves the menu open, redrawn with the customization rows (human
 /// request, 2026-11-29).
 pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
-    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(ui.layer_id().id.with("toolbar_context_footer"), frame));
+    mark_footer(ui);
     let clicked = menu::item_keeps_open(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
     // A native control is a disabled preview while editing, so its own menu
     // stops being drawn: its editing target opens the same menu in its place.
@@ -117,6 +115,14 @@ pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
         )
     });
     clicked
+}
+
+/// This popup ends with the interface's shared rows: it is a toolbar
+/// context, which a second stationary right click closes (`context_shown`).
+pub(crate) fn mark_footer(ui: &Ui) {
+    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(ui.layer_id().id.with("toolbar_context_footer"), frame));
 }
 
 #[derive(Clone)]
@@ -206,8 +212,9 @@ pub(crate) fn dismiss_repeated_click(ctx: &Context) -> bool {
 }
 
 fn request(ui: &mut Ui, p: &Palette, command: Option<String>) {
-    // locked, "Customize interface" is gone (human request, 2026-11-29)
-    if super::appearance::settings(ui.ctx()).locked {
+    // locked or customizing already, "Customize interface" is gone (human
+    // request, 2026-11-29)
+    if super::appearance::settings(ui.ctx()).locked || super::ToolbarUi::editing(ui.ctx()) {
         return;
     }
     start_group(ui, p);
