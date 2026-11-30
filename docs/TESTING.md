@@ -7263,7 +7263,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
-| `AURORA_DEMO_KEYWORDS=1\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound; or the preferences' settings, the lines sent again and again |
+| `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
 | `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
@@ -7360,7 +7360,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LAND=<tab>[:role][:classic]` | "About Land" on a page or a tab, as owner, officer, member or visitor |
 | `AURORA_DEMO_LAND_PRIMS=<used>[,<step>]` | Objects of the demo parcel, which increase with each answer |
 | `AURORA_DEMO_REGION=overview\|manage\|people[:role][:preview][:compact][:section][:pending][:ask-…]` | "Region / Estate" as estate owner, manager or resident |
-| `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:admin\|:identity\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
+| `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:sent\|:admin\|:identity\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
 | `AURORA_DEMO_GROUPS=many\|150` | More than 50 group memberships for the Conversations group picker; `150` fills the list to the grid's most, for copying a notice to many groups |
 | `AURORA_DEMO_ACTIVE_GROUP=none` | Starts the demo session with no active group (active group nil) |
 | `AURORA_DEMO_GROUP_CREATE=form\|cost\|refused\|limit\|created[:classic]` | "Create a group" window and its simulated server |
@@ -8873,7 +8873,7 @@ failure. Grid validation and any paid upload are performed by the human.
   letters of the nearest resident's user name (the log's `demo mention:`
   line): the rest of their first name and a space follow, selected; capture
   frame 620.
-- **`AURORA_DEMO_KEYWORDS=1|prefs`**: keyword alerts on for the run, never saved
+- **`AURORA_DEMO_KEYWORDS=1|sets|prefs`**: keyword alerts on for the run, never saved
   (the two keywords of `demo-keywords-words`, "party, builders" in English,
   "fête, constructeurs" in French; colour change and sound on), with the
   Conversations window open on the nearby chat. A resident says a line
@@ -8886,7 +8886,11 @@ failure. Grid validation and any paid upload are performed by the human.
   a "Keyword alert". `AURORA_DEMO_OPTIONS=3:keywords` opens Preferences ›
   Chat on the group (it shows the saved settings, not the run's). `prefs`
   keeps the settings of Preferences › Chat › Keyword alerts, to try them by
-  hand, and sends the same five lines again every 1200 frames.
+  hand, and sends the same five lines again every 1200 frames. `sets` is
+  `1` with Tess and Nova in a Family contact set that colours their chat
+  text green (in memory only, from frame 60): their keyword lines must
+  still be orange, the keyword colour winning as in LLViewerChat::getChatColor
+  (#3879), and Tess's line without a keyword green.
 - **`AURORA_DEMO_IM_ANNOUNCE=1|prefs`**: from frame 700, every 600 frames
   (about ten seconds at 60 fps), Nova then Tess in turn start typing an IM
   to us (IM_TYPING_START), and send it 300 frames later. `1` turns on
@@ -11429,7 +11433,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   opens the classic window (the Legacy Viewer's eight tabs) on the tab of
   the section asked (`terrain`: Terrain, `scripts` or `interventions`:
   Debug, `people`: Access, none: Region).
-- **`AURORA_DEMO_GROUP_PROFILE=1|member|officer|owner|guest[:members|:invite|:notices|:compose|:admin|:identity|:land|:experiences][:no-links][:classic][:wide][:second]`**:
+- **`AURORA_DEMO_GROUP_PROFILE=1|member|officer|owner|guest[:members|:invite|:notices|:compose|:sent|:admin|:identity|:land|:experiences][:no-links][:classic][:wide][:second]`**:
   the group profile, as after a click on the group or the owner in "About
   Land". A simulated group server (`demo_group.rs`) answers the members
   (1,248, five of them online), roles, role pairs, titles and notices of
@@ -11477,7 +11481,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   a copyable and transferable item dragged from the inventory attaches,
   a no-copy one or a worn attachment is refused, and "Send to 1,248
   members" adds the notice to the list and brings it back as a group
-  notice in the notification center.
+  notice in the notification center. `:sent` (for example
+  `officer:sent`) opens a new notice too, sends "Build night on Friday" at
+  frame 640 and clicks the row it adds, as a resident does right after
+  sending (#4325): the notice reads at once as it was sent (subject,
+  message, our name), never "Loading…"; capture after frame 660. Refresh
+  asks the list again (the demo server's has no copy of it, the grid's
+  has, under its own id).
   `:land` opens the "Land and L$" tab (`:land-details` and `:land-sales`
   on those pages of the accounts): 4,608 m² in use out of 5,120 given,
   two parcels (Sandbox on Aurora Demo, Workshop on the sandbox region)
@@ -14019,8 +14029,8 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
 | `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
-| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Anti-aliasing › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo and the frame rate limit stands aside, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
-| `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Anti-aliasing › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
+| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo and the frame rate limit of Preferences stands aside, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
+| `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |

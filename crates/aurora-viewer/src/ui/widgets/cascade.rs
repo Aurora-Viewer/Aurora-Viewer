@@ -7,6 +7,10 @@
 //   newview/fsfloatergroup.cpp, newview/fsfloatergroup.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_fs_nearby_chat.xml,
+//   newview/skins/default/xui/en/floater_fs_im_session.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
