@@ -2,8 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
 //   llui/llfolderviewitem.h, newview/llinventorybridge.cpp,
-//   newview/llinventorygallery.cpp, newview/llpanelmaininventory.cpp,
-//   newview/llpanelmaininventory.h
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -559,10 +558,8 @@ pub(super) fn paste_ids(
 /// before the rest of `shortcuts` runs after its drop zones, as in every
 /// other list. A Delete or Shift+Delete pressed in the same frame goes first
 /// there, behind the drops (`shortcuts`), and that Enter is dropped. Nothing
-/// opens while a row is being renamed. The Gallery view (`gallery`) opens on
-/// Enter only with one entry selected (`keyboard::gallery_open_shortcut`);
-/// the Combination view keeps the list's rule. A Copy, Cut or Paste before
-/// Enter in the frame runs first, on the folder and selection Enter leaves.
+/// opens while a row is being renamed. A Copy, Cut or Paste before Enter in
+/// the frame runs first, on the folder and selection Enter leaves.
 pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -570,7 +567,6 @@ pub(super) fn explorer_open(
     prefs: &InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
-    gallery: bool,
 ) {
     if !list_has_focus(ui, st) || st.rename.is_some() || deletes_pressed(ui) {
         return;
@@ -581,11 +577,7 @@ pub(super) fn explorer_open(
     for event in clipboard_before_enter(ui) {
         clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
     }
-    if gallery {
-        super::keyboard::gallery_open_shortcut(ui, inv, st, prefs, facts, actions);
-    } else {
-        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
-    }
+    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
 }
 
 /// Takes the Copy, Cut and Paste events that come before this frame's Enter
@@ -1942,55 +1934,19 @@ mod tests {
     }
 
     #[test]
-    fn enter_in_the_gallery_opens_one_entry_only() {
+    fn enter_in_the_gallery_goes_into_a_selected_folder() {
         let mut h = explorer_with_two_folders(800.0);
-        let mut hidden = h.world.inventory.items[&id(8104)].clone();
-        hidden.parent = id(8001);
-        h.world.inventory.server_updated(Vec::new(), vec![hidden]);
         h.prefs.explorer.view = super::super::view::ExplorerView::Gallery;
         for _ in 0..4 {
             h.frame(Vec::new());
         }
-        // the object alone opens (it is worn), so the check below can fail
-        h.st.selection = [id(8100)].into_iter().collect();
-        h.st.selected = Some(id(8100));
-        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-        h.frame(Vec::new());
-        let actions = h.frame(vec![enter_key()]);
-        assert!(!actions.is_empty(), "one item selected: Enter opens it");
-        let alone = actions.len();
-        h.frame(vec![enter_release()]);
-        // the object shown and an item of another folder: only the object
-        // opens, and the selection stays as it was
-        h.st.selection = [id(8100), id(8104)].into_iter().collect();
-        let actions = h.frame(vec![enter_key()]);
-        assert_eq!(actions.len(), alone, "only the item shown opens");
-        assert_eq!(h.st.selection, HashSet::from([id(8100), id(8104)]));
-        h.frame(vec![enter_release()]);
-        // LLInventoryGallery::handleKeyHere: several entries selected, Enter
-        // opens nothing, neither the folders nor the item
-        h.st.selection = [id(8001), id(8030), id(8100)].into_iter().collect();
+        h.st.selection = [id(8030)].into_iter().collect();
         h.st.selected = Some(id(8030));
         h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
         h.frame(Vec::new());
         assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the tiles hold the keyboard");
-        let actions = h.frame(vec![enter_key()]);
-        assert_eq!(h.st.browse, id(8000), "several entries selected: Enter stays");
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-        // one entry shown selected and an item of another folder (the
-        // sidebar keeps the selection): Enter goes into the one shown and
-        // the other stays shut
-        h.st.selection = [id(8104), id(8030)].into_iter().collect();
-        let actions = h.frame(vec![enter_release(), enter_key()]);
-        assert_eq!(h.st.browse, id(8030), "one entry shown selected: Enter goes into it");
-        assert!(actions.is_empty(), "the item not shown stays shut: {} actions", actions.len());
-        // only the object of the folder left is selected, not shown here:
-        // Enter opens nothing
-        h.st.selection = [id(8100)].into_iter().collect();
-        h.st.selected = Some(id(8100));
-        let actions = h.frame(vec![enter_release(), enter_key()]);
-        assert!(actions.is_empty(), "nothing shown selected: {} actions", actions.len());
-        assert_eq!(h.st.browse, id(8030));
+        h.frame(vec![enter_key()]);
+        assert_eq!(h.st.browse, id(8030), "Enter goes into the folder selected");
     }
 
     #[test]
