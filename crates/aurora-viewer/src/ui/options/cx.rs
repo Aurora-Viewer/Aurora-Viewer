@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsearchableui.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The engine of the preferences' pages. Every setting is one row declared
 //! through [`Cx`]: the same declaration lays the row out in the page's two
 //! columns, marks it when it differs from its default (a dot that puts it
@@ -557,6 +568,25 @@ impl<'a> Cx<'a> {
         self.ui.horizontal(|ui| {
             ui.add_space(x - ui.cursor().left());
             ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(self.p.muted)).wrap());
+        });
+        self.ui.add_space(4.0);
+    }
+
+    /// A two-line status block under a row (shown on the page only): `line`
+    /// in the normal ink, `detail` muted below it.
+    pub fn status(&mut self, line: &str, detail: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
+        self.end_block();
+        self.end_line();
+        let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
+        self.ui.horizontal(|ui| {
+            ui.add_space(x - ui.cursor().left());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(self.p.ink)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(self.p.muted)).wrap());
+            });
         });
         self.ui.add_space(4.0);
     }

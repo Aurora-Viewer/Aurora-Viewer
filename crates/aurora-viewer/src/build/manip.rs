@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmanip.cpp, newview/llmanip.h, newview/llmaniprotate.cpp,
+//   newview/llmaniprotate.h, newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
+//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The edit manipulators: move arrows and plane handles (LLManipTranslate),
 //! rotation rings (LLManipRotate) and stretch handles (LLManipScale), with
 //! their grid snapping, snap rulers and the position readout.
@@ -393,6 +408,23 @@ pub struct MoveGhost {
 impl Manip {
     pub fn dragging(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.started)
+    }
+
+    /// A drag goes on with an object that crossed into another region: its
+    /// updates go to that region under the object's new number, and its
+    /// place there is counted from that region's corner (LLSelectMgr::
+    /// sendMultipleUpdate and setPositionGlobal read the object's region).
+    pub fn follow_rekeyed(&mut self, world: &World, pairs: &[(ObjKey, ObjKey)]) {
+        let Some(d) = &mut self.drag else { return };
+        for m in &mut d.movers {
+            let key = super::rekeyed(m.key, pairs);
+            if key != m.key {
+                m.key = key;
+                if let Some(off) = world.region_offset(key.region) {
+                    m.region_off = off;
+                }
+            }
+        }
     }
 
     /// The move the handles are dragging, once it has started.
@@ -1811,6 +1843,11 @@ fn drag_update(
             EditMode::Stretch => scale_target(d, m),
         })
         .collect();
+    let targets = if d.mode == EditMode::Move && cam.hud.is_none() {
+        clamp_world_moves(world, &d.movers, targets)
+    } else {
+        targets
+    };
     apply(world, d, &targets);
     if d.mode == EditMode::Stretch && adjust_textures(world, &d.textures, d.stretch_textures) {
         d.te_due = true;
@@ -1827,6 +1864,39 @@ fn drag_update(
         // the textures follow locally (adjustTexturesByScale(false) in
         // handleHover); the simulator gets them once, on release
     }
+}
+
+/// Highest place an object may be dragged to (LLWorld::getRegionMaxHeight,
+/// MAX_OBJECT_Z).
+const MAX_OBJECT_Z: f32 = 4096.0;
+
+/// The bounds of a world move, from LLManipTranslate::handleHover
+/// (indra/newview/llmaniptranslate.cpp, originally LGPL 2.1): an object's
+/// centre goes no deeper than half its diagonal under the ground
+/// (LLWorld::getMinAllowedZ), no higher than [`MAX_OBJECT_Z`], and a root is
+/// kept in the regions we see (LLWorld::clipToVisibleRegions), so a drag past
+/// the last region stops at its edge instead of sending the object off-world
+/// (#4877). The clip starts from where the object is drawn now, as the Legacy
+/// Viewer's does, so it slides along the edge. The ground is read under the
+/// new place, where the Legacy Viewer reads it under the current one: the
+/// same bound one frame sooner. Attachments are left alone.
+fn clamp_world_moves(world: &World, movers: &[Mover], mut targets: Vec<(Vec3, Quat, Vec3)>) -> Vec<(Vec3, Quat, Vec3)> {
+    for (m, target) in movers.iter().zip(targets.iter_mut()) {
+        if super::select_type(world, m.idx) != super::SelectType::World {
+            continue;
+        }
+        let mut to = target.0;
+        if let Some(ground) = world.ground_height(to) {
+            to.z = to.z.max(ground - 0.5 * m.scale.length());
+        }
+        to.z = to.z.min(MAX_OBJECT_Z);
+        if m.root && m.parent.is_none() {
+            let from = world.objects.get(m.idx).map_or(m.pos, |o| m.region_off + o.position);
+            to = world.clip_to_visible_regions(from, to);
+        }
+        target.0 = to;
+    }
+    targets
 }
 
 /// Snap to objects (`SnapMode::Objects`, an Aurora addition): where the
@@ -2824,6 +2894,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn world_moves_stop_at_the_visible_regions_edge_and_the_height_limits() {
+        let world = hud_world();
+        let now = Instant::now();
+        let movers = world
+            .objects
+            .iter()
+            .filter(|(idx, o)| {
+                !o.is_avatar()
+                    && super::super::root_of(&world, *idx) == *idx
+                    && super::super::select_type(&world, *idx) == super::super::SelectType::World
+            })
+            .find_map(|(_, o)| Some(save_movers(&world, &[o.key], false, EditMode::Move, now)).filter(|m| !m.is_empty()))
+            .expect("a movable demo object");
+        let m = &movers[0];
+        let at = |to: Vec3| clamp_world_moves(&world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let size = world.objects.get(m.idx).and_then(|o| world.region_offset(o.key.region)).unwrap();
+        let region = world.regions.values().next().unwrap();
+        let edge = size.x + region.heightmap.size_x as f32;
+        // Past the last region: held at its edge, like clipToVisibleRegions.
+        let held = at(Vec3::new(edge + 40.0, m.pos.y, m.pos.z));
+        assert!(held.x < edge && held.x > m.pos.x, "{held}");
+        // Too high: MAX_OBJECT_Z; underground: half the diagonal below the ground.
+        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, MAX_OBJECT_Z);
+        let ground = world.ground_height(m.pos).unwrap();
+        let deep = at(Vec3::new(m.pos.x, m.pos.y, ground - 100.0));
+        assert!((deep.z - (ground - 0.5 * m.scale.length())).abs() < 1e-4, "{deep}");
+        // Inside the region, the move is left as it is.
+        let inside = m.pos + Vec3::new(0.5, 0.5, 1.0);
+        assert!(at(inside).abs_diff_eq(inside, 1e-5));
+    }
+
     fn hud_world() -> World {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for ev in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
@@ -3419,5 +3521,61 @@ mod tests {
         let m = tool.ui.legacy_pending[&(id, 1)].1.clone().unwrap();
         assert_eq!(m.normal_st[..2], [2.0, 2.0]);
         assert_eq!(m.specular_st[..2], [2.0, 2.0]);
+    }
+
+    #[test]
+    fn a_drag_follows_its_object_into_the_next_region() {
+        // #4483: the updates go to the object's new region under its new
+        // number, and its place there counts from that region's corner
+        let mut world = hud_world();
+        let events = crate::demo::face_selection_events(false);
+        let update = events
+            .iter()
+            .find_map(|event| match event {
+                aurora_net::NetEvent::ObjectUpdates { objects, .. } => objects.iter().find(|o| o.local_id == 99622).cloned(),
+                _ => None,
+            })
+            .expect("demo object");
+        for event in events {
+            world.apply(event);
+        }
+        let settings = BuildSettings {
+            snap: false,
+            actual_root: false,
+            ..Default::default()
+        };
+        let idx = world.objects.index_of_uuid(&update.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        let pivot = bounds_of(&world, &[key], false, now).unwrap().center;
+        let eye = pivot + Vec3::new(4.0, -6.0, 3.0);
+        let fov = 60f32.to_radians();
+        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
+        let cam = Cam::new(
+            eye,
+            pivot,
+            projection * glam::camera::rh::view::look_at_mat4(eye, pivot, Vec3::Z),
+            fov,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        let start = cam.project_px(pivot + Vec3::X * cam.meters_for_pixels(pivot, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+        let new = super::super::selection_tests::cross_east(&mut world, update, 7622);
+        let rekeys = world.take_rekeyed();
+        manip.follow_rekeyed(&world, &rekeys);
+        let drag = manip.drag.take().unwrap();
+        let mover = &drag.movers[0];
+        assert_eq!(mover.key, new);
+        let target = (mover.pos + Vec3::X, mover.rot, mover.scale);
+        apply(&mut world, &drag, &[target]);
+        let off = world.region_offset(new.region).unwrap();
+        assert!(world.objects.get(idx).unwrap().position.abs_diff_eq(target.0 - off, 1e-4));
+        let mut out = Vec::new();
+        send_updates(&world, &drag, false, &mut out);
+        assert!(matches!(&out[..], [BuildCmd::Transform { handle, updates }]
+            if *handle == new.region && updates.len() == 1 && updates[0].local_id == new.local_id));
     }
 }

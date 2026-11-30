@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp,
+//   newview/aoset.h
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AOEngine::override / cycle / checkBelowWater / foreignAnimations.
 //! Raw simulator signals remain authoritative for movement and transitions;
 //! only our rendered pose is remapped, and AgentAnimation broadcasts changes.
@@ -291,6 +310,12 @@ impl Runtime {
     pub fn index(&self, state: State, slot: Uuid) -> usize {
         self.cursors.get(&(state, slot)).map_or(0, |c| c.index)
     }
+    /// When the list of `slot` switches to its next entry on its timer, if
+    /// it does (the AO window's countdown).
+    pub fn next_switch(&self, state: State, slot: Uuid) -> Option<Instant> {
+        self.cursors.get(&(state, slot)).and_then(|c| c.next)
+    }
+
     pub fn choose(&mut self, state: State, slot: Uuid, index: usize) {
         let c = self.cursors.entry((state, slot)).or_default();
         c.index = index;
@@ -313,6 +338,12 @@ impl Runtime {
         self.choose(state, config.folder, index);
         true
     }
+    /// Whether the AO plays `id` on our avatar now (the AO window's preview
+    /// leaves these out of what it lays its entry over).
+    pub fn plays(&self, id: &Uuid) -> bool {
+        self.active.iter().any(|a| a.id == *id)
+    }
+
     pub fn finished(&mut self, id: Uuid) {
         if self.owned.contains_key(&id) {
             self.completed.insert(id);

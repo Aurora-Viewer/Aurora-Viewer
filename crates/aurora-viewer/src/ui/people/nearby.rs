@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelradar.cpp, newview/fspanelradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h, newview/fsradarentry.cpp, newview/fsradarmenu.cpp,
+//   newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Near you" in Aurora's look (the People mock-up, radar A): the avatars
 //! as rows with their picture, status, badges and range, grouped by the
 //! ranges of the chat (whisper, say, shout, beyond); a compact density of
@@ -556,7 +575,7 @@ fn list_part(
                         AvatarList::Nearby,
                     );
                 }
-                super::rows::contact_tip(resp, tip.as_deref());
+                super::rows::contact_tip(resp, tip.as_deref(), || None);
             }
         });
 }

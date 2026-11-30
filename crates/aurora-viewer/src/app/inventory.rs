@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
+//   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory actions: execute network mutations only after the UI returns.
 
 use super::*;
@@ -17,6 +36,26 @@ enum Undo {
 }
 
 impl App {
+    pub(super) fn log_inventory_give_drop(&self, items: &[Uuid]) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let inventory = &self.world.inventory;
+        let worn = crate::ui::appearance::items::worn_items(&self.world);
+        for &id in items {
+            let result = rules::offer(inventory, id, &worn);
+            let item = inventory.items.get(&id);
+            log::debug!(
+                "inventory chat give preflight: asset_type={:?}, current_transfer={:?}, next_owner_transfer={:?}, worn={}, result={:?}",
+                item.map(|item| item.asset_type),
+                item.map(|item| rules::held(inventory, item) & rules::TRANSFER != 0),
+                item.map(|item| item.next_owner_mask & rules::TRANSFER != 0),
+                worn.contains(&id),
+                result.map(|_| ())
+            );
+        }
+    }
+
     fn offer_feedback(&mut self, reason: crate::world::inventory::outgoing::Feedback) {
         let text = reason.text();
         self.inventory_ui.message.clone_from(&text);

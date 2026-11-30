@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llfloateremojipicker.cpp, newview/llfloateremojipicker.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The emojis used last, a row under the chat fields. What is remembered
 //! follows LLFloaterEmojiPicker::onEmojiUsed and FSCommon::updateUsedEmojis
 //! (indra/newview/llfloateremojipicker.cpp, fscommon.cpp, originally LGPL
@@ -230,6 +250,14 @@ impl Recent {
         } else {
             ("chevron-up", aurora_i18n::tr!("ui-chat-recent-emojis-show"))
         }
+    }
+
+    /// The arrow of a field whose row shows under it (the chat block of the
+    /// top bar, `bars::dock::chat_island`): the same click and tooltip, the
+    /// icon turned towards where the row comes.
+    pub fn arrow_under(&self) -> (&'static str, &'static str) {
+        let (_, tip) = self.arrow();
+        (if self.enabled { "chevron-up" } else { "chevron-down" }, tip)
     }
 
     /// The arrow was clicked.
@@ -579,6 +607,9 @@ mod tests {
         assert!(!recent.take_toggle(), "asked once");
         recent.enabled = true;
         assert_eq!(recent.arrow().0, "chevron-down", "shown: a click hides it");
+        // under the field (the top bar), the arrow points the other way
+        assert_eq!((recent.arrow_under().0, recent.arrow_under().1), ("chevron-up", recent.arrow().1));
+        assert_eq!(Recent::demo("").arrow_under().0, "chevron-down");
         assert_ne!(recent.arrow().1, Recent::demo("").arrow().1, "each state says what its click does");
     }
 

@@ -1,3 +1,35 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloateropenobject.cpp, newview/llfloateropenobject.h,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/llpreviewscript.cpp, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/llviewermenu.cpp,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/particleeditor.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RLVa parity of the interaction with objects: what the send boundary and
 //! the world's rules refuse and leave, as the Legacy Viewer's RlvActions,
 //! LLLiveLSLEditor, LLToolDragAndDrop and rlvCanDeleteOrReturn do.

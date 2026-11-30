@@ -1,7 +1,45 @@
-//! Contacts window, port of Firestorm's FSFloaterContacts and
-//! FSPanelContactSets (indra/newview/fsfloatercontacts.cpp,
-//! fspanelcontactsets.cpp, floater_fs_contacts.xml,
-//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1): the
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
+//   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
+//   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, llrender/llfontgl.cpp,
+//   llrender/llfontgl.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, llui/llmultifloater.cpp,
+//   llui/llmultifloater.h, llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Contacts window, port of Firestorm's FSFloaterContacts
+//! (indra/newview/fsfloatercontacts.cpp, floater_fs_contacts.xml,
+//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1) and
+//! FSPanelContactSets (fspanelcontactsets.cpp, originally under the Boost
+//! Software License, Copyright (C) 2013 Cinder Roxley: its notice is at the
+//! top of `ui/people/sets.rs` and in NOTICE.md): the
 //! first tab of the Conversations window (or its own window once torn off,
 //! ContactsTornOff) with three tabs:
 //! - "Friends": the friend list (multi-selection, online first, configurable
@@ -2528,6 +2566,97 @@ mod tests {
             rights_after(all, rights::MAP_LOCATION, false),
             rights::ONLINE_STATUS | rights::MODIFY_OBJECTS
         );
+    }
+
+    /// Clicks the friend Map button (`friend_buttons`, main's rule from
+    /// #3429) with `sel` selected, and returns the context requests it made:
+    /// a disabled button makes none.
+    fn click_friend_map(world: &World, sel: &[Uuid]) -> Vec<CtxAction> {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, PointerButton};
+
+        let mut st = ContactsUi {
+            friends_sel: sel.to_vec(),
+            ..Default::default()
+        };
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let draw = |ui: &mut egui::Ui, st: &mut ContactsUi| {
+            friend_buttons(ui, &p, world, st, &mut Vec::new());
+        };
+        let labels = frames.run(Vec::new(), |ui| draw(ui, &mut st));
+        let point = labels
+            .iter()
+            .find(|text| text.source == aurora_i18n::tr!("ui-contacts-map"))
+            .expect("map button label is drawn")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            frames.run(
+                vec![
+                    Event::PointerMoved(point),
+                    Event::PointerButton {
+                        pos: point,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                |ui| draw(ui, &mut st),
+            );
+        }
+        context::take_requests(&frames.ctx)
+    }
+
+    fn mappable_friend(world: &mut World, friend: Uuid) {
+        world.social.friends.push(crate::world::social::Friend {
+            id: friend,
+            online: true,
+            rights_given: 0,
+            rights_has: rights::MAP_LOCATION,
+        });
+    }
+
+    #[test]
+    fn friend_map_button_follows_received_map_right() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (friend, other) = (id(2), id(3));
+        mappable_friend(&mut world, friend);
+        let enabled = |world: &World, sel: &[Uuid]| !click_friend_map(world, sel).is_empty();
+        assert!(enabled(&world, &[friend]));
+        assert!(!enabled(&world, &[friend, other]), "one friend at a time");
+
+        world.social.friends[0].online = false;
+        assert!(!enabled(&world, &[friend]), "an offline friend has no position");
+        world.social.friends[0].online = true;
+        world.social.friends[0].rights_has = 0;
+        world.social.friends[0].rights_given = rights::MAP_LOCATION;
+        assert!(!enabled(&world, &[friend]), "only rights received from the friend count");
+
+        world.social.friends[0].rights_has = rights::MAP_LOCATION;
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Controller".into(),
+            source_id: id(4),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            position: glam::Vec3::ZERO,
+            message: "@showworldmap=n".into(),
+            region: None,
+        }));
+        assert!(world.rlva.has("showworldmap"));
+        assert!(!enabled(&world, &[friend]), "@showworldmap hides the map");
+    }
+
+    #[test]
+    fn clicking_the_friend_map_button_requests_map_tracking() {
+        let (friend, mut world) = (id(2), World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load())));
+        mappable_friend(&mut world, friend);
+        assert!(matches!(
+            click_friend_map(&world, &[friend]).as_slice(),
+            [CtxAction::ShowOnMap(id)] if *id == friend
+        ));
     }
 
     #[test]

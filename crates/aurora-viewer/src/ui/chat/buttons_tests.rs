@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Every control of the Conversations window, pressed through real egui
 //! frames in the four styles: what it asks of the app (`ConvAction`), what
 //! it changes in the window, or the menu it opens.
@@ -914,6 +930,90 @@ fn an_objects_full_size_line_offers_to_ignore_it_in_every_style() {
                 ),
                 "{style:?} {on_name}: ignore"
             );
+        }
+    }
+}
+
+/// The sender's name keeps its own input when the message's text wraps under
+/// it (#3137: in Compact the text starts after the name on the same row and
+/// comes back under it): the pointing hand over the name, its click opening
+/// the profile, its right click the author's menu; and a drag across the text
+/// copies the message as the transcript writes it, nothing of the name's
+/// widgets added. Aurora, whose text sits under its head, for comparison.
+#[test]
+fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
+    let said = "this message is long enough to wrap onto several rows of the thread, \
+                so that its text goes on under the sender's name and past it, \
+                in the Compact layout as in the Aurora one, for every row it takes";
+    for style in [ChatStyle::Aurora, ChatStyle::Compact] {
+        for conversation in [None, Some(JANE)] {
+            let fresh = || {
+                let mut h = H::new(style);
+                let message = line("Jane", JANE, ChatKind::Im, said);
+                if let Some(id) = conversation {
+                    h.world.social.session_mut(id).lines = [message].into();
+                } else {
+                    h.world.chat = [message].into();
+                }
+                h.open(conversation);
+                h
+            };
+            let case = format!("{style:?}, {conversation:?}");
+            let mut h = fresh();
+            let text = h.text_rect(said);
+            assert!(text.height() > 30.0, "{case}: the message wraps ({text:?})");
+            let name = h
+                .texts
+                .iter()
+                .rev()
+                .find(|t| t.source == "Jane")
+                .unwrap_or_else(|| panic!("{case}: the name is painted"))
+                .rect;
+            if style == ChatStyle::Compact {
+                assert!(
+                    (name.center().y - text.top()).abs() < 12.0,
+                    "{case}: the name leads the text's first row"
+                );
+                assert!(name.right() <= text.left(), "{case}: the text starts after the name");
+            }
+            // the pointing hand, then a click to the profile
+            h.frame(vec![egui::Event::PointerMoved(name.center())]);
+            let out = h.frame_out(Vec::new());
+            assert_eq!(out.cursor_icon, egui::CursorIcon::PointingHand, "{case}: the hand over the name");
+            h.at(name.center());
+            assert_eq!(
+                crate::ui::profile::take_open_request(&h.frames.ctx),
+                Some(JANE),
+                "{case}: the name's click opens the profile"
+            );
+            // the author's menu
+            let mut h = fresh();
+            h.right_click(name.center());
+            assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{case}: the name's menu");
+            // a drag across the whole text: the transcript's line, no more
+            let mut h = fresh();
+            let message = line("Jane", JANE, ChatKind::Im, said);
+            let expected = format!("{}{said}", super::copy_prefix(&message, &message.from));
+            let (from, to) = (
+                egui::pos2(text.left() + 1.0, text.top() + 6.0),
+                egui::pos2(text.right() + 2.0, text.bottom() - 4.0),
+            );
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            for k in 1..=4 {
+                h.frame(vec![egui::Event::PointerMoved(from + (to - from) * (k as f32 / 4.0))]);
+            }
+            h.frame(vec![button(to, false)]);
+            let copied = h.frame_out(vec![egui::Event::Copy]).commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t),
+                _ => None,
+            });
+            assert_eq!(copied, Some(expected), "{case}: the drag copies the message");
         }
     }
 }
@@ -3212,4 +3312,159 @@ fn an_emotes_sender_follows_its_headers_link_in_the_nearby_chat() {
             }
         }
     }
+}
+
+/// The rects a frame filled with `fill`, and the texts it painted with the
+/// rows of each (in screen points).
+fn fills_and_text_rows(shapes: &[egui::epaint::ClippedShape], fill: egui::Color32) -> (Vec<egui::Rect>, Vec<(String, Vec<egui::Rect>)>) {
+    fn walk(shape: &egui::Shape, fill: egui::Color32, rects: &mut Vec<egui::Rect>, texts: &mut Vec<(String, Vec<egui::Rect>)>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, rects, texts)),
+            egui::Shape::Rect(r) if r.fill == fill => rects.push(r.rect),
+            egui::Shape::Text(t) => texts.push((
+                t.galley.job.text.clone(),
+                t.galley.rows.iter().map(|row| row.rect().translate(t.pos.to_vec2())).collect(),
+            )),
+            _ => {}
+        }
+    }
+    let (mut rects, mut texts) = (Vec::new(), Vec::new());
+    for s in shapes {
+        walk(&s.shape, fill, &mut rects, &mut texts);
+    }
+    (rects, texts)
+}
+
+fn row_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(380.0, 240.0))),
+        ..Default::default()
+    }
+}
+
+/// A selected web link that starts on the row of a compact line's name and
+/// goes on under it (#3137) has its selection under each of its rows: the
+/// one rect around them covered the name before it.
+#[test]
+fn a_selected_link_that_wraps_leaves_the_name_before_it_clear() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let label = "a link written with many words, long enough to start after the name and to go on under it on the rows below";
+    let mut name = egui::Rect::NOTHING;
+    let mut out = ctx.run_ui(row_input(), |ui| {
+        super::select::row(ui, 1, Some(0..label.chars().count()), true, |ui| {
+            super::select::colors(p.teal, p.ink);
+            crate::ui::emoji::text_rows_continued(ui, 13.5, |ui| {
+                name = ui.label("The sender's name").rect;
+                super::web_link(ui, &p, "https://example.org/", label, 13.5, Default::default());
+            });
+        });
+    });
+    out.textures_delta.clear();
+    let _ = super::select::take_drawn();
+    let (selected, _) = fills_and_text_rows(&out.shapes, p.teal);
+    assert!(selected.len() >= 2, "one background per row of the link: {selected:?}");
+    for rect in &selected {
+        assert!(!rect.shrink(0.5).intersects(name), "{rect:?} is over the name {name:?}");
+    }
+    let first = selected[0];
+    assert!(
+        first.left() >= name.right() && first.center().y < name.bottom(),
+        "{first:?} after {name:?}"
+    );
+    assert!(
+        selected[1..]
+            .iter()
+            .any(|r| r.left() < name.right() && r.top() >= name.bottom() - 1.0),
+        "a row of the link is under the name: {selected:?}"
+    );
+}
+
+/// A message read from right to left, in a compact row (#3137): its first
+/// row stands between the name and the right edge, where it is read from,
+/// and its next rows come back under the name, over the whole width. It
+/// wrapped in a column after the name. A click at the right end of its
+/// first row is at its first character.
+#[test]
+fn a_right_to_left_message_wraps_under_the_name_of_its_compact_row() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    let said = "שלום לכולם כאן היום אני כותב הודעה ארוכה מאוד שעוברת כמה שורות בשיחה כדי לראות איך היא נשברת                 ואיך השורות הבאות שלה חוזרות מתחת לשם השולח ומשתמשות בכל רוחב החלון עד הקצה השמאלי שלו";
+    let (mut name, mut right) = (egui::Rect::NOTHING, 0.0);
+    let mut out = ctx.run_ui(row_input(), |ui| {
+        super::select::row(ui, 1, None, true, |ui| {
+            crate::ui::emoji::text_rows_continued(ui, 13.5, |ui| {
+                right = ui.max_rect().right();
+                name = ui.label("The sender's name").rect;
+                emoji.rich_text(ui, said, 13.5, p.ink, false);
+            });
+        });
+    });
+    out.textures_delta.clear();
+    let drawn = super::select::take_drawn();
+    let (_, texts) = fills_and_text_rows(&out.shapes, p.teal);
+    let rows = &texts
+        .iter()
+        .find(|(text, _)| text.contains('ש'))
+        .unwrap_or_else(|| panic!("the message is painted: {texts:?}"))
+        .1;
+    assert!(rows.len() >= 3, "the message wraps: {rows:?}");
+    for (r, row) in rows.iter().enumerate() {
+        assert!((row.right() - right).abs() < 1.0, "row {r} ends at the right edge {right}: {row:?}");
+        assert!(row.left() >= right - 380.0 - 0.5, "row {r} stays in the row: {row:?}");
+    }
+    assert!(
+        rows[0].left() >= name.right() && rows[0].center().y < name.bottom(),
+        "the first row is after the name {name:?}: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[1..]
+            .iter()
+            .any(|row| row.left() < name.right() && row.top() >= name.bottom() - 1.0),
+        "a row comes back under the name {name:?}: {rows:?}"
+    );
+    let (point, _) = super::select::hit(&drawn, egui::pos2(right - 1.0, rows[0].center().y)).expect("a line is drawn");
+    assert!(point.at <= 1, "the right end of the first row is the start of the text: {point:?}");
+}
+
+/// A message of emoji alone, drawn large, in a compact row: the name stays
+/// on the line of the time, as before a message of text, not in the middle
+/// of the pictures (it stood 9 points lower than the time).
+#[test]
+fn the_name_of_a_message_of_emoji_alone_stays_on_the_line_of_its_time() {
+    let offset = |said: &str| {
+        let mut h = H::new(ChatStyle::Compact);
+        h.st.timestamps_im = true;
+        h.world.social.session_mut(JANE).lines = [line("Jane", JANE, ChatKind::Im, said)].into();
+        h.open(Some(JANE));
+        let name = h
+            .texts
+            .iter()
+            .rev()
+            .find(|t| t.source == "Jane")
+            .unwrap_or_else(|| panic!("{said}: the name is painted"))
+            .rect;
+        let time = h
+            .texts
+            .iter()
+            .rev()
+            .find(|t| t.source.contains(':') && t.rect.right() <= name.left() && (t.rect.center().y - name.center().y).abs() < 40.0)
+            .unwrap_or_else(|| panic!("{said}: the time is painted before the name"))
+            .rect;
+        name.center().y - time.center().y
+    };
+    assert!(
+        crate::ui::emoji::Emoji::load().message_size("😀😀", 13.5) > 13.5,
+        "a message of emoji alone is drawn large"
+    );
+    let (text, emoji) = (offset("hello there"), offset("😀😀"));
+    // (the name's row is in the middle of the time's line: at the top of
+    // the column, it stood 2.5 points above the time)
+    assert!(text.abs() <= 1.0, "the name is {text} under the time before a text");
+    assert!(
+        (emoji - text).abs() <= 0.5,
+        "the name is {emoji} under the time, {text} before a text"
+    );
 }

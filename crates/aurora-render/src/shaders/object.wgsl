@@ -1,3 +1,53 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class2/deferred/alphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/avatarAlphaShadowF.glsl,
+//   newview/app_settings/shaders/class1/deferred/emissiveF.glsl,
+//   newview/app_settings/shaders/class1/deferred/fullbrightF.glsl,
+//   newview/app_settings/shaders/class1/interface/highlightF.glsl,
+//   newview/lldrawpool.cpp, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/llface.cpp, newview/llface.h,
+//   newview/llfetchedgltfmaterial.cpp, newview/llfetchedgltfmaterial.h,
+//   llrender/llglstates.h, newview/llheroprobemanager.cpp,
+//   newview/llheroprobemanager.h, llrender/llimagegl.cpp,
+//   llrender/llimagegl.h, llprimitive/llmaterial.cpp,
+//   llprimitive/llmaterial.h, newview/llskinningutil.cpp,
+//   newview/llskinningutil.h, newview/lltoolfocus.cpp, newview/lltoolfocus.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerdisplay.h, newview/llviewerparceloverlay.cpp,
+//   newview/llviewerparceloverlay.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, newview/llvopartgroup.cpp,
+//   newview/llvopartgroup.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/app_settings/shaders/class1/deferred/materialV.glsl,
+//   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl,
+//   newview/app_settings/shaders/class2/deferred/pbralphaF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrglowF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbropaqueV.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrShadowAlphaBlendF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class1/deferred/shadowUtil.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class3/deferred/spotLightF.glsl,
+//   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
+//     Copyright (C) 2005-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Object (prim / mesh / avatar) shading. Concatenated after common.wgsl.
 
 // Alpha-masked faces use alpha-to-coverage with MSAA, an alpha test otherwise.
@@ -877,6 +927,21 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
+}
+
+// What a blended face opaque to the eye adds to the encoded normal's y in
+// Ray Reconstruction's copy of the motion (dlss_guides.wgsl holds the same
+// value): the encoded normal itself lies within 0 and 1.
+const NORMAL_RR_FACE: f32 = 2.0;
+
+// fs_depth_contact_normal with the normal marked (renderer.rs `RrInputs`,
+// `rr_blend`): the guides take this face's normal there.
+@fragment
+fn fs_depth_rr_face(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    _ = depth_contact(in.record, in.uv, in.world_pos);
+    let n = depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
+    return n + vec4<f32>(0.0, NORMAL_RR_FACE, 0.0, 0.0);
 }
 
 // Within how far of the solid surface behind it a fading blended texel
@@ -1795,6 +1860,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     }
     s.roughness = mix(s.roughness, 1.0, white);
     s.metallic *= 1.0 - white;
+    g_albedo = mix(m.color.rgb, vec3<f32>(1.0), white);
     return s;
 }
 
@@ -1854,7 +1920,13 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
 struct GOut {
     @location(0) color: vec4<f32>,
     @location(1) gbuf: vec4<f32>,
+    // the base colour, for DLSS Ray Reconstruction's albedo guides: its
+    // target is there only when that asks for it (AURORA_DLSS_RR)
+    @location(2) albedo: vec4<f32>,
 };
+
+// The base colour the shading took, kept for GOut.albedo.
+var<private> g_albedo: vec3<f32> = vec3<f32>(0.0);
 
 // Variants writing normal / roughness / metallic for screen-space reflections.
 @fragment
@@ -1863,6 +1935,7 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, 1.0);
     o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -1876,6 +1949,7 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, alpha);
     o.gbuf = gbuffer(s);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -3731,6 +3805,7 @@ const PART_ADDITIVE: u32 = 2u;
 const PART_AXIS: u32 = 4u;
 const PART_FOLLOW_VELOCITY: u32 = 8u;
 const PART_LINE: u32 = 16u;
+const PART_RIBBON: u32 = 32u;
 
 struct PartIn {
     @location(0) pos: vec3<f32>,
@@ -3740,6 +3815,11 @@ struct PartIn {
     @location(4) color: vec4<f32>,
     @location(5) axis: vec3<f32>,
     @location(6) glow: f32,
+    // PART_RIBBON: the parent's end of the segment
+    @location(7) prev_pos: vec3<f32>,
+    @location(8) prev_glow: f32,
+    @location(9) prev_axis: vec3<f32>,
+    @location(10) prev_color: vec4<f32>,
     @builtin(vertex_index) vi: u32,
 };
 
@@ -3762,7 +3842,26 @@ fn vs_particle(in: PartIn) -> PartOut {
     var up = frame.cam_up.xyz;
     var offset: vec3<f32>;
     var uv = vec2<f32>(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);
-    if ((in.flags & PART_FOLLOW_VELOCITY) != 0u) {
+    var color = in.color;
+    var glow = in.glow;
+    if ((in.flags & PART_RIBBON) != 0u) {
+        // LLVOPartGroup::getGeometry: a ribbon's segment is flat in the
+        // world, from its particle (c.y = -1) to the parent (c.y = 1), each
+        // end as wide as its own axis says, with its own colour and glow. It
+        // does not turn to the camera: skid marks lie on the road, a blade's
+        // trail follows the blade. The corners are mirrored across the width
+        // so that the two triangles share the diagonal LL's do (the parent's
+        // - corner to the particle's + corner), which shows on a twisted
+        // segment. The texture runs along the segment as in LL: u from the
+        // parent's end to the particle's, v across the width (#1924).
+        let parent = c.y > 0.0;
+        let side = -c.x;
+        offset = select(vec3<f32>(0.0), in.prev_pos - in.pos, parent)
+               + select(in.axis, in.prev_axis, parent) * side * 0.5;
+        uv = vec2<f32>(select(1.0, 0.0, parent), 0.5 - side * 0.5);
+        color = select(in.color, in.prev_color, parent);
+        glow = select(in.glow, in.prev_glow, parent);
+    } else if ((in.flags & PART_FOLLOW_VELOCITY) != 0u) {
         // LLVOPartGroup::getGeometry projects velocity into the billboard
         // plane, then rotates it without shortening the requested scale.
         // A world-space velocity axis can otherwise turn a long, thin
@@ -3782,16 +3881,13 @@ fn vs_particle(in: PartIn) -> PartOut {
         }
         offset = right * c.x * in.size.x * 0.5 + up * c.y * in.size.y * 0.5;
     } else if ((in.flags & PART_AXIS) != 0u && dot(in.axis, in.axis) > 1e-8) {
-        // Ribbon segments retain their world-space endpoints.
+        // A line's segment retains its world-space endpoints, and turns
+        // its width to the camera.
         let to_cam = normalize(frame.camera_pos.xyz - in.pos);
         up = in.axis * 0.5;
         let side = cross(to_cam, normalize(in.axis));
         right = select(frame.cam_right.xyz, normalize(side), dot(side, side) > 1e-6);
         offset = right * c.x * in.size.x * 0.5 + up * c.y;
-        // LLVOPartGroup lays the texture along the segment: u from the
-        // parent end (c.y = 1) to this particle, v across the width. With
-        // the billboard mapping a leash's lengthwise texture turned into a
-        // crossbar on every link, a dashed line (#1924).
         uv = vec2<f32>(0.5 - c.y * 0.5, 0.5 - c.x * 0.5);
     } else {
         offset = right * c.x * in.size.x * 0.5 + up * c.y * in.size.y * 0.5;
@@ -3800,9 +3896,9 @@ fn vs_particle(in: PartIn) -> PartOut {
     var out: PartOut;
     out.clip = world_clip(wp);
     out.uv = uv;
-    out.color = vec4<f32>(srgb_to_linear(in.color.rgb), in.color.a);
+    out.color = vec4<f32>(srgb_to_linear(color.rgb), color.a);
     // glow brightens the particle (no bloom pass)
-    out.color = vec4<f32>(out.color.rgb * (1.0 + in.glow * 2.0), out.color.a);
+    out.color = vec4<f32>(out.color.rgb * (1.0 + glow * 2.0), out.color.a);
     out.texture = in.texture;
     out.flags = in.flags;
     out.world_pos = wp;
@@ -3815,8 +3911,10 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     let ts = sample_tex(in.texture, in.uv);
     var tex = vec4<f32>(srgb_to_linear(ts.rgb), ts.a);
     if ((in.flags & PART_LINE) != 0u) {
-        // a line's segment: soft across, even along (its neighbours carry on)
-        let a = clamp(1.0 - abs(in.uv.x * 2.0 - 1.0), 0.0, 1.0);
+        // a line's segment: soft across, even along (its neighbours carry
+        // on). Lines are axis (AXIS) quads, whose v runs across and u
+        // along (vs_particle); faded by u, each segment was a bead.
+        let a = clamp(1.0 - abs(in.uv.y * 2.0 - 1.0), 0.0, 1.0);
         tex = vec4<f32>(1.0, 1.0, 1.0, a * a);
     } else if (in.texture == 0u) {
         let d = length(in.uv * 2.0 - vec2<f32>(1.0));
@@ -3831,9 +3929,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }
-    // soft particles: fade where they cut into the scene
+    // soft particles: fade where they cut into the scene. Not a ribbon: it
+    // is laid in the world where its script wants it, on a road as skid
+    // marks or along a wall, and would fade out whole there.
     let d = scene_depth_at(screen_uv(in.clip.xy));
-    if (d > 0.0) {
+    if (d > 0.0 && (in.flags & PART_RIBBON) == 0u) {
         let sp = world_from_depth(screen_uv(in.clip.xy), d);
         let gap = distance(sp, frame.camera_pos.xyz) - distance(in.world_pos, frame.camera_pos.xyz);
         alpha *= clamp(gap / max(frame.cam_right.w, 0.01), 0.0, 1.0);
@@ -3952,6 +4052,18 @@ fn fs_impostor_depth(in: SpriteOut) {
     }
 }
 
+// No motion and no normal of its own where the card is drawn (Ray
+// Reconstruction's copy of the motion): the pixel reads as one the prepass
+// left, which is moved by the camera through the card's depth
+// (dlss_motion.wgsl), not by the motion of what lies behind the card.
+@fragment
+fn fs_impostor_still(in: SpriteOut) -> @location(0) vec4<f32> {
+    if (impostor_sample(in).a < 0.5) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}
+
 @fragment
 fn fs_impostor(in: SpriteOut) -> @location(0) vec4<f32> {
     return impostor_color(in);
@@ -3963,6 +4075,8 @@ fn fs_impostor_g(in: SpriteOut) -> GOut {
     o.color = impostor_color(in);
     // matte, not metallic: no screen-space reflection on the card
     o.gbuf = vec4<f32>(oct_encode(in.normal), 1.0, 0.0);
+    // (the picture was taken lit: its colour stands for the albedo)
+    o.albedo = vec4<f32>(min(o.color.rgb, vec3<f32>(1.0)), 1.0);
     return o;
 }
 

@@ -151,6 +151,18 @@ ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchr
 
 ui-options-blend-order-help = Standard sorts the transparent surfaces object by object, as the Legacy Viewer does: surfaces that cross or sit inside one another can show in the wrong order. Exact composes them in their true order at each pixel, whatever the object, for more GPU time and video memory. Its levels set how faint a layer must be to be mixed with its neighbours instead of placed one by one: Full places every layer, Fast costs the least. Stochastic estimates that order from 8 random samples per pixel averaged over the frames: close to Exact when still, with a faint grain and a softer image in motion; the only one of the two that also works with MSAA. Standard is used in place of Exact with MSAA
 
+ui-options-dlss-update-licence = sl-ngx was not updated: NVIDIA's DLSS licence changed since it was installed. Run { $script } to read it and update.
+
+ui-options-dlss-not-installed = NVIDIA's DLSS files are not installed yet. Install NVIDIA DLSS below downloads them from NVIDIA once you accept NVIDIA's licence, and DLSS starts after a restart. They go in { $folder }.
+
+ui-options-dlss-install-help = Downloads DLSS from NVIDIA and sets it up, after you accept NVIDIA's licence.
+
+ui-options-dlss-install-fetching = Getting NVIDIA's licence…
+
+ui-options-dlss-install-intro-windows = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 58 MB) and sets it up. Please read and accept NVIDIA's licence first:
+
+ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 118 MB) and builds its library with g++. Please read and accept NVIDIA's licence first:
+
 ui-options-colored-sky-ambient = Coloured sky ambient
 
 ui-options-colored-sky-ambient-help = Lights with the sky's ambient colour at full strength, as the first PBR viewers did, instead of a softened ambient that linear and HDR skies turn grey: warm or tinted skies colour the interiors again. Classic skies keep their colour either way and only get a little brighter. Differs from the Legacy Viewer
@@ -584,6 +596,8 @@ ui-options-plate-shift-click-help = Independent action with Shift held on someon
 
 ui-options-plate-ctrl-click-help = Independent action with Ctrl held on someone's plate. Alt and Ctrl + Shift keep their usual behaviour.
 
+ui-options-chat-logs-legacy-append-only = Both First Last.txt and first_last.txt are recognised. Aurora adds new lines to the existing files and never rewrites or renames them.
+
 ui-options-chat-logs-show-help = When a conversation opens, the end of its file is shown greyed above the new messages.
 
 search-land-sort-per-meter = Price per metre
@@ -643,6 +657,7 @@ import-collision-analyzing = Analysing…
 poser-bridge-disabled = Requests go through the Aurora bridge, turned off in Preferences › Aurora › Behaviour.
 
 poser-hint-position = metres, avatar axes · the chain follows
+poser-hint-position-only = metres, avatar axes · this joint only
 
 poser-hint-scale = factors · centre cube = uniform
 
@@ -692,6 +707,8 @@ build-layout-organize = Organise options…
 build-layout-finish = Finish organising
 
 blender-shape-changed = The worn shape or its Modify rights changed. Transfer cancelled.
+
+ui-pay-terminal-cancelled = Payment cancelled
 
 blender-live-upload-materials = Includes base colours and textures. Upload PBR materials separately.
 

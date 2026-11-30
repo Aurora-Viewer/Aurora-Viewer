@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermenufile.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! User-requested layouts over the shared toolbar and interface-look settings.
 //! The traditional command order follows skins/default/toolbars.xml and the
 //! native upload types follow indra/newview/llviewermenufile.cpp.
@@ -218,6 +229,25 @@ mod tests {
             assert_eq!(preset.layout(&Layout::default()), bundled(text), "{preset:?}");
         }
         assert!(Preset::from_key("build").is_none());
+    }
+
+    /// Like the default bar (`ui::skin`), no built-in interface places the
+    /// texture library (human request, 2026-11-28): skins/default/toolbars.xml
+    /// has no such button, and the saved layouts the interfaces come from
+    /// carried it. Customize still offers it.
+    #[test]
+    fn no_built_in_interface_places_the_texture_library() {
+        let skin = Layout::default();
+        for preset in Preset::ALL {
+            let toolbar = preset.layout(&skin);
+            let on_bars = Bar::ALL.into_iter().flat_map(|bar| toolbar.bar(bar, &skin).to_vec());
+            let in_blocks = toolbar.drawers.values().flat_map(|drawer| drawer.buttons.clone());
+            assert!(
+                on_bars.chain(in_blocks).all(|button| button.command != "texture_library"),
+                "{preset:?}"
+            );
+        }
+        assert!(catalogue::find("texture_library").is_some_and(|command| command.ready));
     }
 
     #[test]

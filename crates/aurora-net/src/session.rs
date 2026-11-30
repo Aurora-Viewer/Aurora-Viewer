@@ -1,3 +1,69 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h,
+//   newview/llavatarrenderinfoaccountant.cpp,
+//   newview/llavatarrenderinfoaccountant.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, llmessage/llcircuit.cpp, llmessage/llcircuit.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloaterexperienceprofile.cpp,
+//   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
+//   newview/llfloaterexperiences.h, newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h,
+//   newview/llfloatertos.cpp, newview/llfloatertos.h, newview/llhudeffect.cpp,
+//   newview/llhudeffect.h, newview/llhudeffectlookat.cpp,
+//   newview/llhudeffectlookat.h, newview/llhudeffectresetskeleton.cpp,
+//   newview/llhudeffectresetskeleton.h, newview/llhudeffecttrail.cpp,
+//   newview/llhudeffecttrail.h, newview/llhudobject.cpp,
+//   newview/llhudobject.h, newview/llimview.cpp, newview/llimview.h,
+//   newview/llinventorymodel.cpp, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, newview/lllogininstance.cpp,
+//   newview/lllogininstance.h, newview/llmarketplacefunctions.cpp,
+//   newview/llmarketplacefunctions.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h, newview/llregioninfomodel.cpp,
+//   newview/llregioninfomodel.h, newview/llremoteparcelrequest.cpp,
+//   newview/llremoteparcelrequest.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   llinventory/lltransactionflags.cpp, llinventory/lltransactionflags.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplayname.cpp, newview/llviewerdisplayname.h,
+//   newview/llviewergenericmessage.cpp, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h, newview/llviewerthrottle.cpp,
+//   newview/llviewerthrottle.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvoiceclient.cpp, newview/llvoicewebrtc.cpp, newview/llworld.cpp,
+//   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
+//   llmessage/net.cpp
+//     Copyright (C) 2002-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session task: owns the UDP socket and all simulator circuits,
 //! drives login, capabilities, the event queue and agent updates.
 //!
@@ -308,6 +374,14 @@ async fn post_appearance_request(http: &reqwest::Client, request: appearance_que
     }
 }
 
+/// LLFloaterPermsDefault's session state (sCapSent and the masks to post).
+#[derive(Default)]
+struct DefaultPerms {
+    masks: Option<caps::ObjectPermMasks>,
+    /// A post succeeded: shared with the post's task, which sets it.
+    sent: Arc<std::sync::atomic::AtomicBool>,
+}
+
 struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
@@ -347,6 +421,9 @@ struct Session<'a> {
     fov: f32,
     /// The interest list mode asked of the regions (LLAgent::mInterestListMode).
     interest_list: InterestListMode,
+    /// LLFloaterPermsDefault for this session: the default object
+    /// permissions to post, and whether a post succeeded (sCapSent).
+    default_perms: DefaultPerms,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -594,6 +671,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         refuse_neighbours: false,
         fov: DEFAULT_FOV,
         interest_list: InterestListMode::Default,
+        default_perms: DefaultPerms::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -809,10 +887,7 @@ impl Session<'_> {
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
-        let mut m = UseCircuitCode::default();
-        m.circuit_code.code = self.login.circuit_code;
-        m.circuit_code.session_id = self.session_id();
-        m.circuit_code.id = self.agent_id();
+        let m = self.use_circuit_code();
         if let Some(sim) = self.sims.get_mut(&addr) {
             let policy = if login { Resend::LOGIN_USE_CIRCUIT_CODE } else { Resend::DEFAULT };
             let seq = sim.circuit.send_reliable_with(&self.sock, &self.sh.stats, &m, policy);
@@ -822,6 +897,36 @@ impl Session<'_> {
         }
         transition::link(|| format!("UseCircuitCode sent to region {} ({addr})", transition::grid(handle)));
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
+    }
+
+    fn use_circuit_code(&self) -> UseCircuitCode {
+        let mut m = UseCircuitCode::default();
+        m.circuit_code.code = self.login.circuit_code;
+        m.circuit_code.session_id = self.session_id();
+        m.circuit_code.id = self.agent_id();
+        m
+    }
+
+    /// UseCircuitCode once more to a simulator whose circuit is already
+    /// open. process_enable_simulator (llworld.cpp) and
+    /// process_teleport_finish (llviewermessage.cpp) send it every time,
+    /// whether LLWorld::addRegion knew the region or not: a simulator hears
+    /// from the viewer each time it is announced (on the grid a region
+    /// repeats EnableSimulator for each neighbour about once a minute).
+    /// Nothing waits for this one's acknowledgement: the circuit is up.
+    fn use_circuit_again(&mut self, addr: SocketAddr, why: &str) {
+        let m = self.use_circuit_code();
+        let Some(sim) = self.sims.get_mut(&addr) else {
+            return;
+        };
+        sim.circuit.send_reliable_with(&self.sock, &self.sh.stats, &m, Resend::DEFAULT);
+        log::debug!("UseCircuitCode sent again to region {:x} ({why})", sim.handle);
+        transition::link(|| {
+            format!(
+                "UseCircuitCode sent again to region {} ({addr}): {why}",
+                transition::grid(sim.handle)
+            )
+        });
     }
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
@@ -1112,6 +1217,11 @@ impl Session<'_> {
         }
         if self.main == Some(addr) {
             self.update_agent_language();
+            // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
+            // until one post has succeeded this session
+            if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
+                self.post_default_perms();
+            }
             // LLEnvironment::onRegionChange -> requestRegion once caps arrive
             self.request_environment(None);
             // LLAgent::capabilityReceivedCallback: the 360° snapshot's mode
@@ -1772,6 +1882,12 @@ impl Session<'_> {
         match c {
             NetCommand::UpdateAgentLanguage => self.update_agent_language(),
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
+            NetCommand::SetDefaultObjectPerms { masks, initial } => {
+                self.default_perms.masks = Some(masks);
+                if !initial || !self.default_perms.sent.load(Ordering::Relaxed) {
+                    self.post_default_perms();
+                }
+            }
             NetCommand::SetMaturityPreference(maturity) => self.set_maturity_preference(maturity),
             NetCommand::SetHomeLocation { position, look_at } => self.set_home_location(position, look_at),
             NetCommand::RequestUserInfo => self.request_user_info(),
@@ -2058,18 +2174,22 @@ impl Session<'_> {
             NetCommand::ExperienceAdmin(experience) => self.experience_admin(experience),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
             NetCommand::Touch { local_id } => {
-                // a click is a grab immediately followed by a release (LLToolGrab)
+                // a click is a grab immediately followed by a release
+                // (LLToolGrab), each sent once, unreliable, as the Legacy
+                // Viewer's send_ObjectGrab_message / send_ObjectDeGrab_message
+                // (lltoolgrab.cpp): the simulator gets the click exactly as
+                // it expects it, never a resend of it
                 let mut g = ObjectGrab::default();
                 g.agent_data.agent_id = self.agent_id();
                 g.agent_data.session_id = self.session_id();
                 g.object_data.local_id = local_id;
                 g.object_data.grab_offset = Vec3::ZERO;
-                self.send_main(&g, true);
+                self.send_main(&g, false);
                 let mut d = ObjectDeGrab::default();
                 d.agent_data.agent_id = self.agent_id();
                 d.agent_data.session_id = self.session_id();
                 d.object_data.local_id = local_id;
-                self.send_main(&d, true);
+                self.send_main(&d, false);
             }
             NetCommand::RequestSit { handle, target, offset } => {
                 // handle_object_sit (Firestorm llviewermenu.cpp) sends to the
@@ -3934,6 +4054,53 @@ impl Session<'_> {
         });
     }
 
+    /// LLFloaterPermsDefault::updateCap / updateCapCoro: the masks to the
+    /// agent region's AgentPreferences, tried MAX_HTTP_RETRIES (5) times,
+    /// RETRY_TIMEOUT (5 s) apart. Without the capability yet, the region's
+    /// capabilities post them when they arrive (`on_caps`). One difference
+    /// on purpose: once a post has succeeded (sCapSent), updateCapCoro shows
+    /// the DefaultObjectPermissions alert at each new failure reason during
+    /// the retries; here the failure is told once, with the last reason,
+    /// after the fifth try, so a passing outage shows one alert, not five.
+    fn post_default_perms(&self) {
+        let Some(masks) = self.default_perms.masks else {
+            return;
+        };
+        let Some(url) = self
+            .main
+            .and_then(|address| self.sims.get(&address))
+            .and_then(|sim| sim.caps.get("AgentPreferences"))
+            .cloned()
+        else {
+            log::debug!("default object permissions: AgentPreferences not available yet");
+            return;
+        };
+        let body = caps::default_object_perms_body(masks);
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        let sent = self.default_perms.sent.clone();
+        tokio::spawn(async move {
+            let mut reason = String::new();
+            for attempt in 1..=5 {
+                match tokio::time::timeout(Duration::from_secs(20), caps::post_llsd(&http, &url, &body)).await {
+                    Ok(Ok(_)) => {
+                        sent.store(true, Ordering::Relaxed);
+                        log::info!("default object permissions sent to the simulator");
+                        let _ = events.send(NetEvent::DefaultObjectPermsSent { result: Ok(()) });
+                        return;
+                    }
+                    Ok(Err(e)) => reason = e.to_string(),
+                    Err(_) => reason = "timeout".into(),
+                }
+                if attempt < 5 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+            log::warn!("Unable to send default permissions ({reason}), giving up for now");
+            let _ = events.send(NetEvent::DefaultObjectPermsSent { result: Err(reason) });
+        });
+    }
+
     fn notecard_copy_http(&mut self, callback: u32, result: Result<(), String>) {
         let Some((editor, notecard, open)) = self.notecard_copies.get(&callback).copied() else {
             return;
@@ -4188,6 +4355,14 @@ impl Session<'_> {
     /// IM sessions, parcel events and region crossings all fail and nothing
     /// gets better before a new login, so the session ends now with the
     /// "connection lost" message; a neighbour only loses its own events.
+    ///
+    /// The region still answers on UDP, so it is told the session ends:
+    /// LLAppViewer::forceDisconnect sends a LogoutRequest once the session
+    /// has started (`sendSimpleLogoutRequest`, once per session), or the
+    /// region keeps the agent and the next arrival there finds it still in
+    /// place (#2748). The silent region of `tick` gets none: its circuit is
+    /// dead, and LLMessageSystem::sendMessage drops what is sent to a dead
+    /// circuit.
     fn on_eq_lost(&mut self, addr: SocketAddr) {
         transition::link(|| format!("event queue of region {} gave up", transition::grid(self.handle_of(addr))));
         // (a queue replaced since, after a new seed capability, is not lost)
@@ -4203,6 +4378,11 @@ impl Session<'_> {
             return;
         }
         log::warn!("event queue of the agent's region {addr} lost: disconnecting");
+        // (STATE_STARTED: the first arrival is behind; a logout under way
+        // has already sent its request)
+        if !self.login_arrival && self.logout_started.is_none() {
+            self.send_logout_request();
+        }
         emit(
             self.sh,
             NetEvent::Disconnected {
@@ -4282,7 +4462,11 @@ impl Session<'_> {
                         };
                         format!("EnableSimulator region {} ({addr}){known}", transition::grid(handle))
                     });
-                    self.add_sim(addr, handle, size, false);
+                    if self.sims.contains_key(&addr) {
+                        self.use_circuit_again(addr, "EnableSimulator");
+                    } else {
+                        self.add_sim(addr, handle, size, false);
+                    }
                 }
             }
             "EstablishAgentCommunication" => {
@@ -4321,6 +4505,7 @@ impl Session<'_> {
                     info["SimPort"].as_i32() as u16,
                     info["SeedCapability"].as_str().to_owned(),
                     (region_side(info["RegionSizeX"].as_u32()), region_side(info["RegionSizeY"].as_u32())),
+                    true,
                 );
             }
             "CrossedRegion" => {
@@ -4336,6 +4521,7 @@ impl Session<'_> {
                     rd["SimPort"].as_i32() as u16,
                     rd["SeedCapability"].as_str().to_owned(),
                     (region_side(rd["RegionSizeX"].as_u32()), region_side(rd["RegionSizeY"].as_u32())),
+                    false,
                 );
             }
             "ParcelProperties" => {
@@ -4412,7 +4598,12 @@ impl Session<'_> {
         }
     }
 
-    fn switch_region(&mut self, handle: RegionHandle, ip: Option<Ipv4Addr>, port: u16, seed: String, size: (u32, u32)) {
+    /// The agent's region becomes this one. `teleport`: TeleportFinish, which
+    /// tells the destination about this viewer again even when its circuit
+    /// is open (process_teleport_finish: UseCircuitCode, then
+    /// CompleteAgentMovement); CrossedRegion sends CompleteAgentMovement
+    /// alone (process_crossed_region).
+    fn switch_region(&mut self, handle: RegionHandle, ip: Option<Ipv4Addr>, port: u16, seed: String, size: (u32, u32), teleport: bool) {
         let Some(ip) = ip else {
             log::warn!("region switch without IP");
             return;
@@ -4430,7 +4621,11 @@ impl Session<'_> {
             });
         }
         let previous = self.main.filter(|m| *m != addr);
-        self.add_sim(addr, handle, size, false);
+        if teleport && self.sims.contains_key(&addr) {
+            self.use_circuit_again(addr, "TeleportFinish");
+        } else {
+            self.add_sim(addr, handle, size, false);
+        }
         if let Some(sim) = self.sims.get_mut(&addr) {
             sim.handle = handle;
         }
@@ -4473,6 +4668,13 @@ impl Session<'_> {
             return;
         }
         sim.circuit.note_sequence(pkt.sequence, pkt.resent(), stats);
+        if let Some(download) = crate::viewer_stats::Download::of(pkt.id) {
+            let bytes = crate::viewer_stats::counted_size(data.len(), pkt.acks.len());
+            match download {
+                crate::viewer_stats::Download::Object => stats.object_bytes.fetch_add(bytes, Ordering::Relaxed),
+                crate::viewer_stats::Download::World => stats.world_bytes.fetch_add(bytes, Ordering::Relaxed),
+            };
+        }
         match self.dispatch(from, &pkt) {
             // ack only now (the handler may also have removed the circuit)
             Ok(()) => {
@@ -7186,6 +7388,7 @@ mod event_queue_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -7428,7 +7631,14 @@ mod event_queue_tests {
         assert_eq!(caps_events(&received), [(20, 2)]);
 
         // the crossing gives the same seed: its capabilities stay meanwhile
-        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), neighbour_addr.port(), seed.clone(), (256, 256));
+        session.switch_region(
+            20,
+            Some(Ipv4Addr::LOCALHOST),
+            neighbour_addr.port(),
+            seed.clone(),
+            (256, 256),
+            false,
+        );
         assert_eq!(session.main, Some(neighbour_addr));
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
@@ -7480,10 +7690,110 @@ mod event_queue_tests {
         session.on_caps(neighbour_addr, seed, Ok(caps));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
 
-        session.switch_region(20, Some(Ipv4Addr::LOCALHOST), neighbour_addr.port(), seed.to_owned(), (256, 256));
+        session.switch_region(
+            20,
+            Some(Ipv4Addr::LOCALHOST),
+            neighbour_addr.port(),
+            seed.to_owned(),
+            (256, 256),
+            false,
+        );
         assert_eq!(session.main, Some(neighbour_addr));
         assert_eq!(session.sims[&neighbour_addr].caps.len(), 1);
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
+    }
+
+    /// The names of the messages a simulator has received so far.
+    async fn messages_at(sim: &UdpSocket) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        let mut bytes = [0; 1500];
+        while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut bytes)).await {
+            let packet = parse_packet(&bytes[..size]).expect("packet");
+            if packet.id == UseCircuitCode::ID {
+                let m: UseCircuitCode = packet.decode().expect("UseCircuitCode");
+                assert!(packet.reliable());
+                assert_eq!(m.circuit_code.id, Uuid::from_u128(1));
+                assert_eq!(m.circuit_code.session_id, Uuid::from_u128(2));
+                names.push("UseCircuitCode");
+            } else if packet.id == CompleteAgentMovement::ID {
+                names.push("CompleteAgentMovement");
+            } else {
+                names.push("other");
+            }
+        }
+        names
+    }
+
+    fn region_change(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64) -> EqEvent {
+        let SocketAddr::V4(to) = to else {
+            panic!("an IPv4 simulator");
+        };
+        let handle_key = if message == "EnableSimulator" { "Handle" } else { "RegionHandle" };
+        let (ip_key, port_key) = if message == "EnableSimulator" {
+            ("IP", "Port")
+        } else {
+            ("SimIP", "SimPort")
+        };
+        EqEvent {
+            sim,
+            message: message.into(),
+            body: aurora_llsd::llsd_map! {
+                block => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    handle_key => Llsd::Binary(handle.to_be_bytes().to_vec()),
+                    ip_key => Llsd::Binary(to.ip().octets().to_vec()),
+                    port_key => i32::from(to.port()),
+                    "SeedCapability" => "http://127.0.0.1:9/seed",
+                    "TeleportFlags" => 0x2010
+                }])
+            },
+        }
+    }
+
+    /// process_teleport_finish sends UseCircuitCode to the destination
+    /// before CompleteAgentMovement even when LLWorld::addRegion already
+    /// knew the region, and process_enable_simulator sends it at every
+    /// EnableSimulator; process_crossed_region sends CompleteAgentMovement
+    /// alone.
+    #[tokio::test]
+    async fn an_open_circuit_gets_use_circuit_code_again_at_a_teleport_and_at_enable_simulator() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main_addr, neighbour_addr);
+        sock.writable().await.expect("socket ready");
+        assert_eq!(session.main, Some(main_addr));
+
+        // a teleport to the neighbour: UseCircuitCode again, then
+        // CompleteAgentMovement at the next tick (nothing waits for an ack)
+        session.on_eq_event(region_change(main_addr, "TeleportFinish", "Info", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+        session.tick();
+        let got = messages_at(&neighbour).await;
+        assert_eq!(got.iter().filter(|n| **n == "UseCircuitCode").count(), 1, "{got:?}");
+        let ucc = got.iter().position(|n| *n == "UseCircuitCode").expect("UseCircuitCode");
+        let cam = got
+            .iter()
+            .position(|n| *n == "CompleteAgentMovement")
+            .expect("CompleteAgentMovement");
+        assert!(ucc < cam, "{got:?}");
+
+        // the destination announces the region left: it is told again
+        assert!(!messages_at(&main).await.contains(&"UseCircuitCode"));
+        session.on_eq_event(region_change(neighbour_addr, "EnableSimulator", "SimulatorInfo", main_addr, 10));
+        assert_eq!(messages_at(&main).await, ["UseCircuitCode"]);
+        assert_eq!(session.sims.len(), 2);
+
+        // walking back: CompleteAgentMovement alone
+        session.on_eq_event(region_change(neighbour_addr, "CrossedRegion", "RegionData", main_addr, 10));
+        assert_eq!(session.main, Some(main_addr));
+        session.tick();
+        let got = messages_at(&main).await;
+        assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
+        assert!(!got.contains(&"UseCircuitCode"), "{got:?}");
     }
 }
 
@@ -7568,6 +7878,7 @@ mod script_dialog_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -7808,6 +8119,72 @@ mod script_dialog_tests {
         session.on_command(NetCommand::ArrivalGivenUp);
         assert!(session.agent_moved);
         assert!(session.cam_requested_at.is_none());
+    }
+
+    /// #2748: the agent's region whose event queue gave up still hears UDP,
+    /// and is told the session ends (LLAppViewer::forceDisconnect), or it
+    /// keeps the agent and refuses the next arrival.
+    #[tokio::test]
+    async fn a_lost_event_queue_logs_the_session_out_once_it_has_started() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let main_addr = main.local_addr().expect("main address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        async fn lost_queue<'a>(sh: &'a Shared, sock: Arc<UdpSocket>, main_addr: SocketAddr) -> Session<'a> {
+            let mut session = test_session(sh, sock, [(main_addr, Sim::new(main_addr, 10))].into(), main_addr);
+            // a queue that really stopped
+            let queue = tokio::spawn(async {});
+            while !queue.is_finished() {
+                tokio::task::yield_now().await;
+            }
+            session.sims.get_mut(&main_addr).expect("simulator").eq_task = Some(queue);
+            session
+        }
+        // No LogoutRequest reaches the region within a short wait.
+        async fn no_logout_request(sim: &UdpSocket) {
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                assert_ne!(packet.id, LogoutRequest::ID, "no LogoutRequest");
+            }
+        }
+        let disconnected = |received: &crossbeam_channel::Receiver<(Instant, NetEvent)>| {
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::Disconnected { lost: true, .. }))
+        };
+
+        // A started session: one reliable LogoutRequest, then "connection lost".
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_eq_lost(main_addr);
+        let request = logout_request_from(&main).await;
+        assert_eq!(
+            (request.agent_data.agent_id, request.agent_data.session_id),
+            (Uuid::from_u128(1), Uuid::from_u128(2))
+        );
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // Before the first arrival (STATE_AGENT_WAIT) the session ends without
+        // one, as forceDisconnect before STATE_STARTED.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_arrival = true;
+        session.on_eq_lost(main_addr);
+        no_logout_request(&main).await;
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // A logout under way already sent its request: it is not sent twice
+        // (mLogoutRequestSent).
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        session.on_eq_lost(main_addr);
+        no_logout_request(&main).await;
+        assert!(session.finished);
+        assert!(disconnected(&received));
     }
 
     /// A `ViewerStats` capability: the body of every POST it receives.
@@ -8114,6 +8491,76 @@ mod script_dialog_tests {
             }
         }
         out
+    }
+    /// A click (grab, release) and a spin go out once and unreliable, as the
+    /// Legacy Viewer's lltoolgrab.cpp sends them (`sendMessage`): never kept
+    /// for a resend (#4948).
+    #[tokio::test]
+    async fn clicks_and_spins_go_out_once_unreliable_like_the_legacy_viewer() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let sim = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let sim_addr = sim.local_addr().expect("simulator address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(sim_addr, Sim::new(sim_addr, 10))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, sim_addr);
+        sock.writable().await.expect("socket ready");
+        let object = Uuid::from_u128(7);
+        let commands = [
+            NetCommand::Touch { local_id: 42 },
+            NetCommand::ObjectGrab {
+                handle: 10,
+                local_id: 42,
+                offset: Vec3::ZERO,
+                surface: TouchSurface::default(),
+            },
+            NetCommand::ObjectRelease {
+                handle: 10,
+                local_id: 42,
+                surface: TouchSurface::default(),
+            },
+            NetCommand::Build(crate::build::BuildCmd::SpinStart {
+                handle: 10,
+                object_id: object,
+            }),
+            NetCommand::Build(crate::build::BuildCmd::SpinStop {
+                handle: 10,
+                object_id: object,
+            }),
+        ];
+        // (Touch is a grab and a release: two packets)
+        let expected = [
+            "ObjectGrab",
+            "ObjectDeGrab",
+            "ObjectGrab",
+            "ObjectDeGrab",
+            "ObjectSpinStart",
+            "ObjectSpinStop",
+        ];
+        for command in commands {
+            session.on_command(command);
+        }
+        for name in expected {
+            let mut datagram = [0; 1200];
+            let (size, _) = tokio::time::timeout(Duration::from_secs(2), sim.recv_from(&mut datagram))
+                .await
+                .expect("the packet reaches the simulator")
+                .expect("packet");
+            let packet = parse_packet(&datagram[..size]).expect("datagram");
+            let got = match name {
+                "ObjectGrab" => packet.decode::<ObjectGrab>().map(|m| m.object_data.local_id == 42),
+                "ObjectDeGrab" => packet.decode::<ObjectDeGrab>().map(|m| m.object_data.local_id == 42),
+                "ObjectSpinStart" => packet.decode::<ObjectSpinStart>().map(|m| m.object_data.object_id == object),
+                _ => packet.decode::<ObjectSpinStop>().map(|m| m.object_data.object_id == object),
+            };
+            assert!(got.is_ok_and(|ok| ok), "{name} in order");
+            assert!(!packet.reliable(), "{name} is not reliable");
+            assert!(
+                !session.sims[&sim_addr].circuit.is_unacked(packet.sequence),
+                "{name} is not kept for a resend"
+            );
+        }
+        assert!(sim.try_recv_from(&mut [0; 1200]).is_err(), "nothing else");
     }
 }
 

@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 // FSR 3.1 prepare reactivity (ffx_fsr3upscaler_prepare_reactivity.h):
 // disocclusion against the reconstructed previous depth, shading change,
 // motion divergence, the accumulation count of each pixel, and the new
