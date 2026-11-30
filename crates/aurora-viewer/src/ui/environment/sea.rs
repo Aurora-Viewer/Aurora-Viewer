@@ -435,16 +435,27 @@ impl Profile {
         }
     }
 
-    /// The point of the surface that rests at `s` m along the profile at
-    /// `time` s: its x (m) and height (m).
-    fn at(&self, s: f32, time: f32) -> (f32, f32) {
+    /// The point of the surface that rests at `s` m along the profile, each
+    /// wave moved on by its `travel` (rad): its x (m) and height (m).
+    fn at(&self, s: f32, travel: &[f32]) -> (f32, f32) {
         let (mut x, mut y) = (s, 0.0);
-        for &[k, a, omega, q, phase] in &self.waves {
-            let theta = k * s - omega * time + phase;
+        for (&[k, a, _, q, phase], &moved) in self.waves.iter().zip(travel.iter().chain(std::iter::repeat(&0.0))) {
+            let theta = k * s - moved + phase;
             x -= q * a * theta.sin();
             y += a * theta.cos();
         }
         (x, y)
+    }
+
+    /// Moves each wave's `travel` on by `dt` s at its own speed. Summed frame
+    /// by frame rather than speed × clock: while the sea builds its waves'
+    /// speeds change every frame, and times a clock of hours that change
+    /// threw the waves back and forth across the card.
+    fn advance(&self, travel: &mut Vec<f32>, dt: f32) {
+        travel.resize(self.waves.len(), 0.0);
+        for (moved, w) in travel.iter_mut().zip(&self.waves) {
+            *moved = (*moved + w[2] * dt) % std::f32::consts::TAU;
+        }
     }
 
     /// The highest the profile can stand (m): all its waves' crests at once.
@@ -461,16 +472,21 @@ fn draw_profile(ui: &mut egui::Ui, p: &Palette, profile: &Profile, limit: Option
     const STEPS: usize = 160;
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEIGHT), egui::Sense::hover());
+    let id = response.id.with("travel");
     response.on_hover_text(aurora_i18n::tr!("ui-sea-now-tip"));
     let painter = ui.painter_at(rect);
-    let time = ui.input(|i| i.time) as f32;
+    // each wave's travel, kept from frame to frame (a frame's step capped,
+    // so the page shown again picks up where it was)
+    let now = ui.input(|i| i.time);
+    let (last, mut travel) = ui.data(|d| d.get_temp::<(f64, Vec<f32>)>(id)).unwrap_or((now, Vec::new()));
+    profile.advance(&mut travel, (now - last).clamp(0.0, 0.1) as f32);
     let middle = rect.center().y;
     // as high as it gets fills most of the card's height (a glassy sea:
     // under a quarter of a metre still shows as ripples, not a ruler line)
     let scale = HEIGHT * 0.42 / profile.reach().max(0.25);
     let points: Vec<egui::Pos2> = (0..=STEPS)
         .map(|i| {
-            let (x, y) = profile.at(i as f32 / STEPS as f32 * profile.span, time);
+            let (x, y) = profile.at(i as f32 / STEPS as f32 * profile.span, &travel);
             egui::pos2(rect.left() + x / profile.span * width, middle - y * scale)
         })
         .collect();
@@ -504,6 +520,7 @@ fn draw_profile(ui: &mut egui::Ui, p: &Palette, profile: &Profile, limit: Option
         }
     }
     painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, p.violet_light)));
+    ui.data_mut(|d| d.insert_temp(id, (now, travel)));
     // moving: a few dozen frames a second while the page shows
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }
@@ -538,9 +555,11 @@ mod tests {
             assert!((profile.chop_height - 1.5).abs() < 1e-5);
             assert!(profile.span >= 80.0, "a whole swell shows: {}", profile.span);
             for time in [0.0, 3.7, 11.2] {
+                let mut travel = Vec::new();
+                profile.advance(&mut travel, time);
                 let mut last = f32::NEG_INFINITY;
                 for i in 0..=400 {
-                    let (x, _) = profile.at(i as f32 / 400.0 * profile.span, time);
+                    let (x, _) = profile.at(i as f32 / 400.0 * profile.span, &travel);
                     assert!(x > last, "folded at {i} (sharpness {sharpness}, time {time})");
                     last = x;
                 }
@@ -550,5 +569,28 @@ mod tests {
         let flat = Profile::of(&sea, 0.0);
         let sharp = Profile::of(&sea, 2.0);
         assert!(sharp.waves[1][3] > 0.0 && flat.waves[1][3] == 0.0);
+    }
+
+    /// A sea building up changes its waves' speeds every frame: the profile
+    /// moves on smoothly from where it was, however long the viewer has run.
+    #[test]
+    fn a_building_sea_moves_on_smoothly() {
+        let mut sea = Sea::default();
+        sea.trains[0][2] = std::f32::consts::TAU / 60.0;
+        sea.trains[0][3] = 1.0;
+        sea.wind[2] = 10.0;
+        let profile = Profile::of(&sea, 1.0);
+        let mut travel = Vec::new();
+        for _ in 0..100_000 {
+            profile.advance(&mut travel, 0.033);
+        }
+        let before = profile.at(10.0, &travel);
+        // the swell a little longer and the wind a little stronger next frame
+        sea.trains[0][2] *= 0.999;
+        sea.wind[2] += 0.01;
+        let grown = Profile::of(&sea, 1.0);
+        grown.advance(&mut travel, 0.033);
+        let after = grown.at(10.0, &travel);
+        assert!((after.1 - before.1).abs() < 0.1, "jumped {before:?} -> {after:?}");
     }
 }
