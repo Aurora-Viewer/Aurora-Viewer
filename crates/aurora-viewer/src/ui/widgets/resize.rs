@@ -51,11 +51,22 @@ pub(super) fn active(ctx: &Context) -> bool {
 /// outside the area. egui's area hit test and pointer still describe the last
 /// frame when winit delivers a move followed by a press before the next frame.
 pub(super) fn contains_pointer(ctx: &Context, pos: Pos2) -> bool {
+    owner_at(ctx, pos).is_some()
+}
+
+/// The window whose edge or corner grip holds `pos`, the topmost first. The
+/// grips reach outside their window (`CORNER_OUT`, `SIDE_OUT`), where egui
+/// finds no layer: a press there still belongs to that window (#5211).
+pub(super) fn owner_at(ctx: &Context, pos: Pos2) -> Option<egui::LayerId> {
     // Match egui's hit_test distance, including its rounded tolerance around
     // each grip: the raw interact_rect alone leaves that margin to the world.
     let radius = ctx.global_style().interaction.interact_radius;
-    let layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
-    layers.into_iter().any(|layer| {
+    let layers: Vec<egui::LayerId> = ctx.memory(|memory| {
+        let visible = memory.areas().visible_layer_ids();
+        memory.layer_ids().filter(|layer| visible.contains(layer)).collect()
+    });
+    // back to front: the last one is on top
+    layers.into_iter().rev().find(|layer| {
         Edge::ALL.into_iter().any(|edge| {
             ctx.read_response(edge.id(layer.id)).is_some_and(|response| {
                 response.enabled()
