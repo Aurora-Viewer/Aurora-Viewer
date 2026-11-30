@@ -5392,6 +5392,7 @@ build-land-region-does-not-allow-terraforming = { "リージョン「" }{ $value
 world-groups-the-session-was-closed = セッションが閉じられました{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = 選択項目にコピー不可のアイテムが含まれています。
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = 選択項目に保護されたアイテムまたは装着中のアイテムが含まれています。
+world-inventory-actions-the-selection-contains-a-protected-item = 選択範囲に保護されたアイテムが含まれています。
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = 選択項目に保護されたアイテム、システムアイテム、または装着中のアイテムが含まれています。
 world-inventory-actions-the-selection-exceeds-marketplace-limits = 選択項目がマーケットプレイスの上限を超えています。
 inventory-operations-the-selection-is-empty-or-too-large = 選択項目が空か、大きすぎます。

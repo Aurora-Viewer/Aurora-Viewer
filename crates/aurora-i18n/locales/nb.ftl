@@ -4978,6 +4978,7 @@ build-land-region-does-not-allow-terraforming = { "Regionen " }{ $value0 }{ " ti
 world-groups-the-session-was-closed = Økten ble lukket{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Utvalget inneholder en gjenstand som ikke kan kopieres.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Utvalget inneholder en beskyttet gjenstand eller en gjenstand du har på.
+world-inventory-actions-the-selection-contains-a-protected-item = Utvalget inneholder et beskyttet element.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Utvalget inneholder en beskyttet gjenstand, en systemgjenstand eller en gjenstand du har på.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Utvalget overskrider grensene for Marketplace.
 inventory-operations-the-selection-is-empty-or-too-large = Utvalget er tomt eller for stort.

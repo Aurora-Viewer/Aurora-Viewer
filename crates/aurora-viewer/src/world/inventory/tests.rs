@@ -823,15 +823,22 @@ fn ungroup_moves_contents_before_the_empty_folder_to_trash() {
 #[test]
 fn a_worn_item_can_be_grouped_into_a_new_folder() {
     let mut inv = fixture();
+    // worn is kept by item id (the attachment / wearable records name the item)
+    let worn: HashSet<Uuid> = [id(8100)].into_iter().collect();
+    let before = inv.items[&id(8100)].parent;
+    assert!(worn_ancestors(&inv, &worn).contains(&before), "worn in its first folder");
     let change = group(&inv, &[id(8100), id(8103)], &HashSet::new()).expect("grouped");
     let reply = demo_mutate(&mut inv, id(2), change).expect("group reply");
     let folder = *reply.created.values().next().expect("folder");
     assert_eq!((inv.items[&id(8100)].parent, inv.items[&id(8103)].parent), (folder, folder));
+    // the same item moved, so it is still the worn one, now in the new folder
+    assert!(worn_ancestors(&inv, &worn).contains(&folder), "still worn, in the new folder");
     let protected: HashSet<Uuid> = [id(8100)].into_iter().collect();
     let (moved, other) = (id(8100), id(8103));
-    assert!(
-        group(&inv, &[moved, other], &protected).is_err(),
-        "a protected item is still refused"
+    assert_eq!(
+        group(&inv, &[moved, other], &protected).err().as_deref(),
+        Some(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item")),
+        "a protected item is still refused, and the message says so"
     );
 }
 

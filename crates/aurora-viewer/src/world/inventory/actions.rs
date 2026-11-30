@@ -863,7 +863,7 @@ pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Result
     };
     for id in ids {
         if !relocatable(inv, id, protected) {
-            return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-or-worn-item").into());
+            return Err(aurora_i18n::tr!("world-inventory-actions-the-selection-contains-a-protected-item").into());
         }
         push_move(inv, id, new, &mut change)?;
     }
