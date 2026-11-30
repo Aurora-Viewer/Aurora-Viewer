@@ -128,6 +128,8 @@ mod save_retry;
 mod saves;
 mod scene;
 mod screen_rate;
+#[cfg(target_os = "linux")]
+mod session_lock;
 mod settings;
 mod shape_editor;
 mod slapp;
