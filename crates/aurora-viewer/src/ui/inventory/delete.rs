@@ -399,8 +399,7 @@ pub(super) fn shortcut(
     let pressed = ui.input_mut(|input| {
         let mut pressed = false;
         input.events.retain(|event| {
-            if matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() && deletes(*key, cfg!(target_os = "macos")))
-            {
+            if is_delete(event) {
                 pressed = true;
                 false
             } else {
@@ -412,6 +411,15 @@ pub(super) fn shortcut(
     if pressed {
         request(inv, st, prefs, facts, actions);
     }
+}
+
+/// A Delete waits in this frame's input for `shortcut`.
+pub(super) fn pressed(ui: &egui::Ui) -> bool {
+    ui.input(|input| input.events.iter().any(is_delete))
+}
+
+fn is_delete(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() && deletes(*key, cfg!(target_os = "macos")))
 }
 
 pub(super) fn button(

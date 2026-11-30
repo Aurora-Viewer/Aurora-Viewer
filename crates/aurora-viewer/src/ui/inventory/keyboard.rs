@@ -232,7 +232,17 @@ pub(super) fn open_shortcut(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    let pressed = ui.input_mut(|input| {
+    if take_enter(ui) {
+        open_selected(inv, st, prefs, facts, actions);
+        // An opened item changes the rows (a worn tag, a new window): keep the
+        // list's keyboard so a second Enter reaches it again.
+        clipboard::request_focus(ui, st);
+    }
+}
+
+/// Takes a plain Enter press out of this frame's input; true when there was one.
+pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
+    ui.input_mut(|input| {
         let mut pressed = false;
         input.events.retain(|event| {
             if matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
@@ -244,13 +254,7 @@ pub(super) fn open_shortcut(
             }
         });
         pressed
-    });
-    if pressed {
-        open_selected(inv, st, prefs, facts, actions);
-        // An opened item changes the rows (a worn tag, a new window): keep the
-        // list's keyboard so a second Enter reaches it again.
-        clipboard::request_focus(ui, st);
-    }
+    })
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
@@ -262,25 +266,39 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     }
     // A single folder list goes into one folder only, as its Open does with
     // one row selected (`context_catalog/extra.rs`): the keyboard's row
-    // (Ctrl+↑/↓) or else the clicked one when it is a selected folder, as the
-    // arrows start from (`select_keys::handle`), or else the only selected
-    // folder.
-    let step_into = if st.lists_flat() {
-        let folders: Vec<_> = ids.iter().copied().filter(|id| inv.folders.contains_key(id)).collect();
-        [st.focus, st.selected]
-            .into_iter()
-            .flatten()
-            .find(|id| folders.contains(id))
-            .or(match folders[..] {
-                [only] => Some(only),
-                _ => None,
+    // (Ctrl+↑/↓) or else the clicked one when it is a selected folder or a
+    // link to one, as the arrows start from (`select_keys::handle`), or else
+    // the only one. A link that wins shows its folder, as a double-click on
+    // it does (`context::open`); the other folders and links stay shut.
+    let folder_rows: Vec<_> = if st.lists_flat() {
+        let mut seen = HashSet::new();
+        ids.iter()
+            .copied()
+            .filter(|&id| {
+                rules::original(inv, id).is_some_and(|original| {
+                    inv.folders.contains_key(&original)
+                        && (id == original || ids.binary_search(&original).is_err())
+                        && seen.insert(original)
+                })
             })
+            .collect()
     } else {
-        None
+        Vec::new()
     };
-    let reveal = st.reveal;
+    let step_into = [st.focus, st.selected]
+        .into_iter()
+        .flatten()
+        .find(|id| folder_rows.contains(id))
+        .or(match folder_rows[..] {
+            [only] => Some(only),
+            _ => None,
+        });
     let mut opened = HashSet::new();
     for &id in &ids {
+        // a single folder list opens one folder or link to one, below
+        if st.lists_flat() && rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original)) {
+            continue;
+        }
         if let Some(original) = rules::original(inv, id) {
             // A selected item and its links all describe the same action. Prefer its own row.
             if (id != original && ids.binary_search(&original).is_ok()) || !opened.insert(original) {
@@ -288,11 +306,7 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             }
         }
         if inv.folders.contains_key(&id) {
-            // A single folder list steps into a folder, below; anywhere else
-            // Enter folds it.
-            if st.lists_flat() {
-                continue;
-            } else if st.result_view() {
+            if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {
                     st.result_tree.toggle(id, st.tab);
@@ -304,14 +318,14 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
             context::double_click(inv, id, st, prefs, facts, actions);
         }
     }
-    // An opened link to a folder has shown its folder already (`show_original`,
-    // which the next frame goes to): that one stays, selected.
-    if let Some(folder) = step_into
-        && st.reveal == reveal
-    {
-        st.browse = folder;
-        st.selection.clear();
-        st.selected = None;
+    match step_into {
+        Some(folder) if inv.folders.contains_key(&folder) => {
+            st.browse = folder;
+            st.selection.clear();
+            st.selected = None;
+        }
+        Some(link) => context::double_click(inv, link, st, prefs, facts, actions),
+        None => {}
     }
 }
 

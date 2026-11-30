@@ -554,32 +554,21 @@ pub(super) fn paste_ids(
     }
 }
 
-/// The head of `shortcuts`, Delete then Enter; false when the list does not
-/// hold the keyboard or a dialog or a rename took it. The explorer runs it
-/// while its folder is listed (`aurora::explorer_list`) and the rest of
-/// `shortcuts` after its drop zones, as in every other list.
-pub(super) fn delete_and_open(
+/// Enter for the explorer while its folder is listed (`aurora::explorer_list`),
+/// before the rest of `shortcuts` runs after its drop zones, as in every
+/// other list. A Delete pressed in the same frame goes first there, behind
+/// the drops (`shortcuts`), and Enter waits behind it.
+pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
     st: &mut InventoryUi,
     prefs: &InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
-) -> bool {
-    if !list_has_focus(ui, st) {
-        return false;
+) {
+    if list_has_focus(ui, st) && !super::delete::pressed(ui) {
+        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
-    if !actions
-        .iter()
-        .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
-    {
-        super::delete::shortcut(ui, inv, st, prefs, facts, actions);
-    }
-    if st.dialog.is_some() || st.rename.is_some() {
-        return false;
-    }
-    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
-    true
 }
 
 pub(super) fn shortcuts(
@@ -591,8 +580,25 @@ pub(super) fn shortcuts(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    if !delete_and_open(ui, inv, st, prefs, facts, actions) {
+    if !list_has_focus(ui, st) {
         return;
+    }
+    let before = actions.len();
+    if !actions
+        .iter()
+        .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
+    {
+        super::delete::shortcut(ui, inv, st, prefs, facts, actions);
+    }
+    if st.dialog.is_some() || st.rename.is_some() {
+        return;
+    }
+    if actions.len() > before {
+        // Delete went ahead without a confirmation: an Enter of the same
+        // frame does not open what is going to the Trash.
+        super::keyboard::take_enter(ui);
+    } else {
+        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
@@ -1648,6 +1654,38 @@ mod tests {
         h
     }
 
+    /// Moves the keyboard's row to `row` with Ctrl+arrow, the selection kept.
+    fn ctrl_arrow_to(h: &mut Harness, row: Uuid) {
+        let order = super::super::keyboard::shown_order(&h.st).to_vec();
+        let at = |id: Uuid| order.iter().position(|listed| *listed == id).expect("listed");
+        let from = h.st.focus.or(h.st.selected).expect("a keyboard row");
+        let key = if at(row) < at(from) {
+            egui::Key::ArrowUp
+        } else {
+            egui::Key::ArrowDown
+        };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        for _ in 0..order.len() {
+            if h.st.focus == Some(row) {
+                return;
+            }
+            for pressed in [true, false] {
+                h.frame(vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: ctrl,
+                }]);
+            }
+        }
+        assert_eq!(h.st.focus, Some(row), "Ctrl+arrow reaches the row");
+    }
+
     /// Back in the right-click tests folder, Enter let go of.
     fn back_to_the_parent(h: &mut Harness) {
         h.st.browse = id(8000);
@@ -1721,6 +1759,23 @@ mod tests {
             }
             assert_eq!(h.st.selected, Some(id(8001)), "{width}: the link's folder is selected");
             assert!(h.st.selection.contains(&id(8001)), "{width}");
+
+            // the same two with the keyboard's row on the folder: Enter goes
+            // into it and the link stays shut
+            back_to_the_parent(&mut h);
+            h.select(id(8030), false);
+            h.select(link, true);
+            ctrl_arrow_to(&mut h, id(8030));
+            assert_eq!(h.st.selected, Some(link), "{width}: the link is the clicked row");
+            h.frame(vec![enter_key()]);
+            for _ in 0..3 {
+                h.frame(Vec::new());
+            }
+            assert_eq!(
+                h.st.browse,
+                id(8030),
+                "{width}: Enter goes into the keyboard's folder, not the link's"
+            );
         }
     }
 
@@ -1737,7 +1792,35 @@ mod tests {
         if let Event::Key { pressed, .. } = &mut release {
             *pressed = false;
         }
+        h.frame(vec![release.clone(), enter_release()]);
+
+        // with no confirmation Delete goes ahead, and Enter does not go into
+        // what is going to the Trash
+        h.prefs.confirm_delete = false;
+        let mut trash = h.world.inventory.folders[&id(8030)].clone();
+        trash.info.id = id(8040);
+        trash.info.parent = id(1);
+        trash.info.type_default = 14;
+        trash.info.name = "Trash".into();
+        h.world.inventory.folders.insert(id(8040), trash);
+        h.world.inventory.folders.get_mut(&id(1)).expect("root").children.push(id(8040));
+        h.world.inventory.generation += 1;
+        h.select(id(8030), false);
+        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(!actions.is_empty(), "Delete went ahead: {}", h.st.message);
+        assert_eq!(h.st.browse, id(8000), "Enter does not go into the deleted folder");
+        h.frame(vec![release.clone(), enter_release()]);
+        // nor opens an item that is going to the Trash
+        h.select(id(8100), false);
+        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(
+            matches!(&actions[..], [InvAction::Delete(_)]),
+            "only the Delete: {} actions, {}",
+            actions.len(),
+            h.st.message
+        );
         h.frame(vec![release, enter_release()]);
+        h.prefs.confirm_delete = true;
 
         // Enter then Ctrl+V in one frame: the paste goes into the folder
         // Enter went into
