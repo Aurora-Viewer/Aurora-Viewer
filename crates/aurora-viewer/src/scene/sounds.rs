@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llaudio/llaudiodecodemgr.cpp, llaudio/llaudioengine.cpp,
+//   llaudio/llaudioengine.h, llmessage/sound_ids.cpp,
+//   llprimitive/llmaterialtable.cpp, llprimitive/llmaterialtable.h,
+//   newview/llaudiosourcevo.cpp, newview/llaudiosourcevo.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llvieweraudio.cpp, newview/llviewermedia.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World and interface sounds, after the Second Life / Firestorm viewer
 //! (originally LGPL 2.1, Copyright (C) 2001-2024 Linden Research, Inc. and the
 //! Firestorm project): LLViewerObject::setAttachedSound, process_sound_trigger,

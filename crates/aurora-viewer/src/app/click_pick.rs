@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltool.cpp, newview/lltool.h, newview/lltoolfocus.cpp,
+//   newview/lltoolfocus.h, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   llwindow/llwindow.cpp, llwindow/llwindow.h, newview/pipeline.cpp,
+//   newview/pipeline.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlveffects.cpp, newview/rlveffects.h
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Clicks on the world that do not wait for the GPU.
 //!
 //! A click needs the depth under its pixel: the opaque surface the cursor

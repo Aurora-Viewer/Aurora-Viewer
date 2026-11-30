@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorypanel.cpp, newview/llinventorypanel.h,
+//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/vjlocalmesh.cpp
+//     Copyright (C) 2022, Vaalith Jinn
+//     Authors: Vaalith Jinn
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the importer, including local previews and the
 //! entirely offline demo server.
 

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   llfilesystem/lldir.cpp, llfilesystem/lldir.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A Legacy Viewer's lists brought into the account, one way and adding
 //! only: its files are only read, and what the account has already stays
 //! (`HistoryStorage::merge`, `Derender::merge`, `MediaFilter::merge`,

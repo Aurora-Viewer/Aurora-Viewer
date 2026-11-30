@@ -1,9 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llaudio/llvorbisencode.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! WAV validation and Vorbis mono conversion, following
 //! indra/llaudio/llvorbisencode.cpp (Firestorm, originally LGPL 2.1).
 //! Decode bounded RIFF chunks without trusting the declared container size.
 
 use crate::AssetError;
 use std::num::{NonZeroU8, NonZeroU32};
+
+pub const MAX_WAV_FILE_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Sound {
@@ -43,8 +56,11 @@ impl Sound {
 
 pub fn decode_wav(data: &[u8], max_seconds: u32) -> Result<Sound, AssetError> {
     // Aurora's editor can split a bounded long source into valid upload assets.
-    if data.len() > 16 * 1024 * 1024 || !(1..=600).contains(&max_seconds) {
-        return Err(AssetError::TooLarge("sound file"));
+    if data.len() as u64 > MAX_WAV_FILE_BYTES {
+        return Err(AssetError::WavFileSize { limit: MAX_WAV_FILE_BYTES });
+    }
+    if !(1..=600).contains(&max_seconds) {
+        return Err(AssetError::invalid("WAV duration limit must be between 1 and 600 seconds"));
     }
     if data.get(..4) != Some(b"RIFF") || data.get(8..12) != Some(b"WAVE") {
         return Err(AssetError::invalid("expected RIFF WAV"));

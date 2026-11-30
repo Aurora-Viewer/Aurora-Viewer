@@ -1,3 +1,46 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterpartialinventory.cpp, newview/fsfloaterpartialinventory.h
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h, newview/llfloaterproperties.cpp,
+//   newview/llfloaterproperties.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloatersidepanelcontainer.cpp,
+//   newview/llfloatersidepanelcontainer.h, llui/llfolderview.cpp,
+//   llui/llfolderview.h, llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfilter.cpp,
+//   newview/llinventoryfilter.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryicon.cpp, newview/llinventoryicon.h,
+//   llinventory/llinventorysettings.cpp, llinventory/llinventorytype.cpp,
+//   llinventory/llinventorytype.h, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llsidepanelinventory.cpp, newview/llsidepanelinventory.h,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//   newview/llviewerinventory.cpp, newview/llviewertexteditor.cpp,
+//   newview/llviewertexteditor.h, llappearance/llwearabletype.cpp,
+//   llappearance/llwearabletype.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory window: lazily fetched folder tree, type icons, search.
 
 use super::icons::Icons;

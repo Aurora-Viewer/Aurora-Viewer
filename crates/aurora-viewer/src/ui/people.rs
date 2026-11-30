@@ -1,3 +1,43 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llavatarlist.cpp, newview/llavatarlist.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
+//   newview/llgroupmgr.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2001-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "People" floater. In Aurora's look (the People mock-up v2) it holds every
 //! person: Near you (`nearby.rs`), Friends, Groups, Contact sets, Recent and
 //! Blocked (`friends.rs`, `groups.rs`, `sets.rs`, `recent.rs`,

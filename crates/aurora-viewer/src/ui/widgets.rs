@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llui/llbutton.cpp,
+//   llui/llbutton.h, llui/lldraghandle.cpp, llui/lldraghandle.h,
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   llrender/llfontgl.cpp, llrender/llfontgl.h, llui/llresizebar.cpp,
+//   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
+//   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm-style building blocks: floaters with a slim title bar
 //! (title, ?, —, ✕), flat tabs, column headers and status dots.
 
@@ -955,13 +974,73 @@ impl<'a> Floater<'a> {
 
     /// The user may send this window to a window of the system, outside
     /// the viewer's, and bring it back (outside.rs): its title bar has the
-    /// button for it. Not in the Legacy Viewer. Every window may, but those
+    /// button for it, and dragging its title bar beyond the viewer's edge
+    /// tears it off. Not in the Legacy Viewer. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
     /// follow (`show_outside`): a height the user sets at a held width. A
     /// window drawn over an overlay of the viewer's (`order`) is a window
     /// of its own outside, over nothing.
     fn goes_outside(&self) -> bool {
         !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+    }
+
+    /// Save the floater's position before egui moves it. A press on the
+    /// previous pass's visible title hit target is required for tear-off.
+    fn title_drag_origin(ctx: &egui::Context, window: egui::Id) -> Option<egui::Pos2> {
+        let (down, press) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten(),
+            )
+        });
+        if !down {
+            return None;
+        }
+        let press_id = window.with("tearoff_title_press");
+        if let Some(press) = press {
+            let in_title = [
+                "title_double_click",
+                "title_double_click_before_rename",
+                "title_double_click_after_rename",
+            ]
+            .into_iter()
+            .any(|part| {
+                ctx.read_response(window.with(part))
+                    .is_some_and(|r| r.interact_rect.contains(press))
+            });
+            let origin = if in_title {
+                ctx.memory(|memory| memory.area_rect(window)).map(|rect| rect.min)
+            } else {
+                None
+            };
+            ctx.data_mut(|d| d.insert_temp(press_id, origin));
+        }
+        ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(press_id)).flatten()
+    }
+
+    /// Whether the floater's armed move drag crossed the viewer viewport edge.
+    fn dragged_outside_viewport(
+        can_go_outside: bool,
+        dragged: Option<egui::Id>,
+        window: egui::Id,
+        pointer: Option<egui::Pos2>,
+        viewport: egui::Rect,
+    ) -> bool {
+        can_go_outside && dragged == Some(window.with("move")) && pointer.is_some_and(|position| !viewport.contains(position))
+    }
+
+    /// Position a newly detached window so the held pointer is over it and
+    /// the native window can continue the operating-system move drag.
+    fn tearoff_position(min: egui::Pos2, size: Vec2, pointer: egui::Pos2) -> egui::Pos2 {
+        let offset = |delta: f32, span: f32| {
+            let inset = (span * 0.05).clamp(0.0, 8.0);
+            delta.clamp(inset, (span - inset).max(inset))
+        };
+        pointer
+            - Vec2::new(
+                offset(pointer.x - min.x, size.x),
+                offset(pointer.y - min.y, size.y.min(super::layout::TITLE_BAR_H)),
+            )
     }
 
     pub fn framed_header(mut self, icon: &'a str) -> Self {
@@ -1072,7 +1151,8 @@ impl<'a> Floater<'a> {
 
     /// Show the floater; `open` is cleared by the close button.
     pub fn show<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
-        super::layout::set_partial_outside(ctx, egui::Id::unique(self.id), self.partial_outside);
+        let window_id = egui::Id::unique(self.id);
+        super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
         let hidden = window_hidden(ctx, egui::Id::unique(self.id), *open, role);
         // A window outside the viewer's stays up while the interface is
@@ -1080,10 +1160,8 @@ impl<'a> Floater<'a> {
         // covers nothing of the world. It is still counted with the hidden
         // ones (`window_hidden`, above): brought back inside meanwhile, it
         // is hidden with them and comes back with the interface.
-        let stays_outside = *open && self.goes_outside() && {
-            let window_id = egui::Id::unique(self.id);
-            crate::outside::wanted(ctx, window_id) && !super::layout::reset_pending(ctx, window_id)
-        };
+        let outside = self.goes_outside() && crate::outside::wanted(ctx, window_id);
+        let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
         if hidden && !stays_outside {
             // its toolbar button still closes it with the interface hidden,
             // as it does the windows it toggles itself
@@ -1100,13 +1178,13 @@ impl<'a> Floater<'a> {
             return None;
         }
         if !*open {
+            crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
             return None;
         }
-        if self.goes_outside() && crate::outside::wanted(ctx, egui::Id::unique(self.id)) {
-            let window_id = egui::Id::unique(self.id);
+        if outside {
             if !super::layout::reset_pending(ctx, window_id) {
                 return self.show_outside(ctx, p, open, body);
             }
@@ -1118,7 +1196,13 @@ impl<'a> Floater<'a> {
         let min_id = egui::Id::unique((self.id, "minimized"));
         // "Reset window positions and sizes" (`reset_windows`): back to its
         // default place and size, expanded, at this frame
-        let reset = super::layout::take_reset(ctx, egui::Id::unique(self.id));
+        let reset = super::layout::take_reset(ctx, window_id);
+        let return_pos = ctx.data_mut(|d| {
+            let id = window_id.with(TEAROFF_RETURN_POS);
+            let pos = d.get_persisted::<egui::Pos2>(id)?;
+            d.remove::<egui::Pos2>(id);
+            (!reset).then_some(pos)
+        });
         if reset {
             ctx.data_mut(|d| {
                 d.remove::<bool>(min_id);
@@ -1220,9 +1304,14 @@ impl<'a> Floater<'a> {
         }
         let mut toggle_min = minimized && expand_asked.unwrap_or(false);
         let mut go_outside = false;
+        let mut drag_outside = None;
         let mut reset_one = false;
         let mut out = None;
-        let window_id = egui::Id::unique(self.id);
+        let tearoff_origin = if self.goes_outside() && !self.headless {
+            Self::title_drag_origin(ctx, window_id)
+        } else {
+            None
+        };
         let title_field_id = window_id.with("title_rename_field");
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
@@ -1241,16 +1330,19 @@ impl<'a> Floater<'a> {
             super::layout::reanchor(ctx, window_id);
             ctx.data_mut(|d| d.insert_temp(window_id.with(PLACE_POS), self.default_pos));
         }
-        let opening = self.cascade.and_then(|group| {
-            cascade::prepare(
-                ctx,
-                window_id,
-                group,
-                egui::Rect::from_min_size(self.default_pos, expanded),
-                work,
-                self.min_size,
-            )
-        });
+        let opening = self
+            .cascade
+            .and_then(|group| {
+                cascade::prepare(
+                    ctx,
+                    window_id,
+                    group,
+                    egui::Rect::from_min_size(self.default_pos, expanded),
+                    work,
+                    self.min_size,
+                )
+            })
+            .filter(|_| return_pos.is_none());
         // A window as tall as its content (fixed, or of automatic height)
         // whose content is taller than the room scrolls it, from the frame
         // after the one that showed it too tall, and for as long as it is.
@@ -1336,7 +1428,7 @@ impl<'a> Floater<'a> {
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
         let slot = super::layout::slot(ctx, window_id);
-        if opening.is_some() {
+        if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
         }
         let mut asked = opening.as_ref().map(|o| o.pos).or(slot.pos);
@@ -1384,7 +1476,10 @@ impl<'a> Floater<'a> {
         } else {
             w.constrain_to(slot.limits.unwrap_or_else(|| super::layout::reach(room, size, edges)))
         };
-        if let Some(pos) = ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS))) {
+        let placed_pos = ctx
+            .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
+            .or(return_pos);
+        if let Some(pos) = placed_pos {
             asked = Some(pos);
             if self.cascade.is_some() {
                 cascade::placed(ctx, window_id);
@@ -1708,6 +1803,17 @@ impl<'a> Floater<'a> {
         });
         if let Some(response) = response {
             window_click_tolerance(&response.response);
+            let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            // A snapped group moves inside the viewer as a block.
+            if Self::dragged_outside_viewport(
+                tearoff_origin.is_some() && slot.limits.is_none(),
+                ctx.dragged_id(),
+                window_id,
+                pointer,
+                viewport,
+            ) {
+                drag_outside = pointer.zip(tearoff_origin);
+            }
             if content_sized {
                 let too_tall = if scrolls {
                     still_too_tall
@@ -1783,13 +1889,17 @@ impl<'a> Floater<'a> {
             if self.cascade.is_some() {
                 cascade::hidden(ctx, window_id);
             }
-        } else if go_outside {
+        } else if go_outside || drag_outside.is_some() {
             // (it comes back expanded, where and as large as it was; a
             // compact view stays the view it has, outside too)
             if self.compact_minimized.is_none() {
                 unminimize_quietly(ctx, self.id);
             }
             crate::outside::want(ctx, window_id, true);
+            if let Some((pointer, origin)) = drag_outside {
+                ctx.data_mut(|d| d.insert_persisted(window_id.with(TEAROFF_RETURN_POS), origin));
+                crate::outside::start_drag(ctx, window_id, pointer);
+            }
         } else if reset_one {
             // taken at the next frame (`layout::take_reset`), as after
             // Preferences' "Reset windows…"
@@ -1825,6 +1935,7 @@ impl<'a> Floater<'a> {
         let close_key = super::close_key::take(ctx, window_id);
         super::close_key::shown_extra(ctx, window_id);
         if close_key || close_asked(ctx, self.id) {
+            crate::outside::clear_start_drag(ctx, window_id);
             *open = false;
             return None;
         }
@@ -1847,12 +1958,20 @@ impl<'a> Floater<'a> {
                 .data_mut(|d| d.get_persisted::<Vec2>(window_id.with(OUTSIDE_SIZE)))
                 .or_else(|| inside.and_then(|s| s.size))
                 .unwrap_or(self.default_size);
-            let min = inside.map_or(self.default_pos, |s| s.left_top_pos());
+            let mut min = inside.map_or(self.default_pos, |s| s.left_top_pos());
+            let tearoff = crate::outside::take_start_drag(ctx, window_id);
+            if let Some(pointer) = tearoff {
+                let pointer = ctx
+                    .input(|input| input.pointer.primary_down().then(|| input.pointer.interact_pos()).flatten())
+                    .unwrap_or(pointer);
+                min = Self::tearoff_position(min, size, pointer);
+            }
             crate::outside::ask(
                 ctx,
                 crate::outside::Ask {
                     window: window_id,
                     title: self.title.clone(),
+                    tearoff,
                     rect: egui::Rect::from_min_size(min, size),
                     min_size: self.min_size,
                     content_sized: !self.resizable,
@@ -2494,6 +2613,8 @@ const OUTSIDE_ICON: &str = "app-window-filled";
 const INSIDE_ICON: &str = "picture-in-picture-filled";
 /// The size a window had outside the viewer's, kept with the layout.
 pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
+/// The floater's position before the tear-off, kept until it returns inside.
+const TEAROFF_RETURN_POS: &str = "tearoff_return_pos";
 /// The windows that never leave the viewer's. The Dev Toolbox: its tools
 /// read the world under the pointer of the viewer's window and draw over
 /// it.
@@ -3682,6 +3803,11 @@ pub(crate) fn control_font(ui: &egui::Ui, default_size: f32) -> egui::FontId {
         .unwrap_or_else(|| egui::FontId::proportional(default_size))
 }
 
+/// How far the label of a disabled tab fades from `muted_dim` toward the
+/// panel. An opaque blend, not a lower alpha: a translucent label showed
+/// near white in the viewer's text pass.
+const DISABLED_TAB_LABEL: f32 = 0.55;
+
 /// Flat tab strip. Returns true when the selection changed.
 pub fn tabs(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, labels: &[(&str, bool)]) -> bool {
     tabs_row(ui, p, selected, labels, false, false).0
@@ -3788,9 +3914,17 @@ fn tabs_row(
                 };
                 ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, fill);
             }
-            underline(ui, p, &resp, sel, *enabled);
+            // A disabled tab (@showinv's "Outfits", for one) must not pass
+            // for an enabled one: no rule under it, and its label fades into
+            // the surface, well below the muted label of a tab that can be
+            // chosen. A selected one keeps its violet rule, so the current
+            // tab still shows (the Day Cycle tracks during playback), as a
+            // disabled toggled LLButton keeps its selected look.
+            if *enabled || sel {
+                underline(ui, p, &resp, sel, *enabled);
+            }
             let col = if !*enabled {
-                p.muted_dim
+                p.muted_dim.lerp_to_gamma(p.panel, DISABLED_TAB_LABEL)
             } else if sel {
                 p.ink
             } else {
@@ -3803,7 +3937,15 @@ fn tabs_row(
                 font.clone(),
             );
             let left = rect.center().x - galley.size().x / 2.0;
-            paint_row_text(ui.painter(), galley, left, rect.center().y, col);
+            if *enabled {
+                paint_row_text(ui.painter(), galley, left, rect.center().y, col);
+            } else {
+                // The theme's `override_text_color` gives a galley its own
+                // colour, which a fallback colour does not replace: the
+                // faded label is imposed on the shape.
+                let pos = row_text_origin(ui.painter(), &galley, left, rect.center().y);
+                ui.painter().galley_with_override_text_color(pos, galley, col);
+            }
             let resp = resp.on_hover_text(*label);
             if resp.clicked() && !sel {
                 *selected = i;
@@ -5666,5 +5808,149 @@ mod wrapping_tabs_tests {
                 assert_eq!(selected, 5);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tabs_disabled_tests {
+    use super::*;
+    use crate::ui::widgets::elide_tests::Frames;
+
+    /// The colour a label is painted in: an override on the shape, else the
+    /// colour its galley carries (the theme's `override_text_color`), else
+    /// the fallback of the painter call.
+    fn label_color(shapes: &[egui::Shape], label: &str) -> Color32 {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.override_text_color.unwrap_or_else(|| {
+                    let own = t.galley.job.sections[0].format.color;
+                    if own == Color32::PLACEHOLDER { t.fallback_color } else { own }
+                })),
+                _ => None,
+            })
+            .expect("the label is drawn")
+    }
+
+    /// A disabled tab reads as disabled once the theme is applied, as in the
+    /// viewer (its global `override_text_color` once made every label the
+    /// same): its label is opaque, darker than the palette's dim colour and
+    /// than an enabled tab's.
+    #[test]
+    fn a_disabled_tab_label_is_darker_than_an_enabled_one() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut selected = 2usize;
+        let mut shapes = Vec::new();
+        for _ in 0..2 {
+            shapes = frames.shapes(Vec::new(), |ui| {
+                tabs(ui, &p, &mut selected, &[("Aaaa", true), ("Bbbb", false), ("Cccc", true)]);
+            });
+        }
+        let light = |c: Color32| u32::from(c.r()) + u32::from(c.g()) + u32::from(c.b());
+        let enabled = label_color(&shapes, "Aaaa");
+        let disabled = label_color(&shapes, "Bbbb");
+        assert_eq!(disabled.a(), 255, "an opaque label: {disabled:?}");
+        assert!(light(disabled) < light(p.muted_dim), "the disabled label fades: {disabled:?}");
+        assert!(
+            light(disabled) < light(enabled),
+            "darker than an enabled tab: {disabled:?} / {enabled:?}"
+        );
+    }
+
+    /// Where a label's letters are, on screen.
+    fn label_rect(shapes: &[egui::Shape], label: &str) -> egui::Rect {
+        shapes
+            .iter()
+            .find_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.galley.rect.translate(t.pos.to_vec2())),
+                _ => None,
+            })
+            .expect("the label is drawn")
+    }
+
+    /// The rules under the tabs (the 1 or 2 px bars of `underline`) below
+    /// the label `label`, with their colour.
+    fn rules_under(shapes: &[egui::Shape], label: &str) -> Vec<Color32> {
+        let text = label_rect(shapes, label);
+        shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r)
+                    if r.rect.height() <= 2.0
+                        && r.rect.min.y >= text.max.y
+                        && r.rect.min.x <= text.center().x
+                        && r.rect.max.x >= text.center().x =>
+                {
+                    Some(r.fill)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A disabled tab has no rule, unless it is the selected one: that one
+    /// keeps its violet rule, so the current tab still shows when every tab
+    /// is disabled (the Day Cycle tracks during playback), as a disabled
+    /// toggled LLButton keeps its selected look (`mImageDisabledSelected`,
+    /// indra/llui/llbutton.cpp).
+    #[test]
+    fn a_disabled_tab_has_no_rule_unless_it_is_selected() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        for (selected, disabled_rules) in [(0usize, vec![]), (1, vec![p.violet])] {
+            let mut frames = Frames::new();
+            theme.apply(&frames.ctx, 1.0);
+            let mut sel = selected;
+            let mut shapes = Vec::new();
+            for _ in 0..2 {
+                shapes = frames.shapes(Vec::new(), |ui| {
+                    tabs(ui, &p, &mut sel, &labels);
+                });
+            }
+            assert_eq!(rules_under(&shapes, "Bbbb"), disabled_rules, "selected {selected}");
+            assert_eq!(rules_under(&shapes, "Cccc").len(), 1, "an enabled tab keeps its rule");
+        }
+    }
+
+    /// A click on a disabled tab changes nothing; the same click on an
+    /// enabled one selects it.
+    #[test]
+    fn a_disabled_tab_refuses_a_click() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let labels = [("Aaaa", true), ("Bbbb", false), ("Cccc", true)];
+        let mut frames = Frames::new();
+        theme.apply(&frames.ctx, 1.0);
+        let mut sel = 0usize;
+        let shapes = frames.shapes(Vec::new(), |ui| {
+            tabs(ui, &p, &mut sel, &labels);
+        });
+        let click = |frames: &mut Frames, sel: &mut usize, label: &str| {
+            let pos = label_rect(&shapes, label).center();
+            let mut changed = false;
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                frames.shapes(events, |ui| {
+                    changed |= tabs(ui, &p, sel, &labels);
+                });
+            }
+            changed
+        };
+        assert!(!click(&mut frames, &mut sel, "Bbbb"), "the disabled tab refuses the click");
+        assert_eq!(sel, 0);
+        assert!(click(&mut frames, &mut sel, "Cccc"), "an enabled tab takes it");
+        assert_eq!(sel, 2);
     }
 }

@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llfloaterland.cpp, newview/llfloaterland.h,
+//   newview/llfloatermyscripts.cpp, newview/llfloatermyscripts.h,
+//   newview/llfloaterscriptlimits.cpp, newview/llfloaterscriptlimits.h,
+//   newview/llpanelplaceinfo.cpp, newview/llpanelplaceinfo.h,
+//   newview/llpanelplaces.cpp, newview/llpanelplaces.h,
+//   newview/llremoteparcelrequest.cpp, newview/llremoteparcelrequest.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the About Land floater (land.rs): parcel selection and
 //! properties update, access lists, dwell, object owners and returns,
 //! release / deed / pass, purchase (ParcelBuy / ParcelClaim), the estate covenant (EstateCovenantRequest, then
