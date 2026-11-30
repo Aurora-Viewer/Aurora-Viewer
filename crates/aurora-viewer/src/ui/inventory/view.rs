@@ -416,22 +416,35 @@ impl Default for Filters {
         }
     }
 }
-/// The Worn tab lists the worn items themselves, not the links to them
-/// (an outfit's links in Current Outfit, a link in another folder): the
-/// Legacy Viewer's Worn panel filters with `FILTERLINK_EXCLUDE_LINKS`
-/// (LLPanelMainInventory::postBuild's worn panel setup,
-/// indra/newview/llpanelmaininventory.cpp; #5100). Done here rather than as
-/// the tab's default filter, which `Filters::active` would show as a filter
-/// on and Clear would undo; asking for links only still shows them.
-pub(super) fn worn_tab_hides_link(linked: bool, filters: &Filters) -> bool {
-    linked && filters.links != Links::Only
-}
+/// The Worn tab (`tab` 3 of the inventory window).
+pub(super) const WORN_TAB: usize = 3;
 
 impl Filters {
+    /// A tab's own filters before any change: the defaults, but the Worn tab
+    /// leaves the links out, as the Legacy Viewer's Worn panel filters with
+    /// `FILTERLINK_EXCLUDE_LINKS` (LLPanelMainInventory::postBuild,
+    /// indra/newview/llpanelmaininventory.cpp; #5100). Choosing Include or
+    /// Only there shows them, and Clear returns to this.
+    pub fn for_tab(tab: usize) -> Self {
+        let mut filters = Self::default();
+        if tab == WORN_TAB {
+            filters.links = Links::Exclude;
+        }
+        filters
+    }
+
+    /// Something filters the main inventory tab's list.
     pub fn active(&self) -> bool {
+        self.active_in(0)
+    }
+
+    /// Something filters `tab`'s list beyond its own defaults
+    /// ([`Filters::for_tab`]): the Worn tab leaving links out is not a
+    /// filter the user set.
+    pub fn active_in(&self, tab: usize) -> bool {
         self.types != u32::MAX
             || self.permissions != 0
-            || self.links != Links::Include
+            || self.links != Self::for_tab(tab).links
             || self.creator != Creator::All
             || self.age != Age::Any
             || self.always_folders
@@ -870,6 +883,18 @@ impl InventoryPreferences {
             &self.filter_defaults
         } else {
             &self.tab_filter_defaults[tab.min(4) - 1]
+        }
+    }
+
+    /// The filters a tab starts from: its saved ones, or its own defaults
+    /// ([`Filters::for_tab`]) while its slot still holds the plain defaults,
+    /// which only Recent's ever changes (`remember_recent_filters`).
+    pub(super) fn start_filters(&self, tab: usize) -> Filters {
+        let saved = self.filters_for(tab);
+        if *saved == Filters::default() {
+            Filters::for_tab(tab)
+        } else {
+            saved.clone()
         }
     }
 
@@ -1431,7 +1456,7 @@ impl ViewCache {
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
                     }
-                    if tab == 3 && (!query.worn.contains(&original_id) || e.outfit || worn_tab_hides_link(linked, filters)) {
+                    if tab == WORN_TAB && (!query.worn.contains(&original_id) || e.outfit) {
                         return false;
                     }
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -1481,7 +1506,7 @@ impl ViewCache {
                 if age != Age::Any && (e.date <= 0 || if age == Age::Older { e.date > cutoff } else { e.date < cutoff }) {
                     return false;
                 }
-                if tab == 3 && (!query.worn.contains(&original_id) || e.outfit || worn_tab_hides_link(linked, filters)) {
+                if tab == WORN_TAB && (!query.worn.contains(&original_id) || e.outfit) {
                     return false;
                 }
                 if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -2191,31 +2216,55 @@ mod tests {
         cache.results
     }
 
-    /// #5100: the Worn tab lists the worn item, not the links to it, as the
-    /// Legacy Viewer's Worn panel (`FILTERLINK_EXCLUDE_LINKS`), with or
-    /// without a smart search; asking for links only still shows them.
+    /// #5100: the Worn tab's own default leaves the links out, as the Legacy
+    /// Viewer's Worn panel (`FILTERLINK_EXCLUDE_LINKS`); choosing Include or
+    /// Only shows them, an advanced Link rule finds them, and that default is
+    /// not shown as a filter set by the user.
     #[test]
-    fn the_worn_tab_lists_the_worn_item_not_its_links() {
-        for base in [Filters::default(), smart(Vec::new(), false)] {
-            let (mut inv, mut facts) = fixture();
-            let mut link = item(91, id(4), "A older", 100);
-            link.asset_type = 24;
-            link.asset_id = id(10);
-            inv.add_items(vec![link]);
-            facts.worn.insert(id(10));
-            let prefs = InventoryPreferences::default();
-            let shown = search(&inv, &facts, &prefs, &base, 3);
-            assert!(shown.contains(&id(10)), "the worn item is listed: {shown:?}");
-            assert!(!shown.contains(&id(91)), "its link is not: {shown:?}");
-            let links_only = Filters {
-                links: Links::Only,
-                ..base.clone()
-            };
-            assert!(
-                search(&inv, &facts, &prefs, &links_only, 3).contains(&id(91)),
-                "links only still shows the link"
-            );
-        }
+    fn the_worn_tab_leaves_links_out_by_default_and_shows_them_on_request() {
+        use super::super::smart::{Field, Node, Rule};
+        let (mut inv, mut facts) = fixture();
+        let mut link = item(91, id(4), "A older", 100);
+        link.asset_type = 24;
+        link.asset_id = id(10);
+        inv.add_items(vec![link]);
+        facts.worn.insert(id(10));
+        let prefs = InventoryPreferences::default();
+        let worn = Filters::for_tab(WORN_TAB);
+        assert_eq!(worn.links, Links::Exclude);
+        assert!(!worn.active_in(WORN_TAB), "its own default is no filter there");
+        assert!(worn.active_in(0), "the same filters elsewhere are one");
+        assert_eq!(prefs.start_filters(WORN_TAB), worn, "a new window starts from it");
+        let shown = search(&inv, &facts, &prefs, &worn, WORN_TAB);
+        assert!(shown.contains(&id(10)), "the worn item is listed: {shown:?}");
+        assert!(!shown.contains(&id(91)), "its link is not: {shown:?}");
+        let include = Filters {
+            links: Links::Include,
+            ..worn.clone()
+        };
+        assert!(include.active_in(WORN_TAB));
+        let shown = search(&inv, &facts, &prefs, &include, WORN_TAB);
+        assert!(shown.contains(&id(10)) && shown.contains(&id(91)), "Include shows both: {shown:?}");
+        let only = Filters {
+            links: Links::Only,
+            ..worn.clone()
+        };
+        let shown = search(&inv, &facts, &prefs, &only, WORN_TAB);
+        assert!(
+            shown.contains(&id(91)) && !shown.contains(&id(10)),
+            "Only shows the link: {shown:?}"
+        );
+        let link_rule = smart(
+            vec![Node::Rule(Rule {
+                field: Field::Link,
+                ..Rule::default()
+            })],
+            false,
+        );
+        let shown = search(&inv, &facts, &prefs, &link_rule, WORN_TAB);
+        assert!(shown.contains(&id(91)), "an advanced Link rule finds it: {shown:?}");
+        // the other tabs keep including links
+        assert_eq!(Filters::for_tab(0), Filters::default());
     }
 
     #[test]
