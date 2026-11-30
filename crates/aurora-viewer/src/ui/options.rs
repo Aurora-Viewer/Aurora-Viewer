@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences floater: the pages in sections down a sidebar (with the
 //! search of every setting and the modified ones at its top), the page's
 //! tabs, its settings in two columns, the reset of the page at the bottom.
@@ -17,6 +28,7 @@ mod saved_graphics;
 mod scale;
 
 pub(crate) use pages::aurora::{Look, set_all as set_look};
+pub(crate) use pages::graphics::dlss_update_line;
 pub use pages::privacy;
 pub(crate) use pages::sound::{ear_choice, noise_choice};
 pub(crate) use scale::keyboard as scale_keyboard;
@@ -926,6 +938,8 @@ pub enum Folder {
     ChatLogs,
     /// A Legacy Viewer's transcripts, to import.
     LegacyLogs,
+    /// A viewer data or account folder selected for this logged-in resident.
+    LegacyTeleports(uuid::Uuid),
     /// The interface language file (Language and updates): a file, asked
     /// for the same way.
     LanguageFile,

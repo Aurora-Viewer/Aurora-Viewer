@@ -1260,10 +1260,12 @@ import-settings-title = Import settings
 import-texture = Texture
 import-sound = Sound
 import-sound-volume = Import volume
+import-sound-seek = Move the preview playhead
 import-sound-split = Split into pieces
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } pieces · { $first } … { $last }
 import-sound-too-long = Limit: { $limit } s per import. Trim or split the selection.
+import-wav-file-size-limit = WAV file is too large. Maximum size is { $limit } MiB per file.
 import-sound-clipping = Orange peaks exceed the ceiling and will be clipped.
 import-sound-start = Start
 import-sound-end = End
@@ -1292,6 +1294,7 @@ import-done = Imported
 import-cancelled = Canceled
 import-permissions = Upload permissions
 inventory-default-permissions = Default permissions
+build-default-object-permissions-failed = There was a problem saving the default object permissions: { $reason }. Please try setting the default permissions later.
 inventory-default-permissions-help = Modify, Copy and Transfer apply to the next owner. These defaults affect new items only and are saved automatically.
 inventory-default-permissions-creations = Created in Second Life
 inventory-default-permissions-type = Item type
@@ -1305,6 +1308,10 @@ import-upload = Import
 import-cancel-remaining = Cancel remaining
 import-confirm-title = Confirm import
 import-confirm-price = These imports will cost L${ $cost }.
+import-confirm-sound-pieces = { $count ->
+    [one] 1 audio clip will be uploaded.
+   *[other] { $count } audio clips will be uploaded.
+}
 import-confirm-shared-textures = Shared textures will only be uploaded once.
 import-price-unavailable = Price unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.
@@ -1378,6 +1385,7 @@ import-texture-size = Upload size: { $width } × { $height } px
 import-lossless = Lossless compression
 import-strip-alpha = Remove the almost opaque alpha channel
 import-sound-info = { $duration } s · { $channels } channel(s) · { $bits } bits
+import-sound-mp3-info = MP3 · { $duration } s · { $channels } channel(s)
 import-sound-conversion = Upload as mono Vorbis at 44,100 Hz.
 import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] joint
@@ -2555,6 +2563,11 @@ ui-options-dlss-install-restart = Restart now
 ui-options-dlss-install-later = Later
 ui-options-dlss-install-failed = DLSS could not be installed: { $why }
 ui-options-dlss-install-needs-gxx = Building DLSS's library needs g++, which is not installed. Install it, then try again (Debian, Ubuntu: sudo apt install g++; Fedora: sudo dnf install gcc-c++; Arch: sudo pacman -S gcc).
+dlss-update-title = NVIDIA DLSS updated
+dlss-update-failed-title = NVIDIA DLSS not updated
+dlss-update-logout = Restarting logs you out of the world first.
+dlss-update-restart = Restart now
+dlss-update-later = Later
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calms the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free
 ui-options-transparency = Transparency
@@ -9239,6 +9252,12 @@ ui-places-all = All places
 ui-places-all-hint = Landmarks, favorites and places visited
 ui-places-favorites-hint = Drag to change the order of the favorites bar
 ui-places-history = History
+ui-places-legacy-history-import = Import from detected Legacy Viewers
+ui-places-legacy-history-folder = Choose Legacy Viewer folder…
+ui-places-legacy-history-imported-at-login = { $count ->
+    [one] Imported one teleport history place from Legacy Viewers at login.
+   *[other] Imported { $count } teleport history places from Legacy Viewers at login.
+    }
 ui-places-history-hint = Every teleport, newest first
 ui-places-folder-hint = Landmark folder
 ui-places-folders = Landmark folders
@@ -16277,7 +16296,7 @@ ui-options-legacy-lists-help = Adds this account's teleport history, asset black
 ui-options-legacy-lists-button = Import from the Legacy Viewer…
 ui-options-legacy-lists-no-account = Log in to import this account's lists.
 ui-options-legacy-lists-title = Import from the Legacy Viewer
-ui-options-legacy-lists-text = Everything is added to this account's lists and nothing here is removed. What the asset blacklist names leaves the world at once. Importing again brings back what you removed here.
+ui-options-legacy-lists-policy = This window adds the selected lists to this account. Teleport history can also import automatically once, at the first eligible Second Life login. Old teleport visits you removed stay removed. Re-importing the other lists can restore removed entries. Objects on the imported asset blacklist leave the world immediately.
 ui-options-legacy-lists-searching = Looking for the Legacy Viewer's folders…
 ui-options-legacy-lists-none = No Legacy Viewer folder with lists was found for this account.
 ui-options-legacy-lists-teleports = Teleport history ({ $count })
@@ -16445,6 +16464,8 @@ toolbar-location-bar = SLURL address bar
 toolbar-add-from-menu = Add to toolbar
 toolbar-remove-from-menu = Remove from toolbar
 # Build › Edit objects, Create prims and Edit land as toolbar buttons (the menu shows their Ctrl+3/4/5 keys apart)
+toolbar-command-build-focus = Focus camera
+toolbar-command-build-grab = Move objects
 toolbar-command-build-edit = Edit objects
 toolbar-command-build-create = Create prims
 toolbar-command-build-land = Edit land

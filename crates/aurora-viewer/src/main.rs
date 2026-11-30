@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, llrender/llgl.cpp,
+//   newview/llstartup.cpp, newview/llstartup.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer — a Second Life client in Rust (wgpu / Vulkan).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -397,6 +409,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // the browsers stop with the app; their private profiles are removed
     // while the plugins let go of their files
     let restart_vr = app.requested_vr_restart();
+    let restart = app.requested_restart();
     app.leak_session_at_exit();
     drop(app);
     media::private_profile::finish(std::time::Duration::from_secs(8));
@@ -404,18 +417,8 @@ fn run_viewer() -> anyhow::Result<()> {
     result?;
     if let Some(mode) = restart_vr {
         app::restart_with_vr(mode);
-    } else if cfg!(any(windows, target_os = "linux")) && restart_after_dlss_install() {
+    } else if restart {
         app::restart_plain();
     }
     Ok(())
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn restart_after_dlss_install() -> bool {
-    dlss_install::restart_requested()
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn restart_after_dlss_install() -> bool {
-    false
 }

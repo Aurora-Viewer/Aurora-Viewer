@@ -1,3 +1,117 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/alfloaterregiontracker.cpp
+//     Copyright (C) 2014, Alchemy Viewer Project
+//     originally LGPL 2.1 only
+//   newview/animationexplorer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentaccess.cpp,
+//   newview/llagentaccess.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llcallingcard.cpp, llui/llchat.h,
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llexperiencelog.cpp, newview/llexperiencelog.h,
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llfloaterbvhpreview.cpp, newview/llfloaterbvhpreview.h,
+//   newview/llfloaterhoverheight.cpp, newview/llfloaterhoverheight.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, newview/llfollowcam.cpp,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llimview.cpp,
+//   llmessage/llinstantmessage.h, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llnotificationscripthandler.cpp,
+//   newview/llnotificationtiphandler.cpp, newview/llpanelgroupcreate.cpp,
+//   newview/llpanelgroupcreate.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llrecentpeople.cpp,
+//   newview/llrecentpeople.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llslurl.cpp, newview/llslurl.h,
+//   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, newview/llteleporthistory.cpp,
+//   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
+//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
+//   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
+//   newview/llviewerchat.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/llworldmap.cpp
+//     Copyright (C) 2001-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsgrouptitleregionmgr.cpp, newview/fsgrouptitleregionmgr.h,
+//   newview/fskeywords.cpp, newview/fskeywords.h, newview/fslslbridge.cpp,
+//   newview/fslslbridge.h
+//     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsslurl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     originally LGPL 2.1 only
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/app_settings/growl_notifications.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/teleport_strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Viewer-side world model fed by network events.
 
 pub mod animation_log;
@@ -532,6 +646,11 @@ pub struct World {
     /// from the objects like LL's region override cache: a message may come
     /// before its object, and the scene merges them when it builds the faces.
     pub gltf_overrides: HashMap<ObjKey, Arc<[(u8, aurora_assets::material::PbrOverride)]>>,
+    /// Objects that changed key without being removed (old, new), in
+    /// order, until the build tool takes them (`take_rekeyed`): its
+    /// selection follows an object across a border. At most
+    /// [`REKEYS_KEPT`]; a logout drops them with the rest (`reset`).
+    rekeyed: Vec<(ObjKey, ObjKey)>,
     pub chat: VecDeque<ChatLine>,
     /// The origin of each object's chat line (its object and the line's
     /// time), as the Legacy Viewer links each line to its own `objectim`
@@ -1040,6 +1159,10 @@ fn saved_prefix(timestamp: u32) -> String {
 /// OpenSim): a corrupt patch number must not make a land grid of gigabytes.
 pub const MAX_REGION_SIZE: u32 = 4096;
 
+/// Key changes kept for the build tool between two of its frames
+/// (`World::take_rekeyed`): far more than the crossings of a frame.
+const REKEYS_KEPT: usize = 1024;
+
 impl World {
     /// At exit: the objects of the live store and of the regions parked
     /// after a far teleport (`Parked`, kept about 50 s until their
@@ -1136,6 +1259,7 @@ impl World {
             scripted_camera: Default::default(),
             motion_tick: Instant::now(),
             gltf_overrides: HashMap::new(),
+            rekeyed: Vec::new(),
             chat: VecDeque::new(),
             chat_objects: HashMap::new(),
             bubble_chat: Default::default(),
@@ -1575,7 +1699,21 @@ impl World {
             if let Some(sides) = self.gltf_overrides.remove(&old) {
                 self.gltf_overrides.insert(new, sides);
             }
+            self.rekeyed.push((old, new));
         }
+        // only frames in the world take them: none may pile up meanwhile
+        if self.rekeyed.len() > REKEYS_KEPT {
+            let extra = self.rekeyed.len() - REKEYS_KEPT;
+            self.rekeyed.drain(..extra);
+        }
+    }
+
+    /// The objects that changed key since last taken (old, new), in order.
+    /// The build tool takes them every frame in the world: the Legacy
+    /// Viewer keeps the same LLViewerObject, and so its selection, when an
+    /// object changes region (LLViewerObjectList::processObjectUpdate).
+    pub fn take_rekeyed(&mut self) -> Vec<(ObjKey, ObjKey)> {
+        std::mem::take(&mut self.rekeyed)
     }
 
     /// process_kill_object: our avatar is never killed, and neither is what
@@ -2558,7 +2696,7 @@ impl World {
 
     /// Port of LLWorld::clipToVisibleRegions (indra/newview/llworld.cpp,
     /// originally LGPL 2.1). Coordinates here are relative to our main region.
-    fn clip_to_visible_regions(&self, start: Vec3, end: Vec3) -> Vec3 {
+    pub(crate) fn clip_to_visible_regions(&self, start: Vec3, end: Vec3) -> Vec3 {
         let region_at = |p: Vec3| {
             self.regions.values().find_map(|r| {
                 let origin = self.region_offset(r.handle)?;

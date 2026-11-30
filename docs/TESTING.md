@@ -2290,7 +2290,8 @@ the next letters replace it. Click into Description, click the world, then
 that blank stretch again: Description is selected instead. A click on a
 tab, a checkbox or into the field itself does not select the whole line.
 Check both `AURORA_DEMO_BUILD_STYLE=aurora` and `legacy`. A read-only name
-(no modify right) selects the same way and does not change when typed on.
+(no modify right) is not focused by that click, nor is a Name scrolled out
+of view.
 Compare with `floater_tools.xml` and `panel_fs_tools_texture.xml`: the compact tool
 block ends with linked-part navigation, Link/Unlink and the ruler on one row;
 counters sit directly above the five tabs. General places sale before permissions.
@@ -3979,7 +3980,14 @@ grid.
   new place and size at once (#3369). A linkset's root prim instead shows a
   report at once. Capture at 719, 723 and 760.
 - `zoom`: scales down to 50%; `hidden`: hides the HUDs; `media`: shows the
-  local test page on the centre HUD.
+  local test page on the centre HUD. `media-scale`: the same page, the HUD
+  enlarged with the HUD key + wheel at frame 720 (161%), then its Click
+  button clicked where it is drawn at frames 880–900 (#4111). Capture at
+  frame 950: the page has the focus and its button reads "Clicked!". The
+  log line `demo HUD media-scale click` gives the page's coordinates under
+  the cursor and the object's own pick there: they must be the same
+  (before the fix the page was clicked as if the HUD had kept its size,
+  and the button missed). Needs the media plugins.
 - `scale`: five wheel notches with the HUD key (frame 720), on a
   HUD without Modify / Move permissions; outline and percentage until frame
   840. `scale-ctrl`, `scale-key`, `scale-secondary` use Ctrl, B or the
@@ -4987,7 +4995,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TERRAIN_CROSSING=1` | Two render-origin crossings preserving the transition position (#2335) |
 | `AURORA_DEMO_PARCEL_VISIBILITY=<mode>` | Parcel content isolation and same-owner neighbours |
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
-| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a worn emitter, or particle load |
+| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, or particle load |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
 | `AURORA_DEMO_PBR_METAL=1` | White PBR metal, polished to rough, and a cube with an occlusion map |
@@ -5265,7 +5273,7 @@ both open states and the selection count. Capture at frame 620.
   front of a blurred background, no staircase on a blurred foreground's
   edge. `:debug` paints the circle of confusion: near red, far blue, sharp
   grey.
-- **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy`**: wind streaks of the
+- **`AURORA_DEMO_PARTICLES=wind|smoke|both|legacy|…`**: wind streaks of the
   motorbike and parameters of the smoke script received through compressed
   updates, in front of a dark panel; extended glow format (`legacy`:
   wind without glow), default soft texture of the particles offline.
@@ -5288,6 +5296,14 @@ both open states and the selection count. Capture at frame 620.
   billboards (#1049). Its texture is a band of links along u: the chain
   must be one unbroken line, a row of short crossbars (dashes) is the
   texture turned 90° on each segment (#1924).
+  `track`: two ribbon emitters in front of the panel whose links drift away
+  along the ground and fade from teal to nothing. A ribbon is as wide as its
+  x scale along its emitter's Z axis, wherever the camera is: the first
+  emitter has that axis across the ground, so its track lies flat on it, 5 cm
+  up, like skid marks; the second is upright, and the same ribbon stands as a
+  low fence 1 m up. Both keep their place when the camera moves around them.
+  A track that is missing, that stands half in the ground or that turns with
+  the camera is a ribbon drawn facing the camera (#4995).
   `load`: instead, 32 more fountains in a circle around the plaza,
   that is about 4,000 live particles, to measure the `p_part_*` parts
   of the profile (combine with `AURORA_DEMO_STREAM=<n>` for the
@@ -7258,7 +7274,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
-| `AURORA_DEMO_KEYWORDS=1\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound; or the preferences' settings, the lines sent again and again |
+| `AURORA_DEMO_KEYWORDS=1\|sets\|prefs` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again |
 | `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
@@ -7355,7 +7371,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LAND=<tab>[:role][:classic]` | "About Land" on a page or a tab, as owner, officer, member or visitor |
 | `AURORA_DEMO_LAND_PRIMS=<used>[,<step>]` | Objects of the demo parcel, which increase with each answer |
 | `AURORA_DEMO_REGION=overview\|manage\|people[:role][:preview][:compact][:section][:pending][:ask-…]` | "Region / Estate" as estate owner, manager or resident |
-| `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:admin\|:identity\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
+| `AURORA_DEMO_GROUP_PROFILE=<scenario>[:members\|:invite\|:notices\|:compose\|:sent\|:admin\|:identity\|:land\|:experiences][:no-links][:classic][:wide][:second]` | Group profile window, as a member, officer, owner or guest, in either look; `:second` adds another group's window (Northern Wolves) |
 | `AURORA_DEMO_GROUPS=many\|150` | More than 50 group memberships for the Conversations group picker; `150` fills the list to the grid's most, for copying a notice to many groups |
 | `AURORA_DEMO_ACTIVE_GROUP=none` | Starts the demo session with no active group (active group nil) |
 | `AURORA_DEMO_GROUP_CREATE=form\|cost\|refused\|limit\|created[:classic]` | "Create a group" window and its simulated server |
@@ -7364,7 +7380,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LAND_MODERATION=menu\|none\|freeze\|eject\|eject-ban\|estate-menu\|estate-kick\|estate-home\|estate-ban` | "Freeze" and "Eject" of a resident on our land, and the estate's "Kick", "Teleport home" and "Ban" |
 | `AURORA_DEMO_GOD=1` | Admin status (Advanced › Request Admin Status) granted |
 | `AURORA_DEMO_PLACE=<place>` | "Places" on a place profile |
-| `AURORA_DEMO_PLACES=<tab>[:wide,open,classic,narrow,utc,local,links]` or `history-big` / `history:n=<count>` | "Places" on a tab, with layout, time-zone or landmark-link fixtures; `history-big` seeds thousands of history rows (#2955) |
+| `AURORA_DEMO_PLACES=<tab>[:wide,open,classic,narrow,utc,local,links,import-menu]` or `history-big` / `history:n=<count>` | "Places" on a tab with demo fixtures; `history-big` seeds thousands of history rows (#2955) |
 | `AURORA_DEMO_LANDMARK=<mode>` | "Create landmark" window, or the lit landmark star |
 | `AURORA_DEMO_PLACE_WINDOW=1` | Place profiles in separate windows |
 | `AURORA_DEMO_TP_CONFIRM=<origin>` | Teleport confirmation on screen |
@@ -8868,7 +8884,7 @@ failure. Grid validation and any paid upload are performed by the human.
   letters of the nearest resident's user name (the log's `demo mention:`
   line): the rest of their first name and a space follow, selected; capture
   frame 620.
-- **`AURORA_DEMO_KEYWORDS=1|prefs`**: keyword alerts on for the run, never saved
+- **`AURORA_DEMO_KEYWORDS=1|sets|prefs`**: keyword alerts on for the run, never saved
   (the two keywords of `demo-keywords-words`, "party, builders" in English,
   "fête, constructeurs" in French; colour change and sound on), with the
   Conversations window open on the nearby chat. A resident says a line
@@ -8881,7 +8897,11 @@ failure. Grid validation and any paid upload are performed by the human.
   a "Keyword alert". `AURORA_DEMO_OPTIONS=3:keywords` opens Preferences ›
   Chat on the group (it shows the saved settings, not the run's). `prefs`
   keeps the settings of Preferences › Chat › Keyword alerts, to try them by
-  hand, and sends the same five lines again every 1200 frames.
+  hand, and sends the same five lines again every 1200 frames. `sets` is
+  `1` with Tess and Nova in a Family contact set that colours their chat
+  text green (in memory only, from frame 60): their keyword lines must
+  still be orange, the keyword colour winning as in LLViewerChat::getChatColor
+  (#3879), and Tess's line without a keyword green.
 - **`AURORA_DEMO_IM_ANNOUNCE=1|prefs`**: from frame 700, every 600 frames
   (about ten seconds at 60 fps), Nova then Tess in turn start typing an IM
   to us (IM_TYPING_START), and send it 300 frames later. `1` turns on
@@ -11424,7 +11444,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   opens the classic window (the Legacy Viewer's eight tabs) on the tab of
   the section asked (`terrain`: Terrain, `scripts` or `interventions`:
   Debug, `people`: Access, none: Region).
-- **`AURORA_DEMO_GROUP_PROFILE=1|member|officer|owner|guest[:members|:invite|:notices|:compose|:admin|:identity|:land|:experiences][:no-links][:classic][:wide][:second]`**:
+- **`AURORA_DEMO_GROUP_PROFILE=1|member|officer|owner|guest[:members|:invite|:notices|:compose|:sent|:admin|:identity|:land|:experiences][:no-links][:classic][:wide][:second]`**:
   the group profile, as after a click on the group or the owner in "About
   Land". A simulated group server (`demo_group.rs`) answers the members
   (1,248, five of them online), roles, role pairs, titles and notices of
@@ -11472,7 +11492,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   a copyable and transferable item dragged from the inventory attaches,
   a no-copy one or a worn attachment is refused, and "Send to 1,248
   members" adds the notice to the list and brings it back as a group
-  notice in the notification center.
+  notice in the notification center. `:sent` (for example
+  `officer:sent`) opens a new notice too, sends "Build night on Friday" at
+  frame 640 and clicks the row it adds, as a resident does right after
+  sending (#4325): the notice reads at once as it was sent (subject,
+  message, our name), never "Loading…"; capture after frame 660. Refresh
+  asks the list again (the demo server's has no copy of it, the grid's
+  has, under its own id).
   `:land` opens the "Land and L$" tab (`:land-details` and `:land-sales`
   on those pages of the accounts): 4,608 m² in use out of 5,120 given,
   two parcels (Sandbox on Aurora Demo, Workshop on the sandbox region)
@@ -11694,7 +11720,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `unknown`: a region for which nobody answers (error after 10 s);
   `landmark`: the profile of a landmark; `history`: that of an entry of the
   teleport history.
-- **`AURORA_DEMO_PLACES=favorites|landmarks|history[:wide,open,classic,narrow,utc,local,links]`**: the Favorites
+- **`AURORA_DEMO_PLACES=favorites|landmarks|history[:wide,open,classic,narrow,utc,local,links,import-menu]`**: the Favorites
   and Landmarks folders of the demo (with a subfolder) and a teleport
   history over several months. In Aurora's look (Preferences › Aurora ›
   Places), `:wide` opens the window at 1040 × 640 (the rail of sources and
@@ -11702,6 +11728,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   narrow row opens in place); `:wide,open` does both. The demo's favourite
   of the lagoon is a copy of its landmark (same asset): one place with a
   lit star.
+  `history:import-menu` opens the compact History gear with the Legacy Viewer import options visible.
+  Use `history:wide,import-menu` to see the gear in place of the wide History sort control.
+  It uses the demo history and does not scan local viewer profiles.
   `:links` replaces that lagoon favorite with an inventory link to the
   original landmark (#3595). It stays in Favorites and the favorites bar;
   its profile, map and teleport use the lagoon's asset. Combine with
@@ -16275,7 +16304,8 @@ their grid coordinates (`1000,1003`).
   viewer did not ask for (`begun by the simulator`); its steps:
   TeleportStart, each TeleportProgress with its text, TeleportFinish, the
   new region's circuit (`UseCircuitCode sent`, or `already open for … s` when
-  it was a neighbour, and whether it was acknowledged), `circuit … up`
+  it was a neighbour, whether it was acknowledged, then `UseCircuitCode sent
+  again … TeleportFinish`), `circuit … up`
   (UseCircuitCode acknowledged), the seed capability asked and its reply
   (number of capabilities and time, or the error), `event queue … started`
   and its first event, EstablishAgentCommunication, CompleteAgentMovement
@@ -16299,8 +16329,13 @@ their grid coordinates (`1000,1003`).
   after 30 s.
 - `region link:` lines, as they happen: EnableSimulator,
   EstablishAgentCommunication, UseCircuitCode sent, circuit up (or not
-  acknowledged), event queue started or given up, DisableSimulator, circuit
-  closed (with how long it was open). Inside a timeline they are steps too.
+  acknowledged), UseCircuitCode sent again (an EnableSimulator or a
+  TeleportFinish for a circuit already open), event queue started or given
+  up, DisableSimulator, circuit closed (with how long it was open). Inside a
+  timeline they are steps too. Without `AURORA_PROFILE`,
+  `RUST_LOG=info,aurora_net::session=debug` still writes each
+  `UseCircuitCode sent again to region <handle>` and each event of the
+  queues.
 - The demo's remote teleport (`AURORA_DEMO_TP=remote`) writes a timeline
   with its simulated steps only (no simulator: no messages).
 

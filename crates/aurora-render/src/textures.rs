@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimage.cpp, newview/llterrainpaintmap.cpp,
+//   newview/llterrainpaintmap.h, newview/llviewertexture.cpp,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainF.glsl
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bindless texture table, pooled into texture pages.
 //!
 //! Draw records reference textures by slot, a stable `u32`. Textures of the

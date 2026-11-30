@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, llappearance/llavatarappearance.cpp,
+//   llappearance/llavatarappearance.h,
+//   llappearance/llavatarappearancedefines.cpp,
+//   llappearance/llavatarappearancedefines.h, newview/llviewerassetupload.cpp,
+//   newview/llviewerassetupload.h, newview/llviewertexlayer.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Our own bakes, on a grid that does not bake avatars (OpenSim): the
 //! viewer composes them, uploads them and sends the appearance itself, as
 //! the Legacy Viewer does when a region has no central baking

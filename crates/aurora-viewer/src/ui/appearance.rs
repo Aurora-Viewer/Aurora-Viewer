@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llcofwearables.cpp, newview/llcofwearables.h,
+//   newview/llinventoryfunctions.cpp, newview/lloutfitgallery.cpp,
+//   newview/lloutfitgallery.h, newview/lloutfitslist.cpp,
+//   newview/lloutfitslist.h, newview/llpaneloutfitedit.cpp,
+//   newview/llpaneloutfitedit.h, newview/llpaneloutfitsinventory.cpp,
+//   newview/llpaneloutfitsinventory.h, newview/llpanelwearing.cpp,
+//   newview/llpanelwearing.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llsidepanelappearance.cpp, newview/llsidepanelappearance.h,
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Appearance floater, following LLSidepanelAppearance, LLPanelOutfitsInventory,
 //! LLOutfitGallery and LLPanelOutfitEdit (Firestorm indra/newview, LGPL 2.1).
 

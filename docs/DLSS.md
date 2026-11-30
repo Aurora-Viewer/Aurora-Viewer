@@ -20,6 +20,31 @@ setup script next to the viewer: `dlss-setup.sh` on Linux,
 `dlss-setup.ps1` on Windows. From a source checkout, run them from the
 `scripts` folder.
 
+## Build it yourself
+
+DLSS is not in the published downloads. To use it, build the viewer with the
+`dlss` feature, for your own use. You need an NVIDIA RTX card (frame
+generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
+on Windows, the Visual Studio C++ build tools. On Linux, see first
+[Installing on Linux](LINUX.md#building-from-source).
+
+```powershell
+git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
+cd aurora-viewer
+git checkout v0.9.14
+cargo build --release -p aurora-viewer --features aurora-viewer/dlss
+./target/release/aurora-viewer.exe
+```
+
+On Linux the viewer is `./target/release/aurora-viewer`. Then choose
+**NVIDIA DLSS** in Preferences › Graphics › Anti-aliasing and follow
+**Accept and install** (below).
+
+- **Keep your build for yourself:** do not redistribute it. The licence
+  permission needed to distribute a viewer with DLSS is not in place.
+- **Do not use the viewer's Update on your own build:** it installs the
+  official package, without DLSS. Take the new version's tag and build again.
+
 ## Install
 
 **From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
@@ -141,7 +166,10 @@ the SDK's. Its output goes to `update.log` in the folder. The new
 sl-ngx is used from the next start; until then the viewer runs with the
 one it loaded. Preferences › Graphics › Anti-aliasing says it under
 **Frame generation**: being built, built (restart to use it), or why not.
-The update never shows NVIDIA's licence: when the SDK's licence differs
+Once it has finished, with DLSS chosen, a dialog says it too, once per
+run: built, with **Restart now** (the viewer quits as usual, logging out
+first in the world, and starts again) or **Later**; or not built, with
+what to run. The update never shows NVIDIA's licence: when the SDK's licence differs
 from the one you accepted, it stops with status 3, and you run
 `./dlss-setup.sh` to read it.
 

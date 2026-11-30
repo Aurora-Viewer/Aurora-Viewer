@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Graphics (panel_preferences_graphics1.xml and its
 //! advanced floater): the level of the whole, then quality, light, the sky,
 //! reflections and Aurora's water, the image (anti-aliasing, tone mapping,
@@ -2106,8 +2117,9 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
 }
 
 /// Preferences' line on sl-ngx's update for this viewer
-/// (`aurora_render::dlss_update`), if there is one to say.
-fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
+/// (`aurora_render::dlss_update`), if there is one to say; the dialog the
+/// update opens says it too (app.rs).
+pub(crate) fn dlss_update_line(update: &aurora_render::DlssUpdate) -> Option<String> {
     use aurora_i18n::tr;
     use aurora_render::DlssUpdate;
     let script = aurora_render::DLSS_SETUP;

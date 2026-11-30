@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lltoolbar.cpp, llui/lltoolbar.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The widths of a toolbar's buttons, after LLToolBar::updateLayoutAsNeeded
 //! (indra/llui/lltoolbar.cpp, originally LGPL 2.1) and Firestorm's layout
 //! styles: each button its own width, all the width of the widest, or the

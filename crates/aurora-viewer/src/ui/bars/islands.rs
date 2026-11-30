@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llpanelpresetscamerapulldown.cpp,
+//   newview/llpanelpresetscamerapulldown.h,
+//   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
+//   llui/llstatgraph.cpp, llui/llstatgraph.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's top bar: glass islands laid over the world instead of a
 //! full-width band (variant A of the bars mockup the human validated). From
 //! the left: the Aurora menu, the bug report (when shown), the place
@@ -594,6 +610,11 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         menu::context_menu_of_button(status, p, |ui| {
             if part == AccountPart::Status {
                 super::status_menu(ui, p, st.status, action);
+                // the balance block beside it is not drawn while the balance
+                // is hidden: its switch stays reachable here, not only in
+                // Preferences
+                menu::separator(ui, p);
+                super::balance_switch(ui, p, st, action);
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
                 super::balance_menu(ui, p, st, action);
@@ -621,6 +642,13 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         Some((egui::RectAlign::BOTTOM_START, 10.0)),
         |ui| {
             status_menu_body(ui, p, st.status, action);
+            // the left click too, a switch like the rows above it: a hidden
+            // balance has no block of its own to click (#5257)
+            menu::separator(ui, p);
+            let mut shown = st.show_balance;
+            if menu::toggle(ui, p, "coin-filled", aurora_i18n::tr!("ui-bars-show-balance"), &mut shown) {
+                *action = BarAction::ShowBalance(shown);
+            }
         },
     );
     status.on_hover_text(status_tip(&st.status));
@@ -1410,6 +1438,7 @@ pub(crate) mod tests {
             parcel_icons: Vec::new(),
             local_env: false,
             env_keys: Default::default(),
+            toggles: Default::default(),
             double_click: Default::default(),
             quickjump: false,
             friends_only: false,

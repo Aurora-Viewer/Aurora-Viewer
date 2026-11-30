@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llpartdata.cpp, llmessage/llpartdata.h,
+//   llprimitive/lltextureentry.cpp, llprimitive/lltextureentry.h,
+//   llui/llurlentry.cpp, newview/llagent.cpp, newview/llagent.h,
+//   newview/llimprocessing.cpp, newview/llviewermenu.cpp,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/teleport_strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Offline demo scene (`AURORA_DEMO=1`): a synthetic region fed through the
 //! same event path as the network, used to test rendering without a grid.
 
@@ -783,6 +801,32 @@ fn leash_particles(target: Uuid) -> Vec<u8> {
     out[part + 4..part + 6].copy_from_slice(&(((3.5 * 256.0) as u16).to_le_bytes())); // max age
     out[part + 6..part + 14].copy_from_slice(&[226, 232, 240, 255, 226, 232, 240, 255]);
     out[part + 14..part + 18].copy_from_slice(&[(0.07 * 32.0) as u8, (2.5 * 32.0) as u8, (0.07 * 32.0) as u8, (2.5 * 32.0) as u8]);
+    out
+}
+
+/// Track script (legacy block): a ribbon dropped link by link at the emitter
+/// and carried away from it by `accel`, as a vehicle driving away from its
+/// skid marks lays them. A ribbon is as wide as its x scale along the
+/// emitter's Z axis: with that axis across the ground, the track is flat on
+/// it (#4995). It fades from teal to nothing along its length.
+fn track_particles(accel: Vec3) -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let sfix16 = |v: f32| (((v + 256.0) * 128.0) as u16).to_le_bytes();
+    let mut out = fountain_particles();
+    out[0..4].copy_from_slice(&0xA0E0_0003u32.to_le_bytes()); // crc
+    out[4..8].copy_from_slice(&0u32.to_le_bytes()); // source flags
+    out[8] = LL_PART_SRC_PATTERN_DROP;
+    out[23] = 1; // particles per burst
+    for (i, v) in accel.to_array().into_iter().enumerate() {
+        out[30 + i * 2..32 + i * 2].copy_from_slice(&sfix16(v));
+    }
+    out[36..52].copy_from_slice(TEX_LEASH_CHAIN.as_bytes());
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_RIBBON_MASK | LL_PART_INTERP_COLOR_MASK | LL_PART_EMISSIVE_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 4..part + 6].copy_from_slice(&(((3.5 * 256.0) as u16).to_le_bytes())); // max age
+    out[part + 6..part + 14].copy_from_slice(&[94, 234, 212, 255, 94, 234, 212, 0]);
+    out[part + 14..part + 18].copy_from_slice(&[(0.4 * 32.0) as u8, (2.5 * 32.0) as u8, (0.4 * 32.0) as u8, (2.5 * 32.0) as u8]);
     out
 }
 
@@ -6384,6 +6428,7 @@ pub fn events() -> Vec<NetEvent> {
                 || (mode == "smoke" && wind)
                 || (mode == "legacy" && !wind)
                 || mode == "leash"
+                || mode == "track"
                 || (mode == "worn" && wind)
             {
                 continue;
@@ -6444,6 +6489,29 @@ pub fn events() -> Vec<NetEvent> {
             collar.particles = aurora_net::objects::ParticleUpdate::Set(leash_particles(target));
             add(collar);
             id += 1;
+        }
+        if mode == "track" {
+            // two emitters whose links drift away along -y: the first has
+            // its Z axis across the ground (a track flat on it, 5 cm up),
+            // the second is upright (the same ribbon standing as a fence)
+            for (x, z, rot) in [
+                (136.0, 0.05, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2)),
+                (137.5, 1.0, Quat::IDENTITY),
+            ] {
+                let mut emitter = prim(
+                    id,
+                    Vec3::new(x, 129.0, ground + z),
+                    rot,
+                    Vec3::splat(0.1),
+                    boxp,
+                    te(teal, 0, true, 0.0),
+                    ExtraParams::default(),
+                    "",
+                );
+                emitter.particles = aurora_net::objects::ParticleUpdate::Set(track_particles(Vec3::new(0.0, -1.5, 0.0)));
+                add(emitter);
+                id += 1;
+            }
         }
     }
     // particle fountain at the plaza center (legacy 86-byte particle block)
@@ -10973,6 +11041,24 @@ mod particle_tests {
         assert_eq!(d.part.flags & ps::LL_PART_RIBBON_MASK, ps::LL_PART_RIBBON_MASK);
         assert_eq!(d.part.max_age, 3.5);
         assert_eq!(d.part.start_scale, glam::Vec2::new(0.0625, 2.5));
+    }
+
+    #[test]
+    fn demo_track_is_a_ribbon_that_drifts_away_and_fades() {
+        use aurora_prim::particles as ps;
+        let d = ps::parse(&track_particles(Vec3::new(0.0, -1.5, 0.0))).expect("track particle data");
+        assert_eq!(d.pattern, ps::LL_PART_SRC_PATTERN_DROP);
+        assert_eq!(d.burst_part_count, 1);
+        assert_eq!(d.part_accel, Vec3::new(0.0, -1.5, 0.0));
+        assert!(d.target_id.is_nil());
+        assert_eq!(d.part_image_id, TEX_LEASH_CHAIN);
+        let wanted = ps::LL_PART_RIBBON_MASK | ps::LL_PART_INTERP_COLOR_MASK;
+        assert_eq!(d.part.flags & wanted, wanted);
+        // (it stays where it is laid: it neither follows the source nor a target)
+        assert_eq!(d.part.flags & (ps::LL_PART_FOLLOW_SRC_MASK | ps::LL_PART_TARGET_POS_MASK), 0);
+        assert_eq!(d.part.max_age, 3.5);
+        assert_eq!(d.part.start_scale.x, 0.375);
+        assert_eq!((d.part.start_color[3], d.part.end_color[3]), (1.0, 0.0));
     }
 
     #[test]

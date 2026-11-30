@@ -2098,6 +2098,8 @@ struct Bench {
     location_hidden: bool,
     net_stats: bool,
     save_to_contents: bool,
+    /// The L$ balance hidden (`show_balance` off).
+    balance_hidden: bool,
     /// Each frame starts with the app's: the bars composed, the chat and
     /// import controls added, the gaps made one (`App::ui` before the
     /// toolbar).
@@ -2135,6 +2137,7 @@ impl Default for Bench {
             location_hidden: false,
             net_stats: false,
             save_to_contents: false,
+            balance_hidden: false,
             compose: false,
         }
     }
@@ -2199,6 +2202,7 @@ impl Bench {
         status.conversation_thumbnails = self.conversation_count;
         status.net_stats = self.net_stats;
         status.save_to_contents = self.save_to_contents;
+        status.show_balance = !self.balance_hidden;
         if self.compose {
             self.settings.compose_top();
             self.settings.compose_chat(&layout);
@@ -3689,6 +3693,92 @@ fn separate_chrome_controls_keep_their_native_actions_on_every_edge() {
                 }
             }
         }
+    }
+}
+
+/// The balance hidden, its block is not drawn outside the bars' edit mode
+/// and has no right click left: the online status block's right and left
+/// clicks show it again, as the Legacy Viewer's status bar menu does,
+/// instead of Preferences only.
+#[test]
+fn a_hidden_balance_is_shown_again_from_the_status_block() {
+    for classic in [false, true] {
+        let mut bench = Bench {
+            native_top: true,
+            classic,
+            balance_hidden: true,
+            screen: Vec2::new(1920.0, 1080.0),
+            ..Default::default()
+        };
+        bench.settings.compose_top();
+        for command in ["bar_balance", "bar_status"] {
+            bench.state.pending = Some(Edit::Insert(Bar::Top, bars::top::button(command, ""), 0));
+            bench.state.commit(&Layout::default(), &mut bench.settings);
+        }
+        for _ in 0..4 {
+            bench.frame(Vec::new());
+        }
+        let balance = bench.ctx.read_response(bars::tool_button_id("bar_balance"));
+        assert!(
+            balance.is_none_or(|balance| !balance.rect.is_positive()),
+            "the hidden balance is not drawn, classic={classic}"
+        );
+        let point = bench
+            .ctx
+            .read_response(bars::tool_button_id("bar_status"))
+            .expect("status block")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            bench.frame(vec![
+                egui::Event::PointerMoved(point),
+                egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        let switch = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("ui-bars-show-balance"))
+            .unwrap_or_else(|| panic!("Show the L$ balance in the status block's menu, classic={classic}"))
+            .1
+            .center();
+        bench.pointer(switch, Some(true));
+        bench.pointer(switch, Some(false));
+        assert!(
+            matches!(bench.action, bars::BarAction::ShowBalance(true)),
+            "the switch shows the balance again, classic={classic}"
+        );
+        // the left click's status menu has it too
+        bench.action = bars::BarAction::None;
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        bench.pointer(point, Some(true));
+        bench.pointer(point, Some(false));
+        for _ in 0..3 {
+            bench.frame(Vec::new());
+        }
+        let switch = bench
+            .text
+            .iter()
+            .find(|(text, _)| text == aurora_i18n::tr!("ui-bars-show-balance"))
+            .unwrap_or_else(|| panic!("Show the L$ balance in the status block's left click, classic={classic}"))
+            .1
+            .center();
+        bench.pointer(switch, Some(true));
+        bench.pointer(switch, Some(false));
+        assert!(
+            matches!(bench.action, bars::BarAction::ShowBalance(true)),
+            "the left click's switch shows the balance again, classic={classic}"
+        );
     }
 }
 

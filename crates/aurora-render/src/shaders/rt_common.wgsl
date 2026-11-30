@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llface.cpp, newview/llface.h, llprimitive/lltextureanim.cpp,
+//   llprimitive/lltextureanim.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llvovolume.cpp,
+//   newview/llvovolume.h, newview/pipeline.cpp,
+//   newview/app_settings/shaders/class1/deferred/shadowAlphaMaskF.glsl,
+//   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // What the ray-traced passes share (rt_shadows.rs): the scene's tables as
 // a ray's hit reads them, the placement of a vertex as the vertex shaders
 // place it (object.wgsl `placed_model`: palette times inverse bind, blended
