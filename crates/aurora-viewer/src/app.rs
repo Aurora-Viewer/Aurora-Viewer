@@ -26593,12 +26593,19 @@ impl ApplicationHandler for App {
         // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
         // yet are dropped, apart from the disk cache writes; the others run
         // and are waited for. The decodes running take milliseconds.
-        self.scene.jobs.finish_for_exit(Duration::from_secs(5));
+        let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
         // prepared, or a reply Blender does not read, can take longer.
         if !self.blender_live.close_for_exit(Duration::from_secs(3)) {
             log::warn!("the LiveMesh preview was still closing at exit");
+        }
+        // A job still running after the wait may hold the staging memory:
+        // one reference left to the process, so that its last drop, and the
+        // device's command pools with it, cannot happen on the job's thread
+        // during `exit`.
+        if !jobs_done && let Some(gfx) = &self.gfx {
+            std::mem::forget(gfx.renderer.staging_pool());
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
