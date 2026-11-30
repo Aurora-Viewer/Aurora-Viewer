@@ -3088,7 +3088,7 @@ fn part_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mask: wgpu::
 
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
-use pipeline_batch::Resolve as _;
+use pipeline_batch::{Resolve as _, ResolveOr as _};
 #[cfg(test)]
 #[path = "part_tests.rs"]
 mod part_tests;
@@ -4205,14 +4205,22 @@ type LeanKey = (u32, Option<wgpu::TextureFormat>, bool, bool);
 /// an M2 Pro, and on M3 and later Apple GPUs a shader the driver's compiler
 /// crashes on failed every pipeline compiling beside it, the full ones
 /// included: a black window (#4945's crash, reported on this PR on an M4
-/// Max). The frames draw with the full shader meanwhile, the same image, and
-/// keep it when a lean pipeline is refused (`pipeline_batch::checked`).
+/// Max). The frames draw with the full shader meanwhile, the same image. A
+/// lean pipeline refused (`pipeline_batch::checked`) draws with the full
+/// shader's in its place, the others as made; when one of the full set is
+/// refused too, none is taken.
 /// Taken only if the pipelines in use are still those it was made for.
 struct LeanBuild {
     key: LeanKey,
     started: std::time::Instant,
-    /// The pipelines, or none when a lean one was refused.
+    /// The pipelines, or none when one of the full set was refused too.
     done: std::sync::mpsc::Receiver<Option<Pipelines>>,
+}
+
+/// Whether `label` names a lean scene pipeline (`make_pipelines`: "… lean
+/// v<variant>", "… lean v<variant> c<class>").
+fn lean_label(label: &str) -> bool {
+    label.contains(" lean v")
 }
 
 /// What a worker thread made for ray tracing: the ray tracer, or the parts
@@ -6278,18 +6286,21 @@ impl Backend {
                     pipe(PipeDesc {
                         gbuf,
                         constants: &lean_opaque[v],
+                        label: &format!("opaque lean v{}", v + 1),
                         ..base("opaque lean", "vs_main", g("fs_opaque", "fs_opaque_g"))
                     }),
                     pipe(PipeDesc {
                         cull: None,
                         gbuf,
                         constants: &lean_opaque[v],
+                        label: &format!("opaque 2s lean v{}", v + 1),
                         ..base("opaque 2s lean", "vs_main", g("fs_opaque", "fs_opaque_g"))
                     }),
                     pipe(PipeDesc {
                         a2c: samples > 1,
                         gbuf,
                         constants: &lean_mask[v],
+                        label: &format!("mask lean v{}", v + 1),
                         ..base("mask lean", "vs_main", g("fs_mask", "fs_mask_g"))
                     }),
                     pipe(PipeDesc {
@@ -6297,6 +6308,7 @@ impl Backend {
                         cull: None,
                         gbuf,
                         constants: &lean_mask[v],
+                        label: &format!("mask 2s lean v{}", v + 1),
                         ..base("mask 2s lean", "vs_main", g("fs_mask", "fs_mask_g"))
                     }),
                 ]
@@ -6313,18 +6325,21 @@ impl Backend {
                         pipe(PipeDesc {
                             gbuf,
                             constants: &lean_opaque_material[v][c],
+                            label: &format!("opaque lean v{} c{}", v + 1, c + 1),
                             ..base("opaque lean material", "vs_main", g("fs_opaque", "fs_opaque_g"))
                         }),
                         pipe(PipeDesc {
                             cull: None,
                             gbuf,
                             constants: &lean_opaque_material[v][c],
+                            label: &format!("opaque 2s lean v{} c{}", v + 1, c + 1),
                             ..base("opaque 2s lean material", "vs_main", g("fs_opaque", "fs_opaque_g"))
                         }),
                         pipe(PipeDesc {
                             a2c: samples > 1,
                             gbuf,
                             constants: &lean_mask_material[v][c],
+                            label: &format!("mask lean v{} c{}", v + 1, c + 1),
                             ..base("mask lean material", "vs_main", g("fs_mask", "fs_mask_g"))
                         }),
                         pipe(PipeDesc {
@@ -6332,6 +6347,7 @@ impl Backend {
                             cull: None,
                             gbuf,
                             constants: &lean_mask_material[v][c],
+                            label: &format!("mask 2s lean v{} c{}", v + 1, c + 1),
                             ..base("mask 2s lean material", "vs_main", g("fs_mask", "fs_mask_g"))
                         }),
                     ]
@@ -6485,6 +6501,7 @@ impl Backend {
                         depth_write: false,
                         depth_compare: static_compare,
                         constants: plain,
+                        label: &format!("blend lean v{}", v + 1),
                         ..base("blend lean", "vs_main", "fs_blend")
                     }),
                     sided_pipe(PipeDesc {
@@ -6493,6 +6510,7 @@ impl Backend {
                         depth_write: true,
                         depth_compare: wgpu::CompareFunction::Greater,
                         constants: early,
+                        label: &format!("blend rigged lean v{}", v + 1),
                         ..base("blend rigged lean", "vs_main", "fs_blend")
                     }),
                     sided_pipe(PipeDesc {
@@ -6501,6 +6519,7 @@ impl Backend {
                         depth_write: false,
                         depth_compare: wgpu::CompareFunction::GreaterEqual,
                         constants: early,
+                        label: &format!("blend rigged colour lean v{}", v + 1),
                         ..base("blend rigged colour lean", "vs_main", "fs_blend")
                     }),
                 ]
@@ -6526,6 +6545,7 @@ impl Backend {
                         depth_write: false,
                         depth_compare: static_compare,
                         constants: &lean_blend_material_constants[v][class],
+                        label: &format!("blend lean v{} c{}", v + 1, class + 1),
                         ..base("blend lean material", "vs_main", "fs_blend")
                     })
                 })
@@ -7454,6 +7474,22 @@ impl Backend {
             },
         );
         let mut done = batch.run(device);
+        let opaque = opaque.resolve(&mut done);
+        let opaque_2s = opaque_2s.resolve(&mut done);
+        let mask = mask.resolve(&mut done);
+        let mask_2s = mask_2s.resolve(&mut done);
+        let blend = blend.resolve(&mut done);
+        let blend_depth = blend_depth.resolve(&mut done);
+        let blend_depth_color = blend_depth_color.resolve(&mut done);
+        // A lean pipeline refused in a checked run (`start_lean_build`):
+        // the full shader's in its place, made with the same state but for
+        // the override constants (`ResolveOr`)
+        let scene_full = [opaque.clone(), opaque_2s.clone(), mask.clone(), mask_2s.clone()];
+        let blend_full = [blend.clone(), blend_depth.clone(), blend_depth_color.clone()];
+        let lean_made = lean_scene.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| scene_full.clone())));
+        let lean_material = lean_material.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| [(); 3].map(|_| scene_full.clone()))));
+        let lean_blend = lean_blend.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| blend_full.clone())));
+        let lean_blend_material = lean_blend_material.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| [(); 3].map(|_| blend.clone()))));
         Pipelines {
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
@@ -7469,23 +7505,23 @@ impl Backend {
             pre_terrain: pre_terrain.resolve(&mut done),
             pre_terrain_normal: pre_terrain_normal.resolve(&mut done),
             pre_terrain_msaa: pre_terrain_msaa.resolve(&mut done),
-            opaque: opaque.resolve(&mut done),
-            opaque_2s: opaque_2s.resolve(&mut done),
-            mask: mask.resolve(&mut done),
-            mask_2s: mask_2s.resolve(&mut done),
-            lean: lean_scene.resolve(&mut done),
-            lean_blend: lean_blend.resolve(&mut done),
-            lean_blend_material: lean_blend_material.resolve(&mut done),
-            lean_material: lean_material.resolve(&mut done),
+            opaque,
+            opaque_2s,
+            mask,
+            mask_2s,
+            lean: lean_made,
+            lean_blend,
+            lean_blend_material,
+            lean_material,
             water: water.resolve(&mut done),
             water_unclipped: water_unclipped.resolve(&mut done),
             water_mask: water_mask.resolve(&mut done),
             water_exclusion: water_exclusion.resolve(&mut done),
-            blend: blend.resolve(&mut done),
+            blend,
             blend_late: blend_late.resolve(&mut done),
-            blend_depth: blend_depth.resolve(&mut done),
+            blend_depth,
             blend_depth_mask: blend_depth_mask.resolve(&mut done),
-            blend_depth_color: blend_depth_color.resolve(&mut done),
+            blend_depth_color,
             blend_depth_opaque: blend_depth_opaque.resolve(&mut done),
             blend_depth_solid: blend_depth_solid.resolve(&mut done),
             blend_depth_fringe: blend_depth_fringe.resolve(&mut done),
@@ -9171,27 +9207,40 @@ impl Backend {
                     true,
                 )
             };
-            let (scene, mut refused) = pipeline_batch::checked(false, make);
-            if crate::scene_variant::refuse_lean() {
-                refused.push("AURORA_SCENE_VARIANT=refuse".to_owned());
-            }
+            let (scene, refused) = pipeline_batch::checked(false, make);
             let scene = if refused.is_empty() {
                 Some(scene)
             } else {
                 drop(scene);
                 log::error!(
-                    "lean scene pipelines: {} refused, the full scene shader stays; each made alone to name the one at fault",
+                    "lean scene pipelines ({samples} sample(s), G-buffer {}): {} refused; each made alone to name the ones at fault",
+                    if gbuf.is_some() { "on" } else { "off" },
                     refused.len()
                 );
                 // one after another: a compiler crash then fails only the
                 // pipeline that caused it (the log names it, for a fix in
-                // the shader as #4945's)
-                let (_, alone) = pipeline_batch::checked(true, make);
-                log::error!(
-                    "lean scene pipelines refused when made alone: {}",
-                    if alone.is_empty() { "none".to_owned() } else { alone.join(", ") }
-                );
-                None
+                // the shader as #4945's), and the set made so takes the
+                // full shader's pipeline in the place of each one refused
+                // (`ResolveOr`)
+                let (scene, alone) = pipeline_batch::checked(true, make);
+                if alone.is_empty() {
+                    log::error!("lean scene pipelines refused when made alone: none; the lean set is used");
+                    Some(scene)
+                } else if alone.iter().all(|label| lean_label(label)) {
+                    log::error!(
+                        "lean scene pipelines refused when made alone: {}; those draw with the full scene shader, the other lean pipelines are used",
+                        alone.join(", ")
+                    );
+                    Some(scene)
+                } else {
+                    // (a pipeline of the full set refused too: none of this
+                    // set is taken, the frames keep the one in use)
+                    log::error!(
+                        "lean scene pipelines refused when made alone: {}; the full scene shader stays",
+                        alone.join(", ")
+                    );
+                    None
+                }
             };
             // (refused once no longer wanted: dropped)
             let _ = tx.send(scene);
@@ -18082,6 +18131,31 @@ mod tests {
         // the lights of the frame's list, their falloff kept
         assert_eq!(u.lights[0].color_falloff, [0.1, 0.05, 0.025, 0.75]);
         assert_eq!(u.lights[1].color_falloff, [1.0, 1.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn the_lean_labels_name_the_lean_pipelines_only() {
+        // as make_pipelines labels them, and as the refusal test names them
+        for label in [
+            "mask lean v1",
+            "mask 2s lean v3",
+            "opaque lean v2 c1",
+            "blend rigged colour lean v4",
+            "blend lean v1 c3",
+        ] {
+            assert!(lean_label(label), "{label}");
+        }
+        for label in [
+            "mask",
+            "mask 2s",
+            "opaque",
+            "blend rigged",
+            "blend lean",
+            "mask lean material",
+            "terrain pbr",
+        ] {
+            assert!(!lean_label(label), "{label}");
+        }
     }
 
     #[test]

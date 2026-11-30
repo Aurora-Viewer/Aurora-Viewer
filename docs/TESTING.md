@@ -13953,7 +13953,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
-| `AURORA_SCENE_VARIANT=full\|refuse` | Metal: the scene pass's full shader and generic pipelines, as on Vulkan, instead of the specialised ones; `refuse` makes the lean ones, then refuses them as a failed compile |
+| `AURORA_SCENE_VARIANT=full\|refuse` | Metal: the scene pass's full shader and generic pipelines, as on Vulkan, instead of the specialised ones; `refuse` refuses four lean ones as a failed compile: they draw with the full shader, the others lean |
 | `AURORA_LIST_INDEX=0` or `check` | Draw lists that walk all the objects as before, or check of their index |
 | `AURORA_TEXTURE_TODO=0` or `check` | Texture streaming that walks every texture as before, or check of its to-do list |
 | `AURORA_CPU_ATTACH=1` | Worn objects and rigged meshes placed by the sync, without the GPU anchors |
@@ -14106,11 +14106,17 @@ What the inventory must show with these scenarios:
   set (`lean scene pipelines ready in … ms`); until then the frames draw
   with the full shader (`scene_lean=0%`). A lean pipeline the driver refuses
   (on M3 and later Macs, a shader Apple's compiler crashes on, as in #4945)
-  leaves the full shader drawing: the log says `lean scene pipelines: N
-  refused`, then makes them one after another and names the ones at fault
-  (`refused when made alone: …`). `AURORA_SCENE_VARIANT=refuse` refuses
-  them once made, as such a failure would: the window must draw as with
-  `full`, no `scene variant` line in the log, and no second attempt. For a start with an
+  draws with the full shader's pipeline: the log says `lean scene pipelines
+  (… sample(s), G-buffer …): N refused`, then makes them one after another,
+  names the ones at fault (`refused when made alone: …`, the labels giving
+  the variant `v1`–`v4` and the material class `c1`–`c3`) and uses that
+  set, the refused ones replaced; only when a pipeline of the full set is
+  refused too does the full shader stay for everything.
+  `AURORA_SCENE_VARIANT=refuse` takes as refused the four lean pipelines
+  Apple's compiler failed on before their fix (`mask lean v1`, `mask 2s lean
+  v1`, `mask lean v3`, `mask 2s lean v3`): the log names those four twice,
+  then `lean scene pipelines ready` and a `scene variant` line follow, and
+  the masked faces draw as without the variable. For a start with an
   empty Metal shader cache, as after an update, change a constant of
   `object.wgsl` on disk and launch with `AURORA_DEMO_WATER_SHADERS=1`. The
   log also says when the variant changes, and why (`scene variant …`). No

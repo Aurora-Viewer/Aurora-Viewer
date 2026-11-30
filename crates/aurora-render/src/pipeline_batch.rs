@@ -19,7 +19,8 @@
 //! crash of the compiler (`MTLCompilerService`, #4945) fails every pipeline
 //! compiling beside it (`XPC_ERROR_CONNECTION_INTERRUPTED`), so a parallel
 //! run names the victims too: a `serial` one makes them one after another,
-//! and names the ones at fault.
+//! and names the ones at fault. [`ResolveOr`] then takes another pipeline
+//! (the full shader's) in the place of each one refused.
 
 use super::{PipeDesc, make_pipeline};
 use std::cell::RefCell;
@@ -88,10 +89,10 @@ impl Job<'_> {
 }
 
 impl Job<'_> {
-    /// [`Job::make`] in error scopes of its own: the label of a pipeline
-    /// wgpu refused (an internal error: the driver's compiler failed; or a
-    /// validation error) noted in `check`, and said in the log.
-    fn make_checked(&self, device: &wgpu::Device, check: &Check) -> wgpu::RenderPipeline {
+    /// [`Job::make`] in error scopes of its own, and whether wgpu refused
+    /// it (an internal error: the driver's compiler failed; or a validation
+    /// error): its label then noted in `check`, and said in the log.
+    fn make_checked(&self, device: &wgpu::Device, check: &Check) -> (wgpu::RenderPipeline, bool) {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let made = self.make(device);
@@ -100,12 +101,15 @@ impl Job<'_> {
         for e in internal.iter().chain(&invalid) {
             log::error!("pipeline '{}' refused: {}", self.desc.label, crate::main_thread::error_text(e));
         }
-        if (internal.is_some() || invalid.is_some())
-            && let Ok(mut refused) = check.refused.lock()
-        {
-            refused.push(self.desc.label.clone());
+        let tested = crate::scene_variant::refused_for_test(&self.desc.label);
+        if tested {
+            log::error!("pipeline '{}' refused: AURORA_SCENE_VARIANT=refuse", self.desc.label);
         }
-        made
+        let refused = internal.is_some() || invalid.is_some() || tested;
+        if refused && let Ok(mut labels) = check.refused.lock() {
+            labels.push(self.desc.label.clone());
+        }
+        (made, refused)
     }
 }
 
@@ -157,11 +161,11 @@ impl<'a> Batch<'a> {
     pub(super) fn run(self, device: &wgpu::Device) -> Done {
         let jobs = self.jobs.into_inner();
         let started = Instant::now();
-        let made: Vec<OnceLock<wgpu::RenderPipeline>> = jobs.iter().map(|_| OnceLock::new()).collect();
+        let made: Vec<OnceLock<(wgpu::RenderPipeline, bool)>> = jobs.iter().map(|_| OnceLock::new()).collect();
         let check = CHECK.with(|c| c.borrow().clone());
         let make = |job: &Job<'_>| match &check {
             Some(check) => job.make_checked(device, check),
-            None => job.make(device),
+            None => (job.make(device), false),
         };
         // (a serial check makes every one on this thread, below)
         let workers = if check.as_ref().is_some_and(|c| c.serial) {
@@ -210,12 +214,20 @@ impl<'a> Batch<'a> {
             jobs.len(),
             started.elapsed().as_secs_f64() * 1000.0
         );
-        Done(made.into_iter().map(OnceLock::into_inner).collect())
+        let (made, refused) = made
+            .into_iter()
+            .map(|m| m.into_inner().map_or((None, false), |(p, r)| (Some(p), r)))
+            .unzip();
+        Done { made, refused }
     }
 }
 
-/// What a batch made, each taken once by its slot.
-pub(super) struct Done(Vec<Option<wgpu::RenderPipeline>>);
+/// What a batch made, each taken once by its slot, and which of them wgpu
+/// refused (in a [`checked`] run).
+pub(super) struct Done {
+    made: Vec<Option<wgpu::RenderPipeline>>,
+    refused: Vec<bool>,
+}
 
 /// A slot, or a value holding slots, turned into what the batch made.
 pub(super) trait Resolve {
@@ -226,7 +238,7 @@ pub(super) trait Resolve {
 impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
-        done.0[self.0].take().expect("a batch's slot is taken once, after its run")
+        done.made[self.0].take().expect("a batch's slot is taken once, after its run")
     }
 }
 
@@ -250,6 +262,33 @@ impl<T: Resolve> Resolve for Option<T> {
     type Out = Option<T::Out>;
     fn resolve(self, done: &mut Done) -> Self::Out {
         self.map(|t| t.resolve(done))
+    }
+}
+
+/// [`Resolve`], with `instead` (of the same shape) taken in the place of
+/// each pipeline wgpu refused in a [`checked`] run: the lean scene
+/// pipelines a compiler fails on are drawn with the full shader's, which
+/// differ from them in their override constants only.
+pub(super) trait ResolveOr: Resolve {
+    fn resolve_or(self, done: &mut Done, instead: &Self::Out) -> Self::Out;
+}
+
+impl ResolveOr for Slot {
+    fn resolve_or(self, done: &mut Done, instead: &wgpu::RenderPipeline) -> wgpu::RenderPipeline {
+        let refused = done.refused.get(self.0).copied().unwrap_or(false);
+        let made = self.resolve(done);
+        if refused { instead.clone() } else { made }
+    }
+}
+
+impl<T: ResolveOr, const N: usize> ResolveOr for [T; N] {
+    fn resolve_or(self, done: &mut Done, instead: &[T::Out; N]) -> Self::Out {
+        let mut n = 0;
+        self.map(|t| {
+            let out = t.resolve_or(done, &instead[n]);
+            n += 1;
+            out
+        })
     }
 }
 
@@ -359,6 +398,22 @@ mod tests {
             assert_eq!(made.len(), 3);
             assert_eq!(refused, vec!["bad".to_owned()], "serial: {serial}");
         }
+        // made one at a time, the refused one takes the pipeline given in
+        // its place, and only it (`ResolveOr`)
+        let instead = make_pipeline(&device, &module, &layout, plain("instead", "fs"));
+        let (made, refused) = checked(true, || {
+            let batch = Batch::default();
+            let slots = [
+                batch.add(&module, &layout, plain("good 1", "fs")),
+                batch.add(&module, &layout, plain("bad", "fs_missing")),
+                batch.add(&module, &layout, plain("good 2", "fs")),
+            ];
+            let mut done = batch.run(&device);
+            slots.resolve_or(&mut done, &[instead.clone(), instead.clone(), instead.clone()])
+        });
+        assert_eq!(refused, vec!["bad".to_owned()]);
+        assert!(made[1] == instead);
+        assert!(made[0] != instead && made[2] != instead);
         // outside a check, a batch notes nothing (and leaves no check behind)
         let (_, refused) = checked(false, || ());
         assert!(refused.is_empty());

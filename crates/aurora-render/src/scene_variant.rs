@@ -25,9 +25,10 @@
 //!
 //! `AURORA_SCENE_VARIANT=full` keeps the full variant and the generic
 //! pipelines on Metal too (the lean ones are then not made), for a
-//! comparison. `AURORA_SCENE_VARIANT=refuse` makes them, then refuses them
-//! as if the driver's compiler had failed on one (`refuse_lean`): the full
-//! shader must stay.
+//! comparison. `AURORA_SCENE_VARIANT=refuse` makes them, then takes the
+//! ones Apple's compiler for M3 and later GPUs failed on before PR #4687's
+//! fix as refused (`refused_for_test`): those must draw with the full
+//! shader, the other lean pipelines as made.
 
 /// Debug views (`debug_view`, common.wgsl): the low byte of
 /// `frame.light_mode.z`.
@@ -130,11 +131,19 @@ fn forced_full() -> bool {
     forced_full_from(variable())
 }
 
-/// `AURORA_SCENE_VARIANT=refuse`: the lean pipelines refused once made, as
-/// when the driver's compiler fails on one (`LeanBuild` in renderer.rs).
-pub(crate) fn refuse_lean() -> bool {
-    refuse_from(variable())
+/// `AURORA_SCENE_VARIANT=refuse`: whether the pipeline of `label`, made in
+/// a checked batch (`pipeline_batch::checked`), is taken as refused, as when
+/// the driver's compiler fails on it (`LeanBuild` in renderer.rs).
+pub(crate) fn refused_for_test(label: &str) -> bool {
+    refuse_from(variable()) && REFUSED_FOR_TEST.contains(&label)
 }
+
+/// The pipelines `AURORA_SCENE_VARIANT=refuse` refuses: the classic sky's
+/// lean masked ones not specialised to a material class, those Apple's
+/// shader compiler for M3 and later GPUs failed on ("Failed to encode")
+/// before both kinds of local lights went into one walk (object.wgsl
+/// `ll_local_classic_lean`).
+const REFUSED_FOR_TEST: [&str; 4] = ["mask lean v1", "mask 2s lean v1", "mask lean v3", "mask 2s lean v3"];
 
 fn refuse_from(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "refuse")
@@ -180,6 +189,8 @@ mod tests {
         assert!(refuse_from(Some("refuse")));
         assert!(!refuse_from(Some("full")));
         assert!(!refuse_from(None));
+        // the labels it refuses are those the lean set gives (renderer.rs)
+        assert!(REFUSED_FOR_TEST.iter().all(|l| l.contains(" lean v") && !l.contains(" c")));
     }
 
     #[test]
