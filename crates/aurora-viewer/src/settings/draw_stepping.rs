@@ -83,13 +83,18 @@ pub const FLOOR_INTERVALS: u32 = 2;
 
 /// After a step back, the distance that was too heavy is not tried again
 /// for this long (no up and down every few seconds). Each new step back
-/// from that same distance doubles it, up to [`CEILING_HOLD_MAX`].
+/// from that same distance doubles it.
 pub const CEILING_HOLD: Duration = Duration::from_secs(60);
 
-/// The longest a distance found too heavy waits: 16 minutes (60 s doubled
-/// four times), so that a place heavy at the user's distance settles a
-/// level under it and still tries it again now and then.
-pub const CEILING_HOLD_MAX: Duration = Duration::from_secs(16 * 60);
+/// The steps step back at most this many times in a stay; a heavy run
+/// after that ends them at the user's distance, where Autotune, paused
+/// while they climb, takes over (maintainer review of 2026-11-29). Three:
+/// a burst of objects on arrival can be heavy once or twice on the way,
+/// and three step backs from one distance already spend seven minutes on
+/// it (60 + 120 + 240 s of [`CEILING_HOLD`] doubling) — a place still
+/// heavy after that is heavy for good, which is Autotune's to tune, not
+/// the climb's to wait out with Autotune paused.
+pub const STEP_BACKS_MAX: u32 = 3;
 
 /// What the last finished frame was doing. Absent GPU times count as fast:
 /// the first frames, a photo being drawn, a frame with no new measure
@@ -177,6 +182,8 @@ pub struct Stepping {
     pub heavy_since: Option<Instant>,
     /// The last distance found too heavy.
     pub ceiling: Option<Ceiling>,
+    /// The step backs so far ([`STEP_BACKS_MAX`]).
+    pub step_backs: u32,
 }
 
 /// Starts the steps (or starts them over, keeping the user's value of steps
@@ -196,6 +203,7 @@ pub fn start(current: Option<Stepping>, draw_distance: f32, now: Instant) -> (St
             changed: now,
             heavy_since: None,
             ceiling: None,
+            step_backs: 0,
         },
         step,
     )
@@ -238,7 +246,9 @@ pub enum Tick {
 /// - nothing while teleporting (`TELEPORT_NONE` in the Legacy Viewer);
 /// - a frame heavy for [`HEAVY_HOLD`] halves the distance (not under 32 m),
 ///   and that distance waits [`CEILING_HOLD`] before it is tried again,
-///   twice as long after each new step back from it ([`CEILING_HOLD_MAX`]);
+///   twice as long after each new step back from it; once the steps have
+///   stepped back [`STEP_BACKS_MAX`] times, a heavy run ends them at the
+///   user's distance instead, for Autotune;
 /// - the distance doubles, up to the user's, at most every [`MIN_GAP`] while
 ///   the arrival is quiet and the frames are fast; with one of the two busy
 ///   (objects still arriving, or a slow but not heavy frame), at most every
@@ -260,9 +270,12 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
     if heavy && s.step > FIRST_STEP {
         let since = s.heavy_since.unwrap_or(now);
         if now.saturating_duration_since(since) >= HEAVY_HOLD {
+            if s.step_backs >= STEP_BACKS_MAX {
+                return Tick::End(s.user);
+            }
             let value = (s.step * 0.5).max(FIRST_STEP);
             let hold = match s.ceiling {
-                Some(c) if c.level == s.step => (c.hold * 2).min(CEILING_HOLD_MAX),
+                Some(c) if c.level == s.step => c.hold * 2,
                 _ => CEILING_HOLD,
             };
             return Tick::Step(
@@ -275,6 +288,7 @@ pub fn tick(s: Stepping, draw_distance: f32, enabled: bool, teleporting: bool, l
                         until: now + hold,
                         hold,
                     }),
+                    step_backs: s.step_backs + 1,
                     ..s
                 },
                 value,
@@ -487,37 +501,38 @@ mod tests {
     }
 
     #[test]
-    fn a_distance_heavy_on_the_way_waits_longer_each_time() {
+    fn a_distance_heavy_on_the_way_waits_longer_each_time_then_the_steps_end() {
         let t0 = Instant::now();
         let (s, dd) = start(None, 256.0, t0);
-        // heavy from 128 m, fast under it
+        // heavy from 128 m, fast under it: under the user's 256 m for good
         let scene = |dd: f32| if dd >= 128.0 { load(0, 120.0, 60.0) } else { load(0, 8.0, 2.0) };
         let (mut s, mut dd) = (s, dd);
         let mut holds = Vec::new();
         let mut t = Duration::ZERO;
-        while t <= Duration::from_secs(3600) {
+        let end = loop {
+            assert!(t <= Duration::from_secs(3600), "the steps end");
             match at(s, dd, true, false, scene(dd), t0 + t) {
                 Tick::Wait => {}
                 Tick::Hold(next) => s = next,
                 Tick::Step(next, value) => {
                     if value < s.step {
                         holds.push(next.ceiling.expect("a ceiling").hold);
+                        assert_eq!(next.step_backs, s.step_backs + 1);
                     }
                     (s, dd) = (next, value);
                 }
-                Tick::End(_) => panic!("never reaches the user's distance"),
+                Tick::End(value) => break (value, t),
             }
             t += FRAME;
-        }
-        // each step back from 128 m doubles the wait, up to its cap: 7 tries
-        // in an hour, where a fixed 60 s would make about 60
+        };
+        // each step back from 128 m doubles the wait; after the third, the
+        // next heavy run ends the steps and gives the user's distance back,
+        // for Autotune, instead of a fourth wait with Autotune paused
         let min = Duration::from_secs(60);
-        assert_eq!(
-            holds,
-            [min, min * 2, min * 4, min * 8, min * 16, CEILING_HOLD_MAX, CEILING_HOLD_MAX]
-        );
-        assert_eq!(CEILING_HOLD_MAX, min * 16);
-        assert_eq!(dd, 64.0, "a level under the heavy one");
+        assert_eq!(holds, [min, min * 2, min * 4]);
+        assert_eq!(holds.len() as u32, STEP_BACKS_MAX);
+        assert_eq!(end.0, 256.0);
+        assert!(end.1 < Duration::from_secs(10 * 60), "about 7 minutes: {:?}", end.1);
     }
 
     #[test]
@@ -679,6 +694,7 @@ mod tests {
             changed: t0,
             heavy_since: None,
             ceiling: None,
+            step_backs: 0,
         };
         let stepped = Settings {
             draw_distance: 64.0,

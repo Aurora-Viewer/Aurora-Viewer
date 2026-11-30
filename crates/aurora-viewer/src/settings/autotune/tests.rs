@@ -757,6 +757,68 @@ fn autotune_writes_again_once_the_steps_reach_the_users_distance() {
 }
 
 #[test]
+fn autotune_writes_again_once_the_steps_give_up_on_a_heavy_distance() {
+    use crate::settings::draw_stepping::{Load, STEP_BACKS_MAX, Tick, begin, tick};
+    let mut s = Settings {
+        draw_distance: 256.0,
+        draw_distance_stepping: true,
+        ..Settings::default()
+    };
+    let t0 = Instant::now();
+    begin(&mut s, t0).expect("on");
+    // heavy from 128 m with 256 m saved: the climb never reaches the user's
+    // distance, so after its step backs it ends there and Autotune, paused
+    // until then, tunes the distance with the rest
+    let scene = |dd: f32| Load {
+        waiting: 0,
+        gpu_ms: Some(if dd >= 128.0 { 120.0 } else { 8.0 }),
+        shadow_ms: Some(if dd >= 128.0 { 60.0 } else { 2.0 }),
+    };
+    let mut backs = 0;
+    let mut t = Duration::ZERO;
+    while let Some(steps) = s.draw_stepping {
+        assert!(t <= Duration::from_secs(3600), "the steps end");
+        match tick(
+            steps,
+            s.draw_distance,
+            true,
+            false,
+            scene(s.draw_distance),
+            Duration::from_secs(20),
+            t0 + t,
+        ) {
+            Tick::Wait => {}
+            Tick::Hold(next) => s.draw_stepping = Some(next),
+            Tick::Step(next, value) => {
+                if value < s.draw_distance {
+                    backs += 1;
+                }
+                s.draw_stepping = Some(next);
+                s.draw_distance = value;
+            }
+            Tick::End(value) => {
+                s.draw_stepping = None;
+                s.draw_distance = value;
+            }
+        }
+        t += Duration::from_millis(100);
+    }
+    assert_eq!(backs, STEP_BACKS_MAX);
+    assert_eq!(s.draw_distance, 256.0, "the user's distance given back");
+    let mut h = Hold::new(&s);
+    let max_avatars = s.max_avatars;
+    h.write(
+        &mut s,
+        Tuned {
+            draw_distance: 96.0,
+            max_avatars,
+        },
+    );
+    assert_eq!(s.draw_distance, 96.0, "Autotune writes again");
+    assert_eq!(h.user(&s).draw_distance, 256.0);
+}
+
+#[test]
 fn a_level_chosen_while_it_runs_is_the_users_even_at_the_tuned_values() {
     let mut s = Settings {
         draw_distance: 256.0,
