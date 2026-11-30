@@ -416,6 +416,17 @@ impl Default for Filters {
         }
     }
 }
+/// The Worn tab lists the worn items themselves, not the links to them
+/// (an outfit's links in Current Outfit, a link in another folder): the
+/// Legacy Viewer's Worn panel filters with `FILTERLINK_EXCLUDE_LINKS`
+/// (LLPanelMainInventory::postBuild's worn panel setup,
+/// indra/newview/llpanelmaininventory.cpp; #5100). Done here rather than as
+/// the tab's default filter, which `Filters::active` would show as a filter
+/// on and Clear would undo; asking for links only still shows them.
+pub(super) fn worn_tab_hides_link(linked: bool, filters: &Filters) -> bool {
+    linked && filters.links != Links::Only
+}
+
 impl Filters {
     pub fn active(&self) -> bool {
         self.types != u32::MAX
@@ -1420,7 +1431,7 @@ impl ViewCache {
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
                     }
-                    if tab == 3 && (!query.worn.contains(&original_id) || e.outfit) {
+                    if tab == 3 && (!query.worn.contains(&original_id) || e.outfit || worn_tab_hides_link(linked, filters)) {
                         return false;
                     }
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -1470,7 +1481,7 @@ impl ViewCache {
                 if age != Age::Any && (e.date <= 0 || if age == Age::Older { e.date > cutoff } else { e.date < cutoff }) {
                     return false;
                 }
-                if tab == 3 && (!query.worn.contains(&original_id) || e.outfit) {
+                if tab == 3 && (!query.worn.contains(&original_id) || e.outfit || worn_tab_hides_link(linked, filters)) {
                     return false;
                 }
                 if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -2178,6 +2189,33 @@ mod tests {
         let mut cache = ViewCache::default();
         cache.search(inv, inv.root, "", prefs, filters, tab, None, facts, facts.agent, 1000);
         cache.results
+    }
+
+    /// #5100: the Worn tab lists the worn item, not the links to it, as the
+    /// Legacy Viewer's Worn panel (`FILTERLINK_EXCLUDE_LINKS`), with or
+    /// without a smart search; asking for links only still shows them.
+    #[test]
+    fn the_worn_tab_lists_the_worn_item_not_its_links() {
+        for base in [Filters::default(), smart(Vec::new(), false)] {
+            let (mut inv, mut facts) = fixture();
+            let mut link = item(91, id(4), "A older", 100);
+            link.asset_type = 24;
+            link.asset_id = id(10);
+            inv.add_items(vec![link]);
+            facts.worn.insert(id(10));
+            let prefs = InventoryPreferences::default();
+            let shown = search(&inv, &facts, &prefs, &base, 3);
+            assert!(shown.contains(&id(10)), "the worn item is listed: {shown:?}");
+            assert!(!shown.contains(&id(91)), "its link is not: {shown:?}");
+            let links_only = Filters {
+                links: Links::Only,
+                ..base.clone()
+            };
+            assert!(
+                search(&inv, &facts, &prefs, &links_only, 3).contains(&id(91)),
+                "links only still shows the link"
+            );
+        }
     }
 
     #[test]
