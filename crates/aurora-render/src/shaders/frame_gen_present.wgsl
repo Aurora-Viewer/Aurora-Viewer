@@ -1,10 +1,15 @@
-// Frame generation's presentation (prototype): the generated or the real
-// frame copied to the swapchain image. The generated frame takes the
-// interface of the real frame after it where the two differ (the
-// interface drawn over the scene), as the SDK's inpainting does with a
-// HUD-less backbuffer (ffx_frameinterpolation_inpainting.h,
-// CalculateStaticContentFactor; FidelityFX SDK 1.1.4, MIT, see NOTICE.md).
-// Every input holds the window's 8-bit sRGB-encoded values as they are.
+// FSR frame generation's presentation (frame_gen_present.rs): the
+// generated or the real frame copied to the swapchain image. The generated
+// frame takes the real frame's pixel wherever the interface drew (the real
+// frame differs there from its scene before the interface: elsewhere they
+// are the same image, copied twice), as DLSS frame generation's mix does
+// (dlss_fg_mix.wgsl). The SDK blends by how much they differ
+// (ffx_frameinterpolation_inpainting.h, CalculateStaticContentFactor),
+// which left faint interface pixels (text edges, glass, a name tag fading
+// with distance) partly generated: weaker in the generated frames than in
+// the real ones, the name tags flickered while the camera moved (seen on
+// the grid, 2026-11-29). Every input holds the window's 8-bit sRGB-encoded
+// values as they are.
 
 struct Present {
     // 1 when the swapchain image is sRGB: the values are decoded, the
@@ -42,11 +47,6 @@ fn to_target(raw: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(select(raw, linear_from_srgb(raw), pr.srgb_target != 0u), 1.0);
 }
 
-fn min_divided_by_max(a: f32, b: f32) -> f32 {
-    let m = max(a, b);
-    return select(0.0, min(a, b) / m, m != 0.0);
-}
-
 @fragment
 fn fs_real(in: VsOut) -> @location(0) vec4<f32> {
     return to_target(textureLoad(real_tex, vec2<i32>(in.pos.xy), 0).rgb);
@@ -55,18 +55,9 @@ fn fs_real(in: VsOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_gen(in: VsOut) -> @location(0) vec4<f32> {
     let p = vec2<i32>(in.pos.xy);
-    var color = textureLoad(gen_tex, p, 0).rgb;
-    let scene = textureLoad(scene_tex, p, 0).rgb;
     let real = textureLoad(real_tex, p, 0).rgb;
-    if (any(abs(scene - real) > vec3<f32>(0.0))) {
-        let a = linear_from_srgb(scene);
-        let b = linear_from_srgb(real);
-        let f = clamp(vec3<f32>(
-            (1.0 - min_divided_by_max(a.r, b.r)) / 0.1,
-            (1.0 - min_divided_by_max(a.g, b.g)) / 0.1,
-            (1.0 - min_divided_by_max(a.b, b.b)) / 0.1,
-        ), vec3<f32>(0.0), vec3<f32>(1.0));
-        color = mix(color, real, max(f.x, max(f.y, f.z)));
+    if (any(real != textureLoad(scene_tex, p, 0).rgb)) {
+        return to_target(real);
     }
-    return to_target(color);
+    return to_target(textureLoad(gen_tex, p, 0).rgb);
 }

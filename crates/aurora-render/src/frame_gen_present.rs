@@ -3,8 +3,8 @@
 //!
 //! The renderer draws each frame offscreen (`target`, three images in
 //! turn). At its end the render thread composes the generated frame with
-//! the interface of the real one (`shaders/frame_gen_present.wgsl`, the
-//! SDK's HUD-less inpainting) into a second offscreen image and hands both
+//! the interface of the real one (`shaders/frame_gen_present.wgsl`: the
+//! real pixel wherever the interface drew) into a second offscreen image and hands both
 //! to the pacing thread, which copies them to the swapchain in turn:
 //!
 //! - vertical sync (Fifo): one after the other at once; the swapchain shows
@@ -146,7 +146,7 @@ pub(crate) fn open_with_present_queue(
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PresentU {
+pub(crate) struct PresentU {
     srgb_target: u32,
     pad: [u32; 3],
 }

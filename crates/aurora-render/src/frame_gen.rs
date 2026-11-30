@@ -1415,7 +1415,7 @@ impl FrameGen {
 mod tests {
     use super::*;
 
-    /// Both shaders validate with no optional capability, and write to
+    /// The shaders validate with no optional capability, and write to
     /// SPIR-V and MSL one entry point at a time, as wgpu writes them; the
     /// uniforms' sizes are the WGSL structs'.
     #[test]
@@ -1423,6 +1423,11 @@ mod tests {
         for (source, uniform, size) in [
             (include_str!("shaders/frame_gen.wgsl"), "Fg", std::mem::size_of::<FgU>()),
             (include_str!("shaders/frame_gen_flow.wgsl"), "Of", std::mem::size_of::<OfU>()),
+            (
+                include_str!("shaders/frame_gen_present.wgsl"),
+                "Present",
+                std::mem::size_of::<crate::frame_gen_present::PresentU>(),
+            ),
         ] {
             let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
             let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
