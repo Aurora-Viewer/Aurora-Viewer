@@ -10149,8 +10149,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
   that frame a thread of its own, counted with the background jobs, takes
   the renderer's staging memory and keeps it until `<seconds>` (8 by
-  default, decimals allowed) after the quit has begun, longer than the
-  quit's 5 s wait for the jobs. With
+  default, decimals allowed) after the quit's 5 s wait for the jobs has
+  begun (after the logout and the saves), longer than that wait. With
   `AURORA_DEMO_EXIT=quit` (the quit at frame 800), the log says
   `AURORA_DEMO_JOB_HOLD: a thread holds …`, then at the quit `waiting for 1
   background job(s) before closing`, `1 background job(s) still running

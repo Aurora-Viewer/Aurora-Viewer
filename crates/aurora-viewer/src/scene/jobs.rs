@@ -538,18 +538,20 @@ impl Jobs {
         }));
     }
 
-    /// At the start of the shutdown, before its saves: no frame will be
-    /// drawn again, so the `run_skipped_at_quit` jobs not started yet go
-    /// without running. The result jobs still run until the quit's wait
-    /// (`finish_for_exit`): the saves may need them.
+    /// Once a confirmed quit has drawn its last frame (while it waits for
+    /// the logout reply), and at the start of the shutdown, before its
+    /// saves: no frame will be drawn again, so the `run_skipped_at_quit`
+    /// jobs not started yet go without running. The result jobs still run
+    /// until the quit's wait (`finish_for_exit`): the saves may need them.
     pub fn no_more_frames(&self) {
         self.frames_over.store(true, Ordering::Relaxed);
     }
 
-    /// Holds `held` until `hold` after the quit has begun, counted like a
-    /// job, for the demo's `AURORA_DEMO_JOB_HOLD`. It waits on a thread of
-    /// its own, not on the pool's: with three CPUs or fewer the pool has one
-    /// worker, which the hold would keep from the scene's jobs until the quit.
+    /// Holds `held` until `hold` after the quit's wait for the jobs has
+    /// begun (`finish_for_exit`), counted like a job, for the demo's
+    /// `AURORA_DEMO_JOB_HOLD`. It waits on a thread of its own, not on the
+    /// pool's: with three CPUs or fewer the pool has one worker, which the
+    /// hold would keep from the scene's jobs until the quit.
     pub fn hold_past_quit(&self, hold: std::time::Duration, held: impl Send + 'static) {
         let busy = Busy::new(&self.busy);
         let closing = self.closing.clone();
@@ -1303,6 +1305,12 @@ mod tests {
         }
         for _ in 0..workers {
             ran.recv_timeout(wait).expect("a pool worker taken by the hold");
+        }
+        // each job is uncounted only after its send: the hold alone from here
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 1 {
+            assert!(std::time::Instant::now() < until, "the workers' jobs still counted");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(
             entered.recv_timeout(std::time::Duration::from_millis(50)).is_err(),

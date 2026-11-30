@@ -27741,6 +27741,9 @@ impl ApplicationHandler for App {
                 if self.want_scene_capture || self.scene_capture_pending {
                     self.frame(event_loop);
                 } else {
+                    // no frame is drawn while the logout reply is awaited
+                    // (Jobs::run_skipped_at_quit; `shutdown` sets it too)
+                    self.scene.jobs.no_more_frames();
                     self.pump_network_events(Instant::now());
                     if self.exit_prompt.finish(!self.in_world() || self.demo, Instant::now()).is_some() {
                         self.shutdown(event_loop);
