@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentui.cpp, newview/llagentui.h,
+//   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
+//   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelsnapshotinventory.cpp,
+//   newview/llpanelsnapshotpostcard.cpp, newview/llpanelsnapshotprofile.cpp,
+//   newview/llpostcard.cpp, newview/llpostcard.h,
+//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermenufile.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/commands.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos in the app (LLFloaterSnapshot, LLSnapshotLivePreview,
 //! LLViewerWindow::rawSnapshot / saveImageLocal, indra/newview, originally
 //! LGPL 2.1): a photo is a job of one or more frames drawn offscreen at its
@@ -591,7 +619,10 @@ impl App {
             return Some(frame);
         }
         let textures = &self.scene.textures;
-        let (paused, pending, passes) = (textures.drawing_paused(), textures.pending_in_view(), textures.wants_passes());
+        // (the textures all at their last level wait as the pause does:
+        // gaming mode ends for a photo, its textures load again, #4155)
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
         let occlusion = self.photo_ambient_occlusion() > 0;
         let s = &mut self.snapshots;
         s.capturing = None;
@@ -607,13 +638,15 @@ impl App {
             let waited = job.paused.waiting();
             match job.paused.next(Instant::now(), paused, pending, passes) {
                 PausedPart::Draw if waited => {
-                    log::info!("photo: the 3D drawing resumed, drawn from its first part ({pending} textures in view left)");
+                    log::info!(
+                        "photo: the 3D drawing and the textures are back, drawn from its first part ({pending} textures in view left)"
+                    );
                 }
                 PausedPart::Draw => {}
                 PausedPart::Wait => return None,
                 PausedPart::StartOver => {
                     log::info!(
-                        "photo: the 3D drawing is paused behind, the photo waits for it ({} of {} part(s) drawn, drawn again)",
+                        "photo: the 3D drawing is paused behind or the textures dropped (gaming mode), the photo waits for them ({} of {} part(s) drawn, drawn again)",
                         job.next,
                         job.tiles.len()
                     );
@@ -1501,6 +1534,12 @@ impl App {
             || s.detail_wait.is_some()
             || s.job.as_ref().is_some_and(|j| !j.purpose.quiet())
             || self.capture_360.busy()
+    }
+
+    /// A photo is being drawn in parts, waits between them included
+    /// (`FrameParams::photo_job`).
+    pub(super) fn photo_job_open(&self) -> bool {
+        self.snapshots.job.is_some()
     }
 
     /// Any photo work that still owns the renderer's snapshot slot: a

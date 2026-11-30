@@ -1844,13 +1844,13 @@ mod tests {
         }
         let ctx = egui::Context::default();
         let origin = egui::pos2(120.0, 260.0);
-        let _ = ctx.run_ui(
+        crate::ui::login::test_output(ctx.run_ui(
             egui::RawInput {
                 events: vec![egui::Event::PointerMoved(origin)],
                 ..Default::default()
             },
             |ui| assert_eq!(wheel_selection(ui.ctx(), origin), None),
-        );
+        ));
     }
 
     #[test]

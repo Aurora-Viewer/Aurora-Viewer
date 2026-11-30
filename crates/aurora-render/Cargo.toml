@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 aurora-llsd = { version = "0.1.0", path = "../aurora-llsd" }
+# the viewer's number from its Git tag, told to Streamline (dlss.rs) with `dlss`
+aurora-version = { version = "0.1.0", path = "../aurora-version", optional = true }
 bytemuck = { version = "1.25.2", features = ["derive"] }
 # the cloud noise file's zlib and checksum (clouds_noise.rs) and the Milky Way map's zlib (stars.rs), already built for aurora-assets
 flate2 = "1.1.10"
@@ -19,11 +21,11 @@ parking_lot = "0.13.0"
 pollster = "1.0.1"
 thiserror = "2.0.21"
 # counters: bytes of the live textures and buffers, for the memory budget (vram.rs)
-wgpu = { version = "30.0.1", features = ["counters"] }
+wgpu = { version = "30.0.2", features = ["counters"] }
 # naga at wgpu's version (one copy in Cargo.lock): the sample-mask SPIR-V
 # workaround (spirv_fix.rs) writes the shader itself; `spirv` gives the
 # opcodes its rewrite reads
-naga = { version = "30.0.1", features = ["wgsl-in", "spv-out"] }
+naga = { version = "30.0.2", features = ["wgsl-in", "spv-out"] }
 spirv = "0.4"
 bcdec_rs = "0.2.0"
 intel_tex_2 = "0.5.0"
@@ -44,8 +46,9 @@ objc2-metal = { version = "0.3.2", default-features = false, features = ["std", 
 openxr = "0.22"
 
 [target.'cfg(windows)'.dependencies]
-# CPU time of a thread, for the profile (thread_cpu.rs)
-windows-sys = { version = "0.61.2", features = ["Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+# CPU time of a thread, for the profile (thread_cpu.rs); with `dlss`, the
+# library loader opens the user's sl.interposer.dll (dlss.rs)
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_LibraryLoader", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # CPU time of a thread, for the profile (thread_cpu.rs); already in the tree
@@ -60,11 +63,17 @@ openxr = "0.22"
 
 [features]
 xr-static-loader = ["openxr/static"]
+# NVIDIA DLSS in FSR's place in the renderer (dlss.rs), through Streamline's
+# interface, loaded at run time from files the user downloads or builds and
+# puts in their own folder: nothing of NVIDIA's is linked or shipped. Linux
+# and Windows x86-64; off by default (docs/DLSS.md). The viewer's version is
+# what Streamline is told it runs.
+dlss = ["dep:aurora-version"]
 
 [dev-dependencies]
 # (`hlsl-out` and `msl-out` serve the tests that check the other writers of
 # the sample mask route, oit_stochastic.rs)
-naga = { version = "30.0.1", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
+naga = { version = "30.0.2", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
 aurora-assets = { path = "../aurora-assets" }
 # (the cloud noise's tests and its generate_cloud_noise example)
 rayon = "1.12.0"

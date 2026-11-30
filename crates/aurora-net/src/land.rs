@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llenvironment.cpp, newview/llenvironment.h,
+//   llmessage/llexperiencecache.cpp, llmessage/llexperiencecache.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llfloaterland.cpp, newview/llfloaterland.h,
+//   newview/llfloatermyscripts.cpp, newview/llfloatermyscripts.h,
+//   newview/llfloaterregioninfo.cpp, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, llinventory/llnotecard.cpp,
+//   llinventory/llnotecard.h, newview/llpanelenvironment.cpp,
+//   newview/llpanelenvironment.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelplaceinfo.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, llinventory/llparcelflags.h,
+//   newview/llremoteparcelrequest.cpp, newview/llremoteparcelrequest.h,
+//   llcommon/llsdutil.cpp, llcommon/llsdutil.h,
+//   llinventory/llsettingsbase.cpp, llinventory/llsettingsbase.h,
+//   llinventory/llsettingsdaycycle.cpp, llinventory/llsettingsdaycycle.h,
+//   llui/lltrans.cpp, llui/lltrans.h, llmessage/lltransfermanager.cpp,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel ("About Land") protocol: the selected parcel, its properties
 //! update, access / ban / experience lists, dwell, object owners, object
 //! return, release / deed / pass, the estate covenant and the parcel

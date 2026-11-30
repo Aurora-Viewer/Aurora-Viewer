@@ -452,7 +452,7 @@ mod tests {
         let id = ping.marker.id;
         cfg.session.pings.push(ping);
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(
+        crate::ui::login::test_output(ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 600.0))),
                 ..Default::default()
@@ -463,7 +463,7 @@ mod tests {
                 assert!(cfg.session.last_ping.is_none());
                 assert_eq!(cfg.session.pings.len(), 1);
             },
-        );
+        ));
     }
     #[test]
     fn combat_navigation_handles_front_sides_rear_and_dpi_without_reversed_bearings() {

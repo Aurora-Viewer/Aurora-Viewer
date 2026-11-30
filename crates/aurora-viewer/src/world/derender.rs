@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   llmessage/llxorcipher.cpp, llmessage/llxorcipher.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsassetblacklist.cpp, newview/fsassetblacklist.h,
+//   newview/fsfloaterassetblacklist.cpp, newview/fsfloaterassetblacklist.h
+//     Copyright (C) 2012, Wolfspirit Magic
+//     Copyright (C) 2016, Ansariel Hiller
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Derender and the asset blacklist of objects, residents, sounds and
 //! animations. Port of FSAssetBlacklist (indra/newview/fsassetblacklist.cpp)
 //! for its object, resident, sound and animation entries, and of the derender list of LLViewerObjectList

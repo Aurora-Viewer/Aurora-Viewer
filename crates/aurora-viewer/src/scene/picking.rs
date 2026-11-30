@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llvolume.cpp, llmath/llvolume.h, newview/llface.cpp,
+//   newview/llspatialpartition.cpp, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolface.cpp, newview/lltoolface.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolpipette.cpp,
+//   newview/lltoolpipette.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLVOVolume::lineSegmentIntersect: CLICK_ACTION_IGNORE is excluded outside
 //! build mode (Firestorm llvovolume.cpp / llspatialpartition.cpp, LGPL 2.1).
 //! CPU triangles share the lifetime of the uploaded geometry, including sculpts.
@@ -1840,7 +1862,14 @@ impl Scene {
             if world.ground_height(p).is_some_and(|z| p.z <= z) {
                 return Some(p);
             }
-            t += 1.0;
+            // from 2^24 m on a step of 1 m can leave `t` unchanged (f32;
+            // from 2^25 m it always does), and `from` is as far as the drawn
+            // face under the cursor: the window froze there (#5021)
+            let next = t + 1.0;
+            if next <= t {
+                break;
+            }
+            t = next;
         }
         found.then_some(ray.0 + ray.1 * nearest)
     }
@@ -3341,6 +3370,47 @@ pub(crate) mod tests {
         (world, scene, front, back)
     }
 
+    /// Runs `walk` on what `setup` builds, on a thread of its own, and fails
+    /// when the walk has not returned within 10 s (it takes milliseconds):
+    /// a walk that no longer ends (#5021) fails by name instead of holding
+    /// the test run until it is killed. The clock starts once `setup` is
+    /// done. A walk that ends is waited for until its thread has dropped what
+    /// `setup` built, and a panic there fails the test; a spinning thread is
+    /// left behind, and the test process ends it.
+    #[track_caller]
+    pub(crate) fn walk_ends<S, T: Send + 'static>(
+        setup: impl FnOnce() -> S + Send + 'static,
+        walk: impl FnOnce(&mut S) -> T + Send + 'static,
+    ) -> T {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let (ready, set_up) = channel();
+        let (done, ended) = channel();
+        let thread = std::thread::spawn(move || {
+            let mut state = setup();
+            let _ = ready.send(());
+            let _ = done.send(walk(&mut state));
+        });
+        // a panic in `setup` or `walk` drops its sender: report it as is
+        let rethrow = |thread: std::thread::JoinHandle<()>| -> ! {
+            match thread.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the thread sent its result"),
+            }
+        };
+        if set_up.recv().is_err() {
+            rethrow(thread);
+        }
+        match ended.recv_timeout(LIMIT) {
+            Ok(out) => match thread.join() {
+                Ok(()) => out,
+                Err(panic) => std::panic::resume_unwind(panic),
+            },
+            Err(RecvTimeoutError::Timeout) => panic!("the walk did not end within {LIMIT:?}"),
+            Err(RecvTimeoutError::Disconnected) => rethrow(thread),
+        }
+    }
+
     pub(crate) fn scene_with_two_objects() -> (World, Scene, usize, usize) {
         let lib = Arc::new(AvatarLibrary::load());
         let mut world = World::new(lib.clone());
@@ -3406,6 +3476,7 @@ pub(crate) mod tests {
             glow_pool: false,
             rez_glow: false,
             system: None,
+            layer: None,
             first_person_hidden: false,
         };
         for idx in [front, back] {
@@ -5446,5 +5517,18 @@ pub(crate) mod tests {
             Some(front),
             "hidden faces included"
         );
+    }
+
+    #[test]
+    fn ground_march_behind_a_far_avatar_face_ends() {
+        // #5021: at these depths `t + 1.0 == t` in f32, while the avatar
+        // branch's limit (drawn.rs, `(at + 0.1).next_up()`) stays above `t`
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        for at in [16_777_216.0_f32, 1.0e9, f32::MAX / 2.0] {
+            let found = walk_ends(scene_with_two_objects, move |(world, scene, _, _)| {
+                scene.point_behind_rigged(world, ray, at, (at + 0.1).next_up(), None, None)
+            });
+            assert_eq!(found, None, "face at {at} m");
+        }
     }
 }

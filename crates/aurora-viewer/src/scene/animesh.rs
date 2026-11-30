@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
+//   newview/llface.cpp, newview/llface.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Independent animated-object skeletons, following LLVOVolume::isAnimatedObject,
 //! LLControlAvatar::updateAnimations and LLVOAvatar::updateAttachmentOverrides
 //! (indra/newview/llvovolume.cpp, llcontrolavatar.cpp, llvoavatar.cpp, LGPL 2.1).
@@ -12,7 +26,7 @@ use uuid::Uuid;
 /// The linkset root owns the control skeleton even when its parent is an avatar.
 /// A flag on a child cannot turn a regular attachment into an animated object.
 pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
-    for _ in 0..16 {
+    for _ in 0..crate::world::objects::MAX_PARENT_DEPTH {
         let o = objects.get(idx)?;
         if o.is_avatar() {
             return Some((o.full_id, idx));
@@ -34,7 +48,7 @@ pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
 /// Same members as keeping the descendants whose `owner` is `root`, without
 /// walking up from each one: below a member, a child belongs to another
 /// skeleton only when it is an avatar, or an animated linkset root worn by
-/// the avatar `root`; `owner` gives up beyond 16 levels.
+/// the avatar `root`; `owner` gives up beyond `MAX_PARENT_DEPTH` levels.
 pub fn members(objects: &ObjectStore, root: usize) -> Vec<usize> {
     let mut result = Vec::new();
     let Some(r) = objects.get(root) else {
@@ -810,7 +824,6 @@ impl super::Scene {
     }
 
     pub fn install_demo_animesh(&mut self, renderer: &mut aurora_render::Renderer) {
-        use super::jobs::JobResult;
         self.install_demo_animesh_mesh(renderer, crate::demo::ANIMESH_MESH);
         if crate::demo::animesh_points() {
             self.install_demo_point_mesh(renderer);
@@ -845,29 +858,7 @@ impl super::Scene {
         }
         self.textures
             .acquire(renderer, crate::demo::ANIMESH_TEXTURE, super::textures::TexSource::Asset);
-        let mut rgba = Vec::new();
-        for y in 0..32 {
-            for x in 0..32 {
-                let alpha = if x < 4 || y < 4 || x > 27 || y > 27 {
-                    0
-                } else if x < 6 || y < 6 || x > 25 || y > 25 {
-                    100
-                } else {
-                    255
-                };
-                rgba.extend([255, 255, 255, alpha]);
-            }
-        }
-        self.textures.on_job(JobResult::Texture {
-            id: crate::demo::ANIMESH_TEXTURE,
-            discard: 0,
-            pick_mask: super::textures::PickMask::from_rgba(32, 32, &rgba),
-            mips: vec![(32, 32, rgba)],
-            staged: None,
-            alpha: super::jobs::AlphaKind::Blend,
-            alpha_channel: true,
-            sculpt: None,
-        });
+        self.textures.feed_demo_animesh();
     }
 }
 

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llkeyboardsdl.cpp, llwindow/llkeyboardsdl.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/key_bindings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Initial keyboard labels, movement defaults and shortcut keys from the
 //! active keyboard layout (Windows, or the XKB keymap on Linux), rather than
 //! the language of the system.

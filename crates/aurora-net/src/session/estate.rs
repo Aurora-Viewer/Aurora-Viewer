@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llestateinfomodel.cpp, newview/llestateinfomodel.h,
+//   newview/llfloatergodtools.cpp, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterregionrestartschedule.cpp,
+//   newview/llfloaterregionrestartschedule.h, newview/llfloatertelehub.cpp,
+//   newview/llfloatertelehub.h, newview/llfloatertopobjects.cpp,
+//   newview/llfloatertopobjects.h, newview/llpbrterrainfeatures.cpp,
+//   newview/llpbrterrainfeatures.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h
+//     Copyright (C) 2010-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the Region / Estate window (estate.rs): what
 //! LLFloaterRegionInfo::refreshFromRegion has each panel ask (the
 //! EstateOwnerMessage `getinfo` with a new invoice, the EstateAccess lists,
