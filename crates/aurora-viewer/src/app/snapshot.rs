@@ -619,7 +619,10 @@ impl App {
             return Some(frame);
         }
         let textures = &self.scene.textures;
-        let (paused, pending, passes) = (textures.drawing_paused(), textures.pending_in_view(), textures.wants_passes());
+        // (the textures all at their last level wait as the pause does:
+        // gaming mode ends for a photo, its textures load again, #4155)
+        let paused = textures.drawing_paused() || textures.wants_dropped();
+        let (pending, passes) = (textures.pending_in_view(), textures.wants_passes());
         let occlusion = self.photo_ambient_occlusion() > 0;
         let s = &mut self.snapshots;
         s.capturing = None;
@@ -635,13 +638,15 @@ impl App {
             let waited = job.paused.waiting();
             match job.paused.next(Instant::now(), paused, pending, passes) {
                 PausedPart::Draw if waited => {
-                    log::info!("photo: the 3D drawing resumed, drawn from its first part ({pending} textures in view left)");
+                    log::info!(
+                        "photo: the 3D drawing and the textures are back, drawn from its first part ({pending} textures in view left)"
+                    );
                 }
                 PausedPart::Draw => {}
                 PausedPart::Wait => return None,
                 PausedPart::StartOver => {
                     log::info!(
-                        "photo: the 3D drawing is paused behind, the photo waits for it ({} of {} part(s) drawn, drawn again)",
+                        "photo: the 3D drawing is paused behind or the textures dropped (gaming mode), the photo waits for them ({} of {} part(s) drawn, drawn again)",
                         job.next,
                         job.tiles.len()
                     );

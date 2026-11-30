@@ -1262,12 +1262,12 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// An emote takes the colour of its sender's other lines, keyword included:
 /// LLViewerChat::getChatColor (indra/newview/llviewerchat.cpp) has no colour
 /// of its own for `/me`, only the italics (`message_emphasis`).
+/// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
+/// a history line keeps its tone unless its contact set colours it.
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
-    if let Some(color) = super::colors::contact_chat_color(line, world) {
-        return color;
-    }
-    history_tone(p, line.origin)
-        .or_else(|| super::colors::keyword_color(line))
+    let tone = history_tone(p, line.origin);
+    super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
+        .or(tone)
         .unwrap_or_else(|| match line.kind.volume() {
             Some(ChatType::Whisper) => p.muted,
             Some(ChatType::Shout) => p.ink,
@@ -1709,21 +1709,20 @@ fn line_job(
     };
     let body_only = matches!(look, JobLook::Body);
     let compact = matches!(look, JobLook::Compact);
-    // a line that holds a keyword takes its colour, name included
+    // a line that holds a keyword takes its colour, name included unless
+    // its contact set colours names (`contact_sender_color` below)
     let col = if body_only {
         message_color(line, p, world)
     } else {
-        super::colors::contact_chat_color(line, world)
-            .or_else(|| super::colors::keyword_color(line))
-            .unwrap_or_else(|| {
-                if compact {
-                    object_row::text_color(line, p)
-                } else if line.kind.volume() == Some(ChatType::Whisper) {
-                    p.muted
-                } else {
-                    color_for(line.kind, p)
-                }
-            })
+        super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
+            if compact {
+                object_row::text_color(line, p)
+            } else if line.kind.volume() == Some(ChatType::Whisper) {
+                p.muted
+            } else {
+                color_for(line.kind, p)
+            }
+        })
     };
     let mut job = egui::text::LayoutJob::default();
     let small = egui::TextFormat {
@@ -7472,6 +7471,29 @@ mod tests {
             line.text = text.into();
             assert_eq!(message_color(&line, &p, &world), theirs);
         }
+    }
+
+    /// The thread's and the nearby cards' body colour of a contact set's
+    /// member: a live keyword line takes the keyword colour, the same line
+    /// without the keyword the set's, and the keyword line from the history
+    /// the set's, not the keyword's (#3879).
+    #[test]
+    fn a_keyword_wins_over_a_set_in_the_thread_but_not_on_a_history_line() {
+        use crate::ui::colors::{self, tests as fixture};
+        let p = crate::theme::Theme::default().palette();
+        let world = fixture::world();
+        let keyword = colors::text(fixture::keyword_fixture());
+        let mut line = fixture::rlva_line(ChatKind::Local(ChatType::Normal));
+        let set = colors::contact_chat_color(&line, &world).expect("the set colours chat");
+        assert_eq!(message_color(&line, &p, &world), set, "no keyword: the set's colour");
+        line.text = "meet at the Zephyr3879 stage".into();
+        assert_eq!(message_color(&line, &p, &world), keyword, "a live keyword line");
+        line.origin = Origin::Log;
+        assert_eq!(
+            message_color(&line, &p, &world),
+            set,
+            "a history line: the set's, not the keyword's"
+        );
     }
 
     /// The pills' sender names: a resident's profile (ours for our own
