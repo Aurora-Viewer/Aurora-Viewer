@@ -1260,6 +1260,7 @@ import-settings-title = Import settings
 import-texture = Texture
 import-sound = Sound
 import-sound-volume = Import volume
+import-sound-seek = Move the preview playhead
 import-sound-split = Split into pieces
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } pieces · { $first } … { $last }
@@ -1384,6 +1385,7 @@ import-texture-size = Upload size: { $width } × { $height } px
 import-lossless = Lossless compression
 import-strip-alpha = Remove the almost opaque alpha channel
 import-sound-info = { $duration } s · { $channels } channel(s) · { $bits } bits
+import-sound-mp3-info = MP3 · { $duration } s · { $channels } channel(s)
 import-sound-conversion = Upload as mono Vorbis at 44,100 Hz.
 import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] joint

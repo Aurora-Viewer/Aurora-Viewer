@@ -1260,6 +1260,7 @@ import-settings-title = Paramètres d’import
 import-texture = Texture
 import-sound = Son
 import-sound-volume = Volume d’import
+import-sound-seek = Déplacer la tête de lecture de l’aperçu
 import-sound-split = Découper en morceaux
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } morceaux · { $first } … { $last }
@@ -1387,6 +1388,10 @@ import-sound-info = { $duration } s · { $channels } { $channels ->
     [one] canal
     *[other] canaux
     } · { $bits } bits
+import-sound-mp3-info = MP3 · { $duration } s · { $channels } { $channels ->
+    [one] canal
+    *[other] canaux
+    }
 import-sound-conversion = Envoi en Vorbis mono à 44 100 Hz.
 import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] articulation

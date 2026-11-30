@@ -1239,6 +1239,7 @@ import-settings-title = インポート設定
 import-texture = テクスチャ
 import-sound = サウンド
 import-sound-volume = インポート音量
+import-sound-seek = プレビューの再生位置を移動
 import-sound-split = 分割する
 import-sound-piece-max = 最大
 import-sound-pieces = { $count }個・{ $first }… { $last }
@@ -1352,6 +1353,7 @@ import-texture-size = アップロードサイズ：{ $width }×{ $height }px
 import-lossless = 可逆圧縮
 import-strip-alpha = ほぼ不透明なアルファチャンネルを削除
 import-sound-info = { $duration }秒・{ $channels }チャンネル・{ $bits }ビット
+import-sound-mp3-info = MP3・{ $duration }秒・{ $channels }チャンネル
 import-sound-conversion = 44,100 HzのモノラルVorbisとしてアップロードします。
 import-animation-info = { $duration }秒・{ $joints }箇所{ $joints ->
     [one] ジョイント

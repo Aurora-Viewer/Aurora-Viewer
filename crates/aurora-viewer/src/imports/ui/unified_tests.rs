@@ -523,7 +523,7 @@ fn advanced_sound_piece_count_matches_the_selected_sounds_and_the_price() {
     let mut f = Fixture::new();
     let source = Source::Sound(Arc::new(Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.0; 3 * 44100],
     }));
     let mut track = Entry::new("track.wav".into(), Ok(source.clone()), Default::default());
@@ -571,7 +571,7 @@ fn confirmation_mentions_shared_textures_only_when_the_selected_type_actually_re
             "tone.wav".into(),
             Ok(Source::Sound(Arc::new(Sound {
                 source_channels: 1,
-                source_bits: 16,
+                source_bits: Some(16),
                 mono: vec![0.0; 44100],
             }))),
             Default::default(),
