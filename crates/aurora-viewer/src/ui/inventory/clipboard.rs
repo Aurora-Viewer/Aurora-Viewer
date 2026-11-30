@@ -660,6 +660,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-type-ahead-ime")
                 || matches!(mode.as_str(), "ime" | "aurora-ime")
                 || mode.starts_with("enter")
+                || mode == "aurora-explorer-enter"
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
         })
@@ -859,6 +860,29 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
                 st.type_ahead.text(),
                 ctx.memory(|m| m.has_focus(focus_id(st)))
             );
+        }
+        return Vec::new();
+    }
+    if mode == "explorer-enter" {
+        // #5376: select the subfolder listed in the Medium explorer, keep the
+        // list's keyboard, then Enter goes into it, as a double-click does.
+        let folder = Uuid::from_u128(8001);
+        if (640..680).contains(&frame) {
+            st.selected = Some(folder);
+            st.selection = HashSet::from([folder]);
+            ctx.memory_mut(|memory| memory.request_focus(focus_id(st)));
+        }
+        if matches!(frame, 660 | 690) {
+            log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
+        }
+        if frame == 680 {
+            return vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
         }
         return Vec::new();
     }
