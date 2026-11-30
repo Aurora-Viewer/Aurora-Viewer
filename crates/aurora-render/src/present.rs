@@ -165,17 +165,17 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, conf
 /// first configuration failed must never be drawn: wgpu gives it no error
 /// handler, and `get_current_texture` on it then panics instead of returning
 /// an error (wgpu `CoreSurface::configure` sets the surface's error sink only
-/// on success; #5341, #5343). A refused swapchain (`InvalidSurface`, a
-/// format or size the surface will not take) is a validation error; one the
-/// driver refuses for memory is an out-of-memory error, and its other
-/// refusals lose the device, which the recovery handles.
+/// on success; #5341, #5343). Only a refusal on a working device is an error
+/// here: a swapchain the surface will not take (`InvalidSurface`, a format or
+/// a size) is a validation error. Every other refusal, out-of-memory
+/// included, loses the device (wgpu-core `handle_hal_error`) and gives `Ok`:
+/// the device-lost flag then stops every draw, and the recovery leaves the
+/// surface to the process (`Surfaces::leak`). That surface must not be
+/// dropped here, as a swapchain made before the refusal may still hold it.
 pub(crate) fn try_configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
-    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
     configure(surface, device, config);
-    let invalid = pollster::block_on(invalid.pop());
-    let oom = pollster::block_on(oom.pop());
-    match invalid.or(oom) {
+    match pollster::block_on(refused.pop()) {
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
     }
