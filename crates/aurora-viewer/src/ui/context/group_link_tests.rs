@@ -1,5 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The enable rules of a group link's menu (`GroupLinkItems`, ported from
-//! the group cases of FSCommon::checkIsActionEnabled, fscommon.cpp).
+//! the group cases of FSCommon::checkIsActionEnabled, fscommon.cpp, originally
+//! LGPL 2.1).
 
 use super::*;
 use crate::demo::{DEMO_GROUP1, DEMO_GROUP2};

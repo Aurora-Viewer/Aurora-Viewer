@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llcallingcard.cpp,
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llpanellandmarks.cpp, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/lltracker.cpp, newview/lltracker.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewermessage.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerparceloverlay.cpp,
+//   newview/llviewerparceloverlay.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llworldmap.cpp, newview/llworldmap.h,
+//   newview/llworldmapmessage.cpp, newview/llworldmapmessage.h,
+//   newview/llworldmapview.cpp, newview/llworldmapview.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World map data (LLWorldMap / LLWorldMapMessage): regions known by grid
 //! position, map items (hubs, people, land for sale, events), the tracked
 //! location (LLTracker), the friend the map follows (LLAvatarTracker) and

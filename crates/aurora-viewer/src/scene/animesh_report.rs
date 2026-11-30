@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/lljoint.cpp, llcharacter/lljoint.h,
+//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Dev Toolbox J9: the skeleton of each animated object (animesh) the target
 //! wears. Gathered from the scene (`Scene::worn_animesh_report`), written by
 //! `text`, a pure function the tests read. Its rules restate the ones the

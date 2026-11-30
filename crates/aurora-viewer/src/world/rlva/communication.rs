@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llimview.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RLV communication filtering from LLIMProcessing::processNewMessage,
 //! LLViewerChatterBoxInvitation::post and LLFloaterIMSession::sendMsg
 //! (llimprocessing.cpp, llimview.cpp, llfloaterimsession.cpp, LGPL 2.1).

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h,
+//   newview/llinventoryfunctions.cpp, newview/llinventoryfunctions.h,
+//   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_tools.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Contents tab (LLPanelContents + LLPanelObjectInventory,
 //! indra/newview/llpanelcontents.cpp / llpanelobjectinventory.cpp,
 //! originally LGPL 2.1): the object's inventory with its buttons, filter,
@@ -272,7 +289,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     }
 }
 
-/// `AURORA_DEMO_CONTENTS_DROP=panelâ€¦` carries inventory onto the list.
+/// `AURORA_DEMO_CONTENTS_DROP=panel…` carries inventory onto the list.
 fn demo_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_DEMO").as_deref() == Ok("1") && std::env::var_os("AURORA_DEMO_CONTENTS_DROP").is_some())
@@ -447,7 +464,7 @@ fn item_row(
 }
 
 /// The language of "New script" on a region with SLua (the `button new
-/// script` combo of panel_tools.xml: LSL or Lua).
+/// script` combo of floater_tools.xml: LSL or Lua).
 fn new_script_language(ui: &mut egui::Ui, tool: &mut BuildTool, lua: bool) {
     let label = |lua: bool| {
         if lua {

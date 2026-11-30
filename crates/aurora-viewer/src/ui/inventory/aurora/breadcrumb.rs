@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Where the explorer is, as Windows Explorer's address bar and Dolphin's
 //! location bar show it: the folders from the top down, each a link back
 //! to it and a place to drop cargo into; the chevron after a folder lists
@@ -560,11 +571,14 @@ mod tests {
     fn a_typed_path_is_found_whatever_its_case_and_its_top() {
         let (inv, root) = tree();
         let shirts = Some(Uuid::from_u128(3));
-        assert_eq!(resolve(&inv, root, "My Inventory/Clothing/Shirts"), shirts);
+        // the top's name as the window shows it, in this PC's language
+        // ("My inventory", "Mon inventaire"), in any case
+        let top = folder_name(&inv, root).to_uppercase();
+        assert_eq!(resolve(&inv, root, &format!("{top}/Clothing/Shirts")), shirts);
         assert_eq!(resolve(&inv, root, "clothing/SHIRTS/"), shirts);
         assert_eq!(resolve(&inv, root, "/Clothing/Shirts"), shirts);
         assert_eq!(resolve(&inv, root, "  "), Some(root));
-        assert_eq!(resolve(&inv, root, "My Inventory"), Some(root));
+        assert_eq!(resolve(&inv, root, &top), Some(root));
         // ~ is the root, as a home folder
         assert_eq!(resolve(&inv, root, "~/Clothing/Shirts"), shirts);
         assert_eq!(resolve(&inv, root, "~"), Some(root));

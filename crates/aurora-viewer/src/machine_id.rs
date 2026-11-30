@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/lluuid.cpp, newview/llappviewerlinux.cpp,
+//   newview/llappviewermacosx.cpp, newview/llappviewerwin32.cpp,
+//   newview/llhasheduniqueid.cpp, newview/llmachineid.cpp,
+//   newview/llmachineid.h, newview/llviewerstats.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The device identifiers sent at login (`mac`, `id0`), computed the way
 //! Linden Lab's viewer computes them, so that Second Life sees the same values
 //! as with the official viewer (Third Party Viewer Policy: the usage

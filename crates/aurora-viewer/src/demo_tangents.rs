@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AURORA_DEMO_BUMP=sphere: a low-poly mesh ball (12 × 8 quads, smooth
 //! normals, its UVs warped as an unwrapping tool leaves them) in front of
 //! the normal-mapped panel, with a normal map baked the way a modelling
