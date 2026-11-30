@@ -5209,6 +5209,11 @@ impl App {
                     let frozen = self.photo_world_frozen();
                     if self.camera.on_teleport_arrival(&self.settings.camera, local, frozen) {
                         self.director.level_roll_on_close();
+                        // the cameras the appearance editor and VR give back
+                        // when they let go are level too
+                        for camera in [self.shape_camera.as_mut(), self.vr_camera.as_mut()].into_iter().flatten() {
+                            camera.roll = 0.0;
+                        }
                     }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",

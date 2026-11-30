@@ -1644,6 +1644,8 @@ impl Camera {
             }
             return false;
         }
+        // (ending the flycam levels the roll, which FreezeTime keeps: below)
+        let roll = self.roll;
         self.clear_flycam();
         // a free camera stays in the region it left
         self.free = None;
@@ -1660,6 +1662,8 @@ impl Camera {
             if let Some((_, roll)) = self.track.as_mut() {
                 *roll = 0.0;
             }
+        } else {
+            self.roll = roll;
         }
         if s.reset_on_teleport && self.third_person() {
             self.orbit_yaw = 0.0;
@@ -5684,6 +5688,13 @@ mod tests {
         assert!(cam.on_teleport_arrival(&on, false, false));
         cam.set_track_view(None);
         assert_eq!(cam.roll, 0.0);
+        // a flycam view kept after the flycam (retain_flycam_view) keeps its
+        // tilt in a frozen world too, though the arrival ends the flycam
+        cam.roll = 0.25;
+        cam.flycam_lens = Some((1.0, 1.0));
+        assert!(!cam.on_teleport_arrival(&on, false, true));
+        assert!(cam.flycam_lens.is_none());
+        assert_eq!(cam.roll, 0.25);
     }
 
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region
