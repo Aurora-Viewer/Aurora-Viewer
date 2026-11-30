@@ -197,10 +197,21 @@ pub fn show(
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    if let Some(index) = buttons.iter().position(|button| button.command == "bar_navigation")
+                        && natural[index] > 0.0
+                        && crate::ui::toolbar::structure::stretch(ui.ctx(), buttons)
+                            .iter()
+                            .any(|stretch| *stretch)
+                    {
+                        let want = super::chrome::place_natural(ui.ctx());
+                        sizing::grow_within(&mut natural, index, want, zone.width(), islands::GAP);
+                    }
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,
@@ -347,10 +358,21 @@ fn composed(
             .show(&mut child, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let mut natural: Vec<_> = buttons
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
+                    // the place's name whole before stretch spaces share the
+                    // rest (#5338); a bar without one is left as it was
+                    if let Some(index) = buttons.iter().position(|button| button.command == "bar_navigation")
+                        && natural[index] > 0.0
+                        && crate::ui::toolbar::structure::stretch(ui.ctx(), buttons)
+                            .iter()
+                            .any(|stretch| *stretch)
+                    {
+                        let want = super::chrome::place_natural(ui.ctx());
+                        sizing::grow_within(&mut natural, index, want, rect.width() - islands::PAD * 2.0, islands::GAP);
+                    }
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
                         buttons,

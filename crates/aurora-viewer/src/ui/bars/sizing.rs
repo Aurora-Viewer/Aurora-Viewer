@@ -345,9 +345,37 @@ pub fn place(align: crate::ui::toolbar::Align, start: f32, end: f32, width: f32)
     x.max(start)
 }
 
+/// Grows `natural[index]` toward `want`, by no more than the room left once
+/// every entry has its natural width: the navigation block takes what the
+/// place's name needs before stretch spaces share the rest, which kept it at
+/// its minimum and cut the parcel's name (#5338). Never shrinks it.
+pub(super) fn grow_within(natural: &mut [f32], index: usize, want: f32, room: f32, gap: f32) {
+    let Some(&current) = natural.get(index) else { return };
+    let used = natural.iter().sum::<f32>() + gap * natural.len().saturating_sub(1) as f32;
+    let spare = (room - used).max(0.0);
+    natural[index] = current + (want - current).clamp(0.0, spare);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5338: the navigation block grows to the place's natural width when
+    /// the bar has room, by the room alone when it lacks, and never shrinks.
+    #[test]
+    fn the_navigation_block_grows_to_its_natural_width_within_the_room() {
+        let mut widths = [100.0, 40.0, 30.0];
+        grow_within(&mut widths, 0, 260.0, 1000.0, 2.0);
+        assert_eq!(widths[0], 260.0);
+        let mut widths = [100.0, 40.0, 30.0];
+        // 174 used with the gaps: 26 left
+        grow_within(&mut widths, 0, 260.0, 200.0, 2.0);
+        assert_eq!(widths[0], 126.0);
+        let mut widths = [100.0, 40.0, 30.0];
+        grow_within(&mut widths, 0, 80.0, 1000.0, 2.0);
+        assert_eq!(widths[0], 100.0, "never smaller than before");
+        grow_within(&mut widths, 9, 80.0, 1000.0, 2.0);
+    }
 
     #[test]
     fn independent_block_anchors_expand_only_the_inter_block_slots() {
