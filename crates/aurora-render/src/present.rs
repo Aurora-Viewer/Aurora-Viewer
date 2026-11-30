@@ -161,6 +161,26 @@ pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, conf
     surface.configure(device, config);
 }
 
+/// [`configure`], and whether wgpu took the configuration. A surface whose
+/// first configuration failed must never be drawn: wgpu gives it no error
+/// handler, and `get_current_texture` on it then panics instead of returning
+/// an error (wgpu `CoreSurface::configure` sets the surface's error sink only
+/// on success; #5341, #5343). A refused swapchain (`InvalidSurface`, a
+/// format or size the surface will not take) is a validation error; one the
+/// driver refuses for memory is an out-of-memory error, and its other
+/// refusals lose the device, which the recovery handles.
+pub(crate) fn try_configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> Result<(), String> {
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure(surface, device, config);
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    match invalid.or(oom) {
+        None => Ok(()),
+        Some(e) => Err(format!("its swapchain could not be made: {e}")),
+    }
+}
+
 /// Swapchain recreations since the start.
 pub fn recreations() -> u64 {
     RECREATIONS.load(Ordering::Relaxed)

@@ -186,9 +186,11 @@ impl Surfaces {
                     } else {
                         Err("the viewer's graphics card does not draw to it".into())
                     };
+                    // (kept only once configured: a surface wgpu refused
+                    // panics at its first draw, `present::try_configure`)
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, &config).map(|()| config));
                     match made {
                         Ok(config) => {
-                            crate::present::configure(&surface, device, &config);
                             log::info!(
                                 "window outside {key:x}: {} x {}, presentation {:?}",
                                 config.width,
