@@ -1,7 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llprimitive/llmodel.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/gltfscenemanager.cpp
 //     Copyright (C) 2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llskinningutil.cpp
+//     Copyright (C) 2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/character/avatar_skeleton.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -408,12 +417,17 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
             for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
                 // (joint_nodes made one for every skin name; a name it ever
                 // misses gets a node of its own rather than a panic that
-                // would stop the export)
+                // would stop the export, under the root so that it stays in
+                // the scene's tree)
                 let mut node = match joints.by_name.get(name) {
                     Some(&node) => node,
                     None => {
                         nodes.push(json!({ "name": name }));
-                        nodes.len() - 1
+                        let own = nodes.len() - 1;
+                        if let Some(children) = nodes[0]["children"].as_array_mut() {
+                            children.push(json!(own));
+                        }
+                        own
                     }
                 };
                 if list.contains(&node) {
