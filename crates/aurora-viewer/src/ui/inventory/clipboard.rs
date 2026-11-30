@@ -1530,6 +1530,46 @@ mod tests {
         }
     }
 
+    /// #5376: Enter on a selected folder, through a whole frame, in every
+    /// layout. The tree folds it open and closed (LLFolderBridge::performAction
+    /// "open" toggles a folder in the panel); the explorer goes into it, as a
+    /// double-click does.
+    #[test]
+    fn enter_on_a_selected_folder_acts_in_every_layout() {
+        for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
+            let explorer = !classic && width > 440.0;
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            if explorer {
+                assert_eq!(h.st.browse, id(8000), "{width}: the explorer shows the item's folder");
+                h.select(id(8001), false);
+                assert_eq!(h.st.selected, Some(id(8001)), "{width}");
+                h.frame(vec![enter_key()]);
+                assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the folder");
+                assert!(h.st.selection.is_empty(), "{width}: nothing is selected inside it");
+            } else {
+                h.select(id(8000), false);
+                assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}");
+                assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: open to show the item");
+                h.frame(vec![enter_key()]);
+                assert!(!h.st.plain.is_open(id(8000)), "{classic}, {width}: Enter folds it closed");
+                // let go of the key first: egui reads a press of a key still
+                // held down as a repeat, which Enter does not act on
+                let mut release = enter_key();
+                if let Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                h.frame(vec![release, enter_key()]);
+                assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: a second Enter opens it");
+            }
+        }
+    }
+
     #[test]
     fn inventory_f2_and_rename_completion_stay_in_the_focused_folder_window() {
         for classic in [true, false] {
