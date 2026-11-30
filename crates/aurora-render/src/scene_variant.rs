@@ -74,13 +74,33 @@ pub(crate) struct FrameState {
 /// sky, 2 lean with a sky with a probe ambiance, 3 and 4 the same with the
 /// rez grid.
 pub(crate) fn choose(s: FrameState) -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
     let v = variant(s);
     // the log says when the variant changes, and why
-    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
-    if LAST.swap(v, std::sync::atomic::Ordering::Relaxed) != v {
-        log::info!("scene variant {v} ({s:?})");
+    static LAST: AtomicU32 = AtomicU32::new(u32::MAX);
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    let last = LAST.swap(v, Relaxed);
+    if last != v {
+        let seen = SEEN.fetch_or(1 << v, Relaxed);
+        if worth_info(last, v, seen) {
+            log::info!("scene variant {v} ({s:?})");
+        } else {
+            log::debug!("scene variant {v} ({s:?})");
+        }
     }
     v
+}
+
+/// Whether a change of variant from `last` to `v` goes to the info log:
+/// the first time `v` is drawn (`seen`, a bit per variant drawn before), or
+/// a change other than the rez effect's alone. In a busy region the rez
+/// effect comes and goes as textures arrive, several times a second (the
+/// M4 Max tester's log, PR #4687): those changes only pick another of the
+/// pipelines already made, and go to the debug log.
+fn worth_info(last: u32, v: u32, seen: u32) -> bool {
+    // the variant without the rez effect (3 and 4 are 1 and 2 with it)
+    let base = |v: u32| if v >= 3 { v - 2 } else { v };
+    seen & (1 << v) == 0 || base(last) != base(v)
 }
 
 fn variant(s: FrameState) -> u32 {
@@ -238,6 +258,23 @@ mod tests {
             }),
             0
         );
+    }
+
+    #[test]
+    fn the_rez_effect_coming_and_going_stays_out_of_the_info_log() {
+        // the first frame, then each variant the first time
+        assert!(worth_info(u32::MAX, 4, 0));
+        assert!(worth_info(4, 2, 1 << 4));
+        // then the rez effect alone, either way
+        let seen = 1 << 4 | 1 << 2;
+        assert!(!worth_info(2, 4, seen));
+        assert!(!worth_info(4, 2, seen));
+        assert!(!worth_info(1, 3, 1 << 1 | 1 << 3));
+        // another sky, or the full variant, still logs
+        assert!(worth_info(2, 1, seen | 1 << 1));
+        assert!(worth_info(4, 3, seen | 1 << 3));
+        assert!(worth_info(2, 0, seen | 1));
+        assert!(worth_info(0, 4, seen | 1));
     }
 
     #[test]
