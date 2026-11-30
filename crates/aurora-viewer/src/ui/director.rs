@@ -737,6 +737,26 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
             });
         }
     }
+    // the Director's own shutter: its motion blur, at the film's rate
+    let mut blur = d.motion_blur.is_some();
+    if widgets::checkbox(ui, p, &mut blur, aurora_i18n::tr!("director-motion-blur"))
+        .on_hover_text(aurora_i18n::tr!("director-motion-blur-hint"))
+        .changed()
+    {
+        d.motion_blur = blur.then_some(director::DEFAULT_SHUTTER);
+    }
+    if let Some(shutter) = &mut d.motion_blur {
+        row(ui, p, aurora_i18n::tr!("director-shutter"), |ui| {
+            ui.spacing_mut().slider_width = SLIDER_W;
+            ui.add(
+                egui::Slider::new(shutter, director::SHUTTER_RANGE)
+                    .custom_parser(aurora_i18n::parse_number)
+                    .fixed_decimals(0)
+                    .suffix("°"),
+            )
+            .on_hover_text(aurora_i18n::tr!("director-shutter-tip"));
+        });
+    }
 }
 
 pub(super) fn film_format(format: recorder::Format) -> &'static str {
@@ -1389,16 +1409,47 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// Whether the Director has the keyboard (Delete, Ctrl+Z, Ctrl+Y): since the
 /// last press of a mouse button, which gives it when it lands on the
 /// timeline strip, on the window or on a keyframe's camera in the world,
-/// and takes it away anywhere else. `had`: what it was before this frame.
+/// and takes it away anywhere else, another window laid over them included
+/// (the interface editor and its Edit block, Edit button, Shortcut and
+/// confirmation windows, whose Ctrl+Z is the editor's). A press in an open
+/// menu or a tooltip changes nothing. Only the viewer's own window counts:
+/// while a window popped out into its own has the system's focus, nothing
+/// changes here, and the keyboard follows that focus instead
+/// (`App::director_has_keys`), so going back to the viewer without a click
+/// finds it as the last click left it. `had`: what it was before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
+    if crate::outside::front_window(ctx).is_some() {
+        return had;
+    }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
     };
+    let ours = |id: Id| {
+        id == Id::unique("director_timeline")
+            || id == Id::unique(WINDOW)
+            || id == super::director_drag::handles_area_id()
+            || (0..keyframes).any(|index| id == Id::unique(("director_world_key", index)))
+    };
     let inside = |id: Id| ctx.memory(|m| m.area_rect(id)).is_some_and(|rect| rect.contains(at));
-    inside(Id::unique("director_timeline"))
-        || inside(Id::unique(WINDOW))
-        || inside(super::director_drag::handles_area_id())
-        || (0..keyframes).any(|index| inside(Id::unique(("director_world_key", index))))
+    let under = || {
+        inside(Id::unique("director_timeline"))
+            || inside(Id::unique(WINDOW))
+            || inside(super::director_drag::handles_area_id())
+            || (0..keyframes).any(|index| inside(Id::unique(("director_world_key", index))))
+    };
+    // the layer on top where it landed
+    match ctx.layer_id_at(at) {
+        Some(top) if ours(top.id) => true,
+        // the world, or a background area: the Director's own may not take
+        // the pointer, so their rectangles decide
+        None => under(),
+        Some(top) if top.order == egui::Order::Background => under(),
+        // a menu or a tooltip above the windows, itself: a press beside an
+        // open menu closes it and goes where it lands
+        Some(top) if top.order == egui::Order::Tooltip || egui::Popup::is_id_open(ctx, top.id) => had,
+        // any other window
+        Some(_) => false,
+    }
 }
 
 /// The ruler: the seconds, the keyframes on their lane and the playhead.
@@ -2425,5 +2476,106 @@ mod tests {
         let edges = camera_edges(&wide, 1.0);
         assert_eq!(edges.len(), 10);
         assert!(edges[9].1.z > 0.0 && edges[9].1.x > 0.0);
+    }
+
+    /// A press on a window laid over the Director gives the keyboard to that
+    /// window, whatever its order (the interface editor's Edit block window
+    /// is a foreground one); a press on the Director itself takes it back.
+    #[test]
+    fn a_window_over_the_director_keeps_its_keyboard() {
+        let cover = Id::unique("cover_window");
+        for (order, had, expected) in [
+            (None, false, true),
+            (Some(egui::Order::Middle), true, false),
+            (Some(egui::Order::Foreground), true, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut got = None;
+            for frame in 0..3 {
+                let events = if frame == 2 {
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                        egui::Event::PointerButton {
+                            pos: egui::pos2(50.0, 50.0),
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    egui::Area::new(Id::unique(WINDOW))
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
+                    if let Some(order) = order {
+                        egui::Area::new(cover)
+                            .order(order)
+                            .fixed_pos(egui::pos2(20.0, 20.0))
+                            .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(100.0)));
+                        ui.ctx().move_to_top(egui::LayerId::new(order, cover));
+                    }
+                    if frame == 2 {
+                        got = Some(keys(ui.ctx(), had, 0));
+                    }
+                }));
+            }
+            assert_eq!(got, Some(expected), "{order:?}");
+        }
+    }
+
+    /// A window popped out with the system's focus leaves the last click in
+    /// the viewer's window as it was (`App::director_has_keys` follows that
+    /// focus). A press beside an open menu goes where it lands.
+    #[test]
+    fn a_window_outside_keeps_the_last_click_and_a_press_beside_a_menu_takes_the_keyboard() {
+        let ctx = egui::Context::default();
+        let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {}));
+        // a window outside in front leaves the viewer's last click as it was
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique("toolbar_editor_window")));
+        assert!(keys(&ctx, true, 0), "the editor outside in front, the Director's before");
+        assert!(!keys(&ctx, false, 0), "the editor outside in front, not the Director's before");
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique(WINDOW)));
+        assert!(!keys(&ctx, false, 0), "the Director outside in front");
+        crate::outside::set_front_for_test(&ctx, None);
+        let cover = Id::unique("cover_window");
+        let mut got = None;
+        for frame in 0..3 {
+            let events = if frame == 2 {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(50.0, 50.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                // a menu open elsewhere, the press on another window
+                egui::Popup::open_id(ui.ctx(), Id::unique("director_menu"));
+                egui::Area::new(cover)
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
+                if frame == 2 {
+                    got = Some(keys(ui.ctx(), true, 0));
+                }
+            }));
+        }
+        assert_eq!(got, Some(false), "a press beside the menu");
     }
 }

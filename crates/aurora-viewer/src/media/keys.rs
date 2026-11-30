@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llmenugl.cpp, llwindow/llkeyboardmacosx.cpp,
+//   llwindow/llkeyboardmacosx.h, llwindow/llkeyboardsdl.cpp,
+//   llwindow/llkeyboardsdl.h, llwindow/llwindowmacosx.cpp,
+//   llwindow/llwindowmacosx.h, llwindow/llwindowsdl.cpp,
+//   llwindow/llwindowsdl.h, media_plugins/cef/media_plugin_cef.cpp,
+//   newview/llviewermedia.cpp, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llwindow/llkeyboardsdl2.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/skins/default/xui/en/menu_edit.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Keyboard forwarding to media plugins. The CEF plugin only reads the
 //! native key data of its system. On Windows (Dullahan
 //! nativeKeyboardEventWin) we rebuild the WM_KEYDOWN / WM_KEYUP / WM_CHAR
