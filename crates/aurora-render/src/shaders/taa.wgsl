@@ -1,5 +1,6 @@
 // Temporal anti-aliasing: reprojection through each pixel's motion (the
-// depth prepass's, motion_history.rs) or, for the sky, through the camera;
+// depth prepass's, motion_history.rs) or, for the sky, the water and what
+// did not move, through the camera;
 // 3x3 neighbourhood clamp.
 
 @group(0) @binding(0) var cur_tex: texture_2d<f32>;
@@ -7,6 +8,8 @@
 @group(0) @binding(2) var hist_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin: sampler;
 
+// Both matrices are without the jitter (renderer.rs `taa_uniform`), so the
+// static path maps a still pixel onto its own history (#3649).
 struct TaaParams {
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,

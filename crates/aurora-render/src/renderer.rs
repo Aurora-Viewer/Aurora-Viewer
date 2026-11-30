@@ -911,6 +911,25 @@ struct TaaU {
     motion: [f32; 4],
 }
 
+/// The TAA pass's uniform. Both matrices are without the jitter, so the
+/// static path of `fs_taa` maps a still pixel onto its own history; with the
+/// jittered inverse it read the history one jitter away, and a still scene
+/// trembled by up to half a pixel (#3649). The motion path's vectors already
+/// leave the jitter out.
+fn taa_uniform(unjittered_vp: Mat4, prev_vp: Option<Mat4>, reset: bool, world_size: (u32, u32), motion: bool) -> TaaU {
+    TaaU {
+        inv_view_proj: unjittered_vp.inverse().to_cols_array_2d(),
+        prev_view_proj: prev_vp.unwrap_or(unjittered_vp).to_cols_array_2d(),
+        params: [
+            if reset || prev_vp.is_none() { 1.0 } else { 0.0 },
+            0.1,
+            world_size.0 as f32,
+            world_size.1 as f32,
+        ],
+        motion: [if motion { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SsaoU {
@@ -15614,18 +15633,7 @@ impl Backend {
                 taa.reset = false;
             } else {
                 let w = taa.parity;
-                let prev = self.prev_view_proj.unwrap_or(unjittered_vp);
-                let u = TaaU {
-                    inv_view_proj: (fu.proj * fu.view).inverse().to_cols_array_2d(),
-                    prev_view_proj: prev.to_cols_array_2d(),
-                    params: [
-                        if taa.reset || self.prev_view_proj.is_none() { 1.0 } else { 0.0 },
-                        0.1,
-                        world_size.0 as f32,
-                        world_size.1 as f32,
-                    ],
-                    motion: [if taa_motion_now() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
-                };
+                let u = taa_uniform(unjittered_vp, self.prev_view_proj, taa.reset, world_size, taa_motion_now());
                 self.queue.write_buffer(&taa.buffer, 0, bytemuck::bytes_of(&u));
                 {
                     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -17402,6 +17410,39 @@ mod tests {
         assert_eq!([wet.step[0], wet.step[1]], [wet.uniform[0], wet.uniform[1]]);
         assert!(trail.step[2] >= 0.0);
         assert_eq!([trail.step[0], trail.step[1]], [trail.uniform[0], trail.uniform[1]]);
+    }
+
+    /// `taa_uniform` given the unjittered matrix: the static path's arithmetic
+    /// (`fs_taa`, redone here on the CPU) finds a still pixel's history at the
+    /// same pixel, while a jittered inverse would read it one jitter away, for
+    /// each of the 16 jitter phases (#3649). It pins the helper; which matrix
+    /// the render loop passes is not covered here.
+    #[test]
+    fn taa_static_reprojection_maps_a_still_pixel_onto_itself() {
+        let eye = Vec3::new(10.0, 0.0, 2.0);
+        let view = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::X, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 16.0 / 9.0, 0.1);
+        let (vp, size) = (proj * view, (1920u32, 1080u32));
+        let u = taa_uniform(vp, Some(vp), false, size, false);
+        assert_eq!(u.params[0], 0.0);
+        let prev = Mat4::from_cols_array_2d(&u.prev_view_proj);
+        // how far, in pixels, the history is read from the pixel
+        let off = |inv: Mat4, ndc: glam::Vec2, d: f32| {
+            let wp = inv * glam::Vec4::new(ndc.x, ndc.y, d, 1.0);
+            let pp = prev * (wp / wp.w);
+            ((glam::Vec2::new(pp.x, pp.y) / pp.w - ndc) * glam::Vec2::new(size.0 as f32, size.1 as f32) * 0.5).length()
+        };
+        for i in 1..=16u64 {
+            // the frame's jitter, as the renderer applies it to `proj`
+            let shift = Vec3::new(halton(i, 2) * 2.0 / size.0 as f32, halton(i, 3) * 2.0 / size.1 as f32, 0.0);
+            let jittered = Mat4::from_translation(shift) * proj * view;
+            for (ndc, d) in [(glam::Vec2::new(0.3, -0.2), 0.02), (glam::Vec2::new(-0.9, 0.8), 0.5)] {
+                assert!(off(Mat4::from_cols_array_2d(&u.inv_view_proj), ndc, d) < 0.02, "frame {i}");
+                assert!(off(jittered.inverse(), ndc, d) > 0.1, "frame {i}: the jittered inverse");
+            }
+        }
+        // no previous frame: the pass shows the current frame alone
+        assert_eq!(taa_uniform(vp, None, false, size, false).params[0], 1.0);
     }
 
     /// The mirror's blended faces: those it does not see left out, the rigged
