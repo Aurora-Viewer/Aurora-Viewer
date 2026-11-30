@@ -639,6 +639,17 @@ fn tag_window_edits(w: &InventoryWindow, actions: &mut [InvAction], range: std::
 /// Whether an inventory window stays in the list this frame: open, the main
 /// panel, or closed with a document, confirmation or pending Detach and
 /// Delete of its own still running.
+/// The windows kept past this frame (`keeps_window`). A window that closes
+/// hands its New Folder marks to the main window, which answers for it from
+/// then on (`pane_of`), so that a New Folder waiting on the Marketplace
+/// listings' question still opens its name once its window is gone.
+pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWindow>) {
+    for w in windows.iter_mut().filter(|w| !w.open) {
+        main.new_folders.extend(w.state.new_folders.drain());
+    }
+    windows.retain(keeps_window);
+}
+
 fn keeps_window(w: &InventoryWindow) -> bool {
     w.id == listings::PANEL
         || w.open
@@ -3898,7 +3909,7 @@ pub fn show(
     }
     // Documents and confirmations outlive the inventory window which opened
     // them, just like the main inventory's auxiliary floaters.
-    windows.retain(keeps_window);
+    keep_windows(st, &mut windows);
     windows.append(&mut spawned);
     st.windows = windows;
     if let Some(id) = st.demo_menu {
@@ -5015,15 +5026,50 @@ mod tests {
                 facts: &facts,
                 actions: Vec::new(),
             };
+            // a frame without the tree (the interface hidden, the listings
+            // loading) keeps the reveal for the frame that draws it
+            panel.begin();
+            panel.finish(&ctx, &inv);
+            assert_eq!(panel.state.reveal, Some(pasted), "no tree drawn, drawn: {drawn}");
             panel.begin();
             // the rows of this frame (`Panel::rename` is asked for each one)
             panel.state.visible.extend((0..10u128).map(Uuid::from_u128));
             if drawn {
                 panel.state.visible.push(pasted);
             }
+            panel.drop_hidden_reveal();
             panel.finish(&ctx, &inv);
             assert_eq!(st.reveal.is_some(), drawn, "drawn: {drawn}");
         }
+    }
+
+    #[test]
+    fn a_listing_revealed_while_the_listings_are_closed_is_not_scrolled_to_later() {
+        // a listing pasted from the main inventory while the listings window
+        // is closed: the window does not jump to it, nor open its folders,
+        // when the user next opens it; it stays selected
+        let mut st = InventoryUi::default();
+        let window = st.take_listings_panel();
+        st.put_listings_panel(window);
+        let pasted = Uuid::from_u128(80);
+        let listings = st.windows.iter_mut().find(|w| w.id == listings::PANEL).expect("listings window");
+        listings.state.reveal = Some(pasted);
+        listings.state.reveal_path.insert(Uuid::from_u128(81));
+        listings.state.selected = Some(pasted);
+        st.forget_listings_reveal();
+        let mut window = st.take_listings_panel();
+        assert_eq!(window.state.reveal, None);
+        assert!(window.state.reveal_path.is_empty());
+        assert_eq!(window.state.selected, Some(pasted), "still selected");
+        // the window's own frame finds nothing to open
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let mut panel = listings::Panel {
+            state: &mut window.state,
+            prefs: &mut prefs,
+            facts: &facts,
+            actions: Vec::new(),
+        };
+        assert!(panel.take_reveal().is_empty());
     }
 
     #[test]
@@ -5088,6 +5134,48 @@ mod tests {
         let mut actions = vec![edit()];
         tag_window_edits(&torn, &mut actions, 0..1);
         assert!(matches!(&actions[0], InvAction::Panel { editor, .. } if *editor == torn.id));
+    }
+
+    /// A folder window closed while its New Folder waits (on the Marketplace
+    /// listings' question) is gone at the end of the inventory's frame, even
+    /// with the inventory closed: its mark goes to the main window first.
+    #[test]
+    fn a_closed_folder_window_hands_its_new_folder_marks_to_the_main_window() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let icons = Icons::load(&frames.ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        crate::world::appearance::seed_demo(&mut world.inventory, crate::demo::DEMO_AGENT);
+        let mut st = InventoryUi::default();
+        st.open_folder_window(world.inventory.root);
+        let (window, client) = (st.windows[0].id, Uuid::from_u128(70));
+        st.windows[0].state.new_folders.insert(client);
+        st.windows[0].open = false;
+        let mut prefs = InventoryPreferences::default();
+        let (images, scripts) = (Default::default(), Default::default());
+        frames.run(Vec::new(), |ui| {
+            show(
+                ui.ctx(),
+                &p,
+                &icons,
+                &mut world,
+                &mut st,
+                None,
+                &mut prefs,
+                &mut false,
+                false,
+                &images,
+                &Default::default(),
+                &Default::default(),
+                &scripts,
+                false,
+            );
+        });
+        assert!(st.windows.iter().all(|w| w.id != window), "the closed window is gone");
+        assert!(st.new_folders.contains(&client), "its mark is the main window's");
     }
 
     #[test]

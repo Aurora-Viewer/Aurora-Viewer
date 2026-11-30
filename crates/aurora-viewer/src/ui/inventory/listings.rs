@@ -99,6 +99,16 @@ impl InventoryUi {
         true
     }
 
+    /// The listings window is closed: a listing revealed meanwhile (pasted
+    /// from the main inventory) is not scrolled to, nor its folders opened,
+    /// when the user next opens the window. Its selection stays.
+    pub(crate) fn forget_listings_reveal(&mut self) {
+        if let Some(window) = self.windows.iter_mut().find(|w| w.id == PANEL) {
+            window.state.reveal = None;
+            window.state.reveal_path.clear();
+        }
+    }
+
     pub(crate) fn take_listings_panel(&mut self) -> InventoryWindow {
         let mut window = self
             .windows
@@ -181,13 +191,24 @@ impl Panel<'_> {
         context::show(ui, p, inv, id, self.state, self.prefs, self.facts, &mut self.actions);
     }
 
-    pub fn finish(&mut self, ctx: &egui::Context, inv: &Inventory) {
-        finish_hidden_rename(inv, self.state, &mut self.actions);
-        // a row revealed but not drawn (another tab, the filter): not
-        // scrolled to later, when the user next shows it
+    /// The row to scroll to when it is next drawn (`scroll_revealed`).
+    #[cfg(test)]
+    pub fn revealed(&self) -> Option<Uuid> {
+        self.state.reveal
+    }
+
+    /// The tree of rows was drawn this frame: a row revealed but not drawn
+    /// (another tab, a filter it does not match) is not scrolled to later,
+    /// when the user next shows it. Not called on a frame without the tree
+    /// (the interface hidden, the listings loading), which keeps the reveal.
+    pub fn drop_hidden_reveal(&mut self) {
         if self.state.reveal.is_some_and(|id| !self.state.visible.contains(&id)) {
             self.state.reveal = None;
         }
+    }
+
+    pub fn finish(&mut self, ctx: &egui::Context, inv: &Inventory) {
+        finish_hidden_rename(inv, self.state, &mut self.actions);
         self.state.menu_editor.finish_inventory_frame(ctx, &mut self.prefs.context_menus);
     }
 

@@ -1460,21 +1460,16 @@ fn pane_of<'a>(
 
 /// Whether `change` is a New Folder whose name opens for editing
 /// (`InventoryUi::take_new_folder`): its mark is taken from the pane that
-/// sent it, or from its folder window when that window was closed while the
-/// Marketplace listings asked about the change, since the main window then
-/// answers for it (`pane_of`).
+/// sent it, or from the main window, which holds the marks of a folder
+/// window closed while the Marketplace listings asked about the change
+/// (`keep_windows`), still there if that window was opened again.
 fn take_new_folder(
     main: &mut crate::ui::inventory::InventoryUi,
     dual: &mut crate::ui::inventory::InventoryUi,
     editor: Uuid,
     change: &aurora_net::inventory::operations::Mutation,
 ) -> bool {
-    let closed = main
-        .windows
-        .iter_mut()
-        .filter(|w| !editor.is_nil() && w.id == editor && !w.open)
-        .any(|w| w.state.take_new_folder(change));
-    closed || pane_of(main, dual, editor).take_new_folder(change)
+    pane_of(main, dual, editor).take_new_folder(change) || main.take_new_folder(change)
 }
 
 #[cfg(test)]
@@ -1482,11 +1477,12 @@ mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
 
-    /// A New Folder's mark is found in its folder window, open or closed
-    /// while the Marketplace listings asked about it, and taken once.
+    /// A New Folder's mark is found in its folder window, open, closed
+    /// while the Marketplace listings asked about it (the window then gone,
+    /// `keep_windows`), or opened again, and taken once.
     #[test]
     fn a_new_folder_keeps_its_mark_when_its_window_closes() {
-        use crate::ui::inventory::InventoryWindow;
+        use crate::ui::inventory::{InventoryWindow, keep_windows};
         use aurora_net::inventory::operations::{Mutation, Operation};
         let (window, client) = (Uuid::from_u128(7), Uuid::from_u128(70));
         let change = Mutation {
@@ -1498,7 +1494,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        for open in [true, false] {
+        for case in ["open", "closed", "opened again"] {
             let mut main = InventoryUi::default();
             let mut dual = InventoryUi::dual_pane();
             let mut state = InventoryUi::default();
@@ -1508,10 +1504,24 @@ mod tests {
                 root: Uuid::from_u128(1),
                 additional: false,
                 state: Box::new(state),
-                open,
+                open: case == "open",
             });
-            assert!(take_new_folder(&mut main, &mut dual, window, &change), "open: {open}");
-            assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, open: {open}");
+            // the end of the inventory's frame (`ui::inventory::show`)
+            let mut windows = std::mem::take(&mut main.windows);
+            keep_windows(&mut main, &mut windows);
+            assert_eq!(windows.len(), usize::from(case == "open"), "{case}: a closed window is gone");
+            if case == "opened again" {
+                windows.push(InventoryWindow {
+                    id: window,
+                    root: Uuid::from_u128(1),
+                    additional: false,
+                    state: Box::default(),
+                    open: true,
+                });
+            }
+            main.windows = windows;
+            assert!(take_new_folder(&mut main, &mut dual, window, &change), "{case}");
+            assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, {case}");
             assert!(
                 !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
                 "the main window has none"

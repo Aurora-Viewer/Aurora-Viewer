@@ -447,6 +447,7 @@ impl ListingsUi {
             widgets::tabs(ui, p, &mut self.tab, &labels);
             ui.add_space(6.0);
             let count = self.listings_tree(ui, p, icons, inv, worn, root, panel, actions);
+            panel.drop_hidden_reveal();
             self.footer(ui, p, inv, worn, root, home, panel, count, actions);
             return;
         }
@@ -1217,6 +1218,46 @@ mod tests {
             ui.data.apply(inv, root, &request, reply, std::time::Instant::now());
         }
         ui
+    }
+
+    /// A listing revealed (pasted) waits for a frame that draws the tree:
+    /// kept while the listings load, dropped once the tree is drawn without
+    /// its row (another tab), so the list does not jump to it later.
+    #[test]
+    fn a_revealed_listing_waits_for_the_tree_and_is_dropped_off_its_tab() {
+        let mut inv = demo_inventory();
+        let mut loading = ListingsUi::default();
+        let ctx = egui::Context::default();
+        loading.open(&ctx);
+        let mut listed_tab = merchant(&inv);
+        listed_tab.tab = TABS.iter().position(|t| *t == Tab::Listed).expect("Listed tab");
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::load(&ctx, None);
+        let mut prefs = super::super::inventory::InventoryPreferences::default();
+        let facts = super::super::inventory::Facts::default();
+        let mut state = super::super::inventory::InventoryUi::default();
+        state.show_created(&inv, demo::LANTERN);
+        let mut frame = |listings: &mut ListingsUi, state: &mut super::super::inventory::InventoryUi| {
+            let mut panel = Panel {
+                state,
+                prefs: &mut prefs,
+                facts: &facts,
+                actions: Vec::new(),
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                listings.show(ui.ctx(), &p, &icons, &mut inv, &HashSet::new(), None, &mut panel);
+            }));
+            panel.revealed()
+        };
+        for _ in 0..2 {
+            assert_eq!(frame(&mut loading, &mut state), Some(demo::LANTERN), "kept while the listings load");
+        }
+        // the lantern was never associated: not on the Listed tab
+        assert_eq!(frame(&mut listed_tab, &mut state), None, "dropped off its tab");
     }
 
     #[test]
