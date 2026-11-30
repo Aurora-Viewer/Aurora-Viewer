@@ -48,17 +48,19 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
 ## Install
 
 **From the viewer** (Windows and Linux x86-64): in Preferences › Graphics
-› Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…** under its
-note). The viewer shows NVIDIA's licence; **Accept and install** downloads
-the same files as the setup scripts below, from the same pinned releases
-and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
+› Image › Anti-aliasing, choose **NVIDIA DLSS** (or press **Install…**
+under its note). The viewer shows NVIDIA's licence; **Accept and install**
+downloads the same files as the setup scripts below, from the same pinned
+releases and commits, checks each one's SHA-256 (and, on Windows, NVIDIA's
 signature on each DLL), and puts them in the folder (*What is installed,
 and where*). On Windows only the files the viewer uses are read out of
 NVIDIA's Streamline zip, about 58 MB; a proxy that refuses range requests
 gets the whole zip (276 MB), kept in the temporary folder until the
 install ends or the licence is turned down. On Linux the viewer builds
 sl-ngx itself and needs only `g++` (or the compiler `CXX` names) and the
-Vulkan loader, about 118 MB of downloads. A download that stalls for a
+Vulkan loader, about 118 MB of downloads (the files as they land; the
+setup script's figure below is git's compressed transfer of the SDK). A
+download that stalls for a
 minute fails, and the dialog says why. Then **Restart now** starts the
 viewer again with DLSS chosen.
 
@@ -71,19 +73,22 @@ viewer again with DLSS chosen.
    ```
 
    It downloads the Linux files of NVIDIA's DLSS SDK at a fixed commit from
-   <https://github.com/NVIDIA/DLSS> (about 60 MB) and shows you NVIDIA's
+   <https://github.com/NVIDIA/DLSS> (about 60 MB through git) and shows
+   you NVIDIA's
    licence. Once you type `yes`, it downloads sl-ngx at a fixed commit,
    builds it against the SDK and installs. It needs `git`, `make`, `g++` and
    the Vulkan headers (Arch: `vulkan-headers`; Debian, Ubuntu:
    `libvulkan-dev`). Already have the SDK? `./dlss-setup.sh --sdk <its folder>`.
 2. Start the viewer (restart it if it was running).
-3. Preferences › Graphics › Anti-aliasing: choose **NVIDIA DLSS**.
-   Its group below, **NVIDIA DLSS**, chooses the mode: how much smaller the
-   world is drawn before DLSS rebuilds it at the window's size (DLAA keeps
-   the window's size), and the model: Automatic lets NVIDIA pick one per
-   mode (a driver update may change it); K, L or M pins one in every mode.
-   DLSS no longer sharpens by itself: Preferences › Graphics › Sharpness
-   (CAS) applies after it, as after TAA.
+3. Preferences › Graphics › Image › Anti-aliasing: choose **NVIDIA DLSS**.
+   Its group below, **NVIDIA DLSS** (there only while NVIDIA DLSS is
+   chosen; FSR's group stands in its place otherwise), chooses the mode:
+   how much smaller the world is drawn before DLSS rebuilds it at the
+   window's size (DLAA keeps the window's size), and the model: Automatic
+   lets NVIDIA pick one per mode (a driver update may change it); K, L or
+   M pins one in every mode. DLSS no longer sharpens by itself:
+   Preferences › Graphics › Image › Sharpness (CAS) applies after it, as
+   after TAA.
 
 NVIDIA graphics cards (RTX) only. On another card, or when the driver does
 not open DLSS, the choice stays greyed with the reason, and the log says why.
@@ -103,16 +108,20 @@ over Link, 2026-11-24): both eyes drew DLSS, and the window drew it again
 after leaving VR. Not run in VR on Linux.
 After a graphics driver reset (the device lost and opened again), DLSS
 starts again on the new device, with any earlier refusal forgotten; if
-NVIDIA's library refuses it there, FSR draws. Nothing of NVIDIA's is called
-on a lost device. If NVIDIA's library is still busy on the lost device
-after a second, it is left as it is and the new device opens without DLSS:
-FSR draws until the viewer restarts, and Preferences says so. The same
+NVIDIA's library refuses it there, FSR draws. On Windows that holds only
+where Streamline had not started on the lost device; otherwise DLSS stays
+off until the viewer restarts (*Windows*, below). Nothing of NVIDIA's
+is called on a lost device. If NVIDIA's library is still busy on the lost
+device after a second, it is left as it is and the new device opens
+without DLSS: FSR draws, and Preferences says so. The same
 holds when a closing window's render thread stays stuck in the GPU or
 the VR runtime with DLSS started on a device that still works: its DLSS
 is kept as it is, never ended under it, and the next device opens without
 DLSS. If that device was lost, or DLSS had not started, the next device
 starts DLSS as usual; if the thread returns later, its DLSS is shut down
-then, and the devices after it start DLSS again. When the video memory refuses what DLSS needs, FSR
+then, and the devices after it start DLSS again. On Linux, after a library
+still busy on a lost device, the next device that opens with it free
+starts DLSS again. When the video memory refuses what DLSS needs, FSR
 draws, Preferences says DLSS failed, and the next remake of the targets
 (a resize, a setting) tries again.
 Film export from the Director keeps the window's DLSS aside while it draws
@@ -122,9 +131,10 @@ sharing the settings folder (a build without the feature) draws FSR. An
 anti-aliasing chosen in such a build turns DLSS off in the settings, so
 the DLSS build does not pick it again; only opening Preferences there
 leaves it on.
-Help › About, the Dev Toolbox and the crash report name what drew the last
-frame: NVIDIA DLSS, DLAA or DLSS Ray Reconstruction, or FSR 3.1 while it
-stands in for DLSS.
+Help › About and the Dev Toolbox name what drew the last frame: NVIDIA
+DLSS, DLAA or DLSS Ray Reconstruction, or FSR 3.1 while it stands in for
+DLSS. The crash report writes the same as `aa-dlss<mode>`, `aa-dlaa`,
+`aa-dlss-rr<mode>` or `aa-fsr<mode>`, the mode as the setting's number.
 While the window is being resized FSR draws, and DLSS is made once the
 size has held for a moment.
 With stochastic transparency on, the transparency pass keeps its own
@@ -164,7 +174,7 @@ name only (keeping the three newest, so viewers of other versions on the
 PC keep theirs) and replaces the folder's `libnvidia-ngx-dlss*.so` with
 the SDK's. Its output goes to `update.log` in the folder. The new
 sl-ngx is used from the next start; until then the viewer runs with the
-one it loaded. Preferences › Graphics › Anti-aliasing says it under
+one it loaded. Preferences › Graphics › Image › NVIDIA DLSS says it under
 **Frame generation**: being built, built (restart to use it), or why not.
 Once it has finished, with DLSS chosen, a dialog says it too, once per
 run: built, with **Restart now** (the viewer quits as usual, logging out
@@ -175,7 +185,8 @@ from the one you accepted, it stops with status 3, and you run
 
 One run of the script at a time changes the folder: an install, `--update`
 and `--remove` each hold a lock, `.aurora-dlss.dlss-setup.lock` beside the
-folder (named after the folder). An install or `--remove` started during
+folder (named after the folder), where `flock` (util-linux) is installed;
+without it, runs are not kept apart. An install or `--remove` started during
 another run waits for it and says so; `--update` does not wait: it exits
 with status 4 at once, writing nothing (not even `update.log`), and
 Preferences says the update is running. `./dlss-setup.sh --help` lists its
@@ -183,7 +194,7 @@ exit statuses.
 
 ## Ray Reconstruction
 
-With DLSS on, Preferences › Graphics › Anti-aliasing › **Ray Reconstruction**
+Preferences › Graphics › Image › NVIDIA DLSS › **Ray Reconstruction**
 (experimental, off by default) has DLSS also denoise the ray-traced
 shadows, lights, indirect light and reflections. The scene pass then draws
 its guides (normals, roughness, metallic and base colour) beside the image.
@@ -216,8 +227,11 @@ library. On Linux the driver
 ships one (`libnvidia-ngx-builtin-dlssd.so`, in nvidia-utils 620), which
 NGX uses when the folder has none; the setup also installs the SDK's copy,
 which may be newer. On Windows it comes with Streamline's release. It costs more than super resolution alone. With
-ray tracing or the shadows off, or where the card cannot trace, DLSS draws
-super resolution and the guides are not drawn; the choice stays saved. If
+the ray-traced shadows or the shadows off, or where the card cannot trace,
+DLSS draws
+super resolution and the guides are not drawn; the choice stays saved. Ray
+Reconstruction never draws in the second camera or the VR eyes, which trace
+nothing. If
 Streamline refuses Ray Reconstruction, or the video memory refuses its guides or
 the render targets only it reads, DLSS falls back to super resolution, and
 the log says why; the refusal holds for that card until **Try again**
@@ -227,8 +241,9 @@ evaluate refuses Ray Reconstruction is drawn with super resolution, at once
 where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
-draws super resolution until **Try again** (shown then too, with a note
-under the choice), another model or the next device, while the window
+draws super resolution until **Try again** (shown then too while Ray
+Reconstruction is on, with a note under the choice), another model or the
+next device, while the window
 goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
@@ -248,11 +263,11 @@ resolution there.
 
 ## Frame generation (Linux)
 
-With DLSS on, Preferences › Graphics › Anti-aliasing › **Frame generation**
+Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation**
 (experimental, off by default; Windows: *Frame generation on Windows*,
-below) has DLSS make a frame between
-each two the viewer draws, shown before the drawn one. The frame is drawn
-aside, into a texture in the window's format.
+below) has DLSS make a frame between each two the viewer draws, shown
+before the drawn one. The frame is drawn aside, into a texture in the
+window's format.
 
 **sl-ngx's presenter** shows the frames when it can. The viewer lets go of
 the window's surface and makes a new one, which it hands to sl-ngx
@@ -261,7 +276,8 @@ end it hands over the generated frame and the drawn one, in a ring of
 three. A thread of sl-ngx, on a queue of its own, copies them into its own
 swapchain and presents the generated frame first and the drawn one half a
 frame later, under Fifo, with Reflex where the driver has
-`VK_NV_low_latency2` (at least On, or the Reflex setting's On + Boost:
+`VK_NV_low_latency2` and `VK_KHR_present_id` (at least On, or the Reflex
+setting's On + Boost:
 *Reflex*, below). Turned off, the presenter stops and the window
 gets a swapchain of the viewer's again. It needs an sl-ngx with the
 presenter (one built from the commit the viewer names: *After a viewer
@@ -270,7 +286,9 @@ update*, above) and a second queue in the graphics family.
 **The fallback** (the first prototype), when the presenter cannot run: at
 the frame's end the generated frame is presented in the window image
 acquired at the frame's start, then the drawn one in a second. It has no
-Reflex. It runs until the setting is next turned off, except while the
+Reflex. It runs until neither frame generation nor Reflex wants the
+presenter (both off, the window behind another, or DLSS not drawing:
+*Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
 presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
@@ -290,8 +308,9 @@ DLSS makes the frame from the drawn one before
 the interface; the interface on the generated frame is the drawn frame's,
 laid over it wherever the interface drew. While it runs the window presents under Fifo,
 whatever the vsync setting (not an `AURORA_PRESENT_MODE` forced for a
-test: *For a test*, below), and the frame rate limit stands aside (the
-background limit does not): the screen paces the pairs, so the viewer draws
+test: *For a test*, below), and the frame rate limit of Preferences stands
+aside (the background limit, `--fps-limit` and the screen's rate outside
+the world do not): the screen paces the pairs, so the viewer draws
 at half the refresh rate and shows a frame at every refresh. It stops
 while the viewer is not in front (neither its window nor one of its windows
 outside has the focus), so the window presents in the vsync setting's mode
@@ -345,7 +364,8 @@ Install it from the viewer (*Install*, above), or with the setup script:
 2. Restart the viewer and choose **NVIDIA DLSS** as above.
 
 The folder is `%AURORA_DLSS_DIR%`, else `%LOCALAPPDATA%\aurora-dlss`. These
-files come from the release's `bin\x64`, unchanged:
+files come from the release's `bin\x64`, unchanged, except the two
+licences, renamed:
 
 - `sl.interposer.dll`, `sl.common.dll`, `sl.dlss.dll`: NVIDIA Streamline;
 - `nvngx_dlss.dll`: the DLSS model;
@@ -355,14 +375,16 @@ files come from the release's `bin\x64`, unchanged:
   needs, which the Reflex setting loads alone too (*Frame generation on
   Windows* and *Reflex*, below; files installed by an earlier run of the
   script lack them: run it again);
-- `NVIDIA-DLSS-LICENSE.txt`, NVIDIA's licence you accepted, and
-  `STREAMLINE-LICENSE.txt`, Streamline's own (MIT).
+- `NVIDIA-DLSS-LICENSE.txt`, NVIDIA's licence you accepted
+  (`bin\x64\nvngx_dlss.license.txt`), and `STREAMLINE-LICENSE.txt`,
+  Streamline's own (MIT; `license.txt` at the top of the zip).
 
 The viewer makes its Vulkan instance through `sl.interposer.dll`, so
 Streamline sees the instance and device it makes. Streamline holds one
 device at a time and keeps it until it is shut down. So on Windows, after a
-graphics driver reset, DLSS stays off until the viewer restarts: FSR draws,
-and Preferences says so. The VR headset opens its own Vulkan instance and
+graphics driver reset that took a device Streamline had started on, DLSS
+stays off until the viewer restarts: FSR draws, and Preferences says so.
+The VR headset opens its own Vulkan instance and
 device through `sl.interposer.dll` too: Streamline is shut down on the
 window's device first and starts again on the headset's. Streamline normally also watches the frames
 presented. The viewer calls DLSS without that, which Streamline allows,
@@ -370,12 +392,13 @@ but whether its long-running cleanup then runs has not been checked.
 
 ### Frame generation on Windows (experimental)
 
-Preferences › Graphics › Anti-aliasing › **Frame generation** works on
-Windows too, through NVIDIA's own DLSS frame generation in Streamline rather
-than the Linux prototype's two presents: Streamline hooks the window's
-present (the viewer's Vulkan calls already go through `sl.interposer.dll`)
-and presents the generated frames itself, paced on its own queue, with
-Reflex keeping input latency down. Not yet run on Windows.
+Preferences › Graphics › Image › NVIDIA DLSS › **Frame generation** works
+on Windows too, through NVIDIA's own DLSS frame generation in Streamline
+rather than the Linux prototype's two presents: Streamline hooks the
+window's present (the viewer's Vulkan calls already go through
+`sl.interposer.dll`) and presents the generated frames itself, paced on
+its own queue, with Reflex keeping input latency down. Not yet run on
+Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
   starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
@@ -405,7 +428,8 @@ Reflex keeping input latency down. Not yet run on Windows.
   takes, and after three presents in a row whose status is not `ok`: tried
   once more 2 seconds later (a present Streamline could not make as the
   window started must not keep it off), then off until the window takes
-  another size. Off as DLSS goes (another anti-aliasing,
+  another size; 600 `ok` presents in a row give it that retry again. Off
+  as DLSS goes (another anti-aliasing,
   another model), its memory let go.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
@@ -415,8 +439,9 @@ Reflex keeping input latency down. Not yet run on Windows.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
-  asks for `n` per frame drawn for a test, at most what the card says,
-  read before the first ask (the log's `up to <n>x here`).
+  asks for `n` generated frames per frame drawn for a test (1 for 2x, 3
+  for 4x), at most what the card says, read before the first ask: one
+  less than the log's `up to <n>x here`.
 - **The log.** `DLSS: frame generation supported here` (or why not) at the
   start; `DLSS frame generation: on` when it is first asked for; then at the
   first present with it, each 600th and at each change, its status (`ok`,
@@ -431,7 +456,7 @@ Reflex keeping input latency down. Not yet run on Windows.
 
 ## Reflex (experimental)
 
-Preferences › Graphics › Anti-aliasing › **Reflex**, with DLSS chosen:
+Preferences › Graphics › Image › NVIDIA DLSS › **Reflex**:
 Off (the default), On or On + Boost (`RenderSettings::dlss_reflex`;
 `AURORA_DLSS_REFLEX` for one launch). NVIDIA Reflex keeps the graphics card
 from queueing frames ahead of the processor, so input reaches the screen
@@ -487,19 +512,25 @@ frame rate limit applies.
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a frame not released within 1 s, a pause
-    refused, or the video memory refusing its ring. Each refusal holds
+    or the presenter stopped: a
+    frame not released within 1 s, a pause refused, or the video memory
+    refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
     for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex call that
-    fails turns Reflex off on the running presenter (the log says which).
+    again before it refuses). A Reflex sleep or marker call that fails
+    turns Reflex off on the running presenter with frame generation on
+    (a mode refused is asked again at the next frame, the sleep and
+    markers going on); on a presenter
+    running for Reflex alone, the presenter stops, Reflex stays off and
+    the window presents itself again (the log says which).
   Where Reflex cannot run at all (an sl-ngx older than its presenter, a
   device without its second queue, or a driver without
-  `VK_NV_low_latency2`, under which the presenter still shows frame
-  generation's frames, without Reflex), the presenter does not start for
-  Reflex alone, and Preferences says Reflex is not available on Linux here;
-  with frame generation on, its line says Reflex is off, and Off stays free
+  `VK_NV_low_latency2` or `VK_KHR_present_id`, under which
+  the presenter still shows frame generation's frames, without Reflex),
+  the presenter does not start for Reflex alone, and Preferences says
+  Reflex is not available on Linux here; with frame generation on, its
+  line says Reflex is off, and Off stays free
   in the list.
 
 ## Which DLSS version
