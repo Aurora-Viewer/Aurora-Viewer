@@ -116,7 +116,7 @@ pub enum PlacesAction {
     /// "Add landmark" (LLLandmarksPanel::onAddAction "add_landmark"): the
     /// Create Landmark window, saving in the selected folder if any.
     CreateLandmark(Option<Uuid>),
-    /// Aurora's look: an inventory change (a star, a folder, notes, a name,
+    /// An inventory change (a star, a folder, notes, a name,
     /// a deletion), sent as the inventory window sends its own.
     Edit(aurora_net::inventory::operations::Mutation),
     /// Legacy Places shares the Inventory clipboard and mutation pipeline.
@@ -340,6 +340,8 @@ pub struct PlacesUi {
     /// History sections closed by the user (isAccordionCollapsedByUser).
     collapsed: HashSet<usize>,
     confirm: Option<Confirm>,
+    /// The destination captured by the Legacy folder menu and the name being typed.
+    legacy_new_folder: Option<(Uuid, String)>,
     legacy_rename: Option<(InventoryTarget, String)>,
     /// The box "Do not show again" of the teleport confirmation on screen.
     dont_ask: bool,
@@ -385,6 +387,7 @@ impl PlacesUi {
     /// The session ended: a question left open ends with it.
     pub fn forget_question(&mut self) {
         self.confirm = None;
+        self.legacy_new_folder = None;
         self.legacy_rename = None;
         self.dont_ask = false;
     }
@@ -445,6 +448,7 @@ impl PlacesUi {
         let mut actions = Vec::new();
         self.show_confirm(ctx, c.p, confirm_teleports, &mut actions);
         if !*open {
+            self.legacy_new_folder = None;
             legacy_inventory::release_focus(ctx);
             self.legacy_rename = None;
             self.aurora.pending_click = None;
@@ -460,6 +464,7 @@ impl PlacesUi {
         let mut floater = Floater::new("places", aurora_i18n::tr!("common-places"), pos, size);
         floater.min_size = Vec2::new(260.0, 300.0);
         if let Some(env) = aurora {
+            self.legacy_new_folder = None;
             legacy_inventory::release_focus(ctx);
             self.legacy_rename = None;
             // the mockup's panes reach the window's edges
@@ -507,8 +512,14 @@ impl PlacesUi {
             }
         });
         if *open && !widgets::floater_minimized(ctx, "places") {
+            if self.tab == TAB_LANDMARKS {
+                self.show_legacy_folder_dialog(ctx, c.p, &c.world.inventory, &mut actions);
+            } else {
+                self.legacy_new_folder = None;
+            }
             self.show_legacy_rename(ctx, c.p, &c.world.inventory, legacy, &mut actions);
         } else {
+            self.legacy_new_folder = None;
             legacy_inventory::release_focus(ctx);
             self.legacy_rename = None;
         }
@@ -670,7 +681,7 @@ impl PlacesUi {
             );
             if !history {
                 widgets::icon_menu(ui, p, "plus", aurora_i18n::tr!("ui-places-add-a-new-landmark-or-folder"), |ui| {
-                    super::menu::todo(ui, p, "folder-filled", aurora_i18n::tr!("ui-places-add-folder"));
+                    self.legacy_add_folder_menu(ui, p, &world.inventory, true, aurora_i18n::tr!("ui-places-add-folder"));
                     // "add_landmark_root": the Landmarks folder
                     if super::menu::item(ui, p, "map-pin-filled", aurora_i18n::tr!("ui-places-add-landmark")) {
                         actions.push(PlacesAction::CreateLandmark(None));
@@ -975,6 +986,69 @@ impl PlacesUi {
         self.expand_collapse_sort(ui, p, world, by_date, actions);
     }
 
+    /// LLLandmarksPanel::onAddAction / isActionEnabled (llpanellandmarks.cpp):
+    /// category_root ignores selection; category uses the selected folder or
+    /// landmark's parent. Neither command is enabled outside Landmarks.
+    fn legacy_folder_parent(&self, inv: &Inventory, at_root: bool) -> Option<Uuid> {
+        if self.tab != TAB_LANDMARKS {
+            return None;
+        }
+        let root = system_folder(inv, FOLDER_LANDMARKS)?;
+        let parent = match (at_root, self.selected) {
+            (true, _) | (_, None) => root,
+            (false, Some(Sel::Folder(id))) => id,
+            (false, Some(Sel::Item(id))) => {
+                // A link belongs to its own folder, not the original's.
+                inv.items.get(&id)?.parent
+            }
+            (false, Some(Sel::History(_))) => return None,
+        };
+        Self::legacy_folder_destination(inv, parent).then_some(parent)
+    }
+
+    fn legacy_folder_destination(inv: &Inventory, parent: Uuid) -> bool {
+        use crate::world::inventory::actions;
+        system_folder(inv, FOLDER_LANDMARKS).is_some_and(|root| actions::under(inv, parent, root)) && actions::destination(inv, parent)
+    }
+
+    fn legacy_add_folder_menu(&mut self, ui: &mut egui::Ui, p: &Palette, inv: &Inventory, at_root: bool, label: &str) {
+        let parent = self.legacy_folder_parent(inv, at_root);
+        if super::menu::item_if(ui, p, "folder-filled", label, parent.is_some())
+            && let Some(parent) = parent
+        {
+            self.legacy_new_folder = Some((parent, String::new()));
+        }
+    }
+
+    fn show_legacy_folder_dialog(&mut self, ctx: &egui::Context, p: &Palette, inv: &Inventory, actions: &mut Vec<PlacesAction>) {
+        if let Some((_, name)) = self.legacy_new_folder.as_mut()
+            && let Some(accepted) = aurora::name_dialog(
+                ctx,
+                p,
+                "places_legacy_new_folder",
+                aurora_i18n::tr!("ui-places-new-folder-prompt"),
+                name,
+            )
+        {
+            self.finish_legacy_folder(inv, accepted, actions);
+        }
+    }
+
+    fn finish_legacy_folder(&mut self, inv: &Inventory, accepted: bool, actions: &mut Vec<PlacesAction>) {
+        use crate::world::inventory::actions as inventory_actions;
+        // Keep the original destination even if selection changed. Do not
+        // create elsewhere if the folder disappeared or moved out of Landmarks.
+        if let Some((parent, name)) = self.legacy_new_folder.take()
+            && accepted
+            && self.tab == TAB_LANDMARKS
+            && Self::legacy_folder_destination(inv, parent)
+            && let Ok(change) = inventory_actions::create_folder(parent, &name)
+        {
+            self.open_folders.extend(inventory_actions::ancestors(inv, parent));
+            actions.push(PlacesAction::Edit(change));
+        }
+    }
+
     /// The ⚙ menu: menu_places_gear_landmark.xml when a landmark is
     /// selected, menu_places_gear_folder.xml otherwise.
     fn landmark_gear_menu(
@@ -1038,7 +1112,7 @@ impl PlacesUi {
         if super::menu::item(ui, p, "map-pin-filled", aurora_i18n::tr!("ui-places-create-landmark")) {
             actions.push(PlacesAction::CreateLandmark(None));
         }
-        super::menu::todo(ui, p, "folder-filled", aurora_i18n::tr!("ui-places-create-folder"));
+        self.legacy_add_folder_menu(ui, p, &world.inventory, false, aurora_i18n::tr!("ui-places-create-folder"));
         super::menu::separator(ui, p);
         if super::menu::item_if(
             ui,
@@ -1121,7 +1195,7 @@ impl PlacesUi {
         ) {
             actions.push(PlacesAction::CreateLandmark(folder));
         }
-        super::menu::todo(ui, p, "folder-filled", aurora_i18n::tr!("ui-places-add-folder"));
+        self.legacy_add_folder_menu(ui, p, &world.inventory, false, aurora_i18n::tr!("ui-places-add-folder"));
         super::menu::separator(ui, p);
         if super::menu::item_if(
             ui,
@@ -2022,6 +2096,102 @@ mod tests {
         inv.apply(vec![contents(shops, Vec::new(), vec![landmark(200, 20, "Boutique du Loup", 50)])]);
         inv.apply(vec![contents(empty, Vec::new(), Vec::new())]);
         inv
+    }
+
+    #[test]
+    fn legacy_add_folder_targets_the_root_folder_or_landmark_parent() {
+        let mut inv = inventory();
+        let id = Uuid::from_u128;
+        let mut places = PlacesUi {
+            tab: TAB_LANDMARKS,
+            ..Default::default()
+        };
+        assert_eq!(places.legacy_folder_parent(&inv, true), Some(id(10)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(10)));
+        places.selected = Some(Sel::Folder(id(20)));
+        assert_eq!(places.legacy_folder_parent(&inv, true), Some(id(10)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(20)));
+        places.selected = Some(Sel::Item(id(200)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(20)));
+        let mut link = landmark(300, 21, "Link", 400);
+        link.asset_type = 24;
+        link.asset_id = id(200);
+        inv.items.insert(link.id, link);
+        places.selected = Some(Sel::Item(id(300)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(21)));
+        for tab in [TAB_FAVORITES, TAB_HISTORY] {
+            places.tab = tab;
+            assert_eq!(places.legacy_folder_parent(&inv, true), None);
+            assert_eq!(places.legacy_folder_parent(&inv, false), None);
+        }
+        places.tab = TAB_LANDMARKS;
+        places.selected = Some(Sel::Folder(id(1)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), None);
+        places.selected = Some(Sel::Folder(id(999)));
+        assert_eq!(places.legacy_folder_parent(&inv, false), None);
+        places.selected = Some(Sel::Folder(id(20)));
+        inv.folders.get_mut(&id(20)).expect("folder").library = true;
+        assert_eq!(places.legacy_folder_parent(&inv, false), None);
+        assert_eq!(places.legacy_folder_parent(&Inventory::default(), true), None);
+    }
+
+    #[test]
+    fn legacy_add_folder_confirmation_creates_once_in_the_captured_destination() {
+        use aurora_net::inventory::operations::Operation;
+        let inv = inventory();
+        let id = Uuid::from_u128;
+        let mut places = PlacesUi {
+            tab: TAB_LANDMARKS,
+            ..Default::default()
+        };
+        places.legacy_new_folder = Some((id(20), "  Test folder  ".into()));
+        places.selected = Some(Sel::Folder(id(21)));
+        let mut actions = Vec::new();
+        places.finish_legacy_folder(&inv, true, &mut actions);
+        places.finish_legacy_folder(&inv, true, &mut actions);
+        let [PlacesAction::Edit(change)] = actions.as_slice() else {
+            panic!("one folder mutation");
+        };
+        let [
+            Operation::Folder {
+                id: created,
+                parent,
+                name,
+                type_default,
+            },
+        ] = change.operations.as_slice()
+        else {
+            panic!("one folder creation");
+        };
+        assert_eq!(*parent, id(20));
+        assert_eq!(name, "Test folder");
+        assert_eq!(*type_default, -1);
+        assert_eq!(change.refresh, vec![id(20), *created]);
+        assert!(places.open_folders.contains(&id(20)));
+        assert!(places.legacy_new_folder.is_none());
+    }
+
+    #[test]
+    fn legacy_add_folder_cancel_invalid_or_stale_destination_does_not_create() {
+        let mut inv = inventory();
+        let id = Uuid::from_u128;
+        let mut places = PlacesUi {
+            tab: TAB_LANDMARKS,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        for (parent, name, accepted) in [(20, "Cancelled", false), (20, "  ", true), (999, "Missing", true)] {
+            places.legacy_new_folder = Some((id(parent), name.into()));
+            places.finish_legacy_folder(&inv, accepted, &mut actions);
+            assert!(places.legacy_new_folder.is_none());
+        }
+        places.legacy_new_folder = Some((id(20), "Moved".into()));
+        inv.folders.get_mut(&id(20)).expect("folder").info.parent = id(1);
+        places.finish_legacy_folder(&inv, true, &mut actions);
+        assert!(actions.is_empty());
+        places.legacy_new_folder = Some((id(10), "Logged out".into()));
+        places.forget_question();
+        assert!(places.legacy_new_folder.is_none());
     }
 
     fn legacy_inventory_fixture() -> Inventory {
