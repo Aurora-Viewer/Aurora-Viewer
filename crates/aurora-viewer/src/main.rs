@@ -149,6 +149,8 @@ mod uninstall;
 mod updater;
 mod url_scheme;
 mod voice;
+#[cfg(target_os = "linux")]
+mod wayland_queue;
 mod wearable_editor;
 mod weather;
 #[cfg(any(windows, test))]
