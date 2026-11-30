@@ -291,6 +291,18 @@ pub(crate) fn for_menu_entry(id: &str) -> Option<Command> {
     })
 }
 
+/// Whether this frame's input holds a press of `command`'s keys, left in
+/// the input for `take`.
+pub(crate) fn pressed(ui: &egui::Ui, command: Command) -> bool {
+    let keys = get(ui.ctx());
+    ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+                if keys.command(*key, *physical_key, *modifiers) == Some(command))
+        })
+    })
+}
+
 /// Takes this frame's key presses that are the list's commands out of the
 /// input, in order, so that no other widget acts on them too.
 pub(crate) fn take(ui: &egui::Ui, wanted: impl Fn(Command) -> bool) -> Vec<Command> {

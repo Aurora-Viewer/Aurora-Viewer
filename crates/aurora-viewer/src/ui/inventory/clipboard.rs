@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
 //   llui/llfolderviewitem.h, newview/llinventorybridge.cpp,
-//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//   newview/llinventorygallery.cpp, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -556,9 +557,14 @@ pub(super) fn paste_ids(
 
 /// Enter for the explorer while its folder is listed (`aurora::explorer_list`),
 /// before the rest of `shortcuts` runs after its drop zones, as in every
-/// other list. A Delete pressed in the same frame goes first there, behind
-/// the drops (`shortcuts`), and that Enter is dropped. Nothing opens while a
-/// row is being renamed.
+/// other list. A Delete or Shift+Delete pressed in the same frame goes first
+/// there, behind the drops (`shortcuts`), and that Enter is dropped. Nothing
+/// opens while a row is being renamed. The Gallery view (`gallery`) opens on
+/// Enter only with one entry selected, as LLInventoryGallery::handleKeyHere
+/// (indra/newview/llinventorygallery.cpp) does; with more, Enter is spent
+/// and nothing opens, folder or item. Only the entries it shows count: the
+/// sidebar changes the folder without clearing the selection. The
+/// Combination view keeps the list's rule.
 pub(super) fn explorer_open(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -566,10 +572,43 @@ pub(super) fn explorer_open(
     prefs: &InventoryPreferences,
     facts: &Facts,
     actions: &mut Vec<InvAction>,
+    gallery: bool,
 ) {
-    if list_has_focus(ui, st) && st.rename.is_none() && !super::delete::pressed(ui) {
+    if !list_has_focus(ui, st) || st.rename.is_some() || deletes_pressed(ui) {
+        return;
+    }
+    let several = || {
+        let shown = super::keyboard::shown_order(st);
+        shown.iter().filter(|id| st.selection.contains(*id)).nth(1).is_some()
+    };
+    if gallery && st.selection.len() > 1 && several() {
+        super::keyboard::take_enter(ui);
+    } else {
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
+}
+
+/// Whether this frame holds a Delete or a Shift+Delete (Purge) for the
+/// list, which go first and drop that frame's Enter (`shortcuts`).
+fn deletes_pressed(ui: &egui::Ui) -> bool {
+    super::delete::pressed(ui)
+        || super::shortcuts::pressed(ui, super::shortcuts::Command::Purge)
+        || (purge_cut(ui) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))))
+}
+
+/// Windows: egui-winit turns Shift+Delete into a Cut (its old Windows
+/// meaning); a Cut with these keys down is the list's Shift+Delete, which
+/// purges instead.
+fn purge_cut(ui: &egui::Ui) -> bool {
+    cfg!(target_os = "windows")
+        && ui.input(|i| i.modifiers.shift && !i.modifiers.command)
+        && super::shortcuts::get(ui.ctx()).keeps(
+            &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
+            false,
+            true,
+            false,
+            true,
+        )
 }
 
 pub(super) fn shortcuts(
@@ -584,7 +623,7 @@ pub(super) fn shortcuts(
     if !list_has_focus(ui, st) {
         return;
     }
-    let delete_pressed = super::delete::pressed(ui);
+    let delete_pressed = deletes_pressed(ui);
     if !actions
         .iter()
         .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
@@ -595,9 +634,11 @@ pub(super) fn shortcuts(
         return;
     }
     if delete_pressed {
-        // A Delete pressed in the same frame wins, whether it goes ahead, asks
-        // or is refused: an Enter never opens what is going to the Trash, nor
-        // runs after the explorer's folder is no longer listed (`explorer_open`).
+        // A Delete or Shift+Delete pressed in the same frame wins, whether it
+        // goes ahead, asks or is refused: an Enter never opens what is going
+        // to the Trash, never empties the selection a purge (`commands`, below)
+        // acts on, nor runs after the explorer's folder is no longer listed
+        // (`explorer_open`).
         super::keyboard::take_enter(ui);
     } else {
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
@@ -625,19 +666,7 @@ pub(super) fn shortcuts(
             continue;
         }
         match event {
-            // Windows: egui-winit turns Shift+Delete into a Cut (its old
-            // Windows meaning); the list's Shift+Delete purges instead
-            egui::Event::Cut
-                if cfg!(target_os = "windows")
-                    && ui.input(|i| i.modifiers.shift && !i.modifiers.command)
-                    && super::shortcuts::get(ui.ctx()).keeps(
-                        &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
-                        false,
-                        true,
-                        false,
-                        true,
-                    ) =>
-            {
+            egui::Event::Cut if purge_cut(ui) => {
                 super::keyboard::purge(inv, st, prefs, facts, actions);
             }
             egui::Event::Copy | egui::Event::Cut => {
@@ -1852,6 +1881,38 @@ mod tests {
     }
 
     #[test]
+    fn enter_in_the_gallery_opens_one_entry_only() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.prefs.explorer.view = super::super::view::ExplorerView::Gallery;
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        // the object alone opens (it is worn), so the check below can fail
+        h.st.selection = [id(8100)].into_iter().collect();
+        h.st.selected = Some(id(8100));
+        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+        h.frame(Vec::new());
+        let actions = h.frame(vec![enter_key()]);
+        assert!(!actions.is_empty(), "one item selected: Enter opens it");
+        h.frame(vec![enter_release()]);
+        // LLInventoryGallery::handleKeyHere: several entries selected, Enter
+        // opens nothing, neither the folders nor the item
+        h.st.selection = [id(8001), id(8030), id(8100)].into_iter().collect();
+        h.st.selected = Some(id(8030));
+        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+        h.frame(Vec::new());
+        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the tiles hold the keyboard");
+        let actions = h.frame(vec![enter_key()]);
+        assert_eq!(h.st.browse, id(8000), "several entries selected: Enter stays");
+        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
+        // one entry shown selected, the other one no longer listed (the
+        // sidebar keeps the selection): Enter goes into the one shown
+        h.st.selection = [id(8000), id(8030)].into_iter().collect();
+        h.frame(vec![enter_release(), enter_key()]);
+        assert_eq!(h.st.browse, id(8030), "one entry shown selected: Enter goes into it");
+    }
+
+    #[test]
     fn enter_in_the_explorer_keeps_delete_and_paste_in_order() {
         let mut h = explorer_with_two_folders(800.0);
         // Delete then Enter in one frame: Delete asks first and Enter waits
@@ -1865,6 +1926,23 @@ mod tests {
             *pressed = false;
         }
         h.frame(vec![release.clone(), enter_release()]);
+
+        // Shift+Delete (Purge, which asks as Delete does out of the Trash) and
+        // Enter in one frame: Enter is dropped, and does not empty the
+        // selection the purge acts on by going into the folder first
+        h.select(id(8001), false);
+        h.frame(vec![delete_key(egui::Modifiers::SHIFT), enter_key()]);
+        assert!(
+            matches!(&h.st.dialog, Some(EditDialog::Delete(ids, _)) if *ids == vec![id(8001)]),
+            "Shift+Delete asks for the folder"
+        );
+        assert_eq!(h.st.browse, id(8000), "Enter is dropped behind Shift+Delete");
+        h.st.dialog = None;
+        let mut shift_release = delete_key(egui::Modifiers::SHIFT);
+        if let Event::Key { pressed, .. } = &mut shift_release {
+            *pressed = false;
+        }
+        h.frame(vec![shift_release, enter_release()]);
 
         // with no confirmation Delete goes ahead, and Enter does not open
         // what is going to the Trash

@@ -711,8 +711,10 @@ fn explorer_list(
         }
         // Enter acts on the folder listed, as its rows, menus and arrows do:
         // it goes into a folder (`keyboard::open_selected`) instead of
-        // folding it in the tree hidden behind the explorer (#5376).
-        clipboard::explorer_open(ui, inv, st, prefs, facts, actions);
+        // folding it in the tree hidden behind the explorer (#5376); the
+        // Gallery only with one entry selected.
+        let gallery = shown == view::ExplorerView::Gallery;
+        clipboard::explorer_open(ui, inv, st, prefs, facts, actions, gallery);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
