@@ -11135,35 +11135,3 @@ pub fn terrain_crossing_step(world: &mut crate::world::World, frame: u64) {
         log::info!("terrain crossing demo: render origin changed at frame {frame}, viewpoint retained");
     }
 }
-
-/// `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`, with `AURORA_DEMO` only: at
-/// that frame a thread of its own, counted with the background jobs, takes
-/// the renderer's staging memory and keeps it until `<seconds>` (8 by
-/// default) after the quit's 5 s wait for the jobs has begun, past that
-/// wait, so that the quit leaves that memory to the process
-/// (`App::exiting`). The frame and the hold.
-pub fn job_hold() -> Option<(u64, std::time::Duration)> {
-    static HOLD: std::sync::OnceLock<Option<(u64, std::time::Duration)>> = std::sync::OnceLock::new();
-    *HOLD.get_or_init(|| parse_job_hold(&std::env::var("AURORA_DEMO_JOB_HOLD").ok()?))
-}
-
-fn parse_job_hold(value: &str) -> Option<(u64, std::time::Duration)> {
-    let (frame, seconds) = match value.split_once(':') {
-        Some((frame, seconds)) => (frame, seconds.trim().parse().ok()?),
-        None => (value, 8.0),
-    };
-    Some((frame.trim().parse().ok()?, std::time::Duration::try_from_secs_f32(seconds).ok()?))
-}
-
-#[cfg(test)]
-mod job_hold_tests {
-    use std::time::Duration;
-
-    #[test]
-    fn the_job_hold_takes_a_frame_and_seconds() {
-        assert_eq!(super::parse_job_hold("300"), Some((300, Duration::from_secs(8))));
-        assert_eq!(super::parse_job_hold("300:5.5"), Some((300, Duration::from_millis(5500))));
-        assert_eq!(super::parse_job_hold("x:5"), None);
-        assert_eq!(super::parse_job_hold("300:-1"), None);
-    }
-}
