@@ -4,8 +4,9 @@
 //   llui/llbutton.h, llui/lldraghandle.cpp, llui/lldraghandle.h,
 //   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterpreference.cpp,
 //   newview/llfloaterpreference.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
-//   llrender/llfontgl.cpp, llrender/llfontgl.h, llui/llresizebar.cpp,
-//   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
+//   llrender/llfontgl.cpp, llrender/llfontgl.h, llui/llmenugl.cpp,
+//   llui/llmenugl.h, llui/llresizebar.cpp, llui/llresizebar.h,
+//   llui/llresizehandle.cpp, llui/llresizehandle.h,
 //   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
 //   llui/lltabcontainer.cpp, llui/lltabcontainer.h
