@@ -371,6 +371,7 @@ fn protections_are_never_shared_nor_accepted() {
         ("chat", "script_errors_channel".to_owned()),
         ("inventory", "inventory.warn_task_move".to_owned()),
         ("inventory", "inventory.warn_scripted_task_move".to_owned()),
+        ("aurora", "pay_contactless".to_owned()),
         ("confirmations", "confirm_teleports".to_owned()),
         ("commands", "chat_commands".to_owned()),
         ("graphics", "draw_distance".to_owned()),
@@ -393,6 +394,7 @@ fn protections_are_never_shared_nor_accepted() {
     s.script_errors_channel = 0;
     s.inventory.warn_task_move = !s.inventory.warn_task_move;
     s.inventory.warn_scripted_task_move = !s.inventory.warn_scripted_task_move;
+    s.pay_contactless = !s.pay_contactless;
     s.draw_distance = 222.0;
     let all = [
         "inventory",
@@ -419,6 +421,7 @@ fn protections_are_never_shared_nor_accepted() {
         "script_errors",
         "warn_task_move",
         "warn_scripted_task_move",
+        "pay_contactless",
         "confirmations",
         "commands",
     ] {
@@ -435,7 +438,8 @@ fn protections_are_never_shared_nor_accepted() {
          use_bridge = {}\nconfirm_teleports = {}\n\
          audio.music_autoplay = {}\nmedia.show_on_others = {}\nlink_previews.load = \"All\"\n\
          link_previews.nearby = {}\nscript_errors_to_channel = {}\nscript_errors_channel = 0\n\
-         inventory.warn_task_move = {}\ninventory.warn_scripted_task_move = {}\n",
+         inventory.warn_task_move = {}\ninventory.warn_scripted_task_move = {}\n\
+         pay_contactless = {}\n",
         !defaults.auto_accept_inventory,
         !defaults.audio.media_autoplay,
         !defaults.media.allow_scripted,
@@ -449,6 +453,7 @@ fn protections_are_never_shared_nor_accepted() {
         !defaults.script_errors_to_channel,
         !defaults.inventory.warn_task_move,
         !defaults.inventory.warn_scripted_task_move,
+        !defaults.pay_contactless,
     );
     let code = Code::parse(&code).unwrap();
     assert!(
@@ -462,7 +467,7 @@ fn protections_are_never_shared_nor_accepted() {
         "{:?}",
         plan.changes.iter().map(|c| &c.key).collect::<Vec<_>>()
     );
-    assert_eq!(plan.refused, 16);
+    assert_eq!(plan.refused, 17);
     // nor does "reset the others" put them back to their defaults
     let plan = Plan::new(&code, &s, &catalog, &Locks::default(), true);
     assert!(

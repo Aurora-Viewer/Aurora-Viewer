@@ -33,8 +33,11 @@
 //!   and music that play by itself or skip the site filter, media on other
 //!   avatars, link previews fetched by themselves, announces and script
 //!   errors on a chat channel, the warnings before items move into an
-//!   object, the scripted bridge). A code from someone else never lowers a
-//!   protection nor redirects the network;
+//!   object, the hold before an Aurora Pay payment, the scripted bridge). A
+//!   code from someone else never lowers a protection nor redirects the
+//!   network. A new setting is shared with its page by default
+//!   (`Catalog::new`), so a setting that protects the user or sends something
+//!   out, landing on a shared page, needs its line in [`PROTECTIVE`];
 //! - a setting no page of Preferences shows (Debug Settings only);
 //! - a value holding a UUID (someone's asset, AGENTS.md "Creators'
 //!   permissions"), a web address, a path, an e-mail address, a line break,
@@ -151,6 +154,9 @@ const PROTECTIVE: &[&str] = &[
     // like those of the Confirmations page
     "inventory.warn_task_move",
     "inventory.warn_scripted_task_move",
+    // a payment made in one click: off, Aurora Pay's Pay button pays at the
+    // click instead of after the hold that lights the terminal
+    "pay_contactless",
     // the scripted bridge worn by the viewer
     "use_bridge",
 ];

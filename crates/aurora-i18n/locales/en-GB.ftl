@@ -865,3 +865,5 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+
+ui-options-share-export-help = Copies a share code of the pages you pick (graphics, colours, camera…) to paste to a friend in a notecard or a message. Only the settings you changed go in: never your login, this PC's devices and folders, the Privacy, Protections, RLVa, Network, Language and updates, Confirmations, Commands and Game Controls pages, nor the settings that protect you (auto-accepting inventory, media and music that play by themselves, media on other avatars, link previews loading by themselves, announces and script errors on a chat channel, the warnings before items move into an object, the hold before an Aurora Pay payment, the bridge).
