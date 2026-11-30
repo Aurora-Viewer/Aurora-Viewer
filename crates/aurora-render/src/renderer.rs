@@ -8103,19 +8103,19 @@ impl Backend {
                     },
                     // the constellations (constellations.rs Gpu::layout_entries)
                     wgpu::BindGroupEntry {
-                        binding: 33,
+                        binding: 37,
                         resource: constellations.frame.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 34,
+                        binding: 38,
                         resource: constellations.tables.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 35,
+                        binding: 39,
                         resource: wgpu::BindingResource::TextureView(&constellations.atlas_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 36,
+                        binding: 40,
                         resource: wgpu::BindingResource::Sampler(&constellations.sampler),
                     },
                     // the soft shadows' mask (main view only; any texture of

@@ -604,12 +604,12 @@ impl Gpu {
         }
     }
 
-    /// The frame group's layout entries (bindings 33 to 36).
+    /// The frame group's layout entries (bindings 37 to 40).
     pub fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 4] {
         let fragment = wgpu::ShaderStages::FRAGMENT;
         [
             wgpu::BindGroupLayoutEntry {
-                binding: 33,
+                binding: 37,
                 visibility: fragment,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
@@ -619,7 +619,7 @@ impl Gpu {
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: 34,
+                binding: 38,
                 visibility: fragment,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -629,7 +629,7 @@ impl Gpu {
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: 35,
+                binding: 39,
                 visibility: fragment,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -639,7 +639,7 @@ impl Gpu {
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
-                binding: 36,
+                binding: 40,
                 visibility: fragment,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,

@@ -75,10 +75,10 @@ struct ConstellationFrame {
     planets: array<vec4<f32>, 12>,
 };
 
-@group(0) @binding(33) var<uniform> constellation_frame: ConstellationFrame;
-@group(0) @binding(34) var<storage, read> constellation_data: array<vec4<u32>>;
-@group(0) @binding(35) var constellation_atlas: texture_2d_array<f32>;
-@group(0) @binding(36) var constellation_sampler: sampler;
+@group(0) @binding(37) var<uniform> constellation_frame: ConstellationFrame;
+@group(0) @binding(38) var<storage, read> constellation_data: array<vec4<u32>>;
+@group(0) @binding(39) var constellation_atlas: texture_2d_array<f32>;
+@group(0) @binding(40) var constellation_sampler: sampler;
 // set by sky_pixel: this pixel is the view's own sky
 var<private> constellation_sky: bool;
 

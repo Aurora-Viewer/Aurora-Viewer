@@ -2374,7 +2374,7 @@ fn open_device(
         return Err(RenderError::Device("INDIRECT_FIRST_INSTANCE unsupported".into()));
     }
     // The fragment stage of the world passes reads six storage buffers
-    // (the frame group's 9, 16, 24 and 34, the night sky's stars in
+    // (the frame group's 9, 16, 24 and 38, the night sky's stars in
     // stars.rs and the constellations' tables; the records; the texture
     // pages), two more than wgpu's downlevel minimum. Drivers with
     // descriptor indexing give far more: say so here rather than fail when
