@@ -25552,6 +25552,15 @@ impl ApplicationHandler for App {
                         if chatlog::service_skew() {
                             self.world.apply(chatlog::skewed_live_message(me));
                         }
+                        // service:recvim (#5246): Nova's IMs arrive under
+                        // @recvim=n, masked, each answered with the busy reply
+                        if chatlog::service_recvim() {
+                            self.rlva_demo_switch(true);
+                            self.rlva_demo_message("@recvim=n".to_owned());
+                            for event in chatlog::recvim_messages(me) {
+                                self.world.apply(event);
+                            }
+                        }
                     }
                     Mode::Shared { on, log } => {
                         // the synthetic Legacy Viewer folder, picked for this

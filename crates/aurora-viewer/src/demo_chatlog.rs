@@ -150,6 +150,57 @@ pub fn skewed_live_message(agent: Uuid) -> NetEvent {
     new_message(agent)
 }
 
+/// `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova sends
+/// two live IMs the viewer masks, and the demo service keeps them as the
+/// grid does: their real text, and our busy reply (dialog 20) to each.
+pub fn service_recvim() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:recvim")
+}
+
+/// A live row the demo service keeps: grid seconds, sender, name, body,
+/// dialog.
+type LiveRow = (u64, Uuid, String, String, i32);
+
+/// `service:recvim`'s live traffic with Nova, oldest first.
+static LIVE_ROWS: std::sync::Mutex<Vec<LiveRow>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_live_row(from: Uuid, name: String, text: String, dialog: i32) {
+    let now = u64::try_from(crate::ui::bars::clock::now_unix()).unwrap_or(0);
+    if let Ok(mut rows) = LIVE_ROWS.lock() {
+        rows.push((now, from, name, text, dialog));
+    }
+}
+
+/// `service:recvim`: Nova's two live IMs, each kept by the demo service
+/// with its real text when it is sent.
+pub fn recvim_messages(agent: Uuid) -> Vec<NetEvent> {
+    let s = sentences();
+    [s[2], s[3]]
+        .into_iter()
+        .map(|text| {
+            keep_live_row(PEER, peer_name(), text.to_owned(), 0);
+            im(agent, text, false, 0)
+        })
+        .collect()
+}
+
+/// `service:recvim`: an IM we send Nova is kept by the demo service too,
+/// the RLVa busy reply (dialog 20) included, as the grid keeps it.
+pub fn keep_sent(command: &aurora_net::NetCommand) {
+    if !service_recvim() {
+        return;
+    }
+    if let aurora_net::NetCommand::SendImDialog {
+        to: PEER,
+        dialog: dialog @ (0 | 20),
+        message,
+        ..
+    } = command
+    {
+        keep_live_row(super::DEMO_AGENT, "Aurora Demo".to_owned(), message.clone(), i32::from(*dialog));
+    }
+}
+
 static DELAYED_MUTES: std::sync::Mutex<Option<NetEvent>> = std::sync::Mutex::new(None);
 
 fn slow_restore() -> bool {
@@ -594,6 +645,13 @@ fn service_history(agent: Uuid, resident: Uuid) -> Vec<aurora_net::chat_service:
             n += 1;
             let text = aurora_i18n::tr!("demo-chatlog-new");
             rows.push(service_row_at(agent, resident, PEER, &peer, Duration::from_secs(at), text, n));
+        }
+        // service:recvim's live traffic, as the grid keeps it
+        for (at, from, name, text, dialog) in LIVE_ROWS.lock().map(|rows| rows.clone()).unwrap_or_default() {
+            n += 1;
+            let mut row = service_row_at(agent, resident, from, &name, Duration::from_secs(at), &text, n);
+            row.dialog = dialog;
+            rows.push(row);
         }
     } else if resident == ORION {
         let name = format!("Orion {}", aurora_i18n::tr!("demo-example"));
