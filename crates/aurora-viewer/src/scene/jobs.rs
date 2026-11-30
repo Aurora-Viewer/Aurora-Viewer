@@ -326,6 +326,10 @@ pub struct Jobs {
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
+    /// Set once no frame will be drawn again, from the start of the
+    /// shutdown (before its saves) or at the latest with `closing`: a
+    /// `run_skipped_at_quit` job not started yet goes without running.
+    frames_over: Arc<AtomicBool>,
 }
 
 /// A job counted in `Jobs::busy`, from its queuing until its work and
@@ -451,6 +455,7 @@ impl Jobs {
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),
                 closing: Arc::new(AtomicBool::new(false)),
+                frames_over: Arc::new(AtomicBool::new(false)),
             },
             rx,
         )
@@ -515,21 +520,30 @@ impl Jobs {
     }
 
     /// A [`Self::run`] job whose work only the next frames would use (an
-    /// image staged again for drawing): once the quit has begun, it does
-    /// not start, and what it captured is freed before the quit's wait
-    /// counts it done. A LiveMesh restage could otherwise hold the close up
-    /// to 1.6 s waiting for staging memory no frame will give back.
+    /// image staged again for drawing): once the shutdown has begun
+    /// ([`Self::no_more_frames`]), it does not start, and what it captured
+    /// is freed before the quit's wait counts it done. A LiveMesh restage
+    /// could otherwise hold the close up to 1.6 s waiting for staging memory
+    /// no frame will give back.
     pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
-        // (after the quit's wait: dropped here, on the closing thread)
-        if self.closing.load(Ordering::Relaxed) {
+        // (once the shutdown began: dropped here, on the caller's thread)
+        if self.frames_over.load(Ordering::Relaxed) {
             return;
         }
-        let closing = self.closing.clone();
+        let frames_over = self.frames_over.clone();
         self.pool.spawn(counted(Busy::new(&self.busy), move || {
-            if !closing.load(Ordering::Relaxed) {
+            if !frames_over.load(Ordering::Relaxed) {
                 f();
             }
         }));
+    }
+
+    /// At the start of the shutdown, before its saves: no frame will be
+    /// drawn again, so the `run_skipped_at_quit` jobs not started yet go
+    /// without running. The result jobs still run until the quit's wait
+    /// (`finish_for_exit`): the saves may need them.
+    pub fn no_more_frames(&self) {
+        self.frames_over.store(true, Ordering::Relaxed);
     }
 
     /// Holds `held` until `hold` after the quit has begun, counted like a
@@ -624,6 +638,7 @@ impl Jobs {
     /// job's thread (`vkDestroyCommandPool`) while the main thread was in the
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
     pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
+        self.no_more_frames();
         self.closing.store(true, Ordering::Relaxed);
         let busy = self.busy.load(Ordering::Acquire);
         if busy == 0 {
@@ -1160,6 +1175,61 @@ mod tests {
         assert_eq!(jobs.busy.load(Ordering::Relaxed), 0);
     }
 
+    /// From the start of the shutdown, before the quit's wait, a frame job
+    /// still queued goes without running and one asked for is dropped on
+    /// the caller's thread, while the result jobs still run (the saves may
+    /// need them).
+    #[test]
+    fn the_shutdown_skips_the_frame_jobs_before_the_quit() {
+        let (jobs, _results) = Jobs::new();
+        let threads = jobs.pool.current_num_threads();
+        let (release_tx, release) = crossbeam_channel::unbounded::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel();
+        for _ in 0..threads {
+            let (release, started_tx) = (release.clone(), started_tx.clone());
+            jobs.run(move || {
+                let _ = started_tx.send(());
+                // (until the sender goes)
+                let _ = release.recv();
+            });
+        }
+        let wait = std::time::Duration::from_secs(30);
+        for _ in 0..threads {
+            started.recv_timeout(wait).expect("every pool thread busy");
+        }
+        let skipped_ran = Arc::new(AtomicBool::new(false));
+        let r = skipped_ran.clone();
+        let (tx, skipped_dropped) = std::sync::mpsc::channel();
+        let held = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _held = &held;
+            r.store(true, Ordering::Relaxed);
+        });
+        let result_ran = Arc::new(AtomicBool::new(false));
+        let r = result_ran.clone();
+        jobs.spawn(move || {
+            r.store(true, Ordering::Relaxed);
+            JobResult::Done
+        });
+        jobs.no_more_frames();
+        drop(release_tx);
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 0 {
+            assert!(std::time::Instant::now() < until, "the jobs never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!skipped_ran.load(Ordering::Relaxed), "a frame job ran after the shutdown began");
+        assert!(skipped_dropped.try_recv().is_ok(), "a skipped job still held its captures");
+        assert!(result_ran.load(Ordering::Relaxed), "a result job went unrun before the quit's wait");
+        let (tx, dropped_on) = std::sync::mpsc::channel();
+        let late = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _late = &late;
+        });
+        let on = dropped_on.recv_timeout(wait).expect("dropped");
+        assert_eq!(on, std::thread::current().id());
+    }
+
     #[test]
     fn discarded_values_are_freed_on_another_thread() {
         let (jobs, _results) = Jobs::new();
@@ -1180,32 +1250,38 @@ mod tests {
         }
     }
 
-    /// The demo's hold is counted by the quit's wait, which runs out while
-    /// it holds, and it holds on a thread of its own: every pool worker is
+    /// The demo's hold is counted by the quit's wait, holds nothing back
+    /// before the quit, then lasts its time past it, which the wait runs
+    /// out on; and it holds on a thread of its own: every pool worker is
     /// free at once for the scene's jobs.
     #[test]
     fn the_demo_hold_outlasts_the_quit_off_the_pool() {
-        /// Held until the test lets it go, then tells on which thread it
-        /// was dropped: the hold lasts as long as the test needs, whatever
-        /// the scheduling.
+        /// Tells when its drop began, then is held until the test lets it
+        /// go and tells on which thread it was dropped: the hold lasts as
+        /// long as the test needs, whatever the scheduling.
         struct Held {
+            entered: std::sync::mpsc::Sender<std::time::Instant>,
             release: std::sync::mpsc::Receiver<()>,
             dropped: std::sync::mpsc::Sender<Option<String>>,
         }
         impl Drop for Held {
             fn drop(&mut self) {
+                let _ = self.entered.send(std::time::Instant::now());
                 let _ = self.release.recv_timeout(std::time::Duration::from_secs(10));
                 let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
             }
         }
         let (jobs, _results) = Jobs::new();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
         let (release, release_rx) = std::sync::mpsc::channel();
         let (dropped_tx, dropped) = std::sync::mpsc::channel();
         let held = Held {
+            entered: entered_tx,
             release: release_rx,
             dropped: dropped_tx,
         };
-        jobs.hold_past_quit(std::time::Duration::ZERO, held);
+        let hold = std::time::Duration::from_millis(200);
+        jobs.hold_past_quit(hold, held);
         // counted on this thread, before any job runs
         assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
         let wait = std::time::Duration::from_secs(10);
@@ -1225,9 +1301,16 @@ mod tests {
             ran.recv_timeout(wait).expect("a pool worker taken by the hold");
         }
         assert!(
+            entered.recv_timeout(std::time::Duration::from_millis(50)).is_err(),
+            "the hold let go before the quit"
+        );
+        let quit = std::time::Instant::now();
+        assert!(
             !jobs.finish_for_exit(std::time::Duration::from_millis(20)),
             "the quit's wait outlasted the hold"
         );
+        let at = entered.recv_timeout(wait).expect("the hold let go");
+        assert!(at.duration_since(quit) >= hold, "the hold did not last its time past the quit");
         let _ = release.send(());
         let on = dropped.recv_timeout(wait).expect("the hold ended");
         assert_eq!(on.as_deref(), Some("aurora-demo-hold"));

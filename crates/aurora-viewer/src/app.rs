@@ -7958,6 +7958,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // no frame is drawn from here on (Jobs::run_skipped_at_quit)
+        self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
