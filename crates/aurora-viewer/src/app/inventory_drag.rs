@@ -3,6 +3,7 @@
 //   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -51,7 +52,8 @@ pub(super) struct InventoryDrag {
 
 impl InventoryDrag {
     /// The surface under the pointer (`pointer` in pixels), asked again
-    /// when the ray moves, every 100 ms and on release.
+    /// when the ray moves, every 100 ms and on release. On a HUD the point
+    /// is in HUD space: nothing rezzes there, only the prim counts.
     fn refresh_surface(
         &mut self,
         scene: &crate::scene::Scene,
@@ -62,12 +64,11 @@ impl InventoryDrag {
         released: bool,
     ) {
         if released || self.ray != Some(ray) || self.checked.is_none_or(|at| at.elapsed() >= Duration::from_millis(100)) {
-            // HUD attachments are avatar targets in Firestorm, never supports
-            // for rez. Block the drop rather than tracing through the HUD.
-            self.surface = if scene.hud_pick(world, pointer, false).is_some() {
-                None
-            } else {
-                scene.inventory_surface(world, ray, far, &mut self.candidates)
+            // LLViewerWindow::cursorIntersect looks at our HUDs before the
+            // world, and LLToolDragAndDrop::pick keeps them as objects.
+            self.surface = match scene.hud_drop_pick(world, pointer) {
+                Some((idx, point)) => Some((point, Some(idx))),
+                None => scene.inventory_surface(world, ray, far, &mut self.candidates),
             };
             self.ray = Some(ray);
             self.checked = Some(Instant::now());
@@ -194,7 +195,7 @@ fn prepare(
         return Err("rez-no-surface");
     }
     if let Some(idx) = target {
-        target_allowed(world, idx, item, false)?;
+        support_allowed(world, idx, item, contents)?;
         if contents {
             let drop = contents_drop::plan(world, &[id], idx, ctrl, Target::World)?
                 .pop()
@@ -230,6 +231,17 @@ fn prepare(
         consume: remove.then_some(item.id),
         selected,
     })
+}
+
+/// `target_allowed` for an inventory item held over the prim `idx`: our own
+/// HUD takes contents, never an object to rez. Stricter than Firestorm,
+/// which sends that RezObject with a ray in HUD space.
+fn support_allowed(world: &World, idx: usize, item: &InvItem, contents: bool) -> Result<(), &'static str> {
+    if contents_drop::own_hud(world, idx) {
+        // `plan` asks the rest
+        return if contents { Ok(()) } else { Err("rez-hold-ctrl") };
+    }
+    target_allowed(world, idx, item, false)
 }
 
 /// The region under the world point `point`, and its offset.
@@ -650,15 +662,7 @@ impl App {
     /// The linkset outlined while a drop would go into the prim `idx`'s
     /// contents (LLSelectMgr::highlightObjectAndFamily in dragOrDrop3D).
     fn contents_outline(&self, idx: usize) -> Option<usize> {
-        let mut current = idx;
-        for _ in 0..64 {
-            let o = self.world.objects.get(current)?;
-            if o.parent_id == 0 {
-                return Some(current);
-            }
-            current = self.world.objects.parent_of(o)?;
-        }
-        None
+        contents_drop::linkset(&self.world, idx).map(|(root, _)| root)
     }
 
     /// History and directory places carry locations, never items to rez or give.
@@ -739,7 +743,8 @@ impl App {
             let contents = !landmark && surface.1.is_some() && (ctrl || item.asset_type != 6);
             // Avoid cloning inventory metadata in the frame loop.
             if let Some(idx) = surface.1 {
-                target_allowed(&self.world, idx, item, false)?;
+                // a landmark's portal has its own rule (`portal_support`)
+                support_allowed(&self.world, idx, item, contents || landmark)?;
             }
             // LLToolDragAndDrop::dad3dRezObjectOnLand and
             // dad3dRezObjectOnObject: ACCEPT_NO_LOCKED, the drop is refused
@@ -1349,6 +1354,46 @@ mod tests {
         );
         // No permission to edit the support is needed for ordinary rez.
         assert!(prepare(&w, item(8100), Vec3::ZERO, (point, Some(target)), false, false, true).is_ok());
+    }
+
+    /// Over our HUD an item goes into the contents; an object needs Ctrl and
+    /// never rezzes, and a portal has no place there.
+    #[test]
+    fn our_hud_takes_contents_and_is_no_support_to_rez() {
+        use crate::ui::context::flags::{OBJECT_MODIFY, OBJECT_YOU_OWNER};
+        let mut w = world();
+        let hud = object(&w);
+        let avatar = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let parent = w.objects.get(avatar).unwrap().key.local_id;
+        let o = w.objects.get_mut(hud).unwrap();
+        o.parent_id = parent;
+        o.state = 35u8.rotate_left(4);
+        o.owner_id = w.agent_id;
+        o.update_flags = OBJECT_MODIFY | OBJECT_YOU_OWNER;
+        let local = o.key.local_id;
+        // a point of the HUD space, in no region
+        let surface = (Vec3::new(0.0, -0.2, 0.1), Some(hud));
+        let eye = Vec3::new(140.0, 130.0, 32.0);
+        let drop = prepare(&w, item(8100), eye, surface, true, true, true).unwrap();
+        assert!(!drop.selected && drop.consume.is_none());
+        assert!(matches!(drop.command, BuildCmd::UpdateTaskInventory { local_id, ref item, .. }
+            if local_id == local && item.item_id == Uuid::from_u128(8100)));
+        assert_eq!(
+            prepare(&w, item(8100), eye, surface, false, true, true).err(),
+            Some("rez-hold-ctrl")
+        );
+        for ctrl in [false, true] {
+            let drop = prepare(&w, item(8103), eye, surface, ctrl, false, true).unwrap();
+            assert!(matches!(drop.command, BuildCmd::UpdateTaskInventory { local_id, .. } if local_id == local));
+            let drop = prepare(&w, item(8102), eye, surface, ctrl, false, true).unwrap();
+            assert!(matches!(drop.command, BuildCmd::RezScript { local_id, enabled, .. } if local_id == local && enabled != ctrl));
+        }
+        assert_eq!(portal_support(&w, surface), Err("rez-no-surface"));
+        // What is worn on the body still stands for its wearer.
+        w.objects.get_mut(hud).unwrap().state = 1u8.rotate_left(4);
+        for (ctrl, n) in [(true, 8100), (false, 8100), (true, 8103)] {
+            assert_eq!(prepare(&w, item(n), eye, surface, ctrl, false, true).err(), Some("rez-no-surface"));
+        }
     }
 
     #[test]
