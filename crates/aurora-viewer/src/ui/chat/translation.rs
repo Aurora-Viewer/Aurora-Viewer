@@ -137,16 +137,23 @@ pub struct Translations {
     order: VecDeque<LineKey>,
     /// The language lines are translated into, for their lookup.
     pub target: Option<Language>,
+    /// Global incoming translation switch (when false, per-conversation
+    /// translation options are hidden in IM/group menus).
+    pub incoming_enabled: bool,
     /// The field's button is shown (a model file is set).
     pub button: bool,
     /// The language the button translates into (Preferences, and the
     /// button's menu).
     pub outgoing: Language,
+    /// Per-conversation overrides (`Service::frame` updates this each frame).
+    pub conversations: HashMap<uuid::Uuid, crate::translate::EffectiveConversation>,
     fields: HashMap<Option<uuid::Uuid>, Field>,
     /// Taken by the app each frame.
     pub asks: Vec<Ask>,
     /// A language chosen in the button's menu, to save.
     pub chosen: Option<Language>,
+    /// A per-conversation override chosen in the header menu, to save.
+    pub chosen_conversation: Option<(uuid::Uuid, crate::translate::EffectiveConversation)>,
     /// The menu's "Translation settings…".
     pub open_settings: bool,
     /// `AURORA_DEMO_TRANSLATE=…:menu`: the button is right clicked
@@ -163,11 +170,14 @@ impl Default for Translations {
             shown: HashMap::new(),
             order: VecDeque::new(),
             target: None,
+            incoming_enabled: false,
             button: false,
             outgoing: Language::English,
+            conversations: HashMap::new(),
             fields: HashMap::new(),
             asks: Vec::new(),
             chosen: None,
+            chosen_conversation: None,
             open_settings: false,
             demo_menu: false,
             demo_outgoing: None,
@@ -176,6 +186,15 @@ impl Default for Translations {
 }
 
 impl Translations {
+    /// Outgoing translation target for `conversation`, preferring its
+    /// configured peer language when one is set.
+    pub fn outgoing_for(&self, conversation: Option<uuid::Uuid>) -> Language {
+        conversation
+            .and_then(|id| self.conversations.get(&id))
+            .and_then(|c| c.peer_language)
+            .unwrap_or(self.outgoing)
+    }
+
     /// The translation of a line, when it came and may be shown.
     pub fn shown(&self, line: &ChatLine) -> Option<&str> {
         let key = LineKey::of(line, self.target?);
@@ -231,7 +250,7 @@ impl Translations {
         self.asks.push(Ask::Translate {
             id,
             text: body.trim_end().to_owned(),
-            target: self.outgoing,
+            target: self.outgoing_for(conversation),
         });
         let field = self.fields.entry(conversation).or_default();
         if let Some(old) = field.pending.replace(Pending {
@@ -398,7 +417,7 @@ pub(super) fn button(ui: &egui::Ui, resp: &egui::Response, p: &Palette, st: &mut
         let spin = egui::Rect::from_center_size(resp.rect.right_bottom() - egui::vec2(6.0, 6.0), egui::Vec2::splat(9.0));
         egui::Spinner::new().size(9.0).color(p.violet_light).paint_at(ui, spin);
     }
-    let language = t.outgoing.native_name();
+    let language = t.outgoing_for(conversation).native_name();
     let tip = if busy {
         aurora_i18n::tr!("ui-chat-translate-busy").to_owned()
     } else if t.showing_translation(conversation, draft) {
@@ -656,5 +675,24 @@ mod tests {
         assert_eq!(t.asks, [Ask::Cancel(id)]);
         assert!(!t.follow(None, &mut draft));
         assert_eq!(draft, "Hallo");
+    }
+
+    #[test]
+    fn outgoing_for_prefers_conversation_peer_language() {
+        let mut t = Translations {
+            outgoing: Language::English,
+            ..Default::default()
+        };
+        let id = uuid::Uuid::from_u128(9);
+        assert_eq!(t.outgoing_for(Some(id)), Language::English);
+        t.conversations.insert(
+            id,
+            crate::translate::EffectiveConversation {
+                mode: crate::translate::ConversationMode::Default,
+                peer_language: Some(Language::Japanese),
+            },
+        );
+        assert_eq!(t.outgoing_for(Some(id)), Language::Japanese);
+        assert_eq!(t.outgoing_for(None), Language::English);
     }
 }

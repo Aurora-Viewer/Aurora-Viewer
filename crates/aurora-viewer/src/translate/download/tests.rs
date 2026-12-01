@@ -445,10 +445,8 @@ fn the_downloader_runs_one_at_a_time_and_forgets_a_cancelled_one() {
     let model = catalog::recommended();
     assert!(d.start(model, &dir.0, Some(&server.base), rt.handle()));
     assert!(d.running());
-    assert!(
-        !d.start(&catalog::MODELS[1], &dir.0, Some(&server.base), rt.handle()),
-        "one at a time"
-    );
+    let second = catalog::MODELS.get(1).unwrap_or(&catalog::MODELS[0]);
+    assert!(!d.start(second, &dir.0, Some(&server.base), rt.handle()), "one at a time");
     d.cancel();
     assert!(matches!(
         d.state(),

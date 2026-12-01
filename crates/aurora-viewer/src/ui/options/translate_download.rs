@@ -16,13 +16,31 @@ use egui::{RichText, Vec2};
 /// What the panel asks the app, taken each frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ask {
-    /// Download the model of that id.
+    /// Fetch the model's licence text and open the modal before downloading.
+    FetchLicense(&'static str),
+    /// Download the model of that id (after accepting its licence).
     Start(&'static str),
     /// Use that model, already downloaded.
     Use(&'static str),
     Cancel,
     /// The choice closed: a failure shown is forgotten.
     Close,
+}
+
+/// State of the DLSS-style licence modal shown before downloading a model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum LicenseModal {
+    #[default]
+    Idle,
+    Fetching(&'static Model),
+    Text {
+        model: &'static Model,
+        text: String,
+    },
+    Failed {
+        model: &'static Model,
+        failure: Failure,
+    },
 }
 
 /// The panel's state, in `OptionsUi`; the app gives it the download's.
@@ -32,6 +50,7 @@ pub struct DownloadUi {
     pub open: bool,
     /// The model picked; none: the recommended one.
     pub choice: Option<&'static str>,
+    pub license_modal: LicenseModal,
     pub ask: Option<Ask>,
     /// Each catalogue model is downloaded, by its place in the catalogue.
     pub present: Vec<bool>,
@@ -66,6 +85,7 @@ impl DownloadUi {
     pub fn open_choice(&mut self) {
         self.open = true;
         self.choice = None;
+        self.license_modal = LicenseModal::Idle;
     }
 }
 
@@ -148,7 +168,7 @@ fn choice(ui: &mut egui::Ui, p: &Palette, st: &mut DownloadUi) {
         } else {
             let label = tr!("ui-options-translate-download-start", size = megabytes(chosen.total_size()));
             if action_button(ui, p, "download-filled", &label, ActionKind::Primary, BUTTON).clicked() {
-                st.ask = Some(Ask::Start(chosen.id));
+                st.ask = Some(Ask::FetchLicense(chosen.id));
             }
         }
         if action_button(ui, p, "x", tr!("common-close"), ActionKind::Flat, BUTTON).clicked() {
@@ -156,6 +176,92 @@ fn choice(ui: &mut egui::Ui, p: &Palette, st: &mut DownloadUi) {
         }
     });
     ui.add(egui::Label::new(RichText::new(tr!("ui-options-translate-download-note")).size(11.0).color(p.muted)).wrap());
+}
+
+/// DLSS-style modal showing the pinned licence text before starting a model
+/// download (`ui/options.rs`).
+pub fn license_modal(ctx: &egui::Context, p: &Palette, st: &mut DownloadUi) {
+    if matches!(st.license_modal, LicenseModal::Idle) {
+        return;
+    }
+    let (mut accept_id, mut close) = (None, false);
+    let modal = widgets::Modal::new(egui::Id::unique("translate_model_license")).show(ctx, |ui| {
+        ui.set_width(560.0);
+        match &st.license_modal {
+            LicenseModal::Idle => {}
+            LicenseModal::Fetching(model) => {
+                ui.label(
+                    RichText::new(tr!(
+                        "ui-options-translate-license-title",
+                        name = model.name,
+                        license = model.license
+                    ))
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr!("ui-options-translate-license-fetching"));
+                });
+                ui.add_space(8.0);
+                close = ui.button(tr!("common-cancel")).clicked();
+            }
+            LicenseModal::Text { model, text } => {
+                ui.label(
+                    RichText::new(tr!(
+                        "ui-options-translate-license-title",
+                        name = model.name,
+                        license = model.license
+                    ))
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(6.0);
+                ui.label(tr!(
+                    "ui-options-translate-license-intro",
+                    name = model.name,
+                    license = model.license
+                ));
+                ui.add_space(4.0);
+                widgets::surface(ui, p, |ui| {
+                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(text.as_str()).small());
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let label = tr!("ui-options-translate-license-accept");
+                    if widgets::primary_button_sized(ui, p, label, Vec2::new(170.0, 26.0)).clicked() {
+                        accept_id = Some(model.id);
+                    }
+                    close = ui.button(tr!("common-cancel")).clicked();
+                });
+            }
+            LicenseModal::Failed { model, failure } => {
+                ui.label(
+                    RichText::new(tr!(
+                        "ui-options-translate-license-title",
+                        name = model.name,
+                        license = model.license
+                    ))
+                    .strong()
+                    .size(16.0),
+                );
+                ui.add_space(6.0);
+                ui.label(failure.text());
+                ui.add_space(8.0);
+                close = ui.button(tr!("common-close")).clicked();
+            }
+        }
+    });
+    if let Some(id) = accept_id {
+        st.license_modal = LicenseModal::Idle;
+        st.ask = Some(Ask::Start(id));
+    } else if close || (modal.should_close() && !matches!(st.license_modal, LicenseModal::Fetching(_))) {
+        st.license_modal = LicenseModal::Idle;
+    }
 }
 
 /// A row's small tag (`widgets::paint_row_tag`), in the line.
@@ -173,11 +279,13 @@ mod tests {
     fn the_recommended_model_is_chosen_until_another_is() {
         let mut st = DownloadUi::default();
         assert_eq!(st.chosen().id, catalog::recommended().id);
-        let other = catalog::ordered().nth(1).expect("a second model");
-        st.choice = Some(other.id);
-        assert_eq!(st.chosen().id, other.id);
+        if let Some(other) = catalog::ordered().nth(1) {
+            st.choice = Some(other.id);
+            assert_eq!(st.chosen().id, other.id);
+        }
         st.open_choice();
         assert!(st.open);
+        assert_eq!(st.license_modal, LicenseModal::Idle);
         assert_eq!(st.chosen().id, catalog::recommended().id);
         // an id no longer in the catalogue
         st.choice = Some("gone");
@@ -188,9 +296,8 @@ mod tests {
     fn a_model_is_downloaded_by_its_place_in_the_catalogue() {
         let mut st = DownloadUi::default();
         assert!(!st.present(&catalog::MODELS[0]), "nothing known yet");
-        st.present = vec![false, true];
-        assert!(!st.present(&catalog::MODELS[0]));
-        assert!(st.present(&catalog::MODELS[1]));
+        st.present = vec![true];
+        assert!(st.present(&catalog::MODELS[0]));
         assert_eq!(st.failure(), None);
         st.state = State::Failed {
             model: &catalog::MODELS[0],

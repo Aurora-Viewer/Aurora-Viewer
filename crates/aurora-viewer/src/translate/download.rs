@@ -181,6 +181,22 @@ fn network(e: reqwest::Error) -> Failure {
     Failure::Network
 }
 
+/// Fetches a small UTF-8 licence text file (capped at 256 KiB) for the
+/// pre-download licence modal.
+pub async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Failure> {
+    let response = client.get(url).send().await.map_err(network)?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        log::warn!("translation: licence fetch: HTTP {status} from {}", host(url));
+        return Err(Failure::Http(status));
+    }
+    let bytes = response.bytes().await.map_err(network)?;
+    if bytes.len() > 256 * 1024 {
+        return Err(Failure::Integrity);
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn size_of(path: &Path) -> Option<u64> {
     std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len())
 }

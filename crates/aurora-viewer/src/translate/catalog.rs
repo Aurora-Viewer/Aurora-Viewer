@@ -47,6 +47,8 @@ pub struct Model {
     pub repo: &'static str,
     /// Its licence, as its repository states it (SPDX).
     pub license: &'static str,
+    /// Pinned raw URL to the model's full licence text (`resolve/<commit>/...`).
+    pub license_url: &'static str,
     pub architecture: Architecture,
     /// Shown first, and marked.
     pub recommended: bool,
@@ -54,10 +56,10 @@ pub struct Model {
     pub description: &'static str,
 }
 
-/// The specialized translation models offered, ordered from smallest to
-/// largest with no single model marked recommended. Sizes and hashes from
-/// the Hugging Face API (`/api/models/<repo>/tree/<commit>`), checked
-/// against the files.
+/// The open-source specialized translation models offered (OSI-approved
+/// licences only; manual local GGUF / safetensors files remain supported via
+/// "Choose a file…"). Sizes and hashes from the Hugging Face API
+/// (`/api/models/<repo>/tree/<commit>`), checked against the files.
 pub const MODELS: &[Model] = &[
     // Tencent Hy-MT3 1.8B imatrix Q4_K_M GGUF (hunyuan-dense, Apache-2.0,
     // 102 languages including all 16 chat languages).
@@ -71,45 +73,44 @@ pub const MODELS: &[Model] = &[
         extra_files: &[],
         repo: "tencent/Hy-MT3-1.8B-GGUF",
         license: "Apache-2.0",
+        license_url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/LICENSE.txt",
         architecture: Architecture::HunyuanDense,
-        recommended: false,
+        recommended: true,
         description: "ui-options-translate-model-hy-mt3-1-8b",
     },
-    // Google TranslateGemma 4B IT quantized to Q4_K_M GGUF (Gemma 3, 55 languages).
+    // Tencent Hy-MT3 1.8B Q8_0 GGUF (hunyuan-dense, Apache-2.0, 102 languages,
+    // higher-precision intermediate tier between 1.8B Q4_K_M and 7B Q4_K_M).
     Model {
-        id: "translategemma-4b-it-q4_k_m",
-        name: "TranslateGemma 4B IT",
-        file: "translategemma-4b-it.Q4_K_M.gguf",
-        size: 2_489_909_760,
-        sha256: "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330",
-        url: "https://huggingface.co/mradermacher/translategemma-4b-it-GGUF/resolve/d37868f759d2f817a43d28dd80cf9f982ffa62fd/translategemma-4b-it.Q4_K_M.gguf",
+        id: "hy-mt3-1.8b-q8_0",
+        name: "Hy-MT3 1.8B (Q8_0)",
+        file: "Hy-MT3-1.8B-Q8_0.gguf",
+        size: 1_908_528_448,
+        sha256: "03e246991a57d31fe01ac203331e032eabd327ffd0098e570411b811f6119af8",
+        url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/Hy-MT3-1.8B-Q8_0.gguf",
         extra_files: &[],
-        repo: "mradermacher/translategemma-4b-it-GGUF",
-        license: "Gemma",
-        architecture: Architecture::Gemma3,
+        repo: "tencent/Hy-MT3-1.8B-GGUF",
+        license: "Apache-2.0",
+        license_url: "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/02969629feae5b30a9c084179517a5de188f8862/LICENSE.txt",
+        architecture: Architecture::HunyuanDense,
         recommended: false,
-        description: "ui-options-translate-model-translategemma-4b",
+        description: "ui-options-translate-model-hy-mt3-1-8b-q8",
     },
-    // Meta NLLB-200 Distilled 1.3B (M2M100 encoder-decoder, safetensors PR #5
-    // on facebook/nllb-200-distilled-1.3B, with its tokenizer.json beside it).
+    // Tencent Hy-MT3 7B imatrix Q4_K_M GGUF (hunyuan-dense, Apache-2.0,
+    // 102 languages, flagship specialized translation quality).
     Model {
-        id: "nllb-200-distilled-1.3b",
-        name: "NLLB-200 Distilled 1.3B",
-        file: "model.safetensors",
-        size: 5_482_673_832,
-        sha256: "b1906bf1213d4a5a2762dcde6a78805a32b9e827d6118856a59afc901fc93b5d",
-        url: "https://huggingface.co/facebook/nllb-200-distilled-1.3B/resolve/f9e6ff7fc090740fcce5af7d7636cb27a33d0f18/model.safetensors",
-        extra_files: &[ExtraFile {
-            file: "tokenizer.json",
-            size: 17_331_176,
-            sha256: "e316b82de11d0f951f370943b3c438311629547285129b0b81dadabd01bca665",
-            url: "https://huggingface.co/facebook/nllb-200-distilled-1.3B/resolve/f9e6ff7fc090740fcce5af7d7636cb27a33d0f18/tokenizer.json",
-        }],
-        repo: "facebook/nllb-200-distilled-1.3B",
-        license: "CC-BY-NC-4.0",
-        architecture: Architecture::Nllb,
+        id: "hy-mt3-7b-q4_k_m",
+        name: "Hy-MT3 7B",
+        file: "Hy-MT3-7B-Q4_K_M.gguf",
+        size: 5_145_531_232,
+        sha256: "e08a5098918c6615e1a84fbe714637237bfdc832e17761bdde4bb65878eb17c9",
+        url: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/Hy-MT3-7B-Q4_K_M.gguf",
+        extra_files: &[],
+        repo: "tencent/Hy-MT3-7B-GGUF",
+        license: "Apache-2.0",
+        license_url: "https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/4447cb3fa166b0a9b7219fe942a7fa979ac46423/LICENSE.txt",
+        architecture: Architecture::HunyuanDense,
         recommended: false,
-        description: "ui-options-translate-model-nllb-1-3b",
+        description: "ui-options-translate-model-hy-mt3-7b",
     },
 ];
 
@@ -191,7 +192,12 @@ mod tests {
             for extra in m.extra_files {
                 check_pinned(m.id, m.repo, extra.file, extra.url, extra.sha256, extra.size);
             }
-            assert!(!m.license.is_empty() && !m.name.is_empty());
+            assert!(!m.license.is_empty() && m.license_url.starts_with("https://") && !m.name.is_empty());
+            assert!(
+                matches!(m.license, "Apache-2.0" | "MIT" | "GPL-3.0"),
+                "{}: open-source licence",
+                m.id
+            );
             assert!(
                 m.id.bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)),
@@ -214,7 +220,7 @@ mod tests {
         assert!(MODELS.iter().filter(|m| m.recommended).count() <= 1);
         assert_eq!(recommended().id, ordered().next().unwrap().id);
         assert_eq!(ordered().count(), MODELS.len());
-        assert_eq!(get(MODELS[1].id), Some(&MODELS[1]));
+        assert_eq!(get(MODELS[0].id), Some(&MODELS[0]));
         assert_eq!(get("nothing"), None);
     }
 

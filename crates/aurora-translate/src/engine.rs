@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use candle_core::quantized::gguf_file::{self, Value};
 use candle_core::quantized::tokenizer::TokenizerFromGguf;
 use candle_core::{D, DType, Device, Tensor};
-use candle_transformers::models::{quantized_qwen2, quantized_qwen3};
+use candle_transformers::models::{quantized_llama, quantized_qwen2, quantized_qwen3};
 use tokenizers::Tokenizer;
 
 use crate::Language;
@@ -23,8 +23,8 @@ use crate::gemma3;
 use crate::hunyuan_dense;
 use crate::nllb;
 use crate::prompt::{
-    END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, HY_EOS, HY_EOS_ALT, HY_EOT, IM_END, THINK, THINK_END, Template, chat_prompt_parts_with_skip,
-    max_new_tokens, prompt_parts_for, split_emote,
+    END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, HY_EOS, HY_EOS_ALT, HY_EOT, HY7B_EOS, HY7B_EXTRA0, HY7B_EXTRA4, IM_END, THINK, THINK_END,
+    Template, chat_prompt_parts_with_skip, max_new_tokens, prompt_parts_for, split_emote,
 };
 use crate::spm::SpmTokenizer;
 use crate::validate::{self, Discard};
@@ -58,6 +58,8 @@ pub enum Architecture {
     Qwen3,
     /// Gemma 3 and TranslateGemma (`gemma3.rs`).
     Gemma3,
+    /// Llama / Mistral / EuroLLM / SalamandraTA (`candle`'s `quantized_llama`).
+    Llama,
     /// Tencent Hunyuan Dense (`hunyuan-dense`, used by Hy-MT3 / HY-MT1.5).
     HunyuanDense,
     /// NLLB-200 (`M2M100`, safetensors, `nllb.rs`).
@@ -65,10 +67,11 @@ pub enum Architecture {
 }
 
 impl Architecture {
-    pub const ALL: [Architecture; 5] = [
+    pub const ALL: [Architecture; 6] = [
         Architecture::Qwen2,
         Architecture::Qwen3,
         Architecture::Gemma3,
+        Architecture::Llama,
         Architecture::HunyuanDense,
         Architecture::Nllb,
     ];
@@ -79,6 +82,7 @@ impl Architecture {
             Architecture::Qwen2 => "qwen2",
             Architecture::Qwen3 => "qwen3",
             Architecture::Gemma3 => "gemma3",
+            Architecture::Llama => "llama",
             Architecture::HunyuanDense => "hunyuan-dense",
             Architecture::Nllb => "nllb",
         }
@@ -146,6 +150,7 @@ enum Model {
     Qwen2(quantized_qwen2::ModelWeights),
     Qwen3(quantized_qwen3::ModelWeights),
     Gemma3(gemma3::ModelWeights),
+    Llama(quantized_llama::ModelWeights),
     HunyuanDense(hunyuan_dense::ModelWeights),
     Nllb(nllb::ModelWeights),
 }
@@ -157,6 +162,7 @@ impl Model {
             Model::Qwen2(m) => m.forward(input, offset),
             Model::Qwen3(m) => m.forward(input, offset),
             Model::Gemma3(m) => m.forward(input, offset),
+            Model::Llama(m) => m.forward(input, offset),
             Model::HunyuanDense(m) => m.forward(input, offset),
             Model::Nllb(m) => m.decode_step(input, offset),
         }
@@ -167,6 +173,7 @@ impl Model {
             Model::Qwen2(m) => m.clear_kv_cache(),
             Model::Qwen3(m) => m.clear_kv_cache(),
             Model::Gemma3(m) => m.clear_kv_cache(),
+            Model::Llama(m) => m.clear_kv_cache(),
             Model::HunyuanDense(m) => m.clear_kv_cache(),
             Model::Nllb(m) => m.clear_kv_cache(),
         }
@@ -201,6 +208,8 @@ impl TextTokenizer {
                     .map(|s| s.to_ascii_lowercase());
                 if pre.as_deref() == Some("hunyuan-dense") {
                     apply_hunyuan_dense_pipeline(&mut tokenizer)?;
+                } else if pre.as_deref() == Some("hunyuan") {
+                    apply_hunyuan_7b_pipeline(&mut tokenizer)?;
                 }
                 Ok(TextTokenizer::Hf(Box::new(tokenizer)))
             }
@@ -337,6 +346,26 @@ fn apply_hunyuan_dense_pipeline(tokenizer: &mut Tokenizer) -> Result<(), Error> 
     Ok(())
 }
 
+/// Installs the Qwen2-style byte-level BPE pre-tokenizer pipeline used by
+/// `tencent/Hy-MT3-7B` (`tokenizer.ggml.pre == "hunyuan"`).
+fn apply_hunyuan_7b_pipeline(tokenizer: &mut Tokenizer) -> Result<(), Error> {
+    use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
+    use tokenizers::pre_tokenizers::byte_level::ByteLevel as ByteLevelPre;
+    use tokenizers::pre_tokenizers::sequence::Sequence;
+    use tokenizers::pre_tokenizers::split::{Split, SplitPattern};
+    use tokenizers::processors::byte_level::ByteLevel as ByteLevelProcessor;
+    use tokenizers::tokenizer::SplitDelimiterBehavior;
+
+    const RE_QWEN2: &str =
+        r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+    let split = Split::new(SplitPattern::Regex(RE_QWEN2.to_owned()), SplitDelimiterBehavior::Isolated, false).map_err(tokenizer_error)?;
+    let byte_pre = ByteLevelPre::new(false, false, false);
+    tokenizer.with_pre_tokenizer(Some(Sequence::new(vec![split.into(), byte_pre.into()])));
+    tokenizer.with_decoder(Some(ByteLevelDecoder::new(false, false, false)));
+    tokenizer.with_post_processor(Some(ByteLevelProcessor::new(false, false, false)));
+    Ok(())
+}
+
 /// One translated line and how long it took.
 #[derive(Clone, Debug)]
 pub struct Translation {
@@ -412,18 +441,6 @@ impl Engine {
         let mut file = open(model_path)?;
         let mut content = gguf_file::Content::read(&mut file)?;
         let architecture = Architecture::of(&content)?;
-        let template = match architecture {
-            Architecture::Qwen2 | Architecture::Qwen3 => Template::ChatMl,
-            Architecture::Gemma3 => {
-                if is_translate_gemma(&content, model_path) {
-                    Template::TranslateGemma
-                } else {
-                    Template::Gemma3
-                }
-            }
-            Architecture::HunyuanDense => Template::HunyuanMt,
-            Architecture::Nllb => return Err(Error::Unsupported("nllb".to_owned())),
-        };
         let (tokenizer, tokenizer_source) = match tokenizer {
             Some(path) => {
                 let json = Tokenizer::from_file(path).map_err(tokenizer_error)?;
@@ -437,6 +454,24 @@ impl Engine {
                 }
             }
             None => (TextTokenizer::from_gguf(&content)?, TokenizerSource::Gguf),
+        };
+        let template = match architecture {
+            Architecture::Qwen2 | Architecture::Qwen3 | Architecture::Llama => Template::ChatMl,
+            Architecture::Gemma3 => {
+                if is_translate_gemma(&content, model_path) {
+                    Template::TranslateGemma
+                } else {
+                    Template::Gemma3
+                }
+            }
+            Architecture::HunyuanDense => {
+                if tokenizer.token_to_id(HY7B_EXTRA0).is_some() {
+                    Template::HunyuanMt7b
+                } else {
+                    Template::HunyuanMt
+                }
+            }
+            Architecture::Nllb => return Err(Error::Unsupported("nllb".to_owned())),
         };
         let gguf_eos = content.metadata.get("tokenizer.ggml.eos_token_id").and_then(|v| v.to_u32().ok());
         // (another family: its loader here, its template in prompt.rs)
@@ -456,6 +491,16 @@ impl Engine {
                 let context = model.context();
                 (Model::Gemma3(model), context)
             }
+            Architecture::Llama => {
+                let context = content
+                    .metadata
+                    .get("llama.context_length")
+                    .and_then(|v| v.to_u64().ok())
+                    .unwrap_or(4096)
+                    .min(4096) as usize;
+                let model = quantized_llama::ModelWeights::from_gguf(content, &mut file, &device)?;
+                (Model::Llama(model), context)
+            }
             Architecture::HunyuanDense => {
                 let model = hunyuan_dense::ModelWeights::from_gguf(&content, &mut file, &device)?;
                 let context = model.context();
@@ -464,10 +509,25 @@ impl Engine {
             Architecture::Nllb => return Err(Error::Unsupported("nllb".to_owned())),
         };
         let stop = match template {
-            Template::ChatMl => vec![
-                tokenizer.token_to_id(IM_END).ok_or(Error::MissingToken(IM_END))?,
-                tokenizer.token_to_id(END_OF_TEXT).ok_or(Error::MissingToken(END_OF_TEXT))?,
-            ],
+            Template::ChatMl => {
+                let mut ids = Vec::new();
+                for tok in [IM_END, END_OF_TEXT] {
+                    if let Some(id) = tokenizer.token_to_id(tok)
+                        && !ids.contains(&id)
+                    {
+                        ids.push(id);
+                    }
+                }
+                if let Some(id) = gguf_eos
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                if ids.is_empty() {
+                    return Err(Error::MissingToken(IM_END));
+                }
+                ids
+            }
             Template::Gemma3 | Template::TranslateGemma => {
                 let mut ids = Vec::new();
                 for tok in [GEMMA_END_OF_TURN, GEMMA_EOS] {
@@ -503,6 +563,25 @@ impl Engine {
                 }
                 if ids.is_empty() {
                     return Err(Error::MissingToken(HY_EOS));
+                }
+                ids
+            }
+            Template::HunyuanMt7b => {
+                let mut ids = Vec::new();
+                for tok in [HY7B_EOS, END_OF_TEXT, HY7B_EXTRA4] {
+                    if let Some(id) = tokenizer.token_to_id(tok)
+                        && !ids.contains(&id)
+                    {
+                        ids.push(id);
+                    }
+                }
+                if let Some(id) = gguf_eos
+                    && !ids.contains(&id)
+                {
+                    ids.push(id);
+                }
+                if ids.is_empty() {
+                    return Err(Error::MissingToken(HY7B_EOS));
                 }
                 ids
             }
@@ -779,9 +858,10 @@ mod tests {
         assert_eq!(Architecture::from_gguf_name("qwen2"), Some(Architecture::Qwen2));
         assert_eq!(Architecture::from_gguf_name("qwen3"), Some(Architecture::Qwen3));
         assert_eq!(Architecture::from_gguf_name("gemma3"), Some(Architecture::Gemma3));
+        assert_eq!(Architecture::from_gguf_name("llama"), Some(Architecture::Llama));
         assert_eq!(Architecture::from_gguf_name("hunyuan-dense"), Some(Architecture::HunyuanDense));
         assert_eq!(Architecture::from_gguf_name("nllb"), Some(Architecture::Nllb));
-        assert_eq!(Architecture::from_gguf_name("llama"), None);
+        assert_eq!(Architecture::from_gguf_name("unknown_arch"), None);
         assert_eq!(Architecture::from_gguf_name("Qwen2"), None);
         assert_eq!(Architecture::from_gguf_name("qwen3moe"), None);
     }

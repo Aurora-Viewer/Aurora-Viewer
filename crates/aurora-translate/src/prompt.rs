@@ -31,13 +31,19 @@ pub const GEMMA_EOS: &str = "<eos>";
 pub const GEMMA_START_OF_TURN: &str = "<start_of_turn>";
 pub const GEMMA_END_OF_TURN: &str = "<end_of_turn>";
 
-/// Tencent Hy-MT3 / Hunyuan Dense control tokens.
+/// Tencent Hy-MT3 1.8B / Hunyuan Dense control tokens.
 pub const HY_BOS: &str = "<｜hy_begin▁of▁sentence｜>";
 pub const HY_USER: &str = "<｜hy_User｜>";
 pub const HY_ASSISTANT: &str = "<｜hy_Assistant｜>";
 pub const HY_EOS: &str = "<｜hy_place▁holder▁no▁2｜>";
 pub const HY_EOS_ALT: &str = "<｜hy_end▁of▁sentence｜>";
 pub const HY_EOT: &str = "<｜hy_EOT｜>";
+
+/// Tencent Hy-MT3 7B control tokens.
+pub const HY7B_BOS: &str = "<|startoftext|>";
+pub const HY7B_EXTRA0: &str = "<|extra_0|>";
+pub const HY7B_EXTRA4: &str = "<|extra_4|>";
+pub const HY7B_EOS: &str = "<|eos|>";
 
 /// Which chat template a loaded model expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +55,10 @@ pub enum Template {
     /// Google TranslateGemma (Gemma 3 fine-tuned for the structured
     /// source-to-target translation prompt).
     TranslateGemma,
-    /// Tencent Hy-MT3 / Hunyuan Dense translation prompt.
+    /// Tencent Hy-MT3 1.8B / Hunyuan Dense translation prompt.
     HunyuanMt,
+    /// Tencent Hy-MT3 7B translation prompt (`<|startoftext|>` … `<|extra_0|>`).
+    HunyuanMt7b,
 }
 
 /// The ceiling of [`max_new_tokens`].
@@ -143,6 +151,7 @@ pub fn prompt_parts_for(template: Template, body: &str, target: Language, skip: 
             }
         }
         Template::HunyuanMt => hunyuan_mt_prompt_parts(target, skip),
+        Template::HunyuanMt7b => hunyuan_mt_7b_prompt_parts(target, skip),
     }
 }
 
@@ -155,6 +164,18 @@ fn hunyuan_mt_prompt_parts(target: Language, skip: &[Language]) -> (String, Stri
          Note that you should only output the translated result without any additional explanation:\n\n"
     );
     let after = HY_ASSISTANT.to_owned();
+    (before, after)
+}
+
+fn hunyuan_mt_7b_prompt_parts(target: Language, skip: &[Language]) -> (String, String) {
+    let lang = target.english_name();
+    let keep = unchanged_languages(target, skip);
+    let before = format!(
+        "{HY7B_BOS}Translate the following text into {lang}. \
+         If the whole text is already in {keep}, return it unchanged. \
+         Note that you should only output the translated result without any additional explanation:\n\n"
+    );
+    let after = HY7B_EXTRA0.to_owned();
     (before, after)
 }
 
