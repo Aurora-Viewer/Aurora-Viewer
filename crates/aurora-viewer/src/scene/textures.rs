@@ -2902,11 +2902,13 @@ impl TextureStreamer {
             // what is held of it has more to give)
             let reachable =
                 can_fetch || e.fetching || e.decoding || !e.data.is_empty() || e.cache_state < 2 || legacy_bump_entries.contains_key(id);
-            // (the avatars' bakes too: dropped with the rest in gaming mode
-            // or paused behind, a photo taken then waits for them, #4155)
+            // (the avatars' bakes too, from the bake service or their
+            // simulator: dropped with the rest in gaming mode or paused
+            // behind, a photo taken then waits for them, #4155; the same
+            // sources as the drop below)
             if in_view
                 && e.refs > 0
-                && matches!(e.source, TexSource::Asset | TexSource::Bake { .. })
+                && (e.source == TexSource::Asset || e.source.is_bake())
                 && e.decoded.is_none_or(|d| d > e.want)
                 && !e.gone
                 && e.failures <= 3
@@ -5950,7 +5952,20 @@ mod tests {
             ..entry(Some(0), 200.0)
         };
         let streamer = |stepped_back: bool| {
-            let mut s = pressed(texture_budget::MAX_PRESSURE, vec![(1, entry(Some(0), 200.0)), (2, bake())]);
+            let mut s = pressed(
+                texture_budget::MAX_PRESSURE,
+                vec![
+                    (1, entry(Some(0), 200.0)),
+                    (2, bake()),
+                    (
+                        3,
+                        Entry {
+                            source: host(0xB0),
+                            ..entry(Some(0), 200.0)
+                        },
+                    ),
+                ],
+            );
             let t0 = Instant::now();
             // (gaming mode counts as minimised, `press`)
             s.background.update(t0, true, true, false);
@@ -5964,29 +5979,41 @@ mod tests {
         assert!(gaming.wants_dropped());
         let object = lowered(&gaming, 1).expect("the object's texture is lowered");
         assert_eq!(lowered(&gaming, 2), Some(object), "the bake to the same last level");
+        assert_eq!(lowered(&gaming, 3), Some(object), "a host bake too");
         let minimised = streamer(false);
         assert!(!minimised.wants_dropped());
         assert!(lowered(&minimised, 1).is_some());
         assert_eq!(lowered(&minimised, 2), None, "a minimised window keeps its bakes");
+        assert_eq!(lowered(&minimised, 3), None, "its host bakes too");
         // a photo ends gaming mode: the next pass no longer drops
         gaming.stepped_back = false;
         gaming.recompute_wants();
         assert!(!gaming.wants_dropped());
         // and, back in front, a bake in view still at its last level counts
-        // among the textures the photo waits for
+        // among the textures the photo waits for, whether it comes from the
+        // bake service or from its simulator
         let mut photo = pressed(
             0,
-            vec![(
-                2,
-                Entry {
-                    source: TexSource::Bake { url: String::new() },
-                    ..entry(Some(object), 200.0)
-                },
-            )],
+            vec![
+                (
+                    2,
+                    Entry {
+                        source: TexSource::Bake { url: String::new() },
+                        ..entry(Some(object), 200.0)
+                    },
+                ),
+                (
+                    3,
+                    Entry {
+                        source: host(0xB0),
+                        ..entry(Some(object), 200.0)
+                    },
+                ),
+            ],
         );
         photo.can_fetch = true;
         photo.recompute_wants();
-        assert_eq!(photo.pending_in_view(), 1);
+        assert_eq!(photo.pending_in_view(), 2);
     }
 
     #[test]
