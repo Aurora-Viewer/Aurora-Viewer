@@ -415,7 +415,7 @@ fn field(ui: &mut egui::Ui, p: &Palette, label: &str, text: &mut String, enabled
             } else {
                 egui::TextEdit::singleline(text)
             };
-            changed = ui.add(edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
+            changed = crate::ui::widgets::text_edit(ui, edit.char_limit(limit).desired_width(f32::INFINITY)).changed();
         });
     });
     changed
@@ -973,7 +973,8 @@ pub(super) fn identity_cards(
         None,
         |ui| {
             ui.add_enabled_ui(ident, |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(&mut info.charter)
                         .char_limit(charter_limit)
                         .desired_rows(6)

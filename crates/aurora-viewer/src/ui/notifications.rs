@@ -947,7 +947,8 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
             .max_height(rows)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(text)
                         .id(edit_id)
                         .frame(egui::Frame::NONE)

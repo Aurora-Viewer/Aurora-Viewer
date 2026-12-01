@@ -698,7 +698,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                             let left = gutter.left() + viewport.min.x;
                             let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
                             let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
-                            editing::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
+                            crate::ui::widgets::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
                             let clip = egui::Rect::from_min_max(
                                 egui::pos2(left, ui.clip_rect().top()),
                                 egui::pos2(left + 56.0, ui.clip_rect().bottom()),
