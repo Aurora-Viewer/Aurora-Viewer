@@ -2541,8 +2541,6 @@ mod tests {
         for idx in [reference, neighbour] {
             let object = world.objects.get_mut(idx).unwrap();
             object.update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
-            tool.selection.push(object.key);
-            tool.faces.insert(object.key, vec![0]);
             let face = &mut std::sync::Arc::make_mut(object.te.get_or_insert_with(Default::default)).faces[0];
             face.media_flags = TEX_GEN_PLANAR;
             face.material_id = if idx == reference { material } else { Uuid::nil() };
@@ -2552,6 +2550,8 @@ mod tests {
                 face.rotation = 0.5;
             }
         }
+        tool.face_click(&mut world, Some(neighbour), Some(0), false);
+        tool.face_click(&mut world, Some(reference), Some(0), true);
         let selection = selected(&tool, &world);
         assert_eq!(selection.len(), 2);
         let env = Env {
