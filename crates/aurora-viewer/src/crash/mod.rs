@@ -613,13 +613,18 @@ fn own_record(dir: &Path) -> bool {
 /// out) did not crash: nothing to report. A session marked `normal` with a
 /// fatal trace crashed after its end was marked, in the exit that follows
 /// (a graphics driver's own exit handlers on Linux): no watcher reads its
-/// exit code there, and the next start would delete it unseen.
+/// exit code there, and the next start would delete it unseen. Linux only:
+/// on Windows the watcher has the exit code, and the stack overflow handler
+/// writes `native.txt` before a native handler may still recover.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
     !dir.join("system-ending").exists()
-        && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists() || fatal_trace(dir))
+        && (exit_code != 0
+            || dir.join("failed").exists()
+            || !dir.join("normal").exists()
+            || (cfg!(target_os = "linux") && fatal_trace(dir)))
 }
 
-/// A trace only a fatal end writes: the native crash handler's (a fatal
+/// A trace only a fatal end writes on Linux: the native crash handler's (a fatal
 /// out-of-memory abort writes it too, as SIGABRT on Linux). Not `panic.txt`:
 /// a panic the session survives (a background thread's) writes it too; nor
 /// `oom.txt`: an allocation that fails without ending the process
@@ -1067,7 +1072,8 @@ mod tests {
     /// driver's own exit handlers, on Linux): the next launch reports it
     /// instead of deleting it. The traces every session opens empty, a
     /// panic the session survived and an allocation failure it handled
-    /// still make a clean close.
+    /// still make a clean close; so does any trace on Windows, whose
+    /// watcher has the exit code.
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn a_crash_after_the_normal_marker_is_reported_by_the_next_launch() {
@@ -1085,11 +1091,12 @@ mod tests {
         let handled = session("oom.txt", "Out of memory: 64 bytes\n");
         let mut shown = Vec::new();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
-        assert_eq!(shown, vec![crashed.clone()]);
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(shown, if linux { vec![crashed.clone()] } else { Vec::new() });
         assert!(!closed.exists());
         assert!(!survived.exists());
         assert!(!handled.exists());
-        assert!(crashed.exists());
+        assert_eq!(crashed.exists(), linux);
         std::fs::remove_dir_all(root).unwrap();
     }
 
