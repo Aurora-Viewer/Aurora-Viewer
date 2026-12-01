@@ -706,13 +706,8 @@ struct Native {
     /// What the pass of a dialog over it ([`modal_window`]) left this
     /// frame, drawn over the window's own.
     overlay: Option<Pass>,
-    /// A dialog was over it at the last frame: the window's events are its
-    /// (`held` for its pass), and the window under it gets none.
-    overlaid: bool,
-    held: Option<egui::RawInput>,
-    /// The keys an inventory list in it takes at its next pass, one at a
-    /// time (`inventory::keys_in_order`).
-    keys_held: Vec<egui::Event>,
+    /// Where its events go: its own pass, or a dialog's over it.
+    route: Route,
     /// A field or a menu of the dialog over it read the keyboard at the
     /// dialog's last pass: kept apart from `reads_keys`, the dialog's pass
     /// running before or after the window's own in a frame, as the
@@ -720,16 +715,68 @@ struct Native {
     dialog_keys: bool,
 }
 
-impl Native {
-    /// What the system sent the window since its events were last taken,
-    /// cut to one key while an inventory list in it has the keyboard (the
-    /// rest kept in `keys_held`). Under a dialog nothing is cut, and what was
-    /// held goes to the dialog whole ([`under_dialog`]).
-    fn taken(&mut self, ctx: &egui::Context, id: egui::ViewportId) -> egui::RawInput {
-        let mut raw = self.input.take_egui_input(&self.window);
-        let list = (!self.overlaid).then_some(id);
-        crate::ui::inventory::keys_in_order(ctx, list, &mut self.keys_held, &mut raw.events);
+/// Where the events of a window outside go, apart from the system window
+/// for its tests: the window's own pass, or the pass of a dialog over it
+/// ([`modal_window`]), which runs after the window's in a frame or, asked
+/// earlier in the viewer's pass, before it.
+#[derive(Default)]
+struct Route {
+    /// A dialog was over it at the last frame: the window's events are its
+    /// (`held` for its pass), and the window under it gets none.
+    overlaid: bool,
+    held: Option<egui::RawInput>,
+    /// The keys an inventory list in it takes at its next pass, one at a
+    /// time (`inventory::keys_in_order`).
+    keys_held: Vec<egui::Event>,
+}
+
+/// The inventory's cut (`inventory::keys_in_order`): what was held put
+/// before the events, then cut to one key when the window's list may have
+/// the keyboard (true), the rest held.
+type Cut<'a> = &'a mut dyn FnMut(&mut Vec<egui::Event>, &mut Vec<egui::Event>, bool);
+
+impl Route {
+    /// The window's own pass, on what the system sent it (`fresh`), cut to
+    /// one key while an inventory list in it has the keyboard. Under a
+    /// dialog nothing is cut, and what was held goes to the dialog whole
+    /// ([`under_dialog`]). A dialog's pass over it run earlier in this
+    /// frame (`dialog_ran`: the viewer's second pass, `request_discard`, or
+    /// a dialog asked before the window) leaves what the window held back
+    /// for the dialog's pass at the next frame.
+    fn window(&mut self, fresh: egui::RawInput, dialog_ran: bool, cut: Cut) -> egui::RawInput {
+        let (raw, held) = if dialog_ran {
+            under_dialog(fresh, true)
+        } else {
+            let mut raw = fresh;
+            cut(&mut self.keys_held, &mut raw.events, !self.overlaid);
+            under_dialog(raw, self.overlaid)
+        };
+        self.held = held;
         raw
+    }
+
+    /// The pass of a dialog over the window: what the window's pass in this
+    /// frame handed on. Nothing handed on: over it since the last frame, it
+    /// runs before the window (asked earlier in the viewer's pass) and
+    /// takes what the window held back whole; opened in this frame, after
+    /// the window's pass, what the window held back waits for the next
+    /// frame, the dialog then the top one and its Enter not the one that
+    /// opened it.
+    fn dialog(&mut self, fresh: impl FnOnce() -> egui::RawInput, cut: Cut) -> egui::RawInput {
+        self.held.take().unwrap_or_else(|| {
+            let mut raw = fresh();
+            if self.overlaid {
+                cut(&mut self.keys_held, &mut raw.events, false);
+            }
+            raw
+        })
+    }
+
+    /// The frame is over: a dialog drew over the window (`dialog_ran`) or
+    /// not. What no pass took is dropped.
+    fn end_frame(&mut self, dialog_ran: bool) {
+        self.overlaid = dialog_ran;
+        self.held = None;
     }
 }
 
@@ -848,43 +895,25 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let target = over.map_or(ids.this, egui::ViewportId);
     let palette = shared.borrow().palette;
     let mut text_menu = None;
+    let mut cut = |held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>, list: bool| {
+        crate::ui::inventory::keys_in_order(ctx, list.then_some(target), held, events);
+    };
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
-            // nothing handed on by the window's pass in this frame. Over it
-            // since the last frame, the dialog runs before the window (asked
-            // earlier in the viewer's pass) and takes what the window held
-            // back whole. Opened in this frame, after the window's pass,
-            // what the window held back waits for the next frame, the
-            // dialog then the top one and its Enter not the one that opened
-            // it
-            native.held.take().unwrap_or_else(|| {
-                if native.overlaid {
-                    native.taken(ctx, target)
-                } else {
-                    native.input.take_egui_input(&native.window)
-                }
-            })
+            let (input, window) = (&mut native.input, &native.window);
+            native.route.dialog(|| input.take_egui_input(window), &mut cut)
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
                 native.title = builder.title;
             }
-            if native.overlaid {
+            if native.route.overlaid {
                 native.text_menu.dismiss();
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }
-            let (raw, held) = if native.overlay.is_some() {
-                // a dialog's pass over it ran earlier in this frame (the
-                // viewer's second pass, `request_discard`, or a dialog asked
-                // before the window): what the window held back waits for
-                // the dialog's pass at the next frame
-                under_dialog(native.input.take_egui_input(&native.window), true)
-            } else {
-                under_dialog(native.taken(ctx, target), native.overlaid)
-            };
-            native.held = held;
-            raw
+            let fresh = native.input.take_egui_input(&native.window);
+            native.route.window(fresh, native.overlay.is_some(), &mut cut)
         };
         let size = native.window.inner_size();
         pass_input(
@@ -1237,7 +1266,7 @@ impl Outside {
             }
             if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
                 let _ = native.input.take_egui_input(&native.window);
-                native.keys_held.clear();
+                native.route.keys_held.clear();
                 native.reads_keys = false;
             }
         }
@@ -1354,9 +1383,7 @@ impl Outside {
                 redraw: true,
                 asked_for: false,
                 overlay: None,
-                overlaid: false,
-                held: None,
-                keys_held: Vec::new(),
+                route: Route::default(),
                 dialog_keys: false,
             },
         );
@@ -1611,9 +1638,8 @@ impl Outside {
         for native in self.shared.borrow_mut().windows.values_mut() {
             // a dialog over it at this frame takes its events at the next
             let overlay = native.overlay.take();
-            native.overlaid = overlay.is_some();
-            native.dialog_keys &= native.overlaid;
-            native.held = None;
+            native.route.end_frame(overlay.is_some());
+            native.dialog_keys &= native.route.overlaid;
             let size = native.window.inner_size();
             let size = (size.width, size.height);
             // (a minimized window has no picture)
@@ -2160,6 +2186,155 @@ mod tests {
         // a new window: nothing shown yet, everything to draw
         assert!(!drawn_again(false, true, true, size, (0, 0), &[], &[]));
         assert!(drawn_again(true, true, true, size, (0, 0), &[], &[]));
+    }
+
+    /// A window outside's passes over some frames, on the events the
+    /// system sent it: which pass got each, and at which frame.
+    #[derive(Default)]
+    struct Frames {
+        route: Route,
+        sent: Vec<egui::Event>,
+        frame: u32,
+        dialog_ran: bool,
+        got: Vec<(u32, &'static str, egui::Key)>,
+    }
+
+    impl Frames {
+        fn send(&mut self, keys: &[egui::Key]) {
+            self.sent.extend(keys.iter().map(|&key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }));
+        }
+
+        /// The inventory's cut on a list with the keyboard, as a model:
+        /// one key a pass.
+        fn cut(held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>, list: bool) {
+            events.splice(..0, held.drain(..));
+            if list && events.len() > 1 {
+                *held = events.split_off(1);
+            }
+        }
+
+        fn got(&mut self, pass: &'static str, raw: egui::RawInput) {
+            for event in raw.events {
+                match event {
+                    egui::Event::Key { key, .. } => self.got.push((self.frame, pass, key)),
+                    egui::Event::PointerGone => {}
+                    other => panic!("not sent: {other:?}"),
+                }
+            }
+        }
+
+        fn window(&mut self) {
+            let fresh = egui::RawInput {
+                events: std::mem::take(&mut self.sent),
+                ..Default::default()
+            };
+            let raw = self.route.window(fresh, self.dialog_ran, &mut Self::cut);
+            self.got("window", raw);
+        }
+
+        fn dialog(&mut self) {
+            let sent = &mut self.sent;
+            let fresh = || egui::RawInput {
+                events: std::mem::take(sent),
+                ..Default::default()
+            };
+            let raw = self.route.dialog(fresh, &mut Self::cut);
+            self.dialog_ran = true;
+            self.got("dialog", raw);
+        }
+
+        fn end(&mut self) {
+            self.route.end_frame(self.dialog_ran);
+            self.dialog_ran = false;
+            self.frame += 1;
+        }
+    }
+
+    /// Every key the system sent a window outside reaches one pass, once,
+    /// in order, while an inventory list in it takes one key a pass and a
+    /// dialog opens over it: the window's, or the dialog's once it is the
+    /// top one. A key in the frame of the one that opens a confirmation
+    /// answers it at its next frame, where the dialog runs after the window
+    /// or before it, and in a frame the viewer runs twice.
+    #[test]
+    fn keys_reach_the_window_or_its_dialog_once_in_order() {
+        use egui::Key::{A, B, C, Delete, Enter};
+        let answered = vec![(0, "window", Delete), (1, "dialog", Enter)];
+        // Delete opens the inventory's confirmation, its pass after the
+        // window's: its opening pass ignores Enter (`modal_keys::begin`)
+        let mut f = Frames::default();
+        f.send(&[Delete, Enter]);
+        f.window();
+        f.dialog();
+        f.end();
+        f.window();
+        f.dialog();
+        f.end();
+        assert_eq!(f.got, answered, "the dialog after the window");
+        // the viewer's second pass in that frame (`request_discard`)
+        let mut f = Frames::default();
+        f.send(&[Delete, Enter]);
+        f.window();
+        f.dialog();
+        f.window();
+        f.dialog();
+        f.end();
+        f.window();
+        f.dialog();
+        f.end();
+        assert_eq!(f.got, answered, "a second pass of the viewer");
+        // a dialog asked before the window (the viewer's own) opens over it
+        // while keys are held back: they wait for it
+        let mut f = Frames::default();
+        f.send(&[A, B, C]);
+        f.window();
+        f.end();
+        f.dialog();
+        f.window();
+        f.end();
+        f.dialog();
+        f.window();
+        f.end();
+        assert_eq!(
+            f.got,
+            vec![(0, "window", A), (2, "dialog", B), (2, "dialog", C)],
+            "the dialog before the window"
+        );
+    }
+
+    /// Older than the inventory's cut, and not its doing: at the frame after
+    /// a dialog closed, the window still gives its events to the dialog,
+    /// which no longer runs, and they are lost.
+    #[test]
+    fn the_frame_after_a_dialog_closes_loses_the_windows_events() {
+        use egui::Key::{A, B, Delete, Enter};
+        let mut f = Frames::default();
+        f.send(&[Delete]);
+        f.window();
+        f.dialog();
+        f.end();
+        f.send(&[Enter]);
+        f.window();
+        f.dialog();
+        f.end();
+        // Enter closed it: no dialog's pass
+        f.send(&[A]);
+        f.window();
+        f.end();
+        f.send(&[B]);
+        f.window();
+        f.end();
+        assert_eq!(
+            f.got,
+            vec![(0, "window", Delete), (1, "dialog", Enter), (3, "window", B)],
+            "A is lost"
+        );
     }
 
     /// Under a dialog, a window outside takes no event: the pointer leaves
