@@ -737,7 +737,9 @@ pub fn show(
                     egui::PopupCloseBehavior::CloseOnClickOutside,
                     Some((egui::RectAlign::BOTTOM_START, 10.0)),
                     |ui| {
-                        crate::ui::menu::searchable(ui, p, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""));
+                        crate::ui::menu::searchable(ui, p, |ui| {
+                            crate::ui::menu::tearable(ui, |ui| crate::ui::toolbar::commands::show(ui, p, toolbar, settings, ""))
+                        });
                     },
                 );
             }
