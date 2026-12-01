@@ -7,7 +7,7 @@
 //   newview/llfloaterimnearbychat.cpp, newview/llfloaterimnearbychat.h,
 //   llui/lltoolbar.cpp, llui/lltoolbar.h, newview/lltoolbarview.cpp,
 //   newview/lltoolbarview.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llviewerwindow.h, newview/llchiclet.cpp
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -226,8 +226,8 @@ fn geometry_fixed(
         (widths, x)
     };
     // The chat as a block of the dock (#3552): the thumbnails stand in the
-    // room after its island, before the next block, as the Legacy Viewer's
-    // chiclets stand after its nearby chat bar; the dock does not move. With
+    // room after its island, before the next block, as Firestorm's chiclets
+    // stand after its nearby chat bar; the dock does not move. With
     // no room there for one, they take the room left before the dock, never
     // more: the chat, a block of the dock, would move with it.
     let inline = thumbs_after.filter(|sep| *sep < widths.len()).and_then(|sep| {
@@ -294,7 +294,7 @@ fn geometry_fixed(
 
 /// The separator that ends the chat's block in the dock's `buttons`, where
 /// the conversations' thumbnails stand when there is room (#3552): after the
-/// nearby chat, as the Legacy Viewer's chiclets stand after its chat bar
+/// nearby chat, as Firestorm's chiclets stand after its chat bar
 /// (`LLChicletPanel`, indra/newview/llchiclet.cpp). None when the chat is no
 /// block of the dock, or ends it.
 fn chat_block_end(buttons: &[crate::ui::skin::ToolButton]) -> Option<usize> {
