@@ -232,6 +232,16 @@ pub fn clean_on_arrival(now: &WeatherSettings) -> bool {
     now.fall() <= 0.0
 }
 
+/// The Weather window's main switch turned off (`was_on`: the weather drawn
+/// the frame before): whether what the weather left (lying snow, wet ground
+/// and puddles, footprints, snow on the avatars) goes at once, as with the
+/// clean-up button. Off is no weather at all: left to melt, it lay for half
+/// an hour, and took no footprints (`footprints_pressed`). The Falling card
+/// turned off is snow or rain stopping: what lies melts and dries as usual.
+pub fn clean_on_switch_off(was_on: bool, now: &WeatherSettings) -> bool {
+    was_on && !now.enabled
+}
+
 impl WeatherSettings {
     /// The weather drawn: these settings with what their switches turn off
     /// taken out (`App::update_weather_now`, the window's summary). Off is
@@ -713,8 +723,12 @@ mod tests {
         .in_effect();
         assert!(main_off.snowing() && !main_off.snow_falling(), "the choice stays, nothing falls");
         assert!(!main_off.footprints_pressed(false));
-        // off, not even over snow still lying from before
+        // off, not even over snow still lying from before: none is left,
+        // the main switch turned off cleans the ground up at once
         assert!(!main_off.footprints_pressed(true));
+        assert!(clean_on_switch_off(true, &main_off), "turned off: cleaned up");
+        assert!(!clean_on_switch_off(false, &main_off), "already off: once only");
+        assert!(!clean_on_switch_off(true, &snow.in_effect()), "still on");
         // the "Falling" card off with the main switch on: only while snow lies
         let card_off = WeatherSettings {
             precipitation_on: false,
@@ -723,6 +737,7 @@ mod tests {
         .in_effect();
         assert!(!card_off.footprints_pressed(false));
         assert!(card_off.footprints_pressed(true), "melting snow keeps its footprints");
+        assert!(!clean_on_switch_off(true, &card_off), "snow stopping: it melts as usual");
         // the footprints' own switches
         let no_prints = WeatherSettings {
             snow_footprints: false,

@@ -12359,10 +12359,17 @@ impl App {
         }
         self.update_native_movelock();
         self.update_movement();
+        let weather_was_on = self.weather_now.enabled;
         self.update_weather_now();
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+        }
+        // Aurora Weather: the main switch off takes everything the weather
+        // left on the ground with it (the Falling card off lets it melt)
+        if crate::weather::clean_on_switch_off(weather_was_on, &self.weather_now) {
+            log::info!("weather: main switch off, ground cleaned up");
+            self.env_ui.weather_clean = true;
         }
         self.update_audio();
         self.update_wind_sound(dt);
@@ -14089,7 +14096,8 @@ impl App {
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
                 // frame (#3642)
-                snow_lying: if self.weather_now.snow_settles {
+                // (nor with the weather off: nothing of it is drawn)
+                snow_lying: if self.weather_now.enabled && self.weather_now.snow_settles {
                     static LYING: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
                     LYING
                         .get_or_init(|| std::env::var("AURORA_SNOW_LYING").ok().and_then(|v| v.parse().ok()))
