@@ -80,9 +80,18 @@ impl Flashes {
     /// (a conversation's thumbnail, `thumbnails.rs`): the button's
     /// strength, held at the top of a rise with Reduce motion (`still`).
     pub(super) fn mark(&mut self, id: Uuid, unread: usize, now: f64, still: bool) -> (f32, bool) {
+        self.outline(id, unread, now, true, still)
+    }
+
+    /// `mark` for an entry of the list marked with an outline (Preferences
+    /// › Chat › Unread conversations in the list): the thumbnails' mark,
+    /// which keeps its faint rest without a flash (`on`, Flash unread
+    /// conversations, off), as the outline is what marks it unread.
+    pub(super) fn outline(&mut self, id: Uuid, unread: usize, now: f64, on: bool, still: bool) -> (f32, bool) {
         let Some(start) = self.track(id, unread, now) else {
             return (0.0, false);
         };
+        let start = start.filter(|_| on);
         let (wash, moving) = if still { hold(start, now) } else { breathe(start, now) };
         (BUTTON * wash, moving)
     }
@@ -130,6 +139,11 @@ fn hold(start: Option<f64>, now: f64) -> (f32, bool) {
         None => (REST, false),
     }
 }
+
+/// The thumbnails' mark at rest (`Flashes::outline` once the flash is
+/// over or off): what an outlined entry with no flash of its own wears
+/// (the nearby chat's).
+pub(super) const OUTLINE_REST: f32 = BUTTON * REST;
 
 /// The Conversations button's flash (FSNotifyIMFlash): LLButton::setFlashing
 /// as FSFloaterIMContainer::checkFlashing calls it for the "chat" command
@@ -318,6 +332,29 @@ mod tests {
         f.begin(0.0);
         f.begin(0.1);
         assert_eq!(f.wash(A, 1, 0.1, false), (0.0, false));
+    }
+
+    /// An outlined entry wears the thumbnails' mark: it flashes at the
+    /// button's strength, held still with Reduce motion, then rests faint;
+    /// with the flash off it rests at once, and it goes once read.
+    #[test]
+    fn an_outlined_entry_wears_the_thumbnails_mark() {
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        assert_eq!(f.outline(A, 1, 0.1, true, false), (OUTLINE_REST, true), "starts at rest");
+        f.begin(0.35);
+        let (top, moving) = f.outline(A, 1, 0.35, true, false);
+        assert!(moving && (top - BUTTON * PEAK).abs() < 1e-3, "{top}");
+        assert_eq!(f.outline(A, 1, 0.5, true, true), (BUTTON * PEAK, true), "Reduce motion: held");
+        f.begin(4.2);
+        assert_eq!(f.outline(A, 1, 4.2, true, false), (OUTLINE_REST, false), "over: faint");
+        let mut f = Flashes::default();
+        f.begin(0.0);
+        f.begin(0.1);
+        assert_eq!(f.outline(A, 1, 0.35, false, false), (OUTLINE_REST, false), "the flash off");
+        f.begin(0.2);
+        assert_eq!(f.outline(A, 0, 0.2, false, false), (0.0, false), "read");
     }
 
     /// A message with the window closed flashes the button eight times,

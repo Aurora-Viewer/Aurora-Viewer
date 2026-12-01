@@ -21580,6 +21580,11 @@ impl App {
                     crate::ui::notifications::open_conversations(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
+                self.chat_ui.unread_mark = self
+                    .demo
+                    .then(ui::chat::sidebar::demo_unread_mark)
+                    .flatten()
+                    .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
                 self.chat_ui.own_windows = self.settings.conversations_own_windows
                     || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
