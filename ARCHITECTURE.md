@@ -702,6 +702,12 @@ Appearance by inventory generation and root identity. Root-listed duplicates
 retain their smallest UUID; incomplete listings retain the previous fallback.
 All folder types, including absent ones, share one rebuild instead of repeatedly
 walking a large inventory root while drawing visible rows (#1963).
+`world/inventory/common_folders.rs` creates, once per login, the system
+folders a new account's root lacks (Trash, Favorites, Calling Cards, My
+Outfits, Current Outfit, Landmarks, Settings, Materials, Received Items), like
+LLInventoryModel::createCommonSystemCategories: one change per folder, sent by
+the application once the root is listed, the cache read and the region's
+capabilities in (#5057).
 `ui/appearance/perf_tests.rs` provides an ignored offline benchmark for the three
 Appearance tabs with thousands of outfits or 200,000 ordinary inventory items.
 
