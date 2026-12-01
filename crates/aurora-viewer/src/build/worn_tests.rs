@@ -170,9 +170,12 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                     gpu(Vec3::new(sign(0), sign(1), sign(2)))
                 });
                 for &v in &actual[0] {
-                    assert!((0..8).any(|i| [1, 2, 4].iter().any(|bit| {
-                        geom::seg_distance(v, corners[i], corners[i ^ bit]).0 < 0.025
-                    })), "outline vertex {v:?} left the rendered cube at {altitude} m");
+                    assert!(
+                        (0..8).any(|i| [1, 2, 4]
+                            .iter()
+                            .any(|bit| { geom::seg_distance(v, corners[i], corners[i ^ bit]).0 < 0.025 })),
+                        "outline vertex {v:?} left the rendered cube at {altitude} m"
+                    );
                 }
                 if let Some(expected) = &reference {
                     for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
@@ -207,7 +210,11 @@ fn arrow_drag_keeps_small_attachment_local_steps_at_skybox_height() {
     o.state = 2u8.rotate_left(4);
     o.scale = Vec3::splat(0.024);
     let key = o.key;
-    let settings = BuildSettings { snap: false, actual_root: true, ..Default::default() };
+    let settings = BuildSettings {
+        snap: false,
+        actual_root: true,
+        ..Default::default()
+    };
     let now = Instant::now();
     let (pivot, _, _) = crate::scene::anchors::edit_transform(&world, root, now).unwrap();
     let (_, basis) = edit_parent(&world, root, now).unwrap();
@@ -229,7 +236,20 @@ fn arrow_drag_keeps_small_attachment_local_steps_at_skybox_height() {
     let mut previous: Option<f32> = None;
     for step in 0..8 {
         let screen = cursor(grab + 0.004 + step as f32 * 0.00004);
-        manip.update(&mut world, &settings, &cam, &[key], false, EditMode::Move, screen, false, Default::default(), now, &mut commands, None);
+        manip.update(
+            &mut world,
+            &settings,
+            &cam,
+            &[key],
+            false,
+            EditMode::Move,
+            screen,
+            false,
+            Default::default(),
+            now,
+            &mut commands,
+            None,
+        );
         let position = world.objects.get(root).unwrap().position[axis];
         if let Some(last) = previous {
             assert!((position - last - 0.00004f32).abs() < 0.000002, "step {step}: {last} -> {position}");
