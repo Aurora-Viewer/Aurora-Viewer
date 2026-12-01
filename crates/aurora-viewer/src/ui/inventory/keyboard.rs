@@ -223,10 +223,6 @@ pub(super) fn open_shortcut(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    // a row clicked in this frame may have given the list the keyboard after
-    // its first settle, which then skipped it: settle again (a second call
-    // finds nothing left to do)
-    settle_enter(ui, st);
     if take_enter(ui) {
         open_selected(inv, st, prefs, facts, actions);
         // An opened item changes the rows (a worn tag, a new window): keep the
@@ -278,12 +274,14 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// Every list calls it in `navigate`, before the selection keys, the
 /// explorer before its tabs, history and toolbar read theirs
 /// (`aurora::contents`), and the Marketplace Listings before its rows
-/// (`listings::Panel::focus`), and again where Enter is read
-/// (`open_shortcut`), for a list a click gave the keyboard in between; a
-/// second call finds nothing left to do. Two keys are read before the
-/// window draws: the split view's Tab settles the pane that gets the Enter
-/// first, the focused one or, with a Tab before Enter, the other one
-/// ([`settle`], `clipboard::split_tab`), and Ctrl+W, taken without its
+/// (`listings::Panel::focus`), and again before the keys around Enter are
+/// read (`clipboard::explorer_open`, `clipboard::shortcuts`), for a list a
+/// click gave the keyboard in between; a second call finds nothing left to
+/// do. A Tab dropped after Enter keeps the list's keyboard, egui's move
+/// included. Two keys are read before the window draws: the split view's
+/// Tab settles the focused pane first ([`settle`], `clipboard::split_tab`),
+/// unless the Tab comes before Enter and hands it to the other pane, which
+/// settles it when it draws, and Ctrl+W, taken without its
 /// order, cancels the Enter in the tab it closes (`inventory.rs`); the
 /// split view cancels it before the Tab is read, when it closes a tab of
 /// the focused pane or with a Tab in its frame, so the Tab moves as it does
@@ -311,6 +309,7 @@ fn settle_keys(ctx: &egui::Context, st: &InventoryUi) {
     }
     let deletes = clipboard::deletes_pressed(ctx);
     let keys = shortcuts::get(ctx);
+    let mut tab_dropped = false;
     ctx.input_mut(|input| {
         let Some(enter) = input.events.iter().position(is_enter) else {
             return;
@@ -327,10 +326,14 @@ fn settle_keys(ctx: &egui::Context, st: &InventoryUi) {
             input.events.retain(|event| !is_enter(event));
             return;
         }
+        let tab_before = input.events[..enter].iter().any(is_focus_tab);
         let mut at = 0;
         input.events.retain(|event| {
             let after = at > enter;
             at += 1;
+            if after && !tab_before && is_focus_tab(event) {
+                tab_dropped = true;
+            }
             !after
                 || !matches!(
                     event,
@@ -338,6 +341,19 @@ fn settle_keys(ctx: &egui::Context, st: &InventoryUi) {
                 )
         });
     });
+    // egui took the Tab's focus move from the raw input when the frame began
+    // (`Focus::begin_pass`): a Tab dropped here would still give the next
+    // widget the keyboard before the list reads Enter, so its move goes too
+    if tab_dropped {
+        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    }
+}
+
+/// A Tab or Shift+Tab, which egui reads as a focus move unless the list
+/// holds it (the split view's panes, `clipboard::split_tab`).
+pub(super) fn is_focus_tab(event: &egui::Event) -> bool {
+    matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
+        if modifiers.is_none() || modifiers.matches_exact(egui::Modifiers::SHIFT))
 }
 
 /// The list's commands ([`commands`]), which act on the selection after
@@ -435,6 +451,13 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
         } else {
             context::double_click(inv, id, st, prefs, facts, actions);
         }
+    }
+    // the letters typed so far named a row of the folder left: Firestorm's
+    // folder view starts afresh in the folder it goes into
+    // (LLInventorySingleFolderPanel::updateSingleFolderRoot), and a
+    // double-click clears them with its click
+    if step_into.is_some() {
+        st.type_ahead.clear();
     }
     match step_into {
         Some(folder) if inv.folders.contains_key(&folder) => {
