@@ -10173,19 +10173,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   background job(s) before closing`, `1 background job(s) still running
   after 5 s: left to the process` and `staging pools left to the process: 1
   of the renderer, 0 of renderers a GPU recovery replaced`; the viewer
-  closes about 5 s after the quit with no crash. With a GPU loss after the
-  hold's frame and the recovery on (`AURORA_DEMO_JOB_HOLD=300
-  AURORA_DEMO_GPU_LOST=400 AURORA_GPU_RECOVERY=1`), the thread holds the
-  replaced renderer's pool, and the line says `1 of renderers a GPU
-  recovery replaced`. Without `AURORA_DEMO_EXIT`, quit by hand; with it,
-  the frame is 800 or earlier, since the quit closes the viewer there and a
-  later frame never comes. A value the viewer cannot read holds nothing and
-  is logged: `AURORA_DEMO_JOB_HOLD="…" not understood, no hold`. A hold
-  well past 5 s (the default 8 s) runs the wait out; one well under it ends
-  inside it, and the viewer closes with neither of the last two lines, which
-  does not test what happens when the wait runs out. Within a few hundredths
-  of a second of 5 s it can go either way: those two lines say which. The
-  freeze watchdog's limit is the same 5 s: a wait that runs out can leave a
+  closes about 5 s after the quit. With a GPU loss after the hold's frame
+  and the recovery on (`AURORA_DEMO_JOB_HOLD=300 AURORA_DEMO_GPU_LOST=400
+  AURORA_GPU_RECOVERY=1`), the thread holds the replaced renderer's pool,
+  and the line says `1 of renderers a GPU recovery replaced`. Without
+  `AURORA_DEMO_EXIT`, quit by hand; with it, the frame is 800 or earlier,
+  since the quit closes the viewer there and a later frame never comes. A
+  value the viewer cannot read holds nothing and is logged:
+  `AURORA_DEMO_JOB_HOLD="…" not understood, no hold`. A hold well past 5 s
+  (the default 8 s) runs the wait out; one well under it ends inside it, and
+  the viewer closes with neither of the last two lines, which does not test
+  what happens when the wait runs out. Within a few hundredths of a second
+  of 5 s it can go either way: those two lines say which. The freeze
+  watchdog's limit is the same 5 s: a wait that runs out can leave a
   `freeze.txt` in the profile, which is not a failure (the session still
   ends `normal`, and the next start removes it without a report).
 - **`AURORA_GPU_RECOVERY=1` / `=0`**: forces the recovery on or off for the
