@@ -7899,10 +7899,10 @@ impl App {
     /// frame and when the window's size changes, frames being rare while it
     /// is minimised. Wayland tells no window that it is minimised: there
     /// the window counts as minimised while the compositor does not draw it
-    /// and it does not have the keyboard, never while the session is locked
-    /// (window_hidden.rs). That is also on another workspace, or with the
-    /// screens asleep while another program has the keyboard, where
-    /// Firestorm, which follows a minimise only
+    /// and it does not have the keyboard, from a cause that mutes
+    /// (window_hidden.rs): not a locked session, nor its screen asleep or
+    /// switched off, which keep the sound as in Firestorm. That is also on
+    /// another workspace, where Firestorm, which follows a minimise only
     /// (LLViewerWindow::handleActivate), keeps the sound.
     fn sync_minimized_mute(&mut self) {
         let minimized = self

@@ -127,6 +127,8 @@ mod report_abuse;
 mod save_retry;
 mod saves;
 mod scene;
+#[cfg(any(target_os = "linux", test))]
+mod screen_power;
 mod screen_rate;
 #[cfg(target_os = "linux")]
 mod session_lock;

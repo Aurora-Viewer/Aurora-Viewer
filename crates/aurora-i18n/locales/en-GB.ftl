@@ -350,7 +350,7 @@ ui-bars-customize-bars = Customise interface
 
 ui-options-mute-when-minimized = Mute when minimised
 
-ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimised (losing the focus is not enough). On Wayland, also while its window is not shown: on another workspace, or the screens asleep while the viewer does not have the focus; never while the session is locked
+ui-options-mute-when-minimized-or-hidden-help = No sound at all while the viewer is minimised (losing the focus is not enough). On Wayland, also while its window is not shown, such as on another workspace; the screens going to sleep or the session locking do not stop the sound
 
 ui-minimap-custom-marker = Custom colour…
 
