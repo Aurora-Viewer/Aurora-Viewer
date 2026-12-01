@@ -102,7 +102,10 @@ What each part tells the one who fixes it:
   is not reported either. Nor is a new version that an update's helper
   ended before its first frame and rolled back, the previous version
   coming back with its "did not complete" notice; a rollback that could
-  not restore the previous version is still reported.
+  not restore the previous version is still reported. Nor is an offline demo
+  viewer of an automated test (title tagged `[AUTOMATION - DO NOT TOUCH]`)
+  that the test harness stopped from outside (exit code 0xFFFFFFFF or 1) with
+  no trace of its own; a crash of such a viewer is reported.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows

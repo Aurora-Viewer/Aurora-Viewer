@@ -246,6 +246,10 @@ fn start_inner() -> anyhow::Result<()> {
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
+    if record.demo && crate::cli::get().title.as_deref().is_some_and(automation_title) {
+        // best effort: without it a forced kill is reported like any other
+        let _ = std::fs::write(dir.join(AUTOMATION), []);
+    }
     let panic_file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("panic.txt"))?;
     native::install(&dir)?;
     watchdog::start(&dir);
@@ -592,6 +596,30 @@ const UPDATE_ROLLBACK_WAIT: std::time::Duration = std::time::Duration::from_secs
 #[cfg_attr(not(windows), allow(dead_code))]
 fn ended_by_update(dir: &Path, exit_code: u32, ended: impl FnOnce() -> bool) -> bool {
     exit_code == 1 && !own_record(dir) && ended()
+}
+
+/// Left in the session of an offline demo started for an automated test (a
+/// title with the [`AUTOMATION_TAG`], docs/TESTING.md): the watcher then reads
+/// the viewer's forced end as the test's own ([`killed_by_test_harness`]).
+const AUTOMATION: &str = "automation";
+
+/// The tag an automated test window carries in its title
+/// (`scripts/automation-window-border.ps1` looks for the same text).
+const AUTOMATION_TAG: &str = "[AUTOMATION - DO NOT TOUCH]";
+
+fn automation_title(title: &str) -> bool {
+    title.contains(AUTOMATION_TAG)
+}
+
+/// A demo viewer of an automated test that the harness ended from outside
+/// (`Stop-Process`, `Process.Kill`: `TerminateProcess` leaves 0xFFFFFFFF, and
+/// `taskkill /F` 1) is no crash: its report would only be a window for each
+/// test run. Only with no record of the viewer's own ([`own_record`]): a
+/// crash's exception code, a panic, a GPU stall or a freeze stay reported.
+/// A viewer that is not an automated test keeps its report, whoever ended it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
+    matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && !own_record(dir)
 }
 
 /// Whether the session holds a record of its own end: the `failed` marker
@@ -1309,6 +1337,41 @@ mod tests {
         std::fs::remove_file(dir.join("failed")).unwrap();
         // the helper is not even asked when the exit already says no
         assert!(!ended_by_update(&dir, 3, || panic!("not asked")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_forced_end_of_an_automated_test_viewer_is_kept_from_the_reports() {
+        let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        // the tag of docs/TESTING.md, anywhere in the title
+        assert!(automation_title("Test my-task [AUTOMATION - DO NOT TOUCH]"));
+        assert!(!automation_title("Test my-task"));
+        // not an automated test: the same kill is reported
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(should_report(&dir, code) && !killed_by_test_harness(&dir, code));
+        }
+        std::fs::write(dir.join(AUTOMATION), []).unwrap();
+        // the traces every session opens empty at start are no record
+        for name in ["panic.txt", "native.txt", "oom.txt"] {
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(killed_by_test_harness(&dir, code), "{code:#X}");
+        }
+        // a crash's exception, a clean code, any other code
+        for code in [0xC000_0005, 0xC000_00FD, 0xCFFF_FFFF, 0, 3] {
+            assert!(!killed_by_test_harness(&dir, code), "{code:#X}");
+        }
+        // the viewer's own record, even with such a code
+        for name in ["native.txt", "panic.txt", "oom.txt", "gpu-stall.txt", "freeze.txt"] {
+            std::fs::write(dir.join(name), b"trace").unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::write(dir.join(name), []).unwrap();
+        }
+        std::fs::write(dir.join("failed"), []).unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "failed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

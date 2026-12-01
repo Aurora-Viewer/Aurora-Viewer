@@ -126,6 +126,15 @@ window is minimised, hidden or loses its tag, and the script stops when the
 viewer's process closes. For a test with human intervention, keep the title
 `Test <task>` without the tag.
 
+End a test viewer gracefully when you can: `AURORA_DEMO_EXIT=quit`, or
+`AURORA_CAPTURE_EXIT=1` for a screenshot. A demo viewer carrying the tag that
+you stop from outside (`Stop-Process`, `Process.Kill`, `taskkill /F`: exit code
+0xFFFFFFFF or 1) is no crash: its crash watcher deletes the session instead of
+opening a crash window, so a harness that starts many test viewers does not
+pile up dialogs. Only a viewer with no record of its own is treated so: a crash
+(exception code, panic, native or out-of-memory trace, GPU stall, freeze), and
+any viewer without the tag or outside the demo, are reported as before.
+
 ## Windows SLurl handoff
 
 `cargo test --workspace slurl_handoff::windows` runs native Windows pipe and
