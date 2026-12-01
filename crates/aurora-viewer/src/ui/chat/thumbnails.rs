@@ -8,6 +8,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_chiclet_bar.xml
+//     no copyright line in its header: the sources' authors
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -266,10 +269,23 @@ fn row_width(n: usize, size: f32, pad: f32) -> f32 {
     pad * 2.0 + n as f32 * size + n.saturating_sub(1) as f32 * GAP
 }
 
-/// Width of one scroll arrow beside the chiclet strip (narrower than a
-/// thumbnail, as LLChicletPanel's scroll buttons).
+/// Width of one scroll arrow beside the chiclet strip.
+/// Firestorm's `chicklet_*_scroll_button` is 12 px (`panel_chiclet_bar.xml`).
+/// Both arrows with their gaps take one square's pitch (`size + GAP`) when
+/// that keeps each arrow at least 12 px, so the strip shows as many faces as
+/// a "+N" row (finding 40). Leftover pitch above `2 × 12 + 2 × GAP` is split
+/// across the two arrows (size 30 → 13). Below that pitch (Legacy 22), keep
+/// 12 px for capacity; `row` widens the drawn arrows to fill any reserved
+/// slack so no glass sits empty after ›.
 fn arrow_width(size: f32) -> f32 {
-    (size * 0.55).round().max(14.0)
+    const FS: f32 = 12.0;
+    let pitch = size + GAP;
+    let pair_min = 2.0 * FS + 2.0 * GAP;
+    if pitch >= pair_min {
+        (pitch - 2.0 * GAP) / 2.0
+    } else {
+        FS
+    }
 }
 
 /// How many thumbnails fit in `room` once both scroll arrows take their
@@ -538,7 +554,16 @@ fn row(
             scroll_to(&mut start, i, count);
         }
         st.thumbnails.scroll = start;
-        let aw = arrow_width(slot.size);
+        // Capacity uses Firestorm's 12 px; when the reserved strip is a plain
+        // row wider than that (Legacy 22), spread the leftover into both
+        // arrows so › sits at the block's edge (finding 40).
+        let base_aw = arrow_width(slot.size);
+        let drawn = pad * 2.0
+            + 2.0 * base_aw
+            + 2.0 * GAP
+            + count as f32 * slot.size
+            + count.saturating_sub(1) as f32 * GAP;
+        let aw = base_aw + (along - drawn).max(0.0) / 2.0;
         let content_left = slot.rect.left() + pad + aw + GAP;
         let square = |at: usize| {
             Rect::from_min_size(
@@ -547,8 +572,8 @@ fn row(
             )
         };
         let left = Rect::from_min_size(Pos2::new(slot.rect.left() + pad, slot.rect.top() + pad), Vec2::new(aw, slot.size));
-        // › sits after the last square (LLChicletPanel::trimChiclets); slack
-        // from a wider reserved slot stays on the right, not between squares and ›
+        // › sits after the last square (LLChicletPanel::trimChiclets); with
+        // the widened arrows there is no empty glass past ›.
         let after_last = content_left + count as f32 * (slot.size + GAP);
         let right = Rect::from_min_size(Pos2::new(after_last, slot.rect.top() + pad), Vec2::new(aw, slot.size));
         let can_left = start > 0;
@@ -905,6 +930,24 @@ mod tests {
         assert_eq!(window(5, 1, 99), (4, 1));
         assert_eq!(window(5, 2, 1), (1, 2));
         assert!(scroll_capacity(scroll_row_width(1, 22.0, 0.0), 22.0, 0.0) >= 1);
+    }
+
+    /// Finding 40: with arrows, the strip shows as many faces as a "+N" row
+    /// in the same width (Firestorm 12 px arrows fit in one square's pitch
+    /// at the default sizes 28 and 30).
+    #[test]
+    fn scrolled_strip_shows_as_many_faces_as_a_plus_n_row() {
+        assert_eq!(arrow_width(28.0), 12.0);
+        assert_eq!(arrow_width(30.0), 13.0);
+        assert_eq!(arrow_width(22.0), 12.0);
+        for size in [28.0_f32, 30.0] {
+            for plain in 3..24 {
+                let room = row_width(plain, size, 0.0);
+                let scrolled = scroll_capacity(room, size, 0.0);
+                assert!(scrolled > 0, "size={size} plain={plain}");
+                assert_eq!(scrolled, plain - 1, "size={size} plain={plain}");
+            }
+        }
     }
 
     #[test]
