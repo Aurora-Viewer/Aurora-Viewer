@@ -4299,7 +4299,6 @@ ui-context-run-scripts = Uruchom skrypty
 build-ui-tools-faces = { "Strony: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Półprzezroczyste strony i cząsteczki
 ui-land-objects-object-bonus-factor = { "Współczynnik bonusu obiektu: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = Współczynnik LOD dla obiektów SL i meszy (domyślnie 2, 4 = maksimum)
 build-ui-texture-low = Niski
 common-flaw = Uskok
 ui-context-derender = Derenderuj

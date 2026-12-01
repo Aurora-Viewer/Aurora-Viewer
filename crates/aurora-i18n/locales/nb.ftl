@@ -4210,7 +4210,6 @@ ui-context-run-scripts = Kjør skript
 build-ui-tools-faces = { "Flater: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Halvgjennomsiktige flater og partikler
 ui-land-objects-object-bonus-factor = { "Objektbonusfaktor: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = LOD-faktor for SL-objekter og mesh (2 som standard, 4 = maksimum)
 build-ui-texture-low = Lav
 common-flaw = Mangel
 ui-context-derender = Fjern fra visning

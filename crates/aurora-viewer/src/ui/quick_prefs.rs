@@ -30,9 +30,10 @@
 //! A row changes the very field its Preferences row edits, with the same
 //! range and the same clamp (`Settings::sanitized`), and the app applies and
 //! saves the change like a change of Preferences, so the two never differ.
-//! Some Aurora ranges differ from the Legacy Viewer's (volume LOD 0.5..4
-//! against 0..4, fully rendered avatars
-//! 1..100 against 1..66, bandwidth 50..4000 against 50..3000). Left out for
+//! Some Aurora ranges differ from the Legacy Viewer's (fully rendered avatars
+//! 1..100 against 1..66, bandwidth 50..4000 against 50..3000). Volume LOD is
+//! 0.5..8, the Legacy Viewer's `MAX_LOD_FACTOR`; the minimum stays 0.5.
+//! Left out for
 //! lack of an Aurora setting: FSNameTagZOffsetCorrection ("Tags Offset") and
 //! DebugShowColor ("Color Under Cursor"). Not here yet: the editor of the
 //! rows (any debug setting, add / remove / reorder, QuickPrefsEditMode).
@@ -93,7 +94,7 @@ impl Slot {
             Slot::DrawDistance => aurora_i18n::tr!("ui-options-objects-beyond-this-distance-are-not-drawn-96-m"),
             Slot::Particles => aurora_i18n::tr!("ui-options-maximum-particles-0-disabled"),
             Slot::PhysicsDetail => aurora_i18n::tr!("ui-options-avatar-physics-detail-help"),
-            Slot::Lod => aurora_i18n::tr!("ui-options-lod-factor-for-sl-objects-and-meshes-2-by"),
+            Slot::Lod => aurora_i18n::tr!("ui-options-lod-factor-hint"),
             Slot::Avatars => aurora_i18n::tr!("ui-options-nearest-avatars-are-fully-rendered-others-use-impostors-periodically"),
             Slot::Bandwidth => aurora_i18n::tr!("ui-options-maximum-bandwidth-hint"),
         }
@@ -105,7 +106,7 @@ impl Slot {
             Slot::DrawDistance => f64::from(crate::settings::DRAW_DISTANCE_MIN)..=f64::from(crate::settings::DRAW_DISTANCE_MAX),
             Slot::Particles => 0.0..=8192.0,
             Slot::PhysicsDetail => 0.0..=1.0,
-            Slot::Lod => 0.5..=4.0,
+            Slot::Lod => f64::from(crate::settings::LOD_FACTOR_MIN)..=f64::from(crate::settings::LOD_FACTOR_MAX),
             Slot::Avatars => 1.0..=100.0,
             Slot::Bandwidth => 50.0..=f64::from(aurora_net::throttle::DEFAULT_KBPS),
         }

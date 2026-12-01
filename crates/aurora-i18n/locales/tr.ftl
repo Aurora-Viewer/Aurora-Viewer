@@ -4211,7 +4211,6 @@ ui-context-run-scripts = Komut dosyalarını çalıştır
 build-ui-tools-faces = { "Yüzler: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Yarı saydam yüzler ve parçacıklar
 ui-land-objects-object-bonus-factor = { "Nesne bonus çarpanı: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = SL nesneleri ve örgüler için LOD çarpanı (varsayılan 2, en fazla 4)
 build-ui-texture-low = Düşük
 common-flaw = Kusur
 ui-context-derender = İşlemeyi Kaldır

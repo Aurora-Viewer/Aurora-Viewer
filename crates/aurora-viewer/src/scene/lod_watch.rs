@@ -189,6 +189,24 @@ mod tests {
         }
     }
 
+    /// Factor 8 is the Legacy Viewer's `MAX_LOD_FACTOR`. The distance scale
+    /// stays positive (`1 - 8 * 0.1`), so a metre-scale mesh stays at the
+    /// highest level well past 30 m, and extreme inputs do not panic.
+    #[test]
+    fn factor_eight_keeps_a_metre_scale_mesh_sharp_past_thirty_metres() {
+        let fov = 60f32.to_radians();
+        let radius = Vec3::splat(0.5).length();
+        assert_eq!(lod_for(radius, 30.0, 4.0, fov), 2);
+        assert_eq!(lod_for(radius, 30.0, 8.0, fov), 3);
+        assert_eq!(lod_for(radius, 100.0, 8.0, fov), 3);
+        assert!(lod_for(radius, 200.0, 8.0, fov) < 3);
+        assert!(lod_for(radius, 5.0, 8.0, fov) > lod_for(radius, 200.0, 8.0, fov));
+        for (r, d) in [(0.0, 0.0), (1e-6, 1e-8), (1e6, 1e8), (1.0, 10.0)] {
+            assert!(lod_for(r, d, 8.0, fov) <= 3);
+        }
+        assert!(lod_for(1.0, 10.0, f32::NAN, fov) <= 3);
+    }
+
     #[test]
     fn the_level_holds_within_the_slack() {
         let mut rng = Rng(7);

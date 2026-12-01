@@ -4196,7 +4196,6 @@ ui-context-run-scripts = 运行脚本
 build-ui-tools-faces = { "面：" }{ $list }
 ui-perf-semi-transparent-faces-and-particles = 半透明面与粒子
 ui-land-objects-object-bonus-factor = { "物件加成系数：" }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = SL 物件与网格模型的 LOD 系数（默认 2，4 = 最大）
 build-ui-texture-low = 低
 common-flaw = 缺陷
 ui-context-derender = 隐藏

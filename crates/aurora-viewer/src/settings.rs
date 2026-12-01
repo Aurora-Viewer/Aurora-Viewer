@@ -656,6 +656,11 @@ impl Default for ConversationLogView {
 /// sends what it allows of it (OpenSim's MaxDrawDistance, 512 by default).
 pub const DRAW_DISTANCE_MIN: f32 = 32.0;
 pub const DRAW_DISTANCE_MAX: f32 = 1024.0;
+/// RenderVolumeLODFactor (`LLVOVolume::sLODFactor`). The Legacy Viewer
+/// clamps it with `MAX_LOD_FACTOR` (indra/newview/llvovolume.h), 8. The
+/// slider starts at 0.5; the default stays 2.
+pub const LOD_FACTOR_MIN: f32 = 0.5;
+pub const LOD_FACTOR_MAX: f32 = 8.0;
 /// The frame rate limit's range (images per second): the slider of
 /// Preferences › Graphics, and what the `fps` chat command keeps to. The
 /// settings file and `--fps-limit` go up to 500 (`Settings::sanitize`).
@@ -921,6 +926,7 @@ pub struct Settings {
     /// (off while it cost more than it saved) so that saved settings take
     /// the new default.
     pub occlusion_culling: bool,
+    /// RenderVolumeLODFactor. `LOD_FACTOR_MIN` to `LOD_FACTOR_MAX`; default 2.
     pub lod_factor: f32,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
@@ -4096,7 +4102,11 @@ impl Settings {
         } else {
             PLANET_RADIUS_KM
         };
-        self.lod_factor = self.lod_factor.clamp(0.5, 4.0);
+        self.lod_factor = if self.lod_factor.is_finite() {
+            self.lod_factor.clamp(LOD_FACTOR_MIN, LOD_FACTOR_MAX)
+        } else {
+            2.0
+        };
         let area = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { default };
         self.large_surface_prim_threshold = area(self.large_surface_prim_threshold, 75.0);
         self.large_surface_sculpt_threshold = area(self.large_surface_sculpt_threshold, 150.0);
@@ -4838,6 +4848,45 @@ impl WaterEffectsSettings {
 
 #[cfg(test)]
 mod tests {
+    use super::Settings;
+
+    /// RenderVolumeLODFactor's cap is the Legacy Viewer's MAX_LOD_FACTOR
+    /// (8). The default stays 2, and a value past the cap comes back to it.
+    #[test]
+    fn lod_factor_reaches_eight_and_stops_there() {
+        let kept = Settings {
+            lod_factor: 8.0,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(kept.lod_factor, 8.0);
+        let over = Settings {
+            lod_factor: 9.0,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(over.lod_factor, 8.0);
+        let huge = Settings {
+            lod_factor: 100.0,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(huge.lod_factor, 8.0);
+        let low = Settings {
+            lod_factor: 0.1,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(low.lod_factor, 0.5);
+        assert_eq!(Settings::default().sanitized().lod_factor, 2.0);
+        let missing = Settings {
+            lod_factor: f32::NAN,
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(missing.lod_factor, 2.0);
+    }
+
     /// A settings file whose world filters break the stack's rules (more
     /// than 8 looks, a strength past 100) is brought back to them on load,
     /// as the photo stack is, and stays off.

@@ -4232,7 +4232,6 @@ ui-context-run-scripts = Ejecutar scripts
 build-ui-tools-faces = { "Caras: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Caras y partículas semitransparentes
 ui-land-objects-object-bonus-factor = { "Factor de bonificación del objeto: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = Factor de nivel de detalle para objetos y mallas de Second Life (valor predeterminado: 2, máximo: 4).
 build-ui-texture-low = Bajo
 common-flaw = Defecto
 ui-context-derender = Desrenderizar

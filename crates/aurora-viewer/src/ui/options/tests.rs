@@ -1404,7 +1404,7 @@ fn preference_slider_rails_stay_in_place_when_values_change() {
                 s.autoresponse.away_after_minutes = minutes;
                 s.autoresponse.quit_after_away_minutes = minutes;
                 s.draw_distance = if minutes == 1 { 16.0 } else { 512.0 };
-                s.lod_factor = if minutes == 1 { 0.5 } else { 4.0 };
+                s.lod_factor = if minutes == 1 { 0.5 } else { 8.0 };
                 s.max_particles = if minutes == 1 { 1 } else { 8000 };
                 s.loading_avatars = if minutes == 1 { 0 } else { 2 };
                 s.fps_limit = if minutes == 1 { 9 } else { 144 };

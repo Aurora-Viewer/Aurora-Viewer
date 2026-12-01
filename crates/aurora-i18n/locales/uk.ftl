@@ -4298,7 +4298,6 @@ ui-context-run-scripts = Запустити скрипти
 build-ui-tools-faces = { "Грані: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Напівпрозорі грані й частинки
 ui-land-objects-object-bonus-factor = { "Бонусний коефіцієнт об'єктів: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = Коефіцієнт LOD для об'єктів SL і мешів (2 за замовчуванням, 4 = максимум)
 build-ui-texture-low = Низька
 common-flaw = Розлом
 ui-context-derender = Не відображати

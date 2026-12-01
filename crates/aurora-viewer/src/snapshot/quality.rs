@@ -158,9 +158,10 @@ impl Held {
 /// beyond grows the ground's buffers by area ([`GROUND_BYTES_PER_M2`]), and a
 /// boost must not run a photo out of video memory; a user already at 1,024 m
 /// keeps it, since a boost never lowers a setting. The LOD factor goes to 4
-/// (the Legacy Viewer allows 8 by hand). Every avatar is drawn in full (no
-/// impostor up to Aurora's 100, no complexity limit): a photo shows people as
-/// they are.
+/// during a photo. The slider allows 8 (`LOD_FACTOR_MAX`); a photo does not
+/// raise past 4, and a user already above 4 keeps that value. Every avatar
+/// is drawn in full (no impostor up to Aurora's 100, no complexity limit):
+/// a photo shows people as they are.
 fn photo_maxima() -> Values {
     Values {
         draw_distance: 512.0,

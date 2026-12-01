@@ -4590,7 +4590,7 @@ ui-context-run-scripts = Exécuter les scripts
 build-ui-tools-faces = { "Faces : " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Faces semi-transparentes et particules
 ui-land-objects-object-bonus-factor = { "Facteur Bonus objets : " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = Facteur LOD des objets et mesh de SL (2 par défaut, 4 = max)
+ui-options-lod-factor-hint = Facteur LOD des objets et mesh (2 par défaut, 8 au maximum). Au-delà de 4, les objets lointains restent plus nets et coûtent plus à dessiner.
 build-ui-texture-low = Faible
 common-flaw = Faille
 ui-context-derender = Faire disparaître

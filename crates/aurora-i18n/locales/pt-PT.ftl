@@ -4234,7 +4234,6 @@ ui-context-run-scripts = Executar scripts
 build-ui-tools-faces = { "Faces: " }{ $list }
 ui-perf-semi-transparent-faces-and-particles = Faces e partículas semitransparentes
 ui-land-objects-object-bonus-factor = { "Fator de bónus de objetos: " }{ $value0 }
-ui-options-lod-factor-for-sl-objects-and-meshes-2-by = Fator LOD para os objetos e malhas SL (2 por predefinição, 4 = máximo)
 build-ui-texture-low = Baixa
 common-flaw = Falha
 ui-context-derender = Ocultar (derender)
