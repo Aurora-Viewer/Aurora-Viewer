@@ -849,7 +849,9 @@ pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
         let code = match &result {
             Ok(()) => 0,
             Err(error) => {
-                eprintln!("Error: {error:?}");
+                // as `main` returning it does: a stderr that cannot be
+                // written (a closed pipe, a full disk) does not stop the exit
+                let _ = writeln!(std::io::stderr(), "Error: {error:?}");
                 1
             }
         };
@@ -872,15 +874,17 @@ mod tests {
     use super::*;
 
     /// `end_process` runs in a test process of its own, which gets the
-    /// way to end in this variable: `ok`, `error`, or `exit` (the
-    /// standard exit, the check that the exit handler would have run).
+    /// way to end in this variable: `ok`, `error`, `error-full` (an error
+    /// with stderr on a full device), or `exit` (the standard exit, the
+    /// check that the exit handler would have run).
     #[cfg(target_os = "linux")]
     const END_ALONE: &str = "AURORA_TEST_END_ALONE";
 
     /// The end of `main` on Linux: the exit handler registered in the
     /// process never runs, the output written before it (Rust's, unended
     /// line included, and C's, held in its buffer by the pipe) is all there,
-    /// and an error ends with `main`'s own line and exit code 1.
+    /// and an error ends with `main`'s own line and exit code 1, also when
+    /// that line cannot be written.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_end_of_main_skips_the_exit_handlers_and_keeps_the_output() {
@@ -899,7 +903,12 @@ mod tests {
                 let _ = std::io::stdout().flush();
                 std::process::exit(3);
             }
-            let result = if mode == "error" {
+            if mode == "error-full" {
+                let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+                // SAFETY: points this test process's stderr at /dev/full.
+                unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&full), 2) };
+            }
+            let result = if mode.starts_with("error") {
                 Err(anyhow::anyhow!("the event loop failed"))
             } else {
                 Ok(())
@@ -909,7 +918,7 @@ mod tests {
         }
         let path = format!("{}::the_end_of_main_skips_the_exit_handlers_and_keeps_the_output", module_path!());
         let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
-        for (mode, code, handler_ran) in [("exit", 3, true), ("ok", 0, false), ("error", 1, false)] {
+        for (mode, code, handler_ran) in [("exit", 3, true), ("ok", 0, false), ("error", 1, false), ("error-full", 1, false)] {
             let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
                 .args([test, "--exact", "--test-threads=1", "--nocapture"])
                 .env(END_ALONE, mode)
