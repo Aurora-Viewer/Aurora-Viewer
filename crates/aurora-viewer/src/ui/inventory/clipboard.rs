@@ -866,8 +866,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
     if mode.starts_with("explorer-enter") {
         // #5376: select the subfolder listed in the Medium explorer, keep the
         // list's keyboard, then Enter goes into it, as a double-click does.
-        // `-down` presses Down in the same frame: it moves in the folder
-        // Enter went into, the keys taken in turn (`key_order`).
+        // `-ctrl-a` presses Ctrl+A in the same frame: it selects the rows of
+        // the folder Enter went into, the keys taken in turn (`key_order`).
         let folder = Uuid::from_u128(8001);
         if (640..680).contains(&frame) {
             st.selected = Some(folder);
@@ -875,25 +875,38 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
             ctx.memory_mut(|memory| memory.request_focus(focus_id(st)));
         }
         if matches!(frame, 660 | 690) {
+            let mut selection: Vec<_> = st.selection.iter().map(|id| id.as_u128()).collect();
+            selection.sort_unstable();
             log::info!(
-                "demo inventory explorer enter: frame={frame}, browse={}, selected={:?}",
+                "demo inventory explorer enter: frame={frame}, browse={}, selected={:?}, selection={selection:?}",
                 st.browse.as_u128(),
                 st.selected.map(|id| id.as_u128())
             );
         }
+        // Ctrl as egui-winit gives it on Linux and Windows
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let chord = mode.ends_with("-ctrl-a");
         if frame == 680 {
-            let key = |key| egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            };
-            let mut keys = vec![key(egui::Key::Enter)];
-            if mode.ends_with("-down") {
-                keys.push(key(egui::Key::ArrowDown));
+            let mut keys = vec![key(egui::Key::Enter, egui::Modifiers::NONE)];
+            if chord {
+                keys.push(egui::Event::ModifiersChanged(ctrl));
+                keys.push(key(egui::Key::A, ctrl));
             }
             return keys;
+        }
+        if frame == 683 && chord {
+            return vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)];
         }
         return Vec::new();
     }

@@ -149,7 +149,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-gallery-medium"
             | "aurora-explorer-medium"
             | "aurora-explorer-enter"
-            | "aurora-explorer-enter-down" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"

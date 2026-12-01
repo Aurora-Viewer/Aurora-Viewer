@@ -14245,7 +14245,7 @@ impl App {
                             | "aurora-keyboard-wide"
                             | "enter-key"
                             | "aurora-explorer-enter"
-                            | "aurora-explorer-enter-down"
+                            | "aurora-explorer-enter-ctrl-a"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -25768,7 +25768,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
                         | "aurora-explorer-enter"
-                        | "aurora-explorer-enter-down"
+                        | "aurora-explorer-enter-ctrl-a"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
@@ -25937,6 +25937,14 @@ impl ApplicationHandler for App {
                             self.panels.camera_controls = false;
                         }
                         if view.starts_with("aurora-explorer") {
+                            if view == "aurora-explorer-enter-ctrl-a" {
+                                // a row in the subfolder, for the Ctrl+A
+                                // pressed with the Enter that goes into it
+                                if let Some(mut item) = self.world.inventory.items.get(&uuid::Uuid::from_u128(8104)).cloned() {
+                                    item.parent = uuid::Uuid::from_u128(8001);
+                                    self.world.inventory.server_updated(Vec::new(), vec![item]);
+                                }
+                            }
                             // Back, Up, the breadcrumb's chevrons and two
                             // folders pinned to Quick access
                             self.inventory_ui.demo_explorer(&view);

@@ -25,7 +25,8 @@
 //! the next key are cut off and handed to the next pass, in their order.
 //! A key held down (its repeats) and a run of typed text (the type-ahead)
 //! stay in one pass; what comes between the keys (their releases, the
-//! pointer, the modifiers) stays in its place.
+//! pointer) stays in its place, and a change of the modifiers goes with the
+//! key that follows it.
 
 use egui::Event;
 
@@ -88,13 +89,18 @@ fn repeat(event: &Event) -> bool {
 }
 
 /// Cuts `events` before the second key: returns the events from there on,
-/// for the next pass, and leaves the first key's in `events`.
+/// for the next pass, and leaves the first key's in `events`. A change of
+/// the modifiers after the first key goes with the next one: egui's
+/// `i.modifiers` is the last of a pass, and Enter followed by Ctrl+V must
+/// not see Ctrl.
 pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
     let mut first = None;
+    let mut last = 0;
     for at in 0..events.len() {
         let Some(this) = press(events, at) else { continue };
         let Some(run) = first else {
             first = Some(this);
+            last = at;
             continue;
         };
         let joins = match (run, this) {
@@ -104,8 +110,12 @@ pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
             _ => false,
         };
         if !joins {
-            return events.split_off(at);
+            let from = (last + 1..at)
+                .find(|&n| matches!(events[n], Event::ModifiersChanged(_)))
+                .unwrap_or(at);
+            return events.split_off(from);
         }
+        last = at;
     }
     Vec::new()
 }
@@ -231,9 +241,17 @@ mod tests {
         ];
         assert_eq!(
             passes(events.clone()),
-            vec![events[..4].to_vec(), events[4..].to_vec()],
-            "the release and the modifiers of the next key wait before it"
+            vec![events[..3].to_vec(), events[3..].to_vec()],
+            "the release stays with its key, the modifiers go with the next"
         );
+        // a key's own modifiers stay with it: Ctrl+C, then Ctrl let go
+        let copy = vec![
+            Event::ModifiersChanged(Modifiers::CTRL),
+            Event::Copy,
+            Event::ModifiersChanged(Modifiers::NONE),
+            key(Key::Enter),
+        ];
+        assert_eq!(passes(copy.clone()), vec![copy[..2].to_vec(), copy[2..].to_vec()]);
         // nothing pressed: one pass
         assert_eq!(passes(vec![Event::PointerMoved(pos), release(Key::A)]).len(), 1);
     }
