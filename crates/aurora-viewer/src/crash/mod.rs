@@ -624,8 +624,10 @@ fn should_report(dir: &Path, exit_code: u32) -> bool {
             || (cfg!(target_os = "linux") && fatal_trace(dir)))
 }
 
-/// A trace only a fatal end writes on Linux: the native crash handler's (a fatal
-/// out-of-memory abort writes it too, as SIGABRT on Linux). Not `panic.txt`:
+/// The native crash handler's trace: on Linux a fatal signal writes it (a
+/// fatal out-of-memory abort too, as SIGABRT), and the process ends unless a
+/// handler installed before ours, which it hands the signal on to, recovers
+/// from it. Not `panic.txt`:
 /// a panic the session survives (a background thread's) writes it too; nor
 /// `oom.txt`: an allocation that fails without ending the process
 /// (`try_reserve`) writes it too.
@@ -667,8 +669,10 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             continue;
         }
         if !should_report(&dir, 0) {
-            // Closed normally, but its watcher could not start and remove
-            // it: nothing to report, and nobody else will ever clean it.
+            // Nothing to report (a normal close with no crash trace after
+            // it, or a system shutdown), and no watcher removed it: none
+            // outlives the viewer on Linux, and on Windows it could not
+            // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
