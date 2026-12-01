@@ -1,3 +1,38 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   llcommon/llcriticaldamp.cpp, llmath/llcamera.cpp, llmath/llcamera.h,
+//   llprimitive/object_flags.h, newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   newview/llpanelprimmediacontrols.cpp, newview/llpanelprimmediacontrols.h,
+//   newview/lltoolcomp.cpp, newview/lltoolcomp.h, newview/lltoolfocus.cpp,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerinput.cpp,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
+//   newview/llviewermenu.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerwindow.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvmodifiers.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The camera: third person behind the avatar, alt-camera on a point or an
 //! object, sit camera, mouselook, and the animated transitions between them.
 //!
@@ -52,6 +87,21 @@ const MIN_ZOOM_FRACTION: f32 = 0.25;
 const MAX_ZOOM_FRACTION: f32 = 8.0;
 const CAMERA_ZOOM_HALF_LIFE: f32 = 0.07;
 const FOV_ZOOM_HALF_LIFE: f32 = 0.07;
+/// The distance a camera tool's zoom drag asks is reached through two
+/// smoothing stages of this half life each, on the distance's logarithm
+/// (Aurora): applied at once, as LLToolCamera does, each frame took the
+/// mouse's uneven motion as it came, 1 % a pixel, and the zoom jumped; one
+/// stage still left its speed uneven (the human's reports of 2026-11-24).
+/// The orbit of the same drag stays direct.
+const DRAG_ZOOM_HALF_LIFE: f32 = 0.035;
+
+/// A camera drag's zoom on its way to the distance asked
+/// (`DRAG_ZOOM_HALF_LIFE`), as logarithms of the focus distance.
+#[derive(Debug, Clone, Copy)]
+struct DragZoom {
+    goal: f32,
+    mid: f32,
+}
 const CAMERA_LAG_HALF_LIFE: f32 = 0.25;
 const MIN_CAMERA_LAG: f32 = 0.5;
 const MAX_CAMERA_LAG: f32 = 5.0;
@@ -390,6 +440,9 @@ pub struct Camera {
     seat: Option<Seat>,
     fov_zoom: f32,
     current_fov_zoom: f32,
+    /// A camera drag's zoom still on its way (`follow_drag_zoom`): it ends
+    /// its glide once the button is released.
+    drag_zoom: Option<DragZoom>,
     /// The right button held in mouselook (`mouselook_zoom.rs`).
     ml_zoom: mouselook_zoom::MouselookZoom,
     gamepad_ml_zoom: mouselook_zoom::GamepadZoom,
@@ -537,6 +590,7 @@ impl Default for Camera {
             seat: None,
             fov_zoom: 0.0,
             current_fov_zoom: 0.0,
+            drag_zoom: None,
             ml_zoom: Default::default(),
             gamepad_ml_zoom: Default::default(),
             virtual_position: Vec3::ZERO,
@@ -679,6 +733,12 @@ impl Camera {
         (!self.focus_on_avatar).then_some(self.focus_object).flatten()
     }
 
+    /// Look-at uses the original pick. The camera may track its wearer.
+    pub fn look_at_focus_object_id(&self) -> Option<Uuid> {
+        self.focus_object_id()
+            .map(|id| self.focus_geom.and_then(|geom| geom.picked_attachment).unwrap_or(id))
+    }
+
     pub fn third_person(&self) -> bool {
         self.mode == CameraMode::ThirdPerson
     }
@@ -726,6 +786,8 @@ impl Camera {
 
     /// LLAgentCamera::startCameraAnimation.
     fn start_animation(&mut self, s: &CameraSettings) {
+        // a new view: a drag's zoom stops its glide
+        self.drag_zoom = None;
         self.anim = Some(Animation {
             start_camera: self.position,
             start_focus: self.target,
@@ -1118,7 +1180,9 @@ impl Camera {
     }
 
     /// `pstcampos` chat command (cmdline_apply_camera): unlockView, then
-    /// setCameraPosAndFocusGlobal.
+    /// setCameraPosAndFocusGlobal. (indra/newview/chatbar_as_cmdline.cpp,
+    /// originally BSD-3-Clause, Copyright (c) 2010 Modular Systems: its notice
+    /// is at the top of `cmdline/mod.rs` and in NOTICE.md.)
     pub fn set_view(&mut self, camera: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
         self.unlock_view(agent, s);
         self.set_camera_pos_and_focus(camera, focus, None, s);
@@ -1597,7 +1661,12 @@ impl Camera {
     /// teleport to another region always brings the camera back
     /// (TELEPORT_START_ARRIVAL's resetView in update_tp_display); Aurora
     /// keeps the orbit, pitch and zoom there when the switch is off.
-    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) {
+    ///
+    /// Returns whether the horizon was levelled: the Director's window, which
+    /// gives back the roll it opened with, then takes the level one. The
+    /// cameras saved to be given back later (appearance editor, VR, outfit
+    /// portrait, Avatar Studio) take the same arrival.
+    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) -> bool {
         if local && !s.reset_on_teleport {
             // the eye jumps with the avatar instead of gliding across the
             // region; a flycam or free camera keeps its own view (and the
@@ -1605,7 +1674,7 @@ impl Camera {
             if self.flycam.is_none() && self.free.is_none() {
                 self.snap();
             }
-            return;
+            return false;
         }
         self.clear_flycam();
         // a free camera stays in the region it left
@@ -1614,12 +1683,20 @@ impl Camera {
         self.focus_object = None;
         self.focus_geom = None;
         self.fov_zoom = 0.0;
+        // resetView's resetCameraRoll (llagentcamera.cpp): the horizon comes
+        // back level, flycam or not, and so does the roll a Director's track
+        // gives back when it lets go
+        self.roll = 0.0;
+        if let Some((_, roll)) = self.track.as_mut() {
+            *roll = 0.0;
+        }
         if s.reset_on_teleport && self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
             self.zoom_fraction = 1.0;
         }
         self.snap();
+        true
     }
 
     /// AvatarSitResponse: the seat's camera and forced mouselook.
@@ -1828,6 +1905,8 @@ impl Camera {
     }
 
     fn orbit_in_with_mouselook(&mut self, meters: f32, agent: &mut AgentState, s: &CameraSettings, allow_mouselook: bool) {
+        // the wheel or the keys take over from a drag's gliding zoom
+        self.drag_zoom = None;
         if self.focus_on_avatar && self.third_person() {
             let initial = self.initial_distance(s);
             let Some(distance) = self.held_zoom(self.zoom_distance() - meters) else {
@@ -1984,6 +2063,8 @@ impl Camera {
     /// A camera drag starts: Alt+click, or the left button held on our
     /// avatar (`steering`, LLToolCamera::mMouseSteering).
     pub fn begin_drag(&mut self, steering: bool) {
+        // a new drag starts from where the last one's glide is
+        self.drag_zoom = None;
         self.tool = Some(Tool {
             steering,
             ..Default::default()
@@ -1991,7 +2072,51 @@ impl Camera {
     }
 
     pub fn end_drag(&mut self) {
+        // (its zoom ends its glide: `follow_drag_zoom`)
         self.tool = None;
+    }
+
+    /// The zoom of a camera drag: the distance it asks (LLAgentCamera::
+    /// cameraZoomIn's limits), followed by `follow_drag_zoom`.
+    fn drag_zoom(&mut self, fraction: f32) {
+        let held = self.focus_offset_target;
+        let from = self.drag_zoom.map(|z| z.goal.exp()).filter(|d| d.is_finite() && *d > 0.0);
+        if let Some(distance) = from {
+            self.focus_offset_target = held.normalize_or(Vec3::X) * distance;
+        }
+        self.zoom_in(fraction);
+        let goal = self.focus_offset_target.length().ln();
+        self.focus_offset_target = held;
+        let mid = self.drag_zoom.map_or_else(|| held.length().ln(), |z| z.mid);
+        self.drag_zoom = Some(DragZoom { goal, mid });
+    }
+
+    /// One frame of a drag's zoom toward the distance it asked: two
+    /// smoothing stages, so that its speed changes smoothly too.
+    fn follow_drag_zoom(&mut self, dt: f32) {
+        let Some(zoom) = self.drag_zoom else {
+            return;
+        };
+        let now = self.focus_offset_target.length().ln();
+        if !zoom.goal.is_finite() || !zoom.mid.is_finite() || !now.is_finite() {
+            // nothing to follow: the distance stays where it is
+            self.drag_zoom = None;
+            return;
+        }
+        let k = interpolant(DRAG_ZOOM_HALF_LIFE, dt);
+        let mid = zoom.mid + (zoom.goal - zoom.mid) * k;
+        let mut next = now + (mid - now) * k;
+        let reached = (zoom.goal - next).abs() < 1e-4 && (zoom.goal - mid).abs() < 1e-4;
+        if reached {
+            next = zoom.goal;
+            self.drag_zoom = None;
+        } else {
+            self.drag_zoom = Some(DragZoom { goal: zoom.goal, mid });
+        }
+        let distance = next.exp();
+        if distance.is_finite() && distance > 0.0 {
+            self.focus_offset_target = self.focus_offset_target.normalize_or(Vec3::X) * distance;
+        }
     }
 
     /// Mouse motion during a camera drag (LLToolCamera::handleHover), in
@@ -2047,7 +2172,7 @@ impl Camera {
                     if steering {
                         self.orbit_over(dy * k);
                     } else {
-                        self.zoom_in(0.99f32.powf(-dy));
+                        self.drag_zoom(0.99f32.powf(-dy));
                     }
                 }
             }
@@ -2568,6 +2693,7 @@ impl Camera {
             f.now,
             self.gamepad_follow_avatar || (s.track_focus_object && f.edit_tracking != Some(false)),
         );
+        self.follow_drag_zoom(dt);
         let offset_changed = self.focus_offset != self.focus_offset_target;
         // CAMERA_FOCUS_HALF_LIFE is 0: the offset follows at once
         self.focus_offset = self.focus_offset_target;
@@ -2754,10 +2880,11 @@ impl Camera {
                 self.focus_object_offset = Vec3::ZERO;
                 self.fov_zoom = 0.0;
             }
-            Some(g) => {
+            Some(mut g) => {
                 if self.focus_geom.is_none() {
                     self.focus_object_offset = self.focus_target - g.position;
                 }
+                g.picked_attachment = self.focus_geom.and_then(|geom| geom.picked_attachment);
                 self.focus_geom = Some(g);
                 if !self.focus_on_avatar {
                     if track {
@@ -3652,6 +3779,7 @@ fn focus_geometry(world: &World, id: &Uuid, now: Instant, rendered_avatar: bool)
         scale: o.scale,
         avatar: o.is_avatar(),
         mesh: o.volume.is_mesh(),
+        picked_attachment: None,
     })
 }
 
@@ -3729,7 +3857,11 @@ pub fn pick_focus_object(world: &World, idx: usize, now: Instant) -> Option<(Uui
         root = parent;
     }
     let id = world.objects.get(focus)?.full_id;
-    Some((id, focus_object_geom(world, &id, now)?))
+    let mut geom = focus_object_geom(world, &id, now)?;
+    if focus != idx {
+        geom.picked_attachment = Some(world.objects.get(idx)?.full_id);
+    }
+    Some((id, geom))
 }
 
 /// A frame's camera position further than this from its view's eye is a
@@ -5591,6 +5723,59 @@ mod tests {
         assert!(cam.target.distance(w.agent.position) < 3.0);
     }
 
+    /// A camera rolled with the roll keys comes back level on arrival, as
+    /// resetView's resetCameraRoll does; a teleport inside the region with
+    /// the switch off leaves it as it is. Issue #5384: a teleport home
+    /// levelled it before it left, and no longer resets the view.
+    #[test]
+    fn teleport_arrival_levels_a_rolled_camera() {
+        let off = CameraSettings {
+            reset_on_teleport: false,
+            ..Default::default()
+        };
+        let on = CameraSettings::default();
+        let mut cam = Camera {
+            roll: 0.4,
+            ..Default::default()
+        };
+        assert!(cam.flycam.is_none() && cam.flycam_lens.is_none());
+        assert!(!cam.on_teleport_arrival(&off, true));
+        assert_eq!(cam.roll, 0.4);
+        assert!(cam.on_teleport_arrival(&on, true));
+        assert_eq!(cam.roll, 0.0);
+        cam.roll = -0.3;
+        assert!(cam.on_teleport_arrival(&off, false));
+        assert_eq!(cam.roll, 0.0);
+        // a Director's track gives back a level camera when it lets go
+        cam.roll = 0.2;
+        cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.5, 1.0)));
+        assert!(cam.on_teleport_arrival(&on, false));
+        cam.set_track_view(None);
+        assert_eq!(cam.roll, 0.0);
+    }
+
+    /// A camera saved to be given back later (the appearance editor's, VR's)
+    /// holding a tilted flycam: the flycam's own up, not `roll`, tilts the
+    /// view, so the arrival it takes must end the flycam for the copy to
+    /// come back level (clear_flycam; the levelling of `roll` itself is
+    /// teleport_arrival_levels_a_rolled_camera's).
+    #[test]
+    fn a_saved_camera_flycam_ends_on_arrival() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.roll = 0.4;
+        cam.start_flycam(&s, false);
+        let mut saved = cam.clone();
+        let tilt = |c: &Camera| c.view_up().dot(c.forward().cross(Vec3::Z).normalize_or_zero());
+        assert!(tilt(&saved).abs() > 0.1);
+        assert!(saved.on_teleport_arrival(&s, false));
+        assert!(saved.flycam.is_none() && saved.flycam_lens.is_none());
+        assert_eq!(saved.roll, 0.0);
+        assert!(tilt(&saved).abs() < 1e-5);
+    }
+
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region
     /// (process_teleport_local) leaves the camera where it is; one to
     /// another region (TELEPORT_START_ARRIVAL's resetView) brings it back.
@@ -5977,6 +6162,73 @@ mod tests {
         CameraSettings {
             smoothing: *SMOOTHING_RANGE.end(),
             ..Default::default()
+        }
+    }
+
+    /// The camera tool's zoom drag follows the mouse's uneven motion
+    /// smoothly (the human's reports of 2026-11-24): every frame moves the
+    /// camera about as far as the one before, and once released it glides
+    /// to where the same motion applied at once would have put it.
+    #[test]
+    fn a_zoom_drag_is_smooth_and_ends_where_the_mouse_asked() {
+        let s = CameraSettings::default();
+        let mut f = frame(1.0 / 60.0);
+        f.build_mode = true;
+        for (high, low) in [(12.0, 0.0), (-12.0, 0.0), (8.0, 2.0)] {
+            let (mut cam, mut w) = alt_focused(10.0, &s);
+            for _ in 0..60 {
+                cam.update(&mut w, &s, &f);
+            }
+            let start = cam.focus_offset_target.length();
+            // the motion as it comes: much in a frame, little in the next
+            let mut steps = Vec::new();
+            let mut total = 0.0;
+            for i in 0..40 {
+                let dy = if i % 2 == 0 { high } else { low };
+                total += dy;
+                let before = cam.position.distance(cam.target).ln();
+                cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, &mut w.agent);
+                cam.update(&mut w, &s, &f);
+                steps.push((cam.position.distance(cam.target).ln() - before).abs());
+            }
+            // past its first frames, while it gathers speed, every frame
+            // moves, its pace within a tenth of the one before
+            for pair in steps[12..].windows(2) {
+                assert!(pair[0] > 0.0 && pair[1] > 0.0, "{high}/{low}: steps {steps:?}");
+                assert!(pair[1] < pair[0] * 1.1 && pair[0] < pair[1] * 1.1, "{high}/{low}: steps {steps:?}");
+            }
+            cam.end_drag();
+            for _ in 0..60 {
+                cam.update(&mut w, &s, &f);
+            }
+            let asked = start * 0.99f32.powf(-total);
+            let got = cam.focus_offset_target.length();
+            assert!((got - asked).abs() < asked * 1e-3, "{high}/{low}: {got} for {asked}");
+        }
+    }
+
+    /// A drag's zoom whose goal is not a number is dropped: the distance
+    /// stays as it was.
+    #[test]
+    fn a_drag_zoom_that_is_not_a_number_is_dropped() {
+        let s = CameraSettings::default();
+        let f = frame(1.0 / 60.0);
+        let (mut cam, mut w) = alt_focused(10.0, &s);
+        for _ in 0..60 {
+            cam.update(&mut w, &s, &f);
+        }
+        for zoom in [
+            DragZoom { goal: f32::NAN, mid: 1.0 },
+            DragZoom {
+                goal: 1.0,
+                mid: f32::INFINITY,
+            },
+        ] {
+            let before = cam.focus_offset_target;
+            cam.drag_zoom = Some(zoom);
+            cam.update(&mut w, &s, &f);
+            assert!(cam.drag_zoom.is_none());
+            assert!(cam.focus_offset_target.is_finite() && cam.focus_offset_target.abs_diff_eq(before, 1e-5));
         }
     }
 
@@ -7962,7 +8214,7 @@ mod tests {
                     cam.set_focus_on_avatar(true, false, false, &mut w.agent, &s);
                     settle(&mut cam, &mut w, &s);
                 }
-                w.update_bodies(Instant::now(), 1.0 / 60.0, cam.forward(), false, false, 0.0);
+                w.update_bodies(Instant::now(), 1.0 / 60.0, cam.forward(), false, false, 0.0, 60.0, 2.0);
                 let heading = w.agent.yaw;
                 let body = w.bodies[&w.agent_id].rotation;
                 let focus = (cam.focus_point(), cam.focus_object_id());
@@ -7982,7 +8234,7 @@ mod tests {
                         ..frame(1.0 / 60.0)
                     };
                     cam.update(&mut w, &s, &input);
-                    let turn = w.update_bodies(input.now, input.dt, cam.forward(), false, false, 0.0);
+                    let turn = w.update_bodies(input.now, input.dt, cam.forward(), false, false, 0.0, 60.0, 2.0);
                     turning |= turn == if dx < 0.0 { 1 } else { -1 };
                 }
                 assert!(turning, "the drawn body must request the matching turn animation");
@@ -8066,6 +8318,33 @@ mod tests {
             (w.agent.yaw - (-256.0 * TAU / 1280.0)).abs() < 1e-5,
             "movement folds the orbit into heading"
         );
+    }
+
+    #[test]
+    fn an_attachment_pick_keeps_the_attachment_for_look_at_across_camera_updates() {
+        let (mut world, mut camera, settings, _) = focused_object();
+        for event in crate::demo::animesh_events() {
+            world.apply(event);
+        }
+        let wearer = crate::demo::DEMO_LOUP;
+        let attachment = Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | 9203);
+        let input = frame(1.0 / 60.0);
+        let hit = world.objects.index_of_uuid(&attachment).unwrap();
+        let tracked = pick_focus_object(&world, hit, input.now).unwrap();
+        assert_eq!(tracked.0, wearer);
+        let point = tracked.1.position;
+        let ray = (point + Vec3::X, Vec3::NEG_X);
+        camera.alt_focus(point, Some(tracked), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(attachment));
+
+        let hit = world.objects.index_of_uuid(&wearer).unwrap();
+        let direct = pick_focus_object(&world, hit, input.now).unwrap();
+        camera.alt_focus(point, Some(direct), ray, &mut world.agent, &settings);
+        camera.update(&mut world, &settings, &input);
+        assert_eq!(camera.focus_object_id(), Some(wearer));
+        assert_eq!(camera.look_at_focus_object_id(), Some(wearer));
     }
 
     #[test]

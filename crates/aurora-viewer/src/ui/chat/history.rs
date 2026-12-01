@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterconversationpreview.cpp,
+//   newview/llfloaterconversationpreview.h, newview/lllogchat.cpp,
+//   newview/lllogchat.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The History window: the whole transcript of a conversation, by pages of
 //! a hundred messages like Firestorm's conversation preview
 //! (LLFloaterConversationPreview, indra/newview/llfloaterconversationpreview.cpp),
@@ -8,7 +26,7 @@
 use super::view::{Source, View};
 use super::{LineEnv, Mark, find};
 use crate::theme::Palette;
-use crate::world::chat_log::transcript::{Index, PAGE, Reply, Spot, Transcript, contains_ci};
+use crate::world::chat_log::transcript::{HistorySource, Index, PAGE, Reply, Spot, Transcript, contains_ci};
 use crate::world::transcripts::LineClock;
 use crate::world::{ChatLine, World};
 use egui::RichText;
@@ -91,14 +109,14 @@ fn field_id() -> egui::Id {
 
 impl HistoryUi {
     /// Show the transcript of a conversation; `peer`: the other resident of
-    /// a private one (`World::private_peer`); `path`: its file, when the
-    /// account has one for it.
-    pub fn show_file(&mut self, title: String, peer: Option<uuid::Uuid>, path: Option<PathBuf>) {
+    /// a private one (`World::private_peer`); `source` resolves and opens
+    /// lazily on the `"aurora-transcript"` thread without main-thread I/O.
+    pub fn show_source(&mut self, title: String, peer: Option<uuid::Uuid>, source: Option<HistorySource>) {
         *self = HistoryUi {
             open: true,
             title,
-            index: path.is_none().then_some(None),
-            file: path.and_then(Transcript::open),
+            index: source.is_none().then_some(None),
+            file: source.and_then(Transcript::open_source),
             searches: self.searches,
             peer,
             ..Default::default()
@@ -109,8 +127,8 @@ impl HistoryUi {
     }
 
     /// Show the stitched history of a direct conversation, read by the
-    /// World (`World::open_direct_preview`); `path`: its transcript file.
-    pub fn show_stitched(&mut self, title: String, resident: uuid::Uuid, path: Option<PathBuf>) {
+    /// World (`World::open_direct_preview`); `source`: its transcript source.
+    pub fn show_stitched(&mut self, title: String, resident: uuid::Uuid, source: Option<HistorySource>) {
         *self = HistoryUi {
             open: true,
             title,
@@ -118,7 +136,7 @@ impl HistoryUi {
             stitched: Some(Stitched {
                 resident,
                 entries: None,
-                folder: path.and_then(|p| p.parent().map(PathBuf::from)),
+                folder: source.as_ref().and_then(HistorySource::folder).map(PathBuf::from),
             }),
             peer: Some(resident),
             ..Default::default()
@@ -141,10 +159,11 @@ impl HistoryUi {
     }
 
     /// The stitched read came, oldest first: the most recent page shows.
-    pub fn set_stitched(&mut self, entries: Vec<crate::world::chat_log::Entry>) {
+    pub fn set_stitched(&mut self, entries: Vec<crate::world::chat_log::Entry>, folder: Option<PathBuf>) {
         let Some(s) = self.stitched.as_mut() else {
             return;
         };
+        s.folder = s.folder.take().or(folder);
         let messages = entries.len();
         s.entries = Some(entries);
         if messages == 0 {
@@ -186,13 +205,15 @@ impl HistoryUi {
     /// An import merged these transcripts: a page's place in the file is no
     /// longer the same, so the one shown is read again from the start.
     pub fn imported(&mut self, changed: &std::collections::BTreeSet<String>) {
-        let path = self.file.as_ref().map(|f| f.path.clone());
         if self.open
-            && let Some(path) = path
-            && path.file_stem().and_then(|s| s.to_str()).is_some_and(|stem| changed.contains(stem))
+            && let Some(source) = self
+                .file
+                .as_ref()
+                .filter(|f| f.matches_changed(changed))
+                .map(|f| f.source().clone())
         {
             let title = std::mem::take(&mut self.title);
-            self.show_file(title, self.peer, Some(path));
+            self.show_source(title, self.peer, Some(source));
         }
     }
 
@@ -457,7 +478,7 @@ impl HistoryUi {
                 if let Some(dir) = self
                     .file
                     .as_ref()
-                    .and_then(|f| f.path.parent())
+                    .and_then(Transcript::folder)
                     .or_else(|| self.stitched.as_ref().and_then(|s| s.folder.as_deref()))
                     && icon_button(ui, p, "folder-open-filled", aurora_i18n::tr!("ui-options-chat-logs-open"), true)
                 {
@@ -814,9 +835,9 @@ mod tests {
         assert_eq!(world.private_peer(uuid::Uuid::nil()), None);
         // a transcript file: the window keeps what the caller decided
         let mut ui = HistoryUi::default();
-        ui.show_file("Group".into(), world.private_peer(group), None);
+        ui.show_source("Group".into(), world.private_peer(group), None);
         assert_eq!(ui.peer, None);
-        ui.show_file("Near".into(), world.private_peer(resident), None);
+        ui.show_source("Near".into(), world.private_peer(resident), None);
         assert_eq!(ui.peer, Some(resident));
         // a stitched history is always a direct conversation's
         let entry = crate::world::chat_log::Entry {
@@ -827,7 +848,7 @@ mod tests {
         };
         let mut ui = HistoryUi::default();
         ui.show_stitched("Near".into(), resident, None);
-        ui.set_stitched(vec![entry]);
+        ui.set_stitched(vec![entry], None);
         ui.poll(&world);
         assert_eq!(ui.lines.len(), 1);
         assert!(ui.lines.iter().all(|l| l.private_history));

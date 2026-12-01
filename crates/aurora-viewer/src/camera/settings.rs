@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, llmath/llcamera.cpp,
+//   llmath/llcamera.h, newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/llpresetsmanager.cpp,
+//   newview/llpresetsmanager.h, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/camera/Front.xml,
+//   newview/app_settings/camera/Rear.xml,
+//   newview/app_settings/camera/Side.xml, newview/app_settings/camera/TPP.xml,
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/floater_phototools.xml,
+//   newview/skins/default/xui/en/floater_phototools_camera.xml,
+//   newview/skins/default/xui/en/panel_preferences_move.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera preferences, with Firestorm's setting names and defaults
 //! (indra/newview/app_settings/settings.xml, app_settings/camera/*.xml and
 //! panel_preferences_move.xml).

@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llappviewer.cpp,
+//   newview/llappviewer.h, llcommon/llframetimer.cpp, llcommon/llframetimer.h,
+//   llrender/llgl.cpp, llrender/llgl.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llcommon/llmemory.cpp, llcommon/llmemory.h,
+//   llcommon/llsys.cpp, llcommon/llsys.h, newview/lltranslate.cpp,
+//   newview/lltranslate.h, llui/llui.cpp, llui/llui.h, llcommon/lluuid.cpp,
+//   llcommon/lluuid.h, newview/llversioninfo.cpp, newview/llversioninfo.h,
+//   newview/llviewermessage.cpp, newview/llviewerstats.cpp,
+//   newview/llviewerstats.h, newview/llvlmanager.cpp, newview/llvlmanager.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, llmessage/message.cpp,
+//   llmessage/message.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Linden Lab's viewer statistics: the LLSD posted to the agent region's
 //! `ViewerStats` capability once the agent has arrived, every five minutes
 //! after that and at logout. The Third Party Viewer Policy asks viewers not
@@ -252,8 +273,55 @@ pub struct NetCounters {
     pub invalid: u64,
     pub texture_bytes: u64,
     pub mesh_bytes: u64,
+    /// gTotalObjectData and gTotalWorldData ([`Download`]).
+    pub object_bytes: u64,
+    pub world_bytes: u64,
     /// gAvgSimPing, ms.
     pub ping_ms: f32,
+}
+
+/// Which download counter of the report a received packet adds to: the
+/// Legacy Viewer adds the size of each object update to gObjectData
+/// (process_object_update, process_compressed_object_update,
+/// process_cached_object_update, process_terse_object_update_improved,
+/// indra/newview/llviewermessage.cpp) and of each layer packet to
+/// LLVLManager's land, wind and cloud counts (process_layer_data), which
+/// update_statistics sums into gTotalObjectData and gTotalWorldData
+/// (indra/newview/llviewerstats.cpp, originally LGPL 2.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Download {
+    Object,
+    World,
+}
+
+impl Download {
+    pub fn of(id: aurora_msg::MsgId) -> Option<Self> {
+        use aurora_msg::Msg;
+        use aurora_msg::msgs::{ImprovedTerseObjectUpdate, LayerData, ObjectUpdate, ObjectUpdateCached, ObjectUpdateCompressed};
+        if id == LayerData::ID {
+            Some(Download::World)
+        } else if [
+            ObjectUpdate::ID,
+            ObjectUpdateCompressed::ID,
+            ObjectUpdateCached::ID,
+            ImprovedTerseObjectUpdate::ID,
+        ]
+        .contains(&id)
+        {
+            Some(Download::Object)
+        } else {
+            None
+        }
+    }
+}
+
+/// The size those counters take of a packet: as it was received (its
+/// zero-coded size when it was zero-coded), without the acks appended to
+/// it, four bytes each and one for their count
+/// (LLMessageSystem::getReceiveCompressedSize, else getReceiveSize).
+pub fn counted_size(datagram: usize, appended_acks: usize) -> u64 {
+    let acks = if appended_acks == 0 { 0 } else { appended_acks * 4 + 1 };
+    datagram.saturating_sub(acks) as u64
 }
 
 impl NetCounters {
@@ -275,6 +343,8 @@ impl NetCounters {
             invalid: l(&stats.decode_errors),
             texture_bytes: l(&stats.texture_bytes),
             mesh_bytes: l(&stats.mesh_bytes),
+            object_bytes: l(&stats.object_bytes),
+            world_bytes: l(&stats.world_bytes),
             ping_ms: stats.ping_avg_ms.load(Ordering::Relaxed) as f32,
         }
     }
@@ -408,10 +478,9 @@ pub fn body(v: &ViewerSide, n: &NetCounters, sim_fps: f64, unix_now: i64, region
     };
 
     let downloads = llsd_map! {
-        // gTotalWorldData and gTotalObjectData are never added to in the
-        // Legacy Viewer: its reports carry 0
-        "world_kbytes" => 0.0,
-        "object_kbytes" => 0.0,
+        // gTotalWorldData and gTotalObjectData (`Download`)
+        "world_kbytes" => kb(n.world_bytes),
+        "object_kbytes" => kb(n.object_bytes),
         "texture_kbytes" => kb(n.texture_bytes),
         "mesh_kbytes" => kb(n.mesh_bytes),
     };

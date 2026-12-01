@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llnotificationhandlerutil.cpp,
+//   newview/llnotificationtiphandler.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! L$ a resident paid us directly (TRANS_GIFT, the Pay window's payment) as
 //! a card in the conversation with the payer, like their inventory offers'
 //! (#1198). The Legacy Viewer says it in a PaymentReceived toast, or in

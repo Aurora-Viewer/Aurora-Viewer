@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerstats.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The renderer as the scene sees it: the main thread's half.
 //!
 //! Who owns what:
@@ -84,6 +95,11 @@ pub struct GpuInfo {
     /// Whether this device ray-traces (Preferences › Graphics › Ray
     /// tracing).
     pub ray_tracing: crate::RayTracingSupport,
+    /// Whether DLSS can draw (Preferences › Graphics › FSR).
+    pub dlss: crate::DlssSupport,
+    /// The folder DLSS looks in for the user's files; None without the
+    /// `dlss` feature.
+    pub dlss_folder: Option<String>,
 }
 
 impl GpuInfo {
@@ -246,6 +262,8 @@ pub struct Renderer {
     gpu_cull: bool,
     size: (u32, u32),
     vsync: bool,
+    /// `SurfaceState::fg_allowed`.
+    fg_allowed: bool,
     settings: RenderSettings,
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
@@ -283,6 +301,13 @@ pub struct Renderer {
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
     gpu_waited: Duration,
+    /// DLSS frame generation on sl-ngx's presenter (Linux): the last frame
+    /// handed over for the window (no output, no capture), whose taking by
+    /// the presenter the next frame's input waits for (`reflex_sleep`),
+    /// and that wait.
+    #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
+    window_frame: Option<u64>,
+    present_paced: Duration,
     /// When the frame being built began reading its input.
     input_at: Option<Instant>,
     /// The same for the pacing's gate (`input_at` leaves with the packet),
@@ -354,6 +379,9 @@ pub struct Renderer {
     pub thumbnail_request: Option<u64>,
     /// The small pictures made, until the caller takes them.
     pub thumbnails: Vec<crate::Thumbnail>,
+    /// Slots whose texture writes the render thread could not make, until
+    /// the caller takes them (`take_lost_textures`).
+    lost_textures: Vec<u32>,
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
@@ -362,7 +390,7 @@ pub struct Renderer {
     /// AURORA_DEMO_GPU_LOST: the frame the device is taken as lost at.
     demo_lost: Option<u64>,
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
-    /// the queue it goes on.
+    /// the queue it goes on, let go once it is submitted.
     demo_hang: Option<(u64, wgpu::Queue)>,
 }
 
@@ -420,9 +448,10 @@ impl Renderer {
         };
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
-        let mut instance = xr_graphics
-            .as_ref()
-            .map_or_else(|| wgpu::Instance::new(desc()), |g| g.instance.clone());
+        let mut instance = xr_graphics.as_ref().map_or_else(
+            || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
+            |g| g.instance.clone(),
+        );
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = xr; // no VR on the other systems
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -483,6 +512,8 @@ impl Renderer {
                 drop(instance);
                 xr_graphics = None;
                 instance = wgpu::Instance::new(desc());
+                // a device from the plain instance has no DLSS extensions
+                crate::dlss::forget_instance();
                 adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
                 if adapters.is_empty() {
                     log::warn!(
@@ -620,10 +651,17 @@ impl Renderer {
         // be made) wrote millions of lines a minute: once, then a count.
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let text = error_text(&e);
+            // (a frame rejected for a ray-tracing level never built: the
+            // levels are made again, rt_levels.rs)
+            crate::rt_levels::note_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
-                .and_then(|mut t| t.note(&format!("wgpu error: {}", error_text(&e)), std::time::Instant::now()));
+                .and_then(|mut t| t.note(&format!("wgpu error: {text}"), std::time::Instant::now()));
             if let Some(line) = line {
                 log::error!("{line}");
             }
@@ -668,6 +706,10 @@ impl Renderer {
             notice,
             vulkan: vulkan_limits(&adapter),
             ray_tracing,
+            // (of this device: one opened before it for DLSS says nothing of
+            // a VR headset's opened without the DLSS extensions)
+            dlss: crate::dlss::support_on(&device),
+            dlss_folder: crate::dlss::folder_named(),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -742,9 +784,11 @@ impl Renderer {
         let backend = Backend::new(BackendInit {
             vr: vr.clone(),
             gpu_frames: gpu_frames.clone(),
+            small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
             device: device.clone(),
             queue,
-            surface: Arc::new(surface),
+            surface: Some(Arc::new(surface)),
+            window: crate::present::WindowHandles::wayland(&instance, &*window),
             external: false,
             output_format: None,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -826,6 +870,7 @@ impl Renderer {
             gpu_cull,
             size: (width.max(1), height.max(1)),
             vsync,
+            fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
             blend_exact_supported,
@@ -848,6 +893,8 @@ impl Renderer {
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
+            window_frame: None,
+            present_paced: Duration::ZERO,
             input_at: None,
             frame_began: None,
             pace_gate,
@@ -875,6 +922,7 @@ impl Renderer {
             histogram: None,
             thumbnail_request: None,
             thumbnails: Vec::new(),
+            lost_textures: Vec::new(),
             second_view: None,
             lost,
             // one of the list for each renderer of the run (a recovery's
@@ -1303,6 +1351,14 @@ impl Renderer {
         self.vsync = vsync;
     }
 
+    /// DLSS frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run. Behind another workspace it
+    /// stops, and the window presents in the vsync setting's mode until it
+    /// is in front again (`Renderer::fg_on` on the render thread).
+    pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
+        self.fg_allowed = allowed;
+    }
+
     pub fn vsync(&self) -> bool {
         self.vsync
     }
@@ -1311,6 +1367,13 @@ impl Renderer {
     /// reported it with the last frame it finished (None before the first).
     pub fn present_mode(&self) -> Option<wgpu::PresentMode> {
         self.last_stats.present_mode
+    }
+
+    /// DLSS drew the last frame the backend finished, and in which mode:
+    /// None when FSR stood in for it (Help › About and the crash report
+    /// name the upscaler that drew, not the setting's FSR 3.1).
+    pub fn dlss_drawing(&self) -> Option<crate::DlssDrawing> {
+        self.last_stats.dlss_drawing
     }
 
     /// Aurora Weather: snow lay on the ground in the last frame the backend
@@ -1414,6 +1477,28 @@ impl Renderer {
         self.textures.write_region(&mut self.writes, slot, x, y, w, h, rgba)
     }
 
+    /// The texture slots whose texels were not written: video memory had
+    /// no staging buffer for a texture write (write_staging.rs). A texture
+    /// written over in place keeps its older texels. One the lost write
+    /// gave a new layer shows the loading placeholder again (or the
+    /// reserved texture it showed before) once the frame is answered: until
+    /// then, a frame or two, what an earlier texture left in the layer. Its
+    /// owner sends it again, through
+    /// `replace_texture` or as when it was made, after a wait (memory is
+    /// short). A slot freed or given to another texture since may be in the
+    /// list: sending that one again costs an upload, nothing more.
+    pub fn take_lost_textures(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.lost_textures)
+    }
+
+    /// A lost slot of the renderer's own (`take_lost_textures`): white, the
+    /// flat normal, the placeholders, the terrain ramp. They are written at
+    /// start-up, before anything else is on the GPU, and sent again here.
+    /// False for a slot of the viewer's.
+    pub fn send_texture_again(&mut self, slot: u32) -> bool {
+        self.textures.send_reserved_again(&mut self.writes, slot)
+    }
+
     pub fn free_texture(&mut self, slot: u32) {
         self.textures.free(slot);
     }
@@ -1471,6 +1556,14 @@ impl Renderer {
         }
         self.films_answered += r.films.len() as u64;
         self.films.append(&mut r.films);
+        // (before the owners send them again: a texture given a layer of
+        // its own by that frame shows the loading grey meanwhile, not what
+        // an earlier texture left in the layer)
+        let back = self.textures.lost_in_frame(r.index, &r.lost_textures);
+        if back > 0 {
+            log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
+        }
+        crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -1635,10 +1728,13 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
-        if let Some((frame, queue)) = &self.demo_hang
-            && *frame == self.frames
+        if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
+            && let Some((_, queue)) = self.demo_hang.take()
         {
-            crate::device_lost::demo_hang(&self.device, queue);
+            crate::device_lost::demo_hang(&self.device, &queue);
+            // the clone goes now: kept for the renderer's life it dropped
+            // after `host`, so wgpu's last `Queue::drop` ran outside the
+            // lost backend's guarded drop (render_thread.rs, #3915)
         }
         if self.demo_lost == Some(self.frames) && !self.lost.get() {
             self.lost.set_by("demo");
@@ -1707,6 +1803,7 @@ impl Renderer {
         if self.failed {
             // nobody replays any more
             self.writes.clear();
+            self.textures.writes_dropped();
             self.fail_picks();
             return stats;
         }
@@ -1714,6 +1811,7 @@ impl Renderer {
         // the memory of an earlier frame) takes its place
         let mut spent = self.spare.pop().unwrap_or_default();
         std::mem::swap(&mut self.writes, &mut spent.writes);
+        self.textures.writes_sent(self.frames);
         spent.lists.copy_from(lists);
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
@@ -1729,7 +1827,11 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
-                    self.films_sent += 1;
+                    // (a sub-frame before a shutter's last is answered by
+                    // nothing: the last carries the frame)
+                    if film.shutter.is_none_or(|s| s.last()) {
+                        self.films_sent += 1;
+                    }
                     let spec = film.size.map(|(width, height)| crate::SnapshotSpec {
                         width,
                         height,
@@ -1738,7 +1840,7 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                     });
-                    Some(crate::packet::Capture::Film(film.tag, spec))
+                    Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },
@@ -1766,6 +1868,9 @@ impl Renderer {
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
         let index = self.frames;
+        if output.is_none() && capture.is_none() {
+            self.window_frame = Some(index);
+        }
         let packet = FramePacket {
             output,
             index,
@@ -1780,6 +1885,7 @@ impl Renderer {
                 width: self.size.0,
                 height: self.size.1,
                 vsync: self.vsync,
+                fg_allowed: self.fg_allowed,
             },
             settings: self.settings,
             hover: self.hover_request.take(),
@@ -1891,6 +1997,7 @@ impl Renderer {
                 gpu_clouds: self.last_stats.gpu_clouds,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
                 occluded: self.last_stats.occluded,
@@ -1926,7 +2033,7 @@ impl Renderer {
             stats.packet_ms = ms(built);
             stats.cpu_encode_ms += stats.packet_ms;
         }
-        stats.pace_ms = ms(self.gpu_waited);
+        stats.pace_ms = ms(self.gpu_waited + self.present_paced);
         // the pacing's gate (pacing.rs): this frame's main-thread time, from
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain
@@ -1945,6 +2052,40 @@ impl Renderer {
     pub fn mark_input(&mut self, at: Instant) {
         self.input_at = Some(at);
         self.frame_began = Some(at);
+    }
+
+    /// Once a frame is handed over and the frame limiter has waited, last
+    /// before the next frame reads its input, while DLSS frame generation
+    /// or Reflex alone runs on sl-ngx's presenter (Linux): the presenter's
+    /// pace, until it has taken the last frame handed over for the window
+    /// (dlss.rs `present_pace`, counted in the profile's pace), then
+    /// Reflex's sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
+    /// (Windows, frame generation or Reflex alone): Reflex's sleep. The
+    /// time it took; nothing without them, on a lost device, or while the
+    /// render thread holds a frame.
+    pub fn reflex_sleep(&mut self) -> Duration {
+        self.present_paced = Duration::ZERO;
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if let Some(last) = self.window_frame
+                && crate::dlss::present_pace(last.wrapping_add(1) as u32)
+            {
+                self.present_paced = t.elapsed();
+            }
+            crate::dlss::reflex_sleep();
+            return t.elapsed();
+        }
+        // Windows: Streamline's, with the next frame's index (dlss.rs
+        // `win_reflex_sleep`)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if crate::dlss::win_reflex_sleep(self.frames as u32) {
+                return t.elapsed();
+            }
+        }
+        Duration::ZERO
     }
 
     /// Once a frame is handed over, before the next one reads its input:
@@ -2131,17 +2272,7 @@ impl Renderer {
     /// World ray under a pixel of the last frame: origin on the near plane,
     /// unit direction.
     pub fn cursor_ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let ndc = |z: f32| Vec4::new(x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, z, 1.0);
-        let un = |v: Vec4| {
-            let p = self.last_inv_vp * v;
-            (p.w.abs() > 1e-9).then(|| p.truncate() / p.w).filter(|v| v.is_finite())
-        };
-        // reverse-Z: 1 is the near plane, small values far away
-        let near = un(ndc(1.0))?;
-        let far = un(ndc(0.001))?;
-        let dir = (far - near).try_normalize()?;
-        Some((near, dir))
+        crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y)
     }
 
     /// Camera/axes of the submitted frame, matching particle_vs billboards.
@@ -2364,21 +2495,38 @@ fn open_device(
     // A driver that lists ray queries and does not open with them keeps its
     // card: the device is opened without, and ray tracing is not offered.
     let asked = features;
-    let mut request = || match pollster::block_on(adapter.request_device(&descriptor(features))) {
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
         Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
             log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
             features.remove(crate::rt_shadows::FEATURES);
-            pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| RenderError::Device(e.to_string()))
+            open(features).map_err(RenderError::Device)
         }
-        opened => opened.map_err(|e| RenderError::Device(e.to_string())),
+        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
+        // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
+        // dlss.rs, as request_device does below)
         let graphics = xr
             .open(adapter, &descriptor(asked))
             .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
+    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone()) {
+        // (the instance carries the DLSS extensions, dlss.rs)
+        opened
     } else {
         request()?
     };
