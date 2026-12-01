@@ -8285,6 +8285,13 @@ impl App {
                     log::warn!("fullscreen: the screen under the window is not described by the system; the window stays windowed");
                     self.settings.window_fullscreen = false;
                     self.fullscreen_applied = false;
+                    // a window not shown yet (start, GPU recovery) shows as
+                    // it was before the full screen: maximized if it was
+                    if let Some(g) = self.gfx.as_mut()
+                        && !g.shown
+                    {
+                        g.maximize_on_show |= self.settings.window_maximized;
+                    }
                     return;
                 }
             }
@@ -8293,9 +8300,18 @@ impl App {
         };
 
         if entering {
-            // a maximized window keeps the normal size and position already
-            // recorded (record_window_geometry), not the maximized ones
-            let restore = if window.is_maximized() {
+            // a window not shown yet is one the start or a GPU recovery
+            // opened windowed, no described screen taking the full screen
+            // then (screen_info.rs): its size is no normal one to come back
+            // to, so the geometry already kept stays, as after a full-screen
+            // start. A maximized window keeps the normal size and position
+            // already recorded (record_window_geometry), not the maximized
+            // ones.
+            let restore = if self.gfx.as_ref().is_some_and(|g| !g.shown) {
+                self.fullscreen_restore
+                    .take()
+                    .unwrap_or_else(|| WindowedGeometry::from_settings(&self.settings))
+            } else if window.is_maximized() {
                 WindowedGeometry {
                     maximized: true,
                     ..WindowedGeometry::from_settings(&self.settings)
