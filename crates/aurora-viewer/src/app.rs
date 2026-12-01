@@ -9776,6 +9776,10 @@ impl App {
     }
 
     fn finish_build_release(&mut self, release: click_pick::MouseRelease) {
+        // the press is over (the demo script's build release comes here
+        // without `apply_left_release`): the build windows come back
+        // (build/ui/held.rs)
+        self.left_down = false;
         self.build.mouse_up(
             &mut self.world,
             &self.settings.build,
@@ -21388,6 +21392,13 @@ impl App {
                         demo: self.demo,
                     };
                     self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
+                    // the build windows step aside while the world holds the
+                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout)
+                    self.build.ui.world_hold = crate::build::ui::held::WorldHold {
+                        press: self.left_down,
+                        camera: self.mouse_mode != MouseMode::None,
+                        hud: self.hud_drag.is_some(),
+                    };
                     if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
                         self.settings.save();
                     }
