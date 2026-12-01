@@ -1278,7 +1278,8 @@ mod tests {
         impl Drop for Held {
             fn drop(&mut self) {
                 let _ = self.entered.send(std::time::Instant::now());
-                let _ = self.release.recv_timeout(std::time::Duration::from_secs(10));
+                // (the test's sender, dropped if it fails, lets it go too)
+                let _ = self.release.recv();
                 let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
             }
         }

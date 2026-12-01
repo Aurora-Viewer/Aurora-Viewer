@@ -11148,8 +11148,8 @@ pub fn terrain_crossing_step(world: &mut crate::world::World, frame: u64) {
 pub fn job_hold() -> Option<(u64, std::time::Duration)> {
     static HOLD: std::sync::OnceLock<Option<(u64, std::time::Duration)>> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| {
-        let value = std::env::var("AURORA_DEMO_JOB_HOLD").ok()?;
-        let hold = parse_job_hold(&value);
+        let value = std::env::var_os("AURORA_DEMO_JOB_HOLD")?;
+        let hold = value.to_str().and_then(parse_job_hold);
         if hold.is_none() {
             // (a typo would otherwise run as a quit with no hold)
             log::warn!("AURORA_DEMO_JOB_HOLD={value:?} not understood, no hold: <frame>[:<seconds>]");
