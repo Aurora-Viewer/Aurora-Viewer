@@ -645,9 +645,6 @@ pub(super) fn shortcuts(
     {
         super::delete::shortcut(ui, inv, st, prefs, facts, actions);
     }
-    if st.dialog.is_some() || st.rename.is_some() {
-        return;
-    }
     if delete_pressed {
         // A Delete or Shift+Delete pressed in the same frame wins, whether it
         // goes ahead, asks or is refused: an Enter never opens what is going
@@ -655,14 +652,25 @@ pub(super) fn shortcuts(
         // acts on, nor runs after the explorer's folder is no longer listed
         // (`explorer_open`).
         super::keyboard::take_enter(ui);
-    } else {
+    }
+    if st.dialog.is_some() || st.rename.is_some() {
+        return;
+    }
+    let mut root = root;
+    if !delete_pressed {
         // a copy, cut or paste pressed before Enter acts on the folder and the
         // selection Enter is about to leave (the Legacy single folder window
         // goes into a folder), in key order, as in the explorer
         for event in clipboard_before_enter(ui) {
             clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
         }
+        let shown = st.browse;
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
+        // the keys after Enter act in the folder it went into, as the
+        // explorer's do (`explorer_list`)
+        if root == shown {
+            root = st.browse;
+        }
     }
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
@@ -1752,6 +1760,93 @@ mod tests {
         let window = &h.st.windows.last().expect("single folder window").state;
         assert_eq!(window.browse, id(8001), "Enter goes into the folder");
         assert_eq!(window.clipboard, vec![id(8001)], "the copy took the folder first");
+    }
+
+    /// Enter then Ctrl+V in one frame in the Legacy single folder window: the
+    /// paste goes into the folder Enter went into, as in the explorer.
+    #[test]
+    fn enter_then_paste_in_the_legacy_single_folder_window() {
+        let mut h = Harness::new();
+        h.classic = true;
+        h.st.open_single_folder_window(id(8000));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
+        h.click(h.row_in(id(8100), &name), egui::Modifiers::NONE);
+        h.frame(vec![Event::Copy]);
+        h.frame(Vec::new());
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert_eq!(window.clipboard, vec![id(8100)]);
+        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
+        let actions = h.frame(vec![enter_key(), Event::Paste(id(8100).to_string())]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
+        // a folder window's change comes wrapped for its pane
+        let [InvAction::Panel { action, .. }] = &actions[..] else {
+            panic!("one change of the window, got {} actions", actions.len())
+        };
+        let InvAction::Edit(change) = action.as_ref() else {
+            panic!("a paste")
+        };
+        assert!(
+            change.copies.len() == 1 && change.copies[0].parent == id(8001),
+            "pasted into the folder Enter went into: {:?}",
+            change.copies.iter().map(|c| c.parent).collect::<Vec<_>>()
+        );
+    }
+
+    /// Enter then Ctrl+C in one frame: the copy runs after Enter, on the
+    /// selection Enter emptied, and copies nothing.
+    #[test]
+    fn enter_then_copy_in_the_explorer_copies_nothing() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.select(id(8001), false);
+        h.frame(vec![enter_key(), Event::Copy]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
+        assert!(h.st.clipboard.is_empty(), "the copy came after Enter: {:?}", h.st.clipboard);
+    }
+
+    /// A wearable left selected in the Marketplace Listings, which the
+    /// explorer no longer lists, does not stop Enter on the folder it lists:
+    /// Firestorm's Marketplace check reads the rows the list shows.
+    #[test]
+    fn enter_in_the_explorer_skips_an_unlisted_marketplace_wearable() {
+        let mut h = explorer_with_two_folders(800.0);
+        let listings = crate::world::marketplace::root(&h.world.inventory).expect("the demo's Marketplace Listings");
+        let mut wearable = h.world.inventory.items[&id(8100)].clone();
+        wearable.id = id(8150);
+        wearable.parent = listings;
+        wearable.asset_type = 5; // clothing
+        h.world.inventory.add_items(vec![wearable]);
+        h.world.inventory.generation += 1;
+        h.frame(Vec::new());
+        assert!(
+            super::super::context::listing_wear(&h.world.inventory, id(8150), &mut h.st),
+            "the wearable is in the Marketplace Listings"
+        );
+        h.st.message = Default::default();
+        h.st.selection = HashSet::from([id(8150), id(8001)]);
+        h.st.selected = Some(id(8001));
+        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+        h.frame(Vec::new());
+        h.frame(vec![enter_key()]);
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder listed: {}", h.st.message);
+    }
+
+    /// Delete and Enter in one frame with a confirmation: the Enter is taken
+    /// out of the input, not left for what runs after the list.
+    #[test]
+    fn delete_takes_the_enter_behind_its_confirmation() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.select(id(8001), false);
+        h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(..))), "Delete asks");
+        assert!(
+            !h.ctx.input(|i| i.events.iter().any(super::super::keyboard::is_enter)),
+            "the Enter is taken"
+        );
     }
 
     /// The Aurora explorer at `width`, listing the right-click tests folder
