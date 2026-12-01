@@ -4395,6 +4395,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                     camera_eye: Vec3::ZERO,
                     camera_at: Vec3::ZERO,
                     force_mouselook: false,
+                    auto_pilot: false,
+                    sit_rotation: Quat::IDENTITY,
                 },
                 NetEvent::ObjectUpdates {
                     handle: HANDLE,
@@ -4462,6 +4464,8 @@ pub fn sit_on_prim(local_id: u32, full_id: Uuid, size: Vec3) -> Vec<NetEvent> {
             camera_eye: Vec3::ZERO,
             camera_at: Vec3::ZERO,
             force_mouselook: false,
+            auto_pilot: false,
+            sit_rotation: Quat::IDENTITY,
         },
         NetEvent::ObjectUpdates {
             handle: HANDLE,
@@ -10813,6 +10817,8 @@ pub fn sit_events(frame: u64) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-3.0, 1.5, 1.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![me(SEAT, Vec3::new(0.0, 0.0, 0.4))]),
             NetEvent::AvatarAnimations {
