@@ -809,7 +809,8 @@ pub struct Settings {
     /// user's as the load allows (settings/draw_stepping.rs; off): doubling
     /// every 2 s while the arrival is quiet and the frames fast, more slowly
     /// while they are not, and stepping back one level when frames stay
-    /// heavy.
+    /// heavy; after three step backs, the next heavy run ends the steps at
+    /// the user's distance, for Autotune.
     pub draw_distance_stepping: bool,
     /// FSRenderFarClipSteppingInterval: 20 s, 5 to 30 (Debug Settings only):
     /// the pace of the steps while objects are still arriving or the frames

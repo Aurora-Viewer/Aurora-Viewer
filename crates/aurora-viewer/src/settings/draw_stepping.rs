@@ -40,8 +40,10 @@
 //! stays heavy steps it back one level. The point is to spare the GPU the
 //! burst of a whole crowd arriving at once after a teleport (the shadow maps
 //! of a busy region drawn in one frame). As in the Legacy Viewer, the steps
-//! end once they reach the user's distance: what happens after the arrival
-//! is Autotune's, which the steps pause while they last.
+//! end once they reach the user's distance; they also end there when a
+//! heavy run follows their third step back ([`STEP_BACKS_MAX`]): what
+//! happens after the arrival is Autotune's, which the steps pause while
+//! they last.
 
 use crate::settings::Settings;
 use std::time::{Duration, Instant};
