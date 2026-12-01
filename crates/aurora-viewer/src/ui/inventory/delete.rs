@@ -414,8 +414,8 @@ pub(super) fn shortcut(
 }
 
 /// A Delete waits in this frame's input for `shortcut`.
-pub(super) fn pressed(ui: &egui::Ui) -> bool {
-    ui.input(|input| input.events.iter().any(is_delete))
+pub(super) fn pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|input| input.events.iter().any(is_delete))
 }
 
 fn is_delete(event: &egui::Event) -> bool {

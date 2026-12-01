@@ -166,8 +166,12 @@ impl Panel<'_> {
         clipboard::shortcuts(ui, inv, root, self.state, self.prefs, self.facts, &mut self.actions);
     }
 
+    /// The list's keyboard (`clipboard::list_focus`), then this frame's
+    /// Enter settled before the rows read their clicks and `shortcuts` its
+    /// keys (`keyboard::settle_enter`).
     pub fn focus(&mut self, ui: &mut egui::Ui, height: f32) {
         clipboard::list_focus(ui, self.state, height);
+        keyboard::settle_enter(ui, self.state);
     }
 }
 
@@ -465,5 +469,111 @@ mod tests {
             }
             output.textures_delta.clear();
         }
+    }
+
+    /// The listings settle a plain Enter like every inventory list
+    /// (`keyboard::settle_enter`): a command in its frame cancels it, and
+    /// runs as it does with no Enter.
+    #[test]
+    fn a_command_in_the_frame_of_enter_cancels_it_in_the_listings() {
+        let modifiers = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..Default::default()
+        };
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let new_folder = press(egui::Key::N, modifiers);
+        let enter = press(egui::Key::Enter, egui::Modifiers::NONE);
+        let run = |events: Vec<egui::Event>| {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let mut inv = inventory();
+            let mut listings = crate::ui::marketplace_listings::ListingsUi::default();
+            assert!(listings.open(&ctx));
+            let mut slm = demo::DemoSlm::new(demo::Mode::Merchant);
+            listings.data.set_status(slm.merchant());
+            let root = crate::world::marketplace::root(&inv).expect("listings folder");
+            listings.data.fetch_contents(root);
+            for request in listings.data.take_requests(std::time::Instant::now()) {
+                let reply = slm.answer(&request);
+                listings.data.apply(&inv, root, &request, reply, std::time::Instant::now());
+            }
+            listings.demo_expand(&[demo::HOODIE, demo::HOODIE_V1, demo::HOODIE_V2]);
+            let mut state = InventoryUi {
+                ui_id: PANEL,
+                ..Default::default()
+            };
+            let mut prefs = InventoryPreferences::default();
+            let facts = Facts::default();
+            let item = Uuid::from_u128(8_400_101);
+            let mut seen = (String::new(), 0, 0, String::new());
+            for frame in 0..6 {
+                if frame == 3 {
+                    state.selection = HashSet::from([item]);
+                    state.selected = Some(item);
+                    ctx.memory_mut(|m| m.request_focus(clipboard::focus_id(&state)));
+                }
+                let input = if frame == 4 { events.clone() } else { Vec::new() };
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                        events: input,
+                        time: Some(f64::from(frame) * 0.3),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let mut panel = Panel {
+                            state: &mut state,
+                            prefs: &mut prefs,
+                            facts: &facts,
+                            actions: Vec::new(),
+                        };
+                        let actions = listings.show(ui.ctx(), &p, &Icons::default(), &mut inv, &HashSet::new(), None, &mut panel);
+                        panel.finish(ui.ctx(), &inv);
+                        if frame == 4 {
+                            // the listings' own actions, the inventory's, and the folders those create
+                            let folders = panel
+                                .actions
+                                .iter()
+                                .filter(|action| {
+                                    matches!(action, InvAction::Edit(change) if change.operations.iter().any(|operation| {
+                                        matches!(operation, aurora_net::inventory::operations::Operation::Folder { .. })
+                                    }))
+                                })
+                                .count();
+                            seen = (format!("{actions:?}"), panel.actions.len(), folders, String::new());
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                if frame == 4 {
+                    // Enter on a listed wearable: Firestorm's "cannot wear" alert
+                    seen.3 = std::mem::take(&mut state.message);
+                }
+            }
+            assert!(
+                ctx.memory(|m| m.has_focus(clipboard::focus_id(&state))),
+                "the list has the keyboard"
+            );
+            seen
+        };
+        let alone = run(vec![new_folder.clone()]);
+        assert_eq!(alone.2, 1, "New Folder alone creates a folder: {alone:?}");
+        let opened = run(vec![enter.clone()]);
+        assert_eq!(
+            opened.3,
+            aurora_i18n::tr!("marketplace-alert-cannot-wear"),
+            "Enter alone acts on the item: {opened:?}"
+        );
+        assert_eq!(run(vec![new_folder.clone(), enter.clone()]), alone, "New Folder then Enter");
+        assert_eq!(run(vec![enter, new_folder]), alone, "Enter then New Folder");
     }
 }

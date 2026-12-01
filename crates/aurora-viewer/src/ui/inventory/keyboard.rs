@@ -261,28 +261,40 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// - A command in the frame cancels its Enter, wherever it is: a Delete or
 ///   Shift+Delete (`clipboard::deletes_pressed`), a list command
 ///   ([`list_command`]: New Folder, Properties, the context menu, Refresh,
-///   Undo, Redo), or a mouse button pressed after Enter, which cannot be
-///   held back (egui reads it as the pointer's state). The other keys then
-///   act on the rows as they are.
+///   Undo, Redo), or a mouse button pressed or let go of after Enter, which
+///   cannot be held back (egui reads it as the pointer's state, and a row
+///   is selected when the button is let go of). The other keys then act on
+///   the rows as they are.
 /// - Otherwise every key press, typed text and IME commit after Enter is
 ///   dropped: the folder Enter goes into is listed from the next frame
 ///   only. Copy, Cut and Paste are kept and act in it
 ///   (`clipboard::shortcuts`).
 ///
-/// Every list calls it in `navigate`, before the selection keys, and the
+/// Every list calls it in `navigate`, before the selection keys, the
 /// explorer before its tabs, history and toolbar read theirs
-/// (`aurora::contents`); a second call finds nothing left to do. Ctrl+W is
-/// taken before the window draws, without its order: a tab it closes
-/// cancels the Enter there (`inventory.rs`). A plain Esc is not a case: it
-/// takes the keyboard from the list at the start of the frame (egui's
-/// focus), so that frame's Enter is not read at all.
+/// (`aurora::contents`), and the Marketplace Listings before its rows
+/// (`listings::Panel::focus`); a second call finds nothing left to do. Two
+/// keys are read before the window draws: the split view's Tab settles
+/// the focused pane first ([`settle`], `clipboard::split_tab`), and Ctrl+W,
+/// taken without its order, cancels the Enter in the tab it closes
+/// (`inventory.rs`). A plain Esc is not a case: it takes the keyboard from
+/// the list at the start of the frame (egui's focus), so that frame's
+/// Enter is not read at all.
 pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+    if clipboard::list_has_focus(ui, st) {
+        settle(ui.ctx(), st);
+    }
+}
+
+/// [`settle_enter`] before the window draws, for the list that has the
+/// keyboard.
+pub(super) fn settle(ctx: &egui::Context, st: &InventoryUi) {
+    if !clipboard::list_has_keys(ctx, st) || st.rename.is_some() {
         return;
     }
-    let deletes = clipboard::deletes_pressed(ui);
-    let keys = shortcuts::get(ui.ctx());
-    ui.input_mut(|input| {
+    let deletes = clipboard::deletes_pressed(ctx);
+    let keys = shortcuts::get(ctx);
+    ctx.input_mut(|input| {
         let Some(enter) = input.events.iter().position(is_enter) else {
             return;
         };
@@ -292,7 +304,7 @@ pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
         });
         let click = input.events[enter..]
             .iter()
-            .any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+            .any(|event| matches!(event, egui::Event::PointerButton { .. }));
         if deletes || command || click {
             input.events.retain(|event| !is_enter(event));
             return;

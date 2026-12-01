@@ -293,9 +293,9 @@ pub(crate) fn for_menu_entry(id: &str) -> Option<Command> {
 
 /// Whether this frame's input holds a press of `command`'s keys, left in
 /// the input for `take`.
-pub(crate) fn pressed(ui: &egui::Ui, command: Command) -> bool {
-    let keys = get(ui.ctx());
-    ui.input(|input| {
+pub(crate) fn pressed(ctx: &egui::Context, command: Command) -> bool {
+    let keys = get(ctx);
+    ctx.input(|input| {
         input.events.iter().any(|event| {
             matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
                 if keys.command(*key, *physical_key, *modifiers) == Some(command))
