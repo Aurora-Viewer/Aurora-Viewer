@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
-//   newview/llinventorypanel.cpp, newview/llinventorypanel.h
+//   llui/llfolderview.cpp, llui/llfolderview.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -38,7 +38,6 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
-    settle_enter(ui, st);
     let selected_by_key = select_keys::handle(ui, inv, st, explorer);
     let mut keys = Vec::new();
     ui.input_mut(|input| {
@@ -100,7 +99,19 @@ pub(super) fn commands(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    for command in shortcuts::take(ui, list_command) {
+    let wanted = |c: shortcuts::Command| {
+        matches!(
+            c,
+            shortcuts::Command::NewFolder
+                | shortcuts::Command::Properties
+                | shortcuts::Command::Purge
+                | shortcuts::Command::ContextMenu
+                | shortcuts::Command::Refresh
+                | shortcuts::Command::Undo
+                | shortcuts::Command::Redo
+        )
+    };
+    for command in shortcuts::take(ui, wanted) {
         match command {
             shortcuts::Command::NewFolder => {
                 let (to, in_all) = st.new_folder_target(inv, root, st.aurora.map(|frame| frame.layout));
@@ -212,9 +223,7 @@ pub(super) fn shown_order(st: &InventoryUi) -> &[Uuid] {
 /// with no modifier opens the selected rows, `LLInventoryAction::doToSelected`
 /// with "open". An item follows its double-click (`LLItemBridge::openItem`:
 /// a wearable is put on or taken off, a texture previews, a landmark
-/// teleports); a folder folds or unfolds, as `LLFolderBridge::performAction`,
-/// and a single folder list goes into it (`LLFolderViewFolder::setOpen`,
-/// indra/llui/llfolderviewitem.cpp: `navigateToFolder` in single folder mode).
+/// teleports); a folder folds or unfolds, as `LLFolderBridge::performAction`.
 pub(super) fn open_shortcut(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -223,25 +232,11 @@ pub(super) fn open_shortcut(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    if take_enter(ui) {
-        open_selected(inv, st, prefs, facts, actions);
-        // An opened item changes the rows (a worn tag, a new window): keep the
-        // list's keyboard so a second Enter reaches it again.
-        clipboard::request_focus(ui, st);
-    }
-}
-
-/// A plain Enter press, as `take_enter` takes it.
-pub(super) fn is_enter(event: &egui::Event) -> bool {
-    matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
-}
-
-/// Takes a plain Enter press out of this frame's input; true when there was one.
-pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
-    ui.input_mut(|input| {
+    let pressed = ui.input_mut(|input| {
         let mut pressed = false;
         input.events.retain(|event| {
-            if is_enter(event) {
+            if matches!(event, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+            {
                 pressed = true;
                 false
             } else {
@@ -249,198 +244,43 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
             }
         });
         pressed
-    })
-}
-
-/// Settles this frame's plain Enter before any key of the frame is read.
-/// LLFolderView handles each key in turn (handleKeyHere), so Enter acts on
-/// the rows selected when it was pressed. Here each key is read where its
-/// code runs: the explorer's tabs and history, the toolbar's keys and the
-/// selection keys before Enter, the list's commands after it, on the folder
-/// it went into. So two rules:
-/// - A command in the frame cancels its Enter, wherever it is: a Delete or
-///   Shift+Delete (`clipboard::deletes_pressed`), a list command
-///   ([`list_command`]: New Folder, Properties, the context menu, Refresh,
-///   Undo, Redo), or a mouse button pressed after Enter, or let go of
-///   after it to end a click, which cannot be held back (egui reads it as
-///   the pointer's state, and a row is selected when the button is let go
-///   of); the end of a drag (a scrollbar, a divider) is not a click. The
-///   other keys then act on the rows as they are.
-/// - Otherwise every key press, typed text and IME commit after Enter is
-///   dropped: the folder Enter goes into is listed from the next frame
-///   only. Copy, Cut and Paste are kept and act in it
-///   (`clipboard::shortcuts`).
-///
-/// Every list calls it in `navigate`, before the selection keys, the
-/// explorer before its tabs, history and toolbar read theirs
-/// (`aurora::contents`), and the Marketplace Listings before its rows
-/// (`listings::Panel::focus`), and again before the keys around Enter are
-/// read (`clipboard::explorer_open`, `clipboard::shortcuts`), for a list a
-/// click gave the keyboard in between; a second call finds nothing left to
-/// do. A Tab dropped after Enter keeps the list's keyboard, egui's move
-/// included. Two keys are read before the window draws: the split view's
-/// Tab settles the focused pane first ([`settle`], `clipboard::split_tab`),
-/// unless the Tab comes before Enter and hands it to the other pane, which
-/// settles it when it draws, and Ctrl+W, taken without its
-/// order, cancels the Enter in the tab it closes (`inventory.rs`); the
-/// split view cancels it before the Tab is read, when it closes a tab of
-/// the focused pane or with a Tab in its frame, so the Tab moves as it does
-/// with no Enter. A plain Esc is not a case: it takes the keyboard from
-/// the list at the start of the frame (egui's focus), so that frame's
-/// Enter is not read at all.
-pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
-    if clipboard::list_has_focus(ui, st) {
-        settle_keys(ui.ctx(), st);
-    }
-}
-
-/// [`settle_enter`] before the window draws, for the list that has the
-/// keyboard: not under a modal, which the list's layer would refuse
-/// (`clipboard::list_has_focus`), the keys being the modal's.
-pub(super) fn settle(ctx: &egui::Context, st: &InventoryUi) {
-    if ctx.memory(|m| m.top_modal_layer()).is_none() && clipboard::list_has_keys(ctx, st) {
-        settle_keys(ctx, st);
-    }
-}
-
-fn settle_keys(ctx: &egui::Context, st: &InventoryUi) {
-    if st.rename.is_some() {
-        return;
-    }
-    let deletes = clipboard::deletes_pressed(ctx);
-    let keys = shortcuts::get(ctx);
-    let mut tab_dropped = false;
-    ctx.input_mut(|input| {
-        let Some(enter) = input.events.iter().position(is_enter) else {
-            return;
-        };
-        let command = input.events.iter().any(|event| {
-            matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
-                if keys.command(*key, *physical_key, *modifiers).is_some_and(list_command))
-        });
-        let clicked = input.pointer.any_click();
-        let click = input.events[enter..]
-            .iter()
-            .any(|event| matches!(event, egui::Event::PointerButton { pressed, .. } if *pressed || clicked));
-        if deletes || command || click {
-            input.events.retain(|event| !is_enter(event));
-            return;
-        }
-        let tab_before = input.events[..enter].iter().any(is_focus_tab);
-        let mut at = 0;
-        input.events.retain(|event| {
-            let after = at > enter;
-            at += 1;
-            if after && !tab_before && is_focus_tab(event) {
-                tab_dropped = true;
-            }
-            !after
-                || !matches!(
-                    event,
-                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_))
-                )
-        });
     });
-    // egui took the Tab's focus move from the raw input when the frame began
-    // (`Focus::begin_pass`): a Tab dropped here would still give the next
-    // widget the keyboard before the list reads Enter, so its move goes too
-    if tab_dropped {
-        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    if pressed {
+        open_selected(inv, st, prefs, facts, actions);
+        // An opened item changes the rows (a worn tag, a new window): keep the
+        // list's keyboard so a second Enter reaches it again.
+        clipboard::request_focus(ui, st);
     }
-}
-
-/// A Tab or Shift+Tab, which egui reads as a focus move unless the list
-/// holds it (the split view's panes, `clipboard::split_tab`).
-pub(super) fn is_focus_tab(event: &egui::Event) -> bool {
-    matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
-        if modifiers.is_none() || modifiers.matches_exact(egui::Modifiers::SHIFT))
-}
-
-/// The list's commands ([`commands`]), which act on the selection after
-/// Enter has run and so cancel that frame's Enter ([`settle_enter`]).
-pub(super) fn list_command(command: shortcuts::Command) -> bool {
-    matches!(
-        command,
-        shortcuts::Command::NewFolder
-            | shortcuts::Command::Properties
-            | shortcuts::Command::Purge
-            | shortcuts::Command::ContextMenu
-            | shortcuts::Command::Refresh
-            | shortcuts::Command::Undo
-            | shortcuts::Command::Redo
-    )
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {
-    // a single folder list acts on the rows it lists only: the sidebar
-    // changes the folder without clearing the selection
-    let flat = st.lists_flat();
-    let listed: HashSet<Uuid> = if flat {
-        shown_order(st).iter().copied().collect()
-    } else {
-        HashSet::new()
-    };
-    let mut ids: Vec<_> = st.selection.iter().copied().filter(|id| !flat || listed.contains(id)).collect();
+    let mut ids: Vec<_> = st.selection.iter().copied().collect();
     ids.sort_unstable();
-    // Firestorm checks the whole selection for Marketplace wear before opening anything.
+    // The Legacy Viewer checks the whole selection for Marketplace wear before opening anything.
     if ids.iter().any(|id| context::listing_wear(inv, *id, st)) {
         return;
     }
-    // LLFolderViewFolder::setOpen (llui/llfolderviewitem.cpp): in single
-    // folder mode, opening a folder goes into it (`navigateToFolder`). A
-    // single folder list goes into one folder only, as its Open does with
-    // one row selected (`context_catalog/extra.rs`): the keyboard's row
-    // (Ctrl+↑/↓) or else the clicked one when it is a selected folder or a
-    // link to one, as the arrows start from (`select_keys::handle`), or else
-    // the only folder the selection reaches. Only the rows listed count: the
-    // sidebar changes the folder without clearing the selection. A link that
-    // wins shows its folder, as a double-click on it does (`context::open`);
-    // the other folders and links stay shut. The selected items it lists
-    // open; one it no longer lists stays shut.
-    let folder_of = |id: Uuid| {
-        listed
-            .contains(&id)
-            .then(|| rules::original(inv, id))
-            .flatten()
-            .filter(|original| inv.folders.contains_key(original))
-    };
-    let selected = |id: &Uuid| ids.binary_search(id).is_ok();
-    // a link stands for its folder, whose own row wins when it is selected
-    // too, as in the loop below
-    let resolve = |id: Uuid| {
-        folder_of(id).map(|folder| {
-            if folder_of(folder).is_some() && selected(&folder) {
-                folder
-            } else {
-                id
-            }
-        })
-    };
-    let targets: HashSet<Uuid> = ids.iter().filter_map(|&id| folder_of(id)).collect();
-    let step_into = [st.focus, st.selected]
-        .into_iter()
-        .flatten()
-        .filter(|id| selected(id))
-        .find_map(resolve)
-        .or_else(|| match targets.iter().copied().collect::<Vec<_>>()[..] {
-            [only] => ids.iter().copied().find(|&id| folder_of(id) == Some(only)).and_then(resolve),
-            _ => None,
-        });
     let mut opened = HashSet::new();
     for &id in &ids {
-        // a single folder list opens one folder or link to one, below
-        if flat && rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original)) {
-            continue;
-        }
         if let Some(original) = rules::original(inv, id) {
-            // A selected item and its links all describe the same action. Prefer its own row,
-            // when the list shows it (`ids` holds the listed rows only).
+            // A selected item and its links all describe the same action. Prefer its own row.
             if (id != original && ids.binary_search(&original).is_ok()) || !opened.insert(original) {
                 continue;
             }
         }
         if inv.folders.contains_key(&id) {
-            if st.result_view() {
+            // A single folder list steps into a folder; anywhere else Enter
+            // folds it.
+            if st.lists_flat() {
+                st.browse = id;
+                st.selection.clear();
+                st.selected = None;
+                // the letters typed so far named a row of the folder left:
+                // Firestorm's folder view starts afresh in the folder it goes
+                // into (LLInventorySingleFolderPanel::updateSingleFolderRoot),
+                // and a double-click clears them with its click
+                st.type_ahead.clear();
+            } else if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {
                     st.result_tree.toggle(id, st.tab);
@@ -451,22 +291,6 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
         } else {
             context::double_click(inv, id, st, prefs, facts, actions);
         }
-    }
-    // the letters typed so far named a row of the folder left: Firestorm's
-    // folder view starts afresh in the folder it goes into
-    // (LLInventorySingleFolderPanel::updateSingleFolderRoot), and a
-    // double-click clears them with its click
-    if step_into.is_some() {
-        st.type_ahead.clear();
-    }
-    match step_into {
-        Some(folder) if inv.folders.contains_key(&folder) => {
-            st.browse = folder;
-            st.selection.clear();
-            st.selected = None;
-        }
-        Some(link) => context::double_click(inv, link, st, prefs, facts, actions),
-        None => {}
     }
 }
 

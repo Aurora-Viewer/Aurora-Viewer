@@ -333,8 +333,6 @@ pub(super) fn contents(
         columns: prefs.explorer,
         explorer: false,
     });
-    // before the tabs, the history and the toolbar read their keys
-    keyboard::settle_enter(ui, st);
     controls::init_filters(st, prefs);
     if st.scope.is_nil() {
         st.counts.update(inv, prefs, facts.worn.len());
@@ -711,10 +709,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
-        // Enter acts on the folder listed, as its rows, menus and arrows do:
-        // it goes into a folder (`keyboard::open_selected`) instead of
+        // The keys act on the folder listed, as its rows, menus and arrows
+        // do: Enter goes into a folder (`keyboard::open_selected`) instead of
         // folding it in the tree hidden behind the explorer (#5376).
-        clipboard::explorer_open(ui, inv, st, prefs, facts, actions);
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -752,10 +750,10 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    // the keys paste into the folder Enter may just have gone into; the
-    // drops above went to the one drawn
-    let keys_target = if explore { st.browse } else { target };
-    clipboard::shortcuts(ui, inv, keys_target, st, prefs, facts, actions);
+    // the explorer's folder took its keys while it was listed
+    if !explore {
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    }
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 

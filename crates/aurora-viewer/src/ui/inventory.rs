@@ -682,16 +682,6 @@ const DUAL_SIZE: Vec2 = Vec2::new(900.0, 600.0);
 /// A window made from a tab: an explorer at the medium width.
 const TORN_SIZE: Vec2 = Vec2::new(820.0, 560.0);
 
-/// Ctrl+W closes the tab shown: a command, taken before the window draws
-/// and without its order, so it cancels the list's Enter
-/// (`keyboard::settle_enter`), which would act in the tab shown next.
-fn close_tab(ctx: &egui::Context, pane: &mut InventoryUi, prefs: &InventoryPreferences) {
-    if ctx.memory(|m| m.has_focus(clipboard::focus_id(pane))) {
-        ctx.input_mut(|input| input.events.retain(|event| !keyboard::is_enter(event)));
-    }
-    aurora::tabs::close_shown(pane, prefs);
-}
-
 fn floater_id(id: Uuid) -> String {
     format!("inventory_{id}")
 }
@@ -3464,7 +3454,7 @@ pub fn show(
             _ => &mut *st,
         };
         if pane.tabs.len() > 1 && super::close_key::take(ctx, egui::Id::unique("inventory")) {
-            close_tab(ctx, pane, prefs);
+            aurora::tabs::close_shown(pane, prefs);
         }
     }
     floater.show(ctx, p, open, |ui| {
@@ -3742,7 +3732,7 @@ pub fn show(
                 && !super::close_key::closes_every_window(ctx)
                 && super::close_key::take(ctx, egui::Id::unique(window_id.as_str()))
             {
-                close_tab(ctx, &mut w.state, prefs);
+                aurora::tabs::close_shown(&mut w.state, prefs);
             }
             let floater = title_width_action(floater, layout, &mut widen, &mut narrow);
             floater.show(ctx, p, &mut w.open, |ui| {

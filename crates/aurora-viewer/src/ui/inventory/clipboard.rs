@@ -193,30 +193,10 @@ pub(super) fn split_tab(ctx: &egui::Context, a: &mut InventoryUi, b: &mut Invent
     if !(in_a || in_b) || a.rename.is_some() || b.rename.is_some() {
         return;
     }
-    let (current, other) = if in_a { (a, b) } else { (b, a) };
-    // Enter acts in the pane it was pressed in: a Tab after it is dropped
-    // with the frame's other keys (`keyboard::settle`), one before it gives
-    // the keyboard, and that Enter, to the other pane, settled when it draws. Ctrl+W
-    // in the frame is a command, which cancels Enter, here, before the Tab
-    // is read: when it closes a tab of this pane (as `close_tab` does in a
-    // single list), or with a Tab, so the Tab moves as it does with no
-    // Enter and Ctrl+W closes what it closes then (a tab of the other pane,
-    // or the window). The other keys then act as they are.
-    let (tab, enter) = ctx.input(|i| {
-        let tab = i.events.iter().position(super::keyboard::is_focus_tab);
-        (tab, i.events.iter().position(super::keyboard::is_enter))
-    });
-    let tab_first = tab.zip(enter).is_some_and(|(tab, enter)| tab < enter);
-    if enter.is_some() && (tab.is_some() || current.tabs.len() > 1) && crate::ui::close_key::asked(ctx, egui::Id::unique("inventory")) {
-        ctx.input_mut(|i| i.events.retain(|event| !super::keyboard::is_enter(event)));
-    }
-    if !tab_first {
-        super::keyboard::settle(ctx, current);
-    }
     let pressed =
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) | i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
     if pressed {
-        request_focus_ctx(ctx, other);
+        request_focus_ctx(ctx, if in_a { b } else { a });
     }
 }
 
@@ -235,13 +215,11 @@ pub(super) fn list_focused_recently(ctx: &egui::Context) -> Option<bool> {
 }
 
 pub(super) fn list_has_focus(ui: &egui::Ui, st: &InventoryUi) -> bool {
-    ui.is_enabled() && ui.memory(|m| m.allows_interaction(ui.layer_id())) && list_has_keys(ui.ctx(), st)
-}
-
-/// [`list_has_focus`] before the window draws (no `Ui` yet), without the
-/// layer's check: `keyboard::settle` adds the modal one.
-pub(super) fn list_has_keys(ctx: &egui::Context, st: &InventoryUi) -> bool {
-    st.dialog.is_none() && ctx.memory(|m| m.has_focus(focus_id(st))) && !ctx.text_edit_focused() && !egui::Popup::is_any_open(ctx)
+    ui.is_enabled()
+        && st.dialog.is_none()
+        && ui.memory(|m| m.has_focus(focus_id(st)) && m.allows_interaction(ui.layer_id()))
+        && !ui.ctx().text_edit_focused()
+        && !egui::Popup::is_any_open(ui.ctx())
 }
 
 /// A click on a list's empty space selects nothing, as in a file manager, in
@@ -576,82 +554,6 @@ pub(super) fn paste_ids(
     }
 }
 
-/// Enter for the explorer while its folder is listed (`aurora::explorer_list`),
-/// before the rest of `shortcuts` runs after its drop zones, as in every
-/// other list. A Delete or Shift+Delete pressed in the same frame goes first
-/// there, behind the drops (`shortcuts`), and that Enter is dropped. Nothing
-/// opens while a row is being renamed. A Copy, Cut or Paste before Enter in
-/// the frame runs first, on the folder and selection Enter leaves.
-pub(super) fn explorer_open(
-    ui: &mut egui::Ui,
-    inv: &Inventory,
-    st: &mut InventoryUi,
-    prefs: &InventoryPreferences,
-    facts: &Facts,
-    actions: &mut Vec<InvAction>,
-) {
-    if !list_has_focus(ui, st) || st.rename.is_some() || deletes_pressed(ui.ctx()) {
-        return;
-    }
-    // a row clicked in this frame may have given the list the keyboard after
-    // its first settle, which then skipped it: settle before the keys around
-    // Enter are read (a second call finds nothing left to do)
-    super::keyboard::settle_enter(ui, st);
-    // a copy, cut or paste pressed before Enter acts on the folder and the
-    // selection Enter is about to leave, in key order
-    let root = st.browse;
-    for event in clipboard_before_enter(ui) {
-        clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
-    }
-    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
-}
-
-/// Takes the Copy, Cut and Paste events that come before this frame's Enter
-/// out of the input, in their order.
-fn clipboard_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
-    ui.input_mut(|input| {
-        let Some(enter) = input.events.iter().position(super::keyboard::is_enter) else {
-            return Vec::new();
-        };
-        let mut taken = Vec::new();
-        let mut at = 0;
-        input.events.retain(|event| {
-            let before = at < enter;
-            at += 1;
-            if before && matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)) {
-                taken.push(event.clone());
-                false
-            } else {
-                true
-            }
-        });
-        taken
-    })
-}
-
-/// Whether this frame holds a Delete or a Shift+Delete (Purge) for the
-/// list, which go first and drop that frame's Enter (`shortcuts`).
-pub(super) fn deletes_pressed(ctx: &egui::Context) -> bool {
-    super::delete::pressed(ctx)
-        || super::shortcuts::pressed(ctx, super::shortcuts::Command::Purge)
-        || (purge_cut(ctx) && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))))
-}
-
-/// Windows: egui-winit turns Shift+Delete into a Cut (its old Windows
-/// meaning); a Cut with these keys down is the list's Shift+Delete, which
-/// purges instead.
-fn purge_cut(ctx: &egui::Context) -> bool {
-    cfg!(target_os = "windows")
-        && ctx.input(|i| i.modifiers.shift && !i.modifiers.command)
-        && super::shortcuts::get(ctx).keeps(
-            &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
-            false,
-            true,
-            false,
-            true,
-        )
-}
-
 pub(super) fn shortcuts(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -664,42 +566,16 @@ pub(super) fn shortcuts(
     if !list_has_focus(ui, st) {
         return;
     }
-    // settled again before any key is read here, as in `explorer_open`
-    super::keyboard::settle_enter(ui, st);
-    let delete_pressed = deletes_pressed(ui.ctx());
     if !actions
         .iter()
         .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
     {
         super::delete::shortcut(ui, inv, st, prefs, facts, actions);
     }
-    if delete_pressed {
-        // A Delete or Shift+Delete pressed in the same frame wins, whether it
-        // goes ahead, asks or is refused: an Enter never opens what is going
-        // to the Trash, never empties the selection a purge (`commands`, below)
-        // acts on, nor runs after the explorer's folder is no longer listed
-        // (`explorer_open`).
-        super::keyboard::take_enter(ui);
-    }
     if st.dialog.is_some() || st.rename.is_some() {
         return;
     }
-    let mut root = root;
-    if !delete_pressed {
-        // a copy, cut or paste pressed before Enter acts on the folder and the
-        // selection Enter is about to leave (the Legacy single folder window
-        // goes into a folder), in key order, as in the explorer
-        for event in clipboard_before_enter(ui) {
-            clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
-        }
-        let shown = st.browse;
-        super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
-        // the keys after Enter act in the folder it went into, as the
-        // explorer's do (`explorer_list`)
-        if root == shown {
-            root = st.browse;
-        }
-    }
+    super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
     // clipboard events instead. Testing key_pressed(C) would miss real input.
@@ -715,63 +591,59 @@ pub(super) fn shortcuts(
         });
     });
     for event in events {
-        clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
-    }
-}
-
-/// One Copy, Cut or Paste event for the list, skipped behind a drop or an
-/// edit queued in the frame.
-#[allow(clippy::too_many_arguments)]
-fn clipboard_event(
-    ui: &egui::Ui,
-    inv: &Inventory,
-    root: Uuid,
-    st: &mut InventoryUi,
-    prefs: &InventoryPreferences,
-    facts: &Facts,
-    actions: &mut Vec<InvAction>,
-    event: egui::Event,
-) {
-    if st.pending.is_some()
-        || actions
-            .iter()
-            .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
-    {
-        return;
-    }
-    match event {
-        egui::Event::Cut if purge_cut(ui.ctx()) => {
-            super::keyboard::purge(inv, st, prefs, facts, actions);
+        if st.pending.is_some()
+            || actions
+                .iter()
+                .any(|action| matches!(action, InvAction::Edit(_) | InvAction::Delete(_)))
+        {
+            continue;
         }
-        egui::Event::Copy | egui::Event::Cut => {
-            let mut ids: Vec<_> = st.selection.iter().copied().collect();
-            ids.sort();
-            offer(
-                ui.ctx(),
-                inv,
-                st,
-                ids,
-                matches!(event, egui::Event::Cut),
-                &prefs.protected,
-                &facts.rlva,
-            );
-        }
-        egui::Event::Paste(text) => {
-            if !holds_marker(st, &text) {
-                return;
+        match event {
+            // Windows: egui-winit turns Shift+Delete into a Cut (its old
+            // Windows meaning); the list's Shift+Delete purges instead
+            egui::Event::Cut
+                if cfg!(target_os = "windows")
+                    && ui.input(|i| i.modifiers.shift && !i.modifiers.command)
+                    && super::shortcuts::get(ui.ctx()).keeps(
+                        &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
+                        false,
+                        true,
+                        false,
+                        true,
+                    ) =>
+            {
+                super::keyboard::purge(inv, st, prefs, facts, actions);
             }
-            let to = st.selected.filter(|id| st.selection.contains(id)).map_or(root, |id| {
-                if inv.folders.contains_key(&id) {
-                    id
-                } else {
-                    rules::parent(inv, id).unwrap_or(root)
+            egui::Event::Copy | egui::Event::Cut => {
+                let mut ids: Vec<_> = st.selection.iter().copied().collect();
+                ids.sort();
+                offer(
+                    ui.ctx(),
+                    inv,
+                    st,
+                    ids,
+                    matches!(event, egui::Event::Cut),
+                    &prefs.protected,
+                    &facts.rlva,
+                );
+            }
+            egui::Event::Paste(text) => {
+                if !holds_marker(st, &text) {
+                    continue;
                 }
-            });
-            if rules::in_type(inv, to, 50) || paste_allowed(inv, st, to, prefs, facts) {
-                paste(inv, to, false, st, prefs, facts, actions);
+                let to = st.selected.filter(|id| st.selection.contains(id)).map_or(root, |id| {
+                    if inv.folders.contains_key(&id) {
+                        id
+                    } else {
+                        rules::parent(inv, id).unwrap_or(root)
+                    }
+                });
+                if rules::in_type(inv, to, 50) || paste_allowed(inv, st, to, prefs, facts) {
+                    paste(inv, to, false, st, prefs, facts, actions);
+                }
             }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -1003,13 +875,11 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
         if matches!(frame, 660 | 690) {
             log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
         }
-        // let go of the key two frames on, or a tester's next Enter reads as
-        // a repeat, which Enter does not act on
-        if matches!(frame, 680 | 682) {
+        if frame == 680 {
             return vec![egui::Event::Key {
                 key: egui::Key::Enter,
                 physical_key: None,
-                pressed: frame == 680,
+                pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
             }];
@@ -1401,9 +1271,6 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    // the interface's frame starts here: Ctrl+W goes to the
-                    // window in front
-                    super::super::super::close_key::begin(ui.ctx());
                     actions = show(
                         ui.ctx(),
                         &crate::theme::Theme::default().palette(),
@@ -1576,28 +1443,6 @@ mod tests {
         }
     }
 
-    /// The Purge shortcut's default key: Shift+Delete, or Cmd+Option+Backspace
-    /// on a Mac (`keybinds`).
-    fn purge_key(pressed: bool) -> Event {
-        let mac = cfg!(target_os = "macos");
-        Event::Key {
-            key: if mac { egui::Key::Backspace } else { egui::Key::Delete },
-            physical_key: None,
-            pressed,
-            repeat: false,
-            modifiers: if mac {
-                egui::Modifiers {
-                    alt: true,
-                    mac_cmd: true,
-                    command: true,
-                    ..Default::default()
-                }
-            } else {
-                egui::Modifiers::SHIFT
-            },
-        }
-    }
-
     fn arrow(down: bool, shift: bool) -> Event {
         Event::Key {
             key: if down { egui::Key::ArrowDown } else { egui::Key::ArrowUp },
@@ -1613,16 +1458,6 @@ mod tests {
             key: egui::Key::Enter,
             physical_key: None,
             pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }
-    }
-
-    fn enter_release() -> Event {
-        Event::Key {
-            key: egui::Key::Enter,
-            physical_key: None,
-            pressed: false,
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
@@ -1749,559 +1584,13 @@ mod tests {
                 assert!(!h.st.plain.is_open(id(8000)), "{classic}, {width}: Enter folds it closed");
                 // let go of the key first: egui reads a press of a key still
                 // held down as a repeat, which Enter does not act on
-                h.frame(vec![enter_release(), enter_key()]);
+                let mut release = enter_key();
+                if let Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                h.frame(vec![release, enter_key()]);
                 assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: a second Enter opens it");
             }
-        }
-    }
-
-    #[test]
-    fn enter_in_the_legacy_single_folder_window_goes_into_the_folder() {
-        let mut h = Harness::new();
-        h.classic = true;
-        h.st.open_single_folder_window(id(8000));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
-        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert!(window.lists_flat());
-        assert_eq!(window.selected, Some(id(8001)));
-        h.frame(vec![enter_key()]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert_eq!(window.browse, id(8001), "Enter goes into the folder, as a double-click");
-        assert!(window.selection.is_empty(), "nothing is selected inside it");
-    }
-
-    /// Ctrl+C then Enter in one frame in the Legacy single folder window: the
-    /// copy takes the folder Enter leaves, then Enter goes into it, as in the
-    /// explorer.
-    #[test]
-    fn copy_then_enter_in_the_legacy_single_folder_window() {
-        let mut h = Harness::new();
-        h.classic = true;
-        h.st.open_single_folder_window(id(8000));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
-        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-        h.frame(vec![Event::Copy, enter_key()]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
-        assert_eq!(window.clipboard, vec![id(8001)], "the copy took the folder first");
-    }
-
-    /// Enter then Ctrl+V in one frame in the Legacy single folder window: the
-    /// paste goes into the folder Enter went into, as in the explorer.
-    #[test]
-    fn enter_then_paste_in_the_legacy_single_folder_window() {
-        let mut h = Harness::new();
-        h.classic = true;
-        h.st.open_single_folder_window(id(8000));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
-        h.click(h.row_in(id(8100), &name), egui::Modifiers::NONE);
-        h.frame(vec![Event::Copy]);
-        h.frame(Vec::new());
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert_eq!(window.clipboard, vec![id(8100)]);
-        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-        let actions = h.frame(vec![enter_key(), Event::Paste(id(8100).to_string())]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
-        // a folder window's change comes wrapped for its pane
-        let [InvAction::Panel { action, .. }] = &actions[..] else {
-            panic!("one change of the window, got {} actions", actions.len())
-        };
-        let InvAction::Edit(change) = action.as_ref() else {
-            panic!("a paste")
-        };
-        assert!(
-            change.copies.len() == 1 && change.copies[0].parent == id(8001),
-            "pasted into the folder Enter went into: {:?}",
-            change.copies.iter().map(|c| c.parent).collect::<Vec<_>>()
-        );
-    }
-
-    /// Enter then Ctrl+C in one frame: the copy runs after Enter, on the
-    /// selection Enter emptied, and copies nothing.
-    #[test]
-    fn enter_then_copy_in_the_explorer_copies_nothing() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.select(id(8001), false);
-        h.frame(vec![enter_key(), Event::Copy]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
-        assert!(h.st.clipboard.is_empty(), "the copy came after Enter: {:?}", h.st.clipboard);
-    }
-
-    /// A wearable left selected in the Marketplace Listings, which the
-    /// explorer no longer lists, does not stop Enter on the folder it lists:
-    /// Firestorm's Marketplace check reads the rows the list shows.
-    #[test]
-    fn enter_in_the_explorer_skips_an_unlisted_marketplace_wearable() {
-        let mut h = explorer_with_two_folders(800.0);
-        let listings = crate::world::marketplace::root(&h.world.inventory).expect("the demo's Marketplace Listings");
-        let mut wearable = h.world.inventory.items[&id(8100)].clone();
-        wearable.id = id(8150);
-        wearable.parent = listings;
-        wearable.asset_type = 5; // clothing
-        h.world.inventory.add_items(vec![wearable]);
-        h.world.inventory.generation += 1;
-        h.frame(Vec::new());
-        assert!(
-            super::super::context::listing_wear(&h.world.inventory, id(8150), &mut h.st),
-            "the wearable is in the Marketplace Listings"
-        );
-        h.st.message = Default::default();
-        h.st.selection = HashSet::from([id(8150), id(8001)]);
-        h.st.selected = Some(id(8001));
-        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-        h.frame(Vec::new());
-        h.frame(vec![enter_key()]);
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder listed: {}", h.st.message);
-    }
-
-    /// Delete and Enter in one frame with a confirmation: the Enter is taken
-    /// out of the input, not left for what runs after the list.
-    #[test]
-    fn delete_takes_the_enter_behind_its_confirmation() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.select(id(8001), false);
-        h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(..))), "Delete asks");
-        assert!(
-            !h.ctx.input(|i| i.events.iter().any(super::super::keyboard::is_enter)),
-            "the Enter is taken"
-        );
-    }
-
-    /// The Aurora explorer at `width`, listing the right-click tests folder
-    /// with a second subfolder (8030) beside `Subfolder` (8001).
-    fn explorer_with_two_folders(width: f32) -> Harness {
-        let mut h = Harness::new();
-        h.classic = false;
-        let mut folder = h.world.inventory.folders[&id(8001)].clone();
-        folder.info.id = id(8030);
-        folder.info.name = "Another folder".into();
-        folder.children.clear();
-        folder.items.clear();
-        h.world.inventory.folders.insert(id(8030), folder);
-        h.world
-            .inventory
-            .folders
-            .get_mut(&id(8000))
-            .expect("parent")
-            .children
-            .push(id(8030));
-        h.world.inventory.generation += 1;
-        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
-        h.st.show_original(&h.world.inventory, id(8100));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        assert_eq!(h.st.browse, id(8000), "{width}: the explorer shows the item's folder");
-        h
-    }
-
-    /// Moves the keyboard's row to `row` with Ctrl+arrow, the selection kept.
-    fn ctrl_arrow_to(h: &mut Harness, row: Uuid) {
-        let order = super::super::keyboard::shown_order(&h.st).to_vec();
-        let at = |id: Uuid| order.iter().position(|listed| *listed == id).expect("listed");
-        let from = h.st.focus.or(h.st.selected).expect("a keyboard row");
-        let key = if at(row) < at(from) {
-            egui::Key::ArrowUp
-        } else {
-            egui::Key::ArrowDown
-        };
-        let ctrl = egui::Modifiers {
-            ctrl: true,
-            command: true,
-            ..Default::default()
-        };
-        for _ in 0..order.len() {
-            if h.st.focus == Some(row) {
-                return;
-            }
-            for pressed in [true, false] {
-                h.frame(vec![Event::Key {
-                    key,
-                    physical_key: None,
-                    pressed,
-                    repeat: false,
-                    modifiers: ctrl,
-                }]);
-            }
-        }
-        assert_eq!(h.st.focus, Some(row), "Ctrl+arrow reaches the row");
-    }
-
-    /// Back in the right-click tests folder, Enter let go of.
-    fn back_to_the_parent(h: &mut Harness) {
-        h.st.browse = id(8000);
-        h.frame(vec![enter_release()]);
-        h.frame(Vec::new());
-    }
-
-    #[test]
-    fn enter_goes_into_one_folder_of_several_in_the_explorer() {
-        for width in [800.0, 1180.0] {
-            let mut h = explorer_with_two_folders(width);
-            // the clicked folder, not the one with the larger id
-            h.select(id(8030), false);
-            h.select(id(8001), true);
-            assert_eq!(h.st.selection, HashSet::from([id(8001), id(8030)]), "{width}");
-            assert_eq!(h.st.selected, Some(id(8001)), "{width}");
-            h.frame(vec![enter_key()]);
-            assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the clicked folder");
-
-            // the keyboard's row, moved by Ctrl+arrow off the clicked one
-            back_to_the_parent(&mut h);
-            h.select(id(8001), false);
-            h.select(id(8030), true);
-            assert_eq!(h.st.selected, Some(id(8030)), "{width}");
-            let order = super::super::keyboard::shown_order(&h.st).to_vec();
-            let at = |folder: Uuid| order.iter().position(|row| *row == folder).expect("listed");
-            let key = if at(id(8001)) < at(id(8030)) {
-                egui::Key::ArrowUp
-            } else {
-                egui::Key::ArrowDown
-            };
-            let ctrl = egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            };
-            h.frame(vec![Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: ctrl,
-            }]);
-            assert_eq!(h.st.focus, Some(id(8001)), "{width}: Ctrl+arrow moves the keyboard's row");
-            assert_eq!(h.st.selection.len(), 2, "{width}: and keeps the selection");
-            h.frame(vec![enter_key()]);
-            assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the keyboard's folder");
-
-            // a folder and a link to another folder: the link shows its
-            // folder, selected, as Enter on the link alone does
-            back_to_the_parent(&mut h);
-            let link = id(8120);
-            let original = h.world.inventory.items[&id(8100)].clone();
-            h.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
-                id: link,
-                parent: id(8000),
-                name: "Folder link".into(),
-                inv_type: 8,
-                asset_type: 25,
-                asset_id: id(8001),
-                ..original
-            }]);
-            h.world.inventory.generation += 1;
-            h.frame(Vec::new());
-            h.select(id(8030), false);
-            h.select(link, true);
-            assert_eq!(h.st.selection, HashSet::from([id(8030), link]), "{width}");
-            h.frame(vec![enter_key()]);
-            for _ in 0..3 {
-                h.frame(Vec::new());
-            }
-            assert_eq!(h.st.selected, Some(id(8001)), "{width}: the link's folder is selected");
-            assert!(h.st.selection.contains(&id(8001)), "{width}");
-
-            // the same two with the keyboard's row on the folder: Enter goes
-            // into it and the link stays shut
-            back_to_the_parent(&mut h);
-            h.select(id(8030), false);
-            h.select(link, true);
-            ctrl_arrow_to(&mut h, id(8030));
-            assert_eq!(h.st.selected, Some(link), "{width}: the link is the clicked row");
-            h.frame(vec![enter_key()]);
-            for _ in 0..3 {
-                h.frame(Vec::new());
-            }
-            assert_eq!(
-                h.st.browse,
-                id(8030),
-                "{width}: Enter goes into the keyboard's folder, not the link's"
-            );
-
-            // the clicked link stands for its folder: with the folder
-            // selected too, Enter goes into it; with another link to it, the
-            // clicked link shows it
-            let second = id(8121);
-            let copy = h.world.inventory.items[&link].clone();
-            h.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
-                id: second,
-                name: "Second folder link".into(),
-                ..copy
-            }]);
-            h.world.inventory.generation += 1;
-            for also in [id(8001), link] {
-                back_to_the_parent(&mut h);
-                h.select(id(8030), false);
-                h.select(also, true);
-                h.select(second, true);
-                assert_eq!(h.st.selection.len(), 3, "{width}, {also}");
-                assert_eq!(h.st.selected, Some(second), "{width}, {also}");
-                h.frame(vec![enter_key()]);
-                for _ in 0..3 {
-                    h.frame(Vec::new());
-                }
-                if also == id(8001) {
-                    assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the link's folder");
-                } else {
-                    assert_eq!(h.st.browse, id(8000), "{width}");
-                    assert_eq!(h.st.selected, Some(id(8001)), "{width}: the clicked link shows its folder");
-                }
-            }
-        }
-    }
-
-    /// The sidebar changes the explorer's folder and keeps the selection: a
-    /// folder selected in the folder left is not listed, and Enter does not
-    /// go into it. The sidebar click also takes the keyboard from the list; a
-    /// Ctrl+click on the list, which keeps the selection, gives it back, as
-    /// `select` does here after `browse` is set.
-    #[test]
-    fn enter_in_the_explorer_leaves_a_folder_no_longer_listed() {
-        let mut h = explorer_with_two_folders(800.0);
-        let mut item = h.world.inventory.items[&id(8104)].clone();
-        item.parent = id(8001);
-        h.world.inventory.server_updated(Vec::new(), vec![item]);
-        h.frame(Vec::new());
-        h.select(id(8030), false);
-        h.st.browse = id(8001);
-        h.frame(Vec::new());
-        h.frame(Vec::new());
-        h.select(id(8104), true);
-        assert_eq!(h.st.selection, HashSet::from([id(8030), id(8104)]));
-        h.frame(vec![enter_key()]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter stays in the folder listed");
-    }
-
-    /// An item selected in the folder the explorer left (the sidebar keeps
-    /// the selection) is not listed, and Enter leaves it shut. The keyboard
-    /// is handed back by hand: with real input, after the sidebar click took
-    /// it, a Ctrl+click on the list's blank space does that.
-    #[test]
-    fn enter_in_the_explorer_leaves_an_item_no_longer_listed() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.select(id(8100), false);
-        let listed = h.frame(vec![enter_key()]).len();
-        assert!(listed > 0, "Enter on the listed object opens it");
-        h.frame(vec![enter_release()]);
-        h.st.browse = id(8030);
-        h.frame(Vec::new());
-        h.frame(Vec::new());
-        assert_eq!(h.st.selection, HashSet::from([id(8100)]), "the selection is kept");
-        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-        h.frame(Vec::new());
-        let actions = h.frame(vec![enter_key()]);
-        assert!(
-            actions.is_empty(),
-            "an item the explorer does not list stays shut: {} actions",
-            actions.len()
-        );
-    }
-
-    #[test]
-    fn enter_in_the_combination_view_goes_into_a_folder() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.prefs.explorer.view = super::super::view::ExplorerView::Combination;
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        h.st.selection = HashSet::from([id(8001)]);
-        h.st.selected = Some(id(8001));
-        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-        h.frame(Vec::new());
-        h.frame(vec![enter_key()]);
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder in the Combination view");
-    }
-
-    /// Delete and Enter in one frame in the Legacy tree, Delete going ahead
-    /// without a confirmation: only the Delete runs, the item does not open.
-    #[test]
-    fn delete_and_enter_in_the_legacy_tree() {
-        let mut h = Harness::new();
-        h.classic = true;
-        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(680.0, 950.0));
-        h.prefs.confirm_delete = false;
-        let mut trash = h.world.inventory.folders[&id(8001)].clone();
-        trash.info.id = id(8040);
-        trash.info.parent = id(1);
-        trash.info.type_default = 14;
-        trash.info.name = "Trash".into();
-        trash.children.clear();
-        trash.items.clear();
-        h.world.inventory.folders.insert(id(8040), trash);
-        h.world.inventory.folders.get_mut(&id(1)).expect("root").children.push(id(8040));
-        h.world.inventory.generation += 1;
-        h.st.show_original(&h.world.inventory, id(8100));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        h.select(id(8100), false);
-        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(
-            matches!(&actions[..], [InvAction::Delete(_)]),
-            "only the Delete: {} actions",
-            actions.len()
-        );
-    }
-
-    #[test]
-    fn enter_in_the_gallery_goes_into_a_selected_folder() {
-        use super::super::view::ExplorerView;
-        for view in [ExplorerView::Gallery, ExplorerView::Tiles, ExplorerView::Compact] {
-            for arrow in [None, Some(egui::Key::ArrowRight)] {
-                let mut h = explorer_with_two_folders(800.0);
-                h.prefs.explorer.view = view;
-                for _ in 0..4 {
-                    h.frame(Vec::new());
-                }
-                h.st.selection = [id(8030)].into_iter().collect();
-                h.st.selected = Some(id(8030));
-                h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-                h.frame(Vec::new());
-                assert!(
-                    h.ctx.memory(|m| m.has_focus(focus_id(&h.st))),
-                    "{view:?}: the tiles hold the keyboard"
-                );
-                // an arrow pressed after Enter in the same frame does not move
-                // the tile Enter opens
-                h.frame([Some(enter_key()), arrow.map(key)].into_iter().flatten().collect());
-                h.frame(Vec::new());
-                assert_eq!(h.st.browse, id(8030), "{view:?}, {arrow:?}: Enter goes into the folder selected");
-            }
-        }
-    }
-
-    fn ctrl(key: egui::Key) -> Event {
-        key_with(
-            key,
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            },
-        )
-    }
-
-    fn key_with(key: egui::Key, modifiers: egui::Modifiers) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        }
-    }
-
-    /// The selection keys run while the list draws, the explorer's tabs,
-    /// history and toolbar keys before it, all before Enter: every key
-    /// pressed after Enter in the same frame is dropped, so Enter goes into
-    /// the folder selected when it was pressed and opens nothing else. A
-    /// paste after it still lands in that folder
-    /// (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
-    #[test]
-    fn keys_after_enter_leave_its_folder_in_the_explorer() {
-        let shift = egui::Modifiers::SHIFT;
-        let mut keys = vec![
-            key(egui::Key::ArrowUp),
-            key(egui::Key::ArrowDown),
-            key_with(egui::Key::ArrowUp, shift),
-            key_with(egui::Key::ArrowDown, shift),
-            key(egui::Key::Home),
-            key(egui::Key::End),
-            key(egui::Key::PageUp),
-            key(egui::Key::PageDown),
-            key_with(egui::Key::Home, shift),
-            key_with(egui::Key::End, shift),
-            key_with(egui::Key::PageUp, shift),
-            key_with(egui::Key::PageDown, shift),
-            Event::Text("a".into()),
-            Event::Ime(egui::ImeEvent::Commit("a".into())),
-            ctrl(egui::Key::A),
-            // a new tab, which Enter would act in; the path field, which
-            // would take the keyboard and the Enter
-            ctrl(egui::Key::T),
-            ctrl(egui::Key::L),
-            // Invert Selection
-            key_with(
-                egui::Key::A,
-                egui::Modifiers {
-                    ctrl: true,
-                    command: true,
-                    shift: true,
-                    ..Default::default()
-                },
-            ),
-        ];
-        if !cfg!(target_os = "macos") {
-            // Ctrl+Space toggles the row; Backspace and Alt+Up go up and
-            // select the folder left (`aurora::history`); F3 gives the
-            // search field the keyboard
-            keys.extend([
-                key(egui::Key::F3),
-                ctrl(egui::Key::Space),
-                key(egui::Key::Backspace),
-                key_with(egui::Key::ArrowUp, egui::Modifiers::ALT),
-            ]);
-        }
-        for after in keys {
-            let mut h = explorer_with_two_folders(800.0);
-            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-            let mut actions = h.frame(vec![enter_key(), after.clone()]);
-            actions.extend(h.frame(Vec::new()));
-            assert_eq!(h.st.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
-            assert!(actions.is_empty(), "{after:?}: nothing else opens: {} actions", actions.len());
-            assert!(h.st.tabs.len() < 2, "{after:?}: no tab opens");
-        }
-        // Ctrl+arrow moves the keyboard's row, which Enter reads when it is
-        // selected: with both folders selected, Ctrl+Up after Enter would
-        // move it onto the folder above
-        let mut h = explorer_with_two_folders(800.0);
-        h.click(h.row_in(id(8030), "inventory"), egui::Modifiers::NONE);
-        h.click(
-            h.row_in(id(8001), "inventory"),
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(h.st.selection, HashSet::from([id(8001), id(8030)]));
-        h.frame(vec![enter_key(), ctrl(egui::Key::ArrowUp)]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Ctrl+Up: Enter goes into the folder it was pressed on");
-    }
-
-    /// A Tab or Shift+Tab after Enter in a single list is dropped with the
-    /// frame's other keys, egui's focus move included (it reads it when the
-    /// frame begins): Enter goes into the folder and the list keeps the
-    /// keyboard. Before, the Tab gave the next widget the keyboard first and
-    /// Enter was lost.
-    #[test]
-    fn a_tab_after_enter_in_a_single_list_keeps_the_keyboard() {
-        for tab in [key(egui::Key::Tab), key_with(egui::Key::Tab, egui::Modifiers::SHIFT)] {
-            let mut h = explorer_with_two_folders(800.0);
-            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-            let mut actions = h.frame(vec![enter_key(), tab.clone()]);
-            actions.extend(h.frame(Vec::new()));
-            assert_eq!(h.st.browse, id(8001), "{tab:?}: Enter goes into the folder");
-            assert!(
-                h.ctx.memory(|m| m.has_focus(focus_id(&h.st))),
-                "{tab:?}: the list keeps the keyboard"
-            );
-            assert!(actions.is_empty(), "{tab:?}: nothing else opens: {} actions", actions.len());
         }
     }
 
@@ -2310,761 +1599,20 @@ mod tests {
     /// folder view starts afresh.
     #[test]
     fn enter_into_a_folder_starts_a_new_type_ahead() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+        let mut h = Harness::new();
+        h.classic = false;
+        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+        h.st.show_original(&h.world.inventory, id(8100));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(h.st.browse, id(8000), "the explorer shows the item's folder");
+        h.select(id(8001), false);
         h.frame(vec![Event::Text("x".into())]);
         assert_eq!(h.st.type_ahead.text(), "x", "the letter counts");
         h.frame(vec![enter_key()]);
         assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
         assert!(h.st.type_ahead.text().is_empty(), "and starts a new prefix");
-    }
-
-    /// The same in the Legacy single folder window, which handles Enter after
-    /// its list too (`shortcuts`).
-    #[test]
-    fn an_arrow_after_enter_leaves_its_folder_in_the_legacy_single_folder_window() {
-        for after in [key(egui::Key::ArrowUp), key(egui::Key::ArrowDown)] {
-            // a folder above the one selected, for Up to move to
-            let mut h = explorer_with_two_folders(800.0);
-            h.classic = true;
-            h.st.open_single_folder_window(id(8000));
-            for _ in 0..4 {
-                h.frame(Vec::new());
-            }
-            let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
-            h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-            h.frame(vec![enter_key(), after.clone()]);
-            h.frame(Vec::new());
-            let window = &h.st.windows.last().expect("single folder window").state;
-            assert_eq!(window.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
-        }
-    }
-
-    /// A Delete in the frame cancels its Enter (`keyboard::settle_enter`), so
-    /// the keys between them are kept: Delete asks for the rows they moved
-    /// to, as it does with no Enter.
-    #[test]
-    fn a_delete_after_enter_asks_for_the_rows_the_keys_moved_to() {
-        for start in [8001, 8100] {
-            for between in [key(egui::Key::ArrowDown), key(egui::Key::End), ctrl(egui::Key::A)] {
-                let asked = |enter: bool| {
-                    let mut h = explorer_with_two_folders(800.0);
-                    h.click(h.row_in(id(start), "inventory"), egui::Modifiers::NONE);
-                    let mut events = if enter { vec![enter_key()] } else { Vec::new() };
-                    events.extend([between.clone(), delete_key(Default::default())]);
-                    h.frame(events);
-                    assert_eq!(h.st.browse, id(8000), "{start} {between:?}: Delete drops the Enter");
-                    match &h.st.dialog {
-                        Some(EditDialog::Delete(ids, _)) => ids.clone(),
-                        _ => panic!("{start} {between:?}: Delete asks"),
-                    }
-                };
-                let without = asked(false);
-                assert!(
-                    !without.contains(&id(start)) || without.len() > 1,
-                    "{start} {between:?}: the key moves"
-                );
-                assert_eq!(
-                    asked(true),
-                    without,
-                    "{start} {between:?}: Delete asks for the rows the key moved to"
-                );
-            }
-        }
-    }
-
-    /// Ctrl+W is taken before the window draws: with Enter in its frame, it
-    /// closes the tab shown and cancels that Enter, which would otherwise
-    /// open the folder selected in the tab shown next.
-    #[test]
-    fn ctrl_w_after_enter_closes_the_tab_and_opens_nothing() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.click(h.row_in(id(8030), "inventory"), egui::Modifiers::NONE);
-        h.frame(vec![ctrl(egui::Key::T)]);
-        assert_eq!(h.st.tabs.len(), 2, "Ctrl+T opens a tab on the same folder");
-        h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-        let mut actions = h.frame(vec![enter_key(), ctrl(egui::Key::W)]);
-        actions.extend(h.frame(Vec::new()));
-        assert!(h.st.tabs.len() < 2, "Ctrl+W closes the tab");
-        assert_eq!(h.st.browse, id(8000), "nothing is entered in the tab shown next");
-        assert_eq!(h.st.selection, HashSet::from([id(8030)]), "its selection is kept");
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-    }
-
-    /// The list's commands act after Enter, on the folder it went into: one
-    /// anywhere in Enter's frame cancels that Enter, and acts where it was
-    /// pressed, as it does with no Enter.
-    #[test]
-    fn a_command_in_the_frame_of_enter_cancels_it() {
-        let new_folder = key_with(
-            egui::Key::N,
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                shift: true,
-                ..Default::default()
-            },
-        );
-        let parent = |actions: &[InvAction]| {
-            actions.iter().find_map(|action| match action {
-                InvAction::Edit(change) => change.operations.iter().find_map(|operation| match operation {
-                    aurora_net::inventory::operations::Operation::Folder { parent, .. } => Some(*parent),
-                    _ => None,
-                }),
-                _ => None,
-            })
-        };
-        let created = |events: Vec<Event>| {
-            let mut h = explorer_with_two_folders(800.0);
-            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-            let actions = h.frame(events);
-            assert_eq!(h.st.browse, id(8000), "New Folder cancels the Enter");
-            parent(&actions).expect("a new folder")
-        };
-        let alone = created(vec![new_folder.clone()]);
-        assert_eq!(created(vec![new_folder.clone(), enter_key()]), alone, "New Folder then Enter");
-        assert_eq!(created(vec![enter_key(), new_folder]), alone, "Enter then New Folder");
-        // Alt+Enter: a press of Enter, which egui reads as a repeat unless it
-        // is let go of before the plain one
-        let properties = key_with(egui::Key::Enter, egui::Modifiers::ALT);
-        for events in [
-            vec![properties.clone(), enter_release(), enter_key()],
-            vec![enter_key(), enter_release(), properties],
-        ] {
-            let mut h = explorer_with_two_folders(800.0);
-            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-            h.frame(events.clone());
-            assert_eq!(h.st.browse, id(8000), "{events:?}: Properties cancels the Enter");
-            assert!(
-                h.st.windows
-                    .iter()
-                    .any(|window| matches!(window.state.dialog, Some(EditDialog::Properties(item)) if item == id(8001))),
-                "{events:?}: the folder's properties open"
-            );
-        }
-    }
-
-    /// A mouse button pressed or let go of after Enter cannot be held back
-    /// (egui reads it as the pointer's state, while the list draws, and a
-    /// row is selected when the button is let go of): it cancels that Enter,
-    /// and the click selects as it does with no Enter. The button pressed
-    /// in the frame before and let go of after Enter, too.
-    #[test]
-    fn a_click_after_enter_cancels_it() {
-        for pressed_before in [false, true] {
-            let mut h = explorer_with_two_folders(800.0);
-            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-            let pos = h.row_in(id(8030), "inventory");
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            let mut actions = if pressed_before {
-                h.frame(vec![Event::PointerMoved(pos), button(true)]);
-                h.frame(vec![enter_key(), button(false)])
-            } else {
-                let mut actions = h.frame(vec![enter_key(), Event::PointerMoved(pos), button(true)]);
-                actions.extend(h.frame(vec![button(false)]));
-                actions
-            };
-            actions.extend(h.frame(Vec::new()));
-            assert_eq!(h.st.browse, id(8000), "{pressed_before}: the click cancels the Enter");
-            assert_eq!(h.st.selected, Some(id(8030)), "{pressed_before}: and selects");
-            assert!(actions.is_empty(), "{pressed_before}: nothing opens: {} actions", actions.len());
-        }
-    }
-
-    /// The split view gives the keyboard to the other pane on Tab, before
-    /// either pane draws: a Tab after Enter in its frame is dropped and Enter
-    /// goes into the folder of the pane it was pressed in, where a Tab
-    /// before Enter gives the keyboard, and that Enter, to the other pane.
-    #[test]
-    fn a_tab_after_enter_leaves_it_in_its_pane() {
-        for tab_first in [false, true] {
-            let mut h = explorer_with_two_folders(800.0);
-            h.prefs.dual_panel = true;
-            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 950.0));
-            h.dual.show_original(&h.world.inventory, id(8100));
-            for _ in 0..4 {
-                h.frame(Vec::new());
-            }
-            let row = |h: &Harness, pane: Uuid, item: Uuid| {
-                h.ctx
-                    .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", pane, item))))
-                    .expect("a row of the pane")
-                    .left_center()
-                    + egui::vec2(80.0, 0.0)
-            };
-            h.click(row(&h, h.dual.ui_id, id(8030)), egui::Modifiers::NONE);
-            h.click(row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
-            // egui locks Tab to a list from its second frame with the keyboard
-            h.frame(Vec::new());
-            assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the left pane has the keyboard");
-            assert_eq!((h.st.browse, h.dual.browse), (id(8000), id(8000)), "both panes list the folder");
-            let events = if tab_first {
-                vec![key(egui::Key::Tab), enter_key()]
-            } else {
-                vec![enter_key(), key(egui::Key::Tab)]
-            };
-            h.frame(events);
-            h.frame(Vec::new());
-            if tab_first {
-                assert_eq!(h.st.browse, id(8000), "Tab then Enter: the left pane stays");
-                assert_eq!(h.dual.browse, id(8030), "and Enter goes into the right pane's folder");
-            } else {
-                assert_eq!(h.st.browse, id(8001), "Enter then Tab: Enter goes into the left pane's folder");
-                assert_eq!(h.dual.browse, id(8000), "and not the right pane's");
-                assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the Tab is dropped");
-            }
-        }
-    }
-
-    /// Ctrl+W in the additional window, as in the main one: it closes the
-    /// tab shown and cancels that frame's Enter.
-    #[test]
-    fn ctrl_w_after_enter_in_the_additional_window_opens_nothing() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.st.toggle_additional_window(&h.ctx);
-        let name = super::super::floater_id(super::super::ADDITIONAL_WINDOW);
-        super::super::super::widgets::place_floater(&h.ctx, &name, egui::pos2(100.0, 40.0), egui::vec2(800.0, 950.0));
-        fn window(h: &mut Harness) -> &mut InventoryUi {
-            &mut h.st.windows.iter_mut().find(|w| w.additional).expect("the additional window").state
-        }
-        let Harness { st, world, .. } = &mut h;
-        let additional = st.windows.iter_mut().find(|w| w.additional).expect("the additional window");
-        additional.state.show_original(&world.inventory, id(8100));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        assert_eq!(window(&mut h).browse, id(8000), "the window lists the folder");
-        h.click(h.row_in(id(8030), &name), egui::Modifiers::NONE);
-        h.frame(vec![ctrl(egui::Key::T)]);
-        assert_eq!(window(&mut h).tabs.len(), 2, "Ctrl+T opens a tab on the same folder");
-        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-        let mut actions = h.frame(vec![enter_key(), ctrl(egui::Key::W)]);
-        actions.extend(h.frame(Vec::new()));
-        let w = window(&mut h);
-        assert!(w.tabs.len() < 2, "Ctrl+W closes the tab");
-        assert_eq!(w.browse, id(8000), "nothing is entered in the tab shown next");
-        assert_eq!(w.selection, HashSet::from([id(8030)]), "its selection is kept");
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-    }
-
-    /// A row clicked in the frame of an Enter pressed while the list did not
-    /// have the keyboard: the click gives it the keyboard as the list draws,
-    /// after Enter was settled, and the clicked folder is only selected.
-    #[test]
-    fn a_click_that_gives_the_list_the_keyboard_after_enter_cancels_it() {
-        let mut h = explorer_with_two_folders(800.0);
-        let list = focus_id(&h.st);
-        h.ctx.memory_mut(|m| m.surrender_focus(list));
-        h.frame(Vec::new());
-        assert!(!h.ctx.memory(|m| m.has_focus(list)), "the list does not have the keyboard");
-        let pos = h.row_in(id(8030), "inventory");
-        let button = |pressed| Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        let mut actions = h.frame(vec![Event::PointerMoved(pos), button(true)]);
-        actions.extend(h.frame(vec![enter_key(), button(false)]));
-        actions.extend(h.frame(Vec::new()));
-        assert!(h.ctx.memory(|m| m.has_focus(list)), "the click gives the list the keyboard");
-        assert_eq!(h.st.browse, id(8000), "the click cancels the Enter");
-        assert_eq!(h.st.selected, Some(id(8030)), "and selects");
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-    }
-
-    /// A paste before Enter waits for that Enter to be settled, also when a
-    /// click gives the list the keyboard in its frame: a list command in the
-    /// frame then cancels the Enter and runs first, as when the list had the
-    /// keyboard, and the paste is skipped behind its edit.
-    #[test]
-    fn a_paste_before_enter_after_a_click_that_gives_the_keyboard_waits_for_a_command() {
-        let new_folder = key_with(
-            egui::Key::N,
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                shift: true,
-                ..Default::default()
-            },
-        );
-        // the explorer, and the Legacy single folder window (`shortcuts`)
-        for single in [false, true] {
-            let mut h = explorer_with_two_folders(800.0);
-            h.select(id(8100), false);
-            h.frame(vec![Event::Copy]);
-            h.frame(Vec::new());
-            assert_eq!(h.st.clipboard, vec![id(8100)]);
-            let name = if single {
-                h.classic = true;
-                h.st.open_single_folder_window(id(8000));
-                for _ in 0..4 {
-                    h.frame(Vec::new());
-                }
-                format!("inventory_{}", h.st.windows.last().expect("single folder window").id)
-            } else {
-                "inventory".to_owned()
-            };
-            let list = |h: &Harness| {
-                focus_id(if single {
-                    &h.st.windows.last().expect("single folder window").state
-                } else {
-                    &h.st
-                })
-            };
-            // another widget takes the keyboard, long enough for the list not
-            // to take it back (`list_focus`'s restore after a lost frame)
-            h.ctx.memory_mut(|m| m.request_focus(egui::Id::unique("another widget")));
-            for _ in 0..3 {
-                h.frame(Vec::new());
-            }
-            assert!(
-                !h.ctx.memory(|m| m.has_focus(list(&h))),
-                "{single}: the list does not have the keyboard"
-            );
-            let pos = h.row_in(id(8001), &name);
-            let button = |pressed| Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            h.frame(vec![Event::PointerMoved(pos), button(true)]);
-            let mut actions = h.frame(vec![
-                Event::Paste(id(8100).to_string()),
-                enter_key(),
-                button(false),
-                new_folder.clone(),
-            ]);
-            actions.extend(h.frame(Vec::new()));
-            assert!(
-                h.ctx.memory(|m| m.has_focus(list(&h))),
-                "{single}: the click gives the list the keyboard"
-            );
-            let browse = if single {
-                h.st.windows.last().expect("single folder window").state.browse
-            } else {
-                h.st.browse
-            };
-            assert_eq!(browse, id(8000), "{single}: the click and New Folder cancel the Enter");
-            // a folder window's change comes wrapped for its pane
-            let edits: Vec<_> = actions
-                .iter()
-                .filter_map(|action| match action {
-                    InvAction::Panel { action, .. } => match action.as_ref() {
-                        InvAction::Edit(change) => Some(change),
-                        _ => None,
-                    },
-                    InvAction::Edit(change) => Some(change),
-                    _ => None,
-                })
-                .collect();
-            let [change] = &edits[..] else {
-                panic!("{single}: one edit, got {}", edits.len())
-            };
-            assert!(change.copies.is_empty(), "{single}: the paste is skipped behind New Folder");
-            assert!(
-                change
-                    .operations
-                    .iter()
-                    .any(|operation| matches!(operation, aurora_net::inventory::operations::Operation::Folder { .. })),
-                "{single}: New Folder runs"
-            );
-        }
-    }
-
-    /// The end of a drag elsewhere (here the window's title) is not a click
-    /// on a row: Enter in its frame still goes into the selected folder.
-    #[test]
-    fn a_drag_that_ends_after_enter_leaves_it() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
-        assert_eq!(h.st.selected, Some(id(8001)));
-        let title = h
-            .ctx
-            .memory(|m| m.area_rect(egui::Id::unique("inventory")))
-            .expect("inventory window")
-            .left_top()
-            + egui::vec2(200.0, 12.0);
-        let to = title + egui::vec2(60.0, 30.0);
-        let button = |pos, pressed| Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        h.frame(vec![Event::PointerMoved(title), button(title, true)]);
-        h.frame(vec![Event::PointerMoved(title + egui::vec2(30.0, 15.0))]);
-        h.frame(vec![Event::PointerMoved(to)]);
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the list keeps the keyboard");
-        h.frame(vec![enter_key(), button(to, false)]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
-    }
-
-    /// The explorer in split view, a row of each pane clicked (the left one
-    /// last, so it has the keyboard) and a frame for egui's Tab lock.
-    fn split_view() -> Harness {
-        let mut h = explorer_with_two_folders(800.0);
-        h.prefs.dual_panel = true;
-        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 950.0));
-        h.dual.show_original(&h.world.inventory, id(8100));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        h.click(split_row(&h, h.dual.ui_id, id(8030)), egui::Modifiers::NONE);
-        h.click(split_row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
-        h.frame(Vec::new());
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the left pane has the keyboard");
-        h
-    }
-
-    fn split_row(h: &Harness, pane: Uuid, item: Uuid) -> Pos2 {
-        h.ctx
-            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", pane, item))))
-            .expect("a row of the pane")
-            .left_center()
-            + egui::vec2(80.0, 0.0)
-    }
-
-    /// The events `split_tab` leaves for the panes, in a frame of its own.
-    fn after_split_tab(h: &mut Harness, events: Vec<Event>) -> Vec<Event> {
-        h.time += 0.3;
-        let mut left = Vec::new();
-        let (st, dual) = (&mut h.st, &mut h.dual);
-        h.output = headless_output(h.ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
-                events,
-                time: Some(h.time),
-                ..Default::default()
-            },
-            |ui| {
-                split_tab(ui.ctx(), st, dual);
-                left = ui.input(|i| i.events.clone());
-            },
-        ));
-        left
-    }
-
-    /// Under a modal the keys are the modal's, the list's layer refusing
-    /// them: the split view settles no Enter in the list, as the list itself
-    /// does not. egui leaves the keyboard where it was when a modal opens;
-    /// the other pane's Delete confirmation, the modal here, takes it, so the
-    /// test gives it back to the list.
-    #[test]
-    fn a_modal_over_the_split_view_keeps_the_keys_after_enter() {
-        let mut h = split_view();
-        h.dual.dialog = Some(EditDialog::Delete(vec![id(8030)], false));
-        h.frame(Vec::new());
-        h.frame(Vec::new());
-        assert!(h.ctx.memory(|m| m.top_modal_layer()).is_some(), "the confirmation is modal");
-        let list = focus_id(&h.st);
-        h.ctx.memory_mut(|m| m.request_focus(list));
-        let left = after_split_tab(&mut h, vec![enter_key(), key(egui::Key::ArrowDown)]);
-        assert_eq!(left, vec![enter_key(), key(egui::Key::ArrowDown)], "nothing is dropped");
-    }
-
-    /// A Tab before Enter gives the keyboard, and that Enter, to the other
-    /// pane: the keys after it are settled there, where a dialog (not modal)
-    /// keeps them, not in the pane the Tab left.
-    #[test]
-    fn a_tab_before_enter_settles_it_in_the_other_pane() {
-        let mut h = split_view();
-        h.dual.dialog = Some(EditDialog::Properties(id(8030)));
-        h.frame(Vec::new());
-        assert!(h.ctx.memory(|m| m.top_modal_layer()).is_none(), "the properties are not modal");
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the left pane keeps the keyboard");
-        let left = after_split_tab(&mut h, vec![key(egui::Key::Tab), enter_key(), key(egui::Key::ArrowDown)]);
-        assert_eq!(left, vec![enter_key(), key(egui::Key::ArrowDown)], "only the Tab is taken");
-        assert!(
-            h.ctx.memory(|m| m.has_focus(focus_id(&h.dual))),
-            "and gives the right pane the keyboard"
-        );
-    }
-
-    /// Enter, Tab and Ctrl+W in one frame of the split view: Ctrl+W cancels
-    /// the Enter, the Tab moves the keyboard to the other pane, as it does
-    /// with no Enter, and Ctrl+W closes that pane's tab, or the window when
-    /// that pane has one tab; the first pane's tabs stay, two or one.
-    #[test]
-    fn ctrl_w_after_enter_and_tab_closes_the_other_panes_tab() {
-        for (left_tabs, right_tabs) in [(2, 2), (2, 1), (1, 2)] {
-            let mut h = split_view();
-            // the tab bar shown from a second tab moves the rows: a frame each
-            if left_tabs == 2 {
-                h.frame(vec![ctrl(egui::Key::T)]);
-                h.frame(Vec::new());
-            }
-            if right_tabs == 2 {
-                super::super::aurora::tabs::open(&mut h.dual, &h.prefs, id(8000), true);
-                h.frame(Vec::new());
-            }
-            h.click(split_row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
-            h.frame(Vec::new());
-            assert_eq!((h.st.tabs.len(), h.dual.tabs.len()), (left_tabs, right_tabs), "the panes' tabs");
-            assert!(
-                h.ctx.memory(|m| m.has_focus(focus_id(&h.st))),
-                "{left_tabs}/{right_tabs}: the left pane has the keyboard"
-            );
-            let mut actions = h.frame(vec![enter_key(), key(egui::Key::Tab), ctrl(egui::Key::W)]);
-            actions.extend(h.frame(Vec::new()));
-            assert_eq!(
-                (h.st.tabs.len(), h.dual.tabs.len()),
-                (left_tabs, 1),
-                "{left_tabs}/{right_tabs}: the left pane's tabs stay, Ctrl+W closes a right pane's tab or the window"
-            );
-            // a closed window opens again in the harness, its keyboard reset
-            if right_tabs == 2 {
-                assert!(
-                    h.ctx.memory(|m| m.has_focus(focus_id(&h.dual))),
-                    "the Tab gives the right pane the keyboard"
-                );
-            }
-            assert_eq!(
-                (h.st.browse, h.dual.browse),
-                (id(8000), id(8000)),
-                "{left_tabs}/{right_tabs}: nothing is entered"
-            );
-            assert!(
-                actions.is_empty(),
-                "{left_tabs}/{right_tabs}: nothing opens: {} actions",
-                actions.len()
-            );
-        }
-    }
-
-    /// Ctrl+W closing a tab of the split view's focused pane cancels Enter
-    /// before the window draws, as in a single list: the other keys of the
-    /// frame then act as they are, Ctrl+A on the tab shown next.
-    #[test]
-    fn ctrl_w_after_enter_in_the_split_view_leaves_the_other_keys() {
-        let mut h = split_view();
-        h.frame(vec![ctrl(egui::Key::T)]);
-        h.frame(Vec::new());
-        h.click(split_row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
-        h.frame(Vec::new());
-        assert_eq!(h.st.tabs.len(), 2, "two tabs in the left pane");
-        let mut actions = h.frame(vec![enter_key(), ctrl(egui::Key::A), ctrl(egui::Key::W)]);
-        actions.extend(h.frame(Vec::new()));
-        assert_eq!(h.st.tabs.len(), 1, "Ctrl+W closes the tab");
-        assert_eq!(h.st.browse, id(8000), "nothing is entered");
-        assert!(h.st.selection.len() > 2, "Ctrl+A selects every row: {:?}", h.st.selection);
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-    }
-
-    /// The same rule in the tree, the Legacy one and the explorer's Compact
-    /// layout: an arrow after Enter in its frame is dropped, and Enter folds
-    /// the folder it was pressed on.
-    #[test]
-    fn an_arrow_after_enter_leaves_its_folder_in_the_tree() {
-        for (classic, width) in [(true, 680.0), (false, 440.0)] {
-            let mut h = Harness::new();
-            h.classic = classic;
-            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
-            h.st.show_original(&h.world.inventory, id(8100));
-            for _ in 0..4 {
-                h.frame(Vec::new());
-            }
-            h.select(id(8000), false);
-            assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: open to show the item");
-            h.frame(vec![enter_key(), key(egui::Key::ArrowDown)]);
-            h.frame(Vec::new());
-            assert!(
-                !h.st.plain.is_open(id(8000)),
-                "{classic}, {width}: Enter folds the folder it was pressed on"
-            );
-            assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}: the arrow is dropped");
-        }
-    }
-
-    /// Ctrl+arrow leaves the keyboard on a row of the Legacy single folder
-    /// window's folder; Enter goes into the selected folder and leaves that
-    /// row behind, so the next arrow does not select it (nor a Delete then
-    /// delete it, unseen).
-    #[test]
-    fn enter_leaves_the_keyboard_row_behind_in_the_legacy_single_folder_window() {
-        let mut h = Harness::new();
-        h.classic = true;
-        h.st.open_single_folder_window(id(8000));
-        for _ in 0..4 {
-            h.frame(Vec::new());
-        }
-        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
-        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
-        let mut release = ctrl(egui::Key::ArrowDown);
-        if let Event::Key { pressed, .. } = &mut release {
-            *pressed = false;
-        }
-        h.frame(vec![ctrl(egui::Key::ArrowDown)]);
-        h.frame(vec![release]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        let row = window.focus.expect("Ctrl+arrow moved the keyboard's row");
-        assert_ne!(row, id(8001));
-        assert_eq!(window.selection, HashSet::from([id(8001)]), "the folder stays selected");
-        h.frame(vec![enter_key()]);
-        h.frame(vec![enter_release()]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
-        h.frame(vec![key(egui::Key::ArrowDown)]);
-        h.frame(Vec::new());
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert!(!window.selection.contains(&row), "the row of the folder left is not selected");
-        h.frame(vec![delete_key(egui::Modifiers::NONE)]);
-        let window = &h.st.windows.last().expect("single folder window").state;
-        assert!(window.dialog.is_none(), "nothing selected, nothing to delete");
-    }
-
-    /// A clicked item with a folder selected too: Enter goes into the only
-    /// folder the selection reaches, and opens the item, as Firestorm's
-    /// `doToSelected` "open" does each row.
-    #[test]
-    fn enter_goes_into_the_only_folder_selected_beside_a_clicked_item() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.select(id(8001), false);
-        h.click(
-            h.row_in(id(8100), "inventory"),
-            egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            },
-        );
-        assert_eq!(h.st.selected, Some(id(8100)), "the item is the clicked row");
-        assert_eq!(h.st.selection, HashSet::from([id(8001), id(8100)]));
-        let actions = h.frame(vec![enter_key()]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
-        use crate::world::appearance::Action as Wear;
-        assert!(
-            matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, .. })] if *item == id(8100)),
-            "and puts the object on: {} actions",
-            actions.len()
-        );
-    }
-
-    #[test]
-    fn enter_in_the_explorer_keeps_delete_and_paste_in_order() {
-        let mut h = explorer_with_two_folders(800.0);
-        // Delete then Enter in one frame: Delete asks first and Enter waits
-        h.select(id(8001), false);
-        h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, _)) if *ids == vec![id(8001)]));
-        assert_eq!(h.st.browse, id(8000), "Enter waits behind the confirmation");
-        h.st.dialog = None;
-        let mut release = delete_key(Default::default());
-        if let Event::Key { pressed, .. } = &mut release {
-            *pressed = false;
-        }
-        h.frame(vec![release.clone(), enter_release()]);
-
-        // Shift+Delete (Purge, which asks as Delete does out of the Trash) and
-        // Enter in one frame: Enter is dropped, and does not empty the
-        // selection the purge acts on by going into the folder first
-        h.select(id(8001), false);
-        h.frame(vec![purge_key(true), enter_key()]);
-        assert!(
-            matches!(&h.st.dialog, Some(EditDialog::Delete(ids, _)) if *ids == vec![id(8001)]),
-            "Shift+Delete asks for the folder"
-        );
-        assert_eq!(h.st.browse, id(8000), "Enter is dropped behind Shift+Delete");
-        h.st.dialog = None;
-        h.frame(vec![purge_key(false), enter_release()]);
-
-        // with no confirmation Delete goes ahead, and Enter does not open
-        // what is going to the Trash
-        h.prefs.confirm_delete = false;
-        let mut trash = h.world.inventory.folders[&id(8030)].clone();
-        trash.info.id = id(8040);
-        trash.info.parent = id(1);
-        trash.info.type_default = 14;
-        trash.info.name = "Trash".into();
-        h.world.inventory.folders.insert(id(8040), trash);
-        h.world.inventory.folders.get_mut(&id(1)).expect("root").children.push(id(8040));
-        h.world.inventory.generation += 1;
-        h.select(id(8100), false);
-        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(
-            matches!(&actions[..], [InvAction::Delete(_)]),
-            "only the Delete: {} actions, {}",
-            actions.len(),
-            h.st.message
-        );
-        h.frame(vec![release.clone(), enter_release()]);
-
-        // a Delete refused (a protected item) drops the Enter of its frame
-        // too, which would otherwise run after the explorer's folder is no
-        // longer listed
-        h.prefs.protected.insert(id(8100));
-        h.select(id(8100), false);
-        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
-        assert!(h.st.dialog.is_none(), "nothing to confirm");
-        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
-        h.frame(vec![release, enter_release()]);
-        h.prefs.protected.clear();
-        h.prefs.confirm_delete = true;
-
-        // Ctrl+C then Enter in one frame: the copy takes the folder Enter
-        // leaves, then Enter goes into it
-        h.select(id(8001), false);
-        h.frame(vec![Event::Copy, enter_key()]);
-        h.frame(vec![enter_release()]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
-        assert_eq!(h.st.clipboard, vec![id(8001)], "the copy took the folder first");
-        h.st.browse = id(8000);
-        for _ in 0..3 {
-            h.frame(Vec::new());
-        }
-
-        // Enter then Ctrl+V in one frame: the paste goes into the folder
-        // Enter went into
-        h.select(id(8100), false);
-        h.frame(vec![Event::Copy]);
-        h.frame(Vec::new());
-        h.frame(Vec::new());
-        assert_eq!(h.st.clipboard, vec![id(8100)]);
-        h.select(id(8001), false);
-        let actions = h.frame(vec![enter_key(), Event::Paste(id(8100).to_string())]);
-        assert_eq!(h.st.browse, id(8001));
-        let [InvAction::Edit(change)] = &actions[..] else {
-            panic!("one paste, got {} actions", actions.len())
-        };
-        assert!(
-            change.copies.len() == 1 && change.copies[0].parent == id(8001),
-            "pasted into the subfolder"
-        );
-    }
-
-    /// Ctrl+V, Ctrl+C and Enter in one frame keep their order: the paste
-    /// still finds what was copied before, and the copy after it is skipped
-    /// behind the paste's edit, as in every list.
-    #[test]
-    fn enter_in_the_explorer_keeps_paste_before_copy() {
-        let mut h = explorer_with_two_folders(800.0);
-        h.select(id(8100), false);
-        h.frame(vec![Event::Copy]);
-        h.frame(Vec::new());
-        h.frame(Vec::new());
-        assert_eq!(h.st.clipboard, vec![id(8100)]);
-        h.select(id(8001), false);
-        let actions = h.frame(vec![Event::Paste(id(8100).to_string()), Event::Copy, enter_key()]);
-        let [InvAction::Edit(change)] = &actions[..] else {
-            panic!("one paste, got {} actions", actions.len())
-        };
-        assert!(
-            change.copies.len() == 1 && change.copies[0].parent == id(8001),
-            "pasted into the selected folder"
-        );
-        h.frame(vec![enter_release()]);
-        h.frame(Vec::new());
-        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
-        assert_eq!(h.st.clipboard, vec![id(8100)], "the copy is skipped behind the paste");
     }
 
     #[test]
