@@ -3698,7 +3698,11 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         },
         previews: Some(&mut st.previews),
         moderators: st.selected.and_then(|id| w.groups.sessions.get(&id)).map(|s| &s.moderators),
-        translations: Some(&st.translations),
+        translations: st
+            .selected
+            .and_then(|id| st.translations.conversations.get(&id))
+            .is_none_or(|c| c.mode != crate::translate::ConversationMode::Never)
+            .then_some(&st.translations),
     };
     let wash = find::wash(p);
     let current = search.find.as_ref().and_then(|f| f.current_line(view));
