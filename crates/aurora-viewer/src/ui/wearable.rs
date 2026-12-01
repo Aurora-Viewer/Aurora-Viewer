@@ -26,8 +26,6 @@ use uuid::Uuid;
 pub enum Action {
     Save(Option<String>),
     Appearance(super::shape::AppearanceAction),
-    /// A slot of the saved color palette changed: the settings are saved.
-    SettingsChanged,
 }
 
 fn group_label(group: &str) -> &'static str {
@@ -106,13 +104,11 @@ pub fn show(
     st: &mut State,
     images: &HashMap<Uuid, egui::TextureHandle>,
     controls: super::shape::AppearanceControls,
-    colors: &mut super::color_picker::Preferences,
 ) -> Vec<Action> {
     if !st.open {
         return Vec::new();
     }
     let mut actions = Vec::new();
-    let colors_before = colors.clone();
     let mut open = true;
     let mut changed = false;
     let mut cancel = false;
@@ -237,7 +233,7 @@ pub fn show(
                     }
                     ui.horizontal(|ui| {
                         ui.label(aurora_i18n::tr!("wearable-tint"));
-                        if widgets::color_button_with_palette(ui, p, "wearable_tint", &mut color, false, colors).changed() {
+                        if widgets::color_button(ui, p, "wearable_tint", &mut color, false).changed() {
                             for (value, id) in color.into_iter().zip(channels) {
                                 draft.edited.params.insert(id, f32::from(value) / 255.0);
                             }
@@ -395,9 +391,6 @@ pub fn show(
         changed = true;
     }
     st.wanted_images.extend(st.picker.wanted_images.drain());
-    if *colors != colors_before {
-        actions.push(Action::SettingsChanged);
-    }
     if changed {
         st.changed(world);
     }
@@ -488,7 +481,6 @@ mod tests {
                     state,
                     &HashMap::new(),
                     crate::ui::shape::AppearanceControls { camera: true, pose: true },
-                    &mut Default::default(),
                 );
             },
         );

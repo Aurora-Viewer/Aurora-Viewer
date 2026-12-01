@@ -701,7 +701,6 @@ mod tests {
                                 &mut wearable,
                                 &Default::default(),
                                 controls,
-                                &mut Default::default(),
                             ) {
                                 if let super::super::wearable::Action::Appearance(action) = action {
                                     actions.push(action);

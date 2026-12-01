@@ -71,7 +71,7 @@ mod tracks;
 mod unread;
 mod volume;
 mod workspace;
-pub use color::{color_button, color_button_with_palette};
+pub use color::color_button;
 pub use copy_on_click::{copied_feedback, copy_on_click, show_copied};
 pub(crate) use modal_keys::{default_button, enter_pressed};
 pub use pills::{
