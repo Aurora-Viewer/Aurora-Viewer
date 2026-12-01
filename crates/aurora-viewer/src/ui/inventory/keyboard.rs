@@ -38,7 +38,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
-    drop_selection_after_enter(ui, st);
+    drop_selection_after_enter(ui, st, explorer);
     let selected_by_key = select_keys::handle(ui, inv, st, explorer);
     let mut keys = Vec::new();
     ui.input_mut(|input| {
@@ -267,36 +267,44 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// Takes out of this frame's input the keys that move the selection and come
 /// after a plain Enter. LLFolderView handles each key in turn, so Enter acts
 /// on the rows selected when it was pressed; here the selection keys run
-/// while the list draws, before Enter (`clipboard::shortcuts`,
-/// `clipboard::explorer_open`), and would move the rows Enter opens. The
-/// folder Enter goes into is listed from the next frame only, so they are
-/// dropped rather than kept for it.
-pub(super) fn drop_selection_after_enter(ui: &egui::Ui, st: &InventoryUi) {
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() || st.dialog.is_some() {
+/// while the list draws, and the explorer's history keys before it, both
+/// before Enter (`clipboard::shortcuts`, `clipboard::explorer_open`), and
+/// would move the rows Enter opens. The folder Enter goes into is listed
+/// from the next frame only, so they are dropped rather than kept for it. A
+/// Delete in the frame drops that Enter instead (`clipboard::shortcuts`), so
+/// the keys are kept and Delete takes the rows they move to. `explorer`:
+/// a single folder list (`InventoryUi::lists_flat`), which the history's
+/// keys run before it can say.
+pub(super) fn drop_selection_after_enter(ui: &egui::Ui, st: &InventoryUi, explorer: bool) {
+    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() || st.dialog.is_some() || clipboard::deletes_pressed(ui) {
         return;
     }
     let keys = shortcuts::get(ui.ctx());
-    // Esc with a cut pending cancels the cut instead (`select_keys::handle`)
-    let cut = st.cut || st.cut_cancelled;
     ui.input_mut(|input| {
         let Some(enter) = input.events.iter().position(is_enter) else {
             return;
         };
+        let held = input.modifiers;
         let mut at = 0;
         input.events.retain(|event| {
             let after = at > enter;
             at += 1;
-            !after || !moves_selection(&keys, event, cut)
+            !after || !moves_selection(&keys, event, explorer, held)
         });
     });
 }
 
-/// A press that `navigate`, `select_keys::handle` or the Gallery's arrows
-/// act on: arrows (Ctrl+arrow moves the keyboard's row, which Enter reads
-/// too), Home, End, Page Up and Down, Esc, the selection commands and
-/// typed letters. Alt and Cmd arrows go through the history.
-fn moves_selection(keys: &shortcuts::InventoryKeys, event: &egui::Event, cut: bool) -> bool {
+/// A press that moves the selection before Enter, by the rules of the code
+/// that takes it: `navigate`'s and the Gallery's arrows (Shift extends),
+/// `select_keys::handle` (Home, End, Page Up and Down with or without Shift,
+/// Ctrl+Up and Down for the keyboard's row in a single folder list, the
+/// selection commands, typed letters) and the explorer's history (Back,
+/// Forward, Up and the root select the folder left). Esc is not here: a
+/// plain Esc takes the keyboard from the list (egui's focus, `list_filter`),
+/// so that frame's Enter is not read at all.
+fn moves_selection(keys: &shortcuts::InventoryKeys, event: &egui::Event, explorer: bool, held: egui::Modifiers) -> bool {
     use egui::Key;
+    use shortcuts::Command;
     match event {
         egui::Event::Key {
             key,
@@ -305,15 +313,20 @@ fn moves_selection(keys: &shortcuts::InventoryKeys, event: &egui::Event, cut: bo
             modifiers,
             ..
         } => {
-            (matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) && !modifiers.alt && !modifiers.mac_cmd)
-                || (matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown) && modifiers.is_none())
-                || (*key == Key::Escape && modifiers.is_none() && !cut)
-                || matches!(
-                    keys.command(*key, *physical_key, *modifiers),
-                    Some(shortcuts::Command::SelectAll | shortcuts::Command::InvertSelection | shortcuts::Command::ToggleSelection)
-                )
+            let plain = !modifiers.alt && !modifiers.command && !modifiers.ctrl;
+            let ctrl = modifiers.ctrl && !modifiers.alt && !modifiers.shift;
+            let command = keys.command(*key, *physical_key, *modifiers);
+            (matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) && plain)
+                || (matches!(key, Key::ArrowUp | Key::ArrowDown) && ctrl && explorer)
+                || (matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown) && plain)
+                || matches!(command, Some(Command::SelectAll | Command::InvertSelection))
+                || (explorer
+                    && matches!(
+                        command,
+                        Some(Command::ToggleSelection | Command::Back | Command::Forward | Command::Up | Command::Root)
+                    ))
         }
-        egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
+        egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_)) => !held.command && !held.ctrl && !held.alt,
         _ => false,
     }
 }

@@ -605,7 +605,7 @@ fn clipboard_before_enter(ui: &mut egui::Ui) -> Vec<egui::Event> {
 
 /// Whether this frame holds a Delete or a Shift+Delete (Purge) for the
 /// list, which go first and drop that frame's Enter (`shortcuts`).
-fn deletes_pressed(ui: &egui::Ui) -> bool {
+pub(super) fn deletes_pressed(ui: &egui::Ui) -> bool {
     super::delete::pressed(ui)
         || super::shortcuts::pressed(ui, super::shortcuts::Command::Purge)
         || (purge_cut(ui) && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Cut))))
@@ -2154,35 +2154,70 @@ mod tests {
     }
 
     fn ctrl(key: egui::Key) -> Event {
+        key_with(
+            key,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    fn key_with(key: egui::Key, modifiers: egui::Modifiers) -> Event {
         Event::Key {
             key,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: egui::Modifiers {
-                ctrl: true,
-                command: true,
-                ..Default::default()
-            },
+            modifiers,
         }
     }
 
-    /// The keys that move the selection run while the list draws, before
-    /// Enter: one pressed after Enter in the same frame is dropped, so Enter
-    /// goes into the folder selected when it was pressed and opens nothing
-    /// else. A paste after it still lands in that folder
-    /// (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
+    /// The keys that move the selection run while the list draws, and the
+    /// history's before it, both before Enter: one pressed after Enter in the
+    /// same frame is dropped, so Enter goes into the folder selected when it
+    /// was pressed and opens nothing else. A paste after it still lands in
+    /// that folder (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
     #[test]
     fn keys_after_enter_leave_its_folder_in_the_explorer() {
-        let keys = [
+        let shift = egui::Modifiers::SHIFT;
+        let mut keys = vec![
             key(egui::Key::ArrowUp),
             key(egui::Key::ArrowDown),
+            key_with(egui::Key::ArrowUp, shift),
+            key_with(egui::Key::ArrowDown, shift),
             key(egui::Key::Home),
             key(egui::Key::End),
+            key(egui::Key::PageUp),
             key(egui::Key::PageDown),
+            key_with(egui::Key::Home, shift),
+            key_with(egui::Key::End, shift),
+            key_with(egui::Key::PageUp, shift),
+            key_with(egui::Key::PageDown, shift),
             Event::Text("a".into()),
+            Event::Ime(egui::ImeEvent::Commit("a".into())),
             ctrl(egui::Key::A),
+            // Invert Selection
+            key_with(
+                egui::Key::A,
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
         ];
+        if !cfg!(target_os = "macos") {
+            // Ctrl+Space toggles the row; Backspace and Alt+Up go up and
+            // select the folder left (`aurora::history`)
+            keys.extend([
+                ctrl(egui::Key::Space),
+                key(egui::Key::Backspace),
+                key_with(egui::Key::ArrowUp, egui::Modifiers::ALT),
+            ]);
+        }
         for after in keys {
             let mut h = explorer_with_two_folders(800.0);
             h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
@@ -2215,7 +2250,8 @@ mod tests {
     #[test]
     fn an_arrow_after_enter_leaves_its_folder_in_the_legacy_single_folder_window() {
         for after in [key(egui::Key::ArrowUp), key(egui::Key::ArrowDown)] {
-            let mut h = Harness::new();
+            // a folder above the one selected, for Up to move to
+            let mut h = explorer_with_two_folders(800.0);
             h.classic = true;
             h.st.open_single_folder_window(id(8000));
             for _ in 0..4 {
@@ -2227,6 +2263,39 @@ mod tests {
             h.frame(Vec::new());
             let window = &h.st.windows.last().expect("single folder window").state;
             assert_eq!(window.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
+        }
+    }
+
+    /// A Delete in the frame drops its Enter (`shortcuts`), so the keys
+    /// between them are kept: Delete asks for the rows they moved to, as it
+    /// does with no Enter.
+    #[test]
+    fn a_delete_after_enter_asks_for_the_rows_the_keys_moved_to() {
+        for start in [8001, 8100] {
+            for between in [key(egui::Key::ArrowDown), key(egui::Key::End), ctrl(egui::Key::A)] {
+                let asked = |enter: bool| {
+                    let mut h = explorer_with_two_folders(800.0);
+                    h.click(h.row_in(id(start), "inventory"), egui::Modifiers::NONE);
+                    let mut events = if enter { vec![enter_key()] } else { Vec::new() };
+                    events.extend([between.clone(), delete_key(Default::default())]);
+                    h.frame(events);
+                    assert_eq!(h.st.browse, id(8000), "{start} {between:?}: Delete drops the Enter");
+                    match &h.st.dialog {
+                        Some(EditDialog::Delete(ids, _)) => ids.clone(),
+                        _ => panic!("{start} {between:?}: Delete asks"),
+                    }
+                };
+                let without = asked(false);
+                assert!(
+                    !without.contains(&id(start)) || without.len() > 1,
+                    "{start} {between:?}: the key moves"
+                );
+                assert_eq!(
+                    asked(true),
+                    without,
+                    "{start} {between:?}: Delete asks for the rows the key moved to"
+                );
+            }
         }
     }
 
