@@ -5114,6 +5114,7 @@ build-land-region-does-not-allow-terraforming = { "В регионе " }{ $value
 world-groups-the-session-was-closed = Сеанс закрыт{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Среди выбранных предметов есть предмет без права копирования.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Среди выбранных предметов есть защищённый или надетый предмет.
+world-inventory-actions-the-selection-contains-a-protected-item = Выделение содержит защищённый предмет.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Среди выбранных предметов есть защищённый, системный или надетый предмет.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Выбранные предметы превышают лимиты Marketplace.
 inventory-operations-the-selection-is-empty-or-too-large = Ничего не выбрано или выбрано слишком много предметов.

@@ -4967,6 +4967,7 @@ build-land-region-does-not-allow-terraforming = { "區域 " }{ $value0 }{ " 不�
 world-groups-the-session-was-closed = 對話已關閉{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = 所選內容包含不可複製的項目。
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = 所選內容包含受保護或已穿戴的項目。
+world-inventory-actions-the-selection-contains-a-protected-item = 所選內容包含受保護的項目。
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = 所選內容包含受保護、系統或已穿戴的項目。
 world-inventory-actions-the-selection-exceeds-marketplace-limits = 所選內容超出市場限制。
 inventory-operations-the-selection-is-empty-or-too-large = 所選內容為空或過大。

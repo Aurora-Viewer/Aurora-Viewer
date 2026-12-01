@@ -4979,6 +4979,7 @@ build-land-region-does-not-allow-terraforming = { "" }{ $value0 }{ " bölgesi ar
 world-groups-the-session-was-closed = Oturum kapatıldı{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Seçim kopyalanamayan bir öğe içeriyor.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Seçim korunan veya giyilen bir öğe içeriyor.
+world-inventory-actions-the-selection-contains-a-protected-item = Seçim korumalı bir öğe içeriyor.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Seçim korunan, sistem veya giyilen bir öğe içeriyor.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Seçim Pazaryeri sınırlarını aşıyor.
 inventory-operations-the-selection-is-empty-or-too-large = Seçim boş veya çok büyük.

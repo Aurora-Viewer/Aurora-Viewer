@@ -5071,6 +5071,7 @@ build-land-region-does-not-allow-terraforming = { "Region " }{ $value0 }{ " nie 
 world-groups-the-session-was-closed = Sesja została zamknięta{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Zaznaczenie zawiera przedmiot bez prawa kopiowania.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Zaznaczenie zawiera przedmiot chroniony lub noszony.
+world-inventory-actions-the-selection-contains-a-protected-item = Zaznaczenie zawiera chroniony element.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Zaznaczenie zawiera przedmiot chroniony, systemowy lub noszony.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Zaznaczenie przekracza limity Marketplace.
 inventory-operations-the-selection-is-empty-or-too-large = Zaznaczenie jest puste lub zbyt duże.

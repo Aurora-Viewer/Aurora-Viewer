@@ -5477,6 +5477,7 @@ build-land-region-does-not-allow-terraforming = { "Region " }{ $value0 }{ " does
 world-groups-the-session-was-closed = The session was closed{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = The selection contains a no-copy item.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = The selection contains a protected or worn item.
+world-inventory-actions-the-selection-contains-a-protected-item = The selection contains a protected item.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = The selection contains a protected, system or worn item.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = The selection exceeds Marketplace limits.
 inventory-operations-the-selection-is-empty-or-too-large = The selection is empty or too large.
