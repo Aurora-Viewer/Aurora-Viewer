@@ -833,9 +833,97 @@ fn demo_end(code: u32) -> ! {
     }
 }
 
+/// The end of `main`, once [`finished`] has marked the session. On Linux
+/// the process ends here, without the exit handlers the libraries
+/// registered: the NVIDIA driver's own (libGLX_nvidia) takes a lock to tear
+/// its state down while its shader compiler's threads may still run, and
+/// one of them crashed there in demo quits (SIGSEGV in libnvidia-gpucomp,
+/// the main thread in that handler), after the session was marked closed.
+/// What `exit` would still do for us is done first: Rust's and C's output
+/// flushed, an error printed as `main` returning it prints it, exit code 1.
+/// Firestorm ends its fast quit the same way (`_exit` in
+/// LLAppViewer::fastQuit). Elsewhere the result goes back to `main`.
+pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let code = match &result {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("Error: {error:?}");
+                1
+            }
+        };
+        let _ = std::io::stdout().flush();
+        // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
+        // the process at once, and nothing of it runs afterwards.
+        unsafe {
+            libc::fflush(std::ptr::null_mut());
+            libc::_exit(code);
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `end_process` runs in a test process of its own, which gets the
+    /// way to end in this variable: `ok`, `error`, or `exit` (the
+    /// standard exit, the check that the exit handler would have run).
+    #[cfg(target_os = "linux")]
+    const END_ALONE: &str = "AURORA_TEST_END_ALONE";
+
+    /// The end of `main` on Linux: the exit handler registered in the
+    /// process never runs, the output written before it (Rust's, unended
+    /// line included, and C's, held in its buffer by the pipe) is all there,
+    /// and an error ends with `main`'s own line and exit code 1.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_main_skips_the_exit_handlers_and_keeps_the_output() {
+        extern "C" fn handler() {
+            const RAN: &[u8] = b"the exit handler ran\n";
+            // SAFETY: writes the bytes of a static string to stdout.
+            unsafe { libc::write(1, RAN.as_ptr().cast(), RAN.len()) };
+        }
+        if let Ok(mode) = std::env::var(END_ALONE) {
+            // SAFETY: a handler with the ABI atexit expects, for this process.
+            unsafe { libc::atexit(handler) };
+            print!("Rust output, no line end");
+            // SAFETY: a string literal with no conversion in it.
+            unsafe { libc::printf(c"C output\n".as_ptr()) };
+            if mode == "exit" {
+                let _ = std::io::stdout().flush();
+                std::process::exit(3);
+            }
+            let result = if mode == "error" {
+                Err(anyhow::anyhow!("the event loop failed"))
+            } else {
+                Ok(())
+            };
+            let _ = end_process(result);
+            unreachable!("end_process returned");
+        }
+        let path = format!("{}::the_end_of_main_skips_the_exit_handlers_and_keeps_the_output", module_path!());
+        let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        for (mode, code, handler_ran) in [("exit", 3, true), ("ok", 0, false), ("error", 1, false)] {
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(END_ALONE, mode)
+                .output()
+                .expect("the test binary starts");
+            let out = String::from_utf8_lossy(&run.stdout);
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
+            assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
+            assert!(out.contains("C output"), "{mode}: {out}");
+            assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
+            assert_eq!(err.contains("Error: the event loop failed"), mode == "error", "{mode}: {err}");
+        }
+    }
 
     #[test]
     fn overlay_hook_loss_snapshot_is_private_to_known_names_and_keeps_the_first_loss() {
