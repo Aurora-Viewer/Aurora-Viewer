@@ -7368,7 +7368,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>` | Size of the Appearance window in the Appearance demo |
 | `AURORA_DEMO_OUTFIT_RESTORE=warm\|cold` | The outfit's attachments restored at login against a region that puts part of it back by itself |
 | `AURORA_DEMO_AVATAR_CACHE=1` | Avatars drawn from the cache until the region sends them: Violet Wolf's look and worn objects; ours with `AURORA_DEMO_OUTFIT_RESTORE` |
-| `AURORA_DEMO_WORN_COMPLETE=1` | An avatar missing three listed objects, which come once everything is asked for |
+| `AURORA_DEMO_WORN_COMPLETE=1\|<n>` | An avatar missing three listed objects, which come once everything is asked for |
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor and permission scenarios |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
@@ -12474,7 +12474,10 @@ avatar" on someone else makes the same request for at least 20 s.
 and three that come 3 s after they are asked for. Expected in the log, after
 10 s: `1 within the draw distance, 3 objects missing, everything asked of 1
 region(s)`, then, 8 s later or so, `request over, 1 avatars, … 0 objects
-still missing`.
+still missing, looked at in <x> ms at most` (the longest of the looks made
+once a second while it lasted). With a number (`=40000`), as many prims are
+added high above: what the looks take in a region of that many, with
+`AURORA_DEMO_CROWD` for the avatars.
 
 **`AURORA_DEMO_WORN_TRACE=1`** (with `AURORA_WORN_TRACE=1`): Violet Wolf's
 list names its two objects and four missing ones. Expected in the log after

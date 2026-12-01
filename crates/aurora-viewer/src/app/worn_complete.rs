@@ -183,6 +183,8 @@ pub(super) struct WornComplete {
     first: HashMap<Uuid, Instant>,
     request: Option<Request>,
     ended: Option<Instant>,
+    /// The longest look of the current request, for the log.
+    slowest: Duration,
 }
 
 /// `AURORA_WORN_COMPLETE=0`: nothing is asked for, to compare.
@@ -397,29 +399,38 @@ impl App {
             self.interest_list.everything(),
             now,
         );
+        awaited.extend(state.awaited(&near, now));
+        state.slowest = state.slowest.max(now.elapsed());
         match change {
-            Some(Change::Started { avatars, missing }) => log::info!(
-                "avatars without what they wear: {avatars} within the draw distance, {missing} objects missing, everything asked of {} region(s)",
-                state.regions().len()
-            ),
+            Some(Change::Started { avatars, missing }) => {
+                state.slowest = Duration::ZERO;
+                log::info!(
+                    "avatars without what they wear: {avatars} within the draw distance, {missing} objects missing, everything asked of {} region(s)",
+                    state.regions().len()
+                );
+            }
             Some(Change::Ended { avatars, missing, prims }) => {
                 log::info!(
-                    "avatars without what they wear: request over, {avatars} avatars, {prims} worn prims, {missing} objects still missing"
+                    "avatars without what they wear: request over, {avatars} avatars, {prims} worn prims, {missing} objects still missing, looked at in {:.2} ms at most",
+                    state.slowest.as_secs_f64() * 1e3
                 );
             }
             None => {}
         }
-        awaited.extend(state.awaited(&near, now));
         self.scene.set_awaited(awaited);
         self.worn_complete = state;
     }
 
     /// AURORA_DEMO_WORN_COMPLETE=1: Violet Wolf's list names its two objects
-    /// and three that come 3 s after everything is asked (docs/TESTING.md).
+    /// and three that come 3 s after everything is asked; =<n>: and n prims
+    /// high above, for how long the looks take (docs/TESTING.md).
     fn demo_worn_complete(&mut self) {
-        if !self.demo || std::env::var_os("AURORA_DEMO_WORN_COMPLETE").is_none() {
+        if !self.demo {
             return;
         }
+        let Ok(arg) = std::env::var("AURORA_DEMO_WORN_COMPLETE") else {
+            return;
+        };
         let wolf = crate::demo::wolf_attachments(false);
         let Some(first) = wolf.first() else { return };
         let missing: Vec<aurora_net::objects::ObjectUpdate> = (0u32..3)
@@ -438,6 +449,23 @@ impl App {
             look.attachments = wolf.iter().chain(&missing).map(|o| (o.full_id, 5)).collect();
             let _ = self.world.apply(NetEvent::Appearance(look));
             log::info!("demo worn complete: {} of Violet Wolf's objects are missing", missing.len());
+            let many = arg.parse().unwrap_or(0).min(100_000);
+            if many > 1 {
+                let objects = (0..many)
+                    .map(|n: u32| {
+                        let mut o = first.clone();
+                        o.full_id = Uuid::from_u128(0xD0D1_0000_0000 + u128::from(n));
+                        o.local_id = 1_000_000 + n;
+                        o.parent_id = 0;
+                        o.state = 0;
+                        o.position = glam::Vec3::new(128.0, 128.0, 4000.0);
+                        o
+                    })
+                    .collect();
+                let handle = self.world.main_region.unwrap_or_default();
+                self.world.apply(NetEvent::ObjectUpdates { handle, objects });
+                log::info!("demo worn complete: {many} prims high above");
+            }
         }
         let now = Instant::now();
         let due = |r: &Request| now.saturating_duration_since(r.since) >= Duration::from_secs(3);
