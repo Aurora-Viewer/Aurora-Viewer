@@ -106,12 +106,12 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
         let mut edges = Vec::new();
         let mut handles = Vec::new();
         let mut center = None;
-        let output = ctx.run_ui(Default::default(), |ui| {
+        let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
             let mut p = draw::Painter3d::new(ui.painter().clone(), cam, crate::theme::Theme::default().palette());
             cache.draw(&p, world, &scene, &[(root, true)], false);
             manip::Manip::default().draw(&mut p, world, &settings, &[key], true, EditMode::Move, now);
             p.flush();
-        });
+        }));
         for s in output.shapes {
             match s.shape {
                 Shape::LineSegment { points, stroke } if stroke.color == silhouette::color(true) => edges.extend(points),
