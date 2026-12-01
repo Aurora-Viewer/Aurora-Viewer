@@ -15497,6 +15497,11 @@ impl App {
             for event in crate::demo::freeze_world::events(self.frame_count) {
                 self.world.apply(event);
             }
+            if crate::demo::freeze_world::teleport_at(self.frame_count) {
+                let to = self.world.agent.position + crate::demo::freeze_world::TELEPORT_BY;
+                self.teleport_to_location(aurora_i18n::tr!("common-aurora-demo").into(), to);
+                log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
+            }
         }
         if self.demo && crate::demo::seat_kill::on() {
             for event in crate::demo::seat_kill::events(self.frame_count) {
