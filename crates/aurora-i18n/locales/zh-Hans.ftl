@@ -88,8 +88,8 @@ anim-couple-face = 面对面
 anim-couple-face-tip = 让人物 B 站在您前方半米处并面向您
 anim-couple-reset-place = 重置位置
 anim-timeline-keys-selected = { $count ->
-    [one] 已选 { $count } 个关键帧：拖动可移动，Del键删除，右键或 Esc 取消选择
-   *[other] 已选 { $count } 个关键帧：拖动一个即可全部移动，Ctrl+C 复制，Del键删除，右键或 Esc 取消选择
+    [one] 已选 { $count } 个关键帧：拖动可移动，Del 键删除，右键或 Esc 取消选择
+   *[other] 已选 { $count } 个关键帧：拖动一个即可全部移动，Ctrl+C 复制，Del 键删除，右键或 Esc 取消选择
     }
 anim-edit-shortcut-play = 播放或暂停
 anim-edit-shortcut-rewind = 回到开头（Home）
@@ -201,7 +201,7 @@ joystick-gamepad-invert-horizontal = 反转水平相机移动
 joystick-gamepad-invert-horizontal-hint = 反转左右环绕与转动方向。
 joystick-gamepad-invert-vertical = 反转垂直相机移动
 joystick-gamepad-invert-vertical-hint = 上下推动右摇杆时反转相机俯仰。
-joystick-spacemouse = 3D鼠标
+joystick-spacemouse = 3D 鼠标
 joystick-avatar-enabled = 控制化身
 joystick-flycam-enabled = 允许飞行相机
 joystick-flycam = 摇杆飞行相机
@@ -1299,11 +1299,11 @@ import-share-group = 与群组分享
 import-permissions-group = 群组
 import-permissions-everyone = 所有人可复制
 import-everyone-copy = 所有人可复制
-import-total = 总费用：{ $cost }L$
+import-total = 总费用：{ $cost } L$
 import-upload = 导入
 import-cancel-remaining = 取消剩余
 import-confirm-title = 确认导入
-import-confirm-price = 这些导入将花费 L${ $cost }。
+import-confirm-price = 这些导入将花费 { $cost } L$。
 import-confirm-sound-pieces = { $count ->
     [one] 将上传 1 段音频。
    *[other] 将上传 { $count } 段音频。
@@ -1312,18 +1312,18 @@ import-confirm-shared-textures = 共享纹理只会被上传一次。
 import-price-unavailable = 价格不可用；请先登录再上传。
 import-insufficient-balance = 您的余额不足以完成此导入。
 import-upload-payment-title = 上传
-import-upload-payment = 您支付了{ $cost }L$用于上传。
+import-upload-payment = 您支付了 { $cost } L$ 用于上传。
 import-quick-textures = { $count ->
-    [one] 导入 1 张纹理，花费{ $cost }L$？
-   *[other] 导入 { $count } 张纹理，花费{ $cost }L$？
+    [one] 导入 1 张纹理，花费 { $cost } L$？
+   *[other] 导入 { $count } 张纹理，花费 { $cost } L$？
 }
 import-quick-materials = { $count ->
-    [one] 导入 1 个材质，花费{ $cost }L$？
-   *[other] 导入 { $count } 个材质，花费{ $cost }L$？
+    [one] 导入 1 个材质，花费 { $cost } L$？
+   *[other] 导入 { $count } 个材质，花费 { $cost } L$？
 }
 import-quick-sounds = { $count ->
-    [one] 导入 1 个声音，花费{ $cost }L$？
-   *[other] 导入 { $count } 个声音，花费{ $cost }L$？
+    [one] 导入 1 个声音，花费 { $cost } L$？
+   *[other] 导入 { $count } 个声音，花费 { $cost } L$？
 }
 import-quick-textures-size = { $count ->
     [one] 此纹理可按 2048 × 2048 导入。请选择尺寸：
@@ -1333,7 +1333,7 @@ import-quick-materials-size = { $count ->
     [one] 此材质的图像可按 2048 × 2048 导入。请选择尺寸：
    *[other] 这 { $count } 个材质中有图像可按 2048 × 2048 导入。请选择尺寸：
 }
-import-quick-size-choice = { $size } 像素 · { $cost }L$
+import-quick-size-choice = { $size } 像素 · { $cost } L$
 import-quick-free-full-size = 免费图像按 2048 × 2048 上传且不再询问
 import-quick-free-full-size-help = “导入纹理”与“导入材质”仅在上传需要 L$ 时才询问选择 1024 或 2048。
 import-invalid-request = 请检查文件名、文件夹与设置。
@@ -1351,9 +1351,9 @@ import-invalid-response = 服务器返回了无效的上传响应。
 import-unknown-outcome = 上传结果不确定。重试前请检查库存。
 import-unverified = 上传已完成，但无法校验该项目。重试前请刷新库存。
 import-price-changed = 价格已变更。再次确认前请检查新价格。
-import-new-price = 价格现为{ $cost }L$。请重新加载文件并确认此新价格。
+import-new-price = 价格现为 { $cost } L$。请重新加载文件并确认此新价格。
 import-resume = 继续处理剩余文件
-import-paid = 上传费用：{ $cost }L$。
+import-paid = 上传费用：{ $cost } L$。
 import-local-live = 自动刷新
 import-log = 日志与警告
 import-preview = 预览
@@ -1548,7 +1548,7 @@ inventory-redo-empty = 没有可重做的操作。
 inventory-undo-dropped = 上一步的项目已移动或不存在：该步已丢弃。再次撤销可处理前一步。
 inventory-redo-dropped = 下一步的项目已移动或不存在：该步已丢弃。再次重做可处理后一步。
 inventory-undo-folder-not-empty = 那个新文件夹中含有之后放入的项目：请先移出，或自行删除该文件夹。
-inventory-undo-kept-out = 这些项目现在在当前离线装扮或市场挂售中：请到那里修改。
+inventory-undo-kept-out = 这些项目现在位于当前装扮或市场挂售中：请到那里修改。
 inventory-restore-to = 恢复到“{ $folder }”
 inventory-restore-to-origins = 恢复到各自文件夹
 inventory-purge-no-undo = 撤销无法把它们找回。
@@ -1763,7 +1763,7 @@ ao-fetch-failed = 无法加载动画文件夹。请重新加载 AO 以重试。
 ao-protected = 此库存文件夹受保护，不可更改。
 ao-command-on = AO 已启用。
 ao-command-off = AO 已禁用。
-ao-command-help = 启用/禁用 AO；坐下会切换“覆盖坐下”设置
+ao-command-help = 启用/禁用 AO； sit 会切换“覆盖坐下”设置
 ao-demo-folder = 演示 AO 动画
 ao-standing = 站立
 ao-walking = 行走
@@ -2082,7 +2082,7 @@ bug-demo-steps = 打开离线演示并查看各面板。
 bug-demo-expected = 纹理应完成加载。
 bug-demo-actual = 一个面板一直呈灰色。这是示例报告，并非真实缺陷。
 attachment-point = 附着点 { $point }
-font-sample = 0123456789 · éèàçù · ÆŒ · “引号” · L$ 1 250
+font-sample = 0123456789 · éèàçù · ÆŒ · “引号” · 1 250 L$
 number-decimal-separator = .
 number-thousands-separator = ,
 profile-date = { $year }/{ $month }/{ $day }
@@ -2195,7 +2195,7 @@ keybinds-numpad-4 = .（小键盘）
 keybinds-numpad-5 = /（小键盘）
 ui-options-0-hide-avatar-names = 0 = 隐藏化身名称
 ui-options-0-no-chat-bubbles-above-the-chat-bar = 0 = 聊天栏上方不显示聊天气泡
-demo-1-violet-wolf-0-2-spam-box-0-0 = { "1 " }{ $value0 }{ " Violet Wolf|0\u000A2 " }{ $value1 }{ " 垃圾信息盒|0\u000A0 " }{ $value2 }{ " 广告牌|\u000A0 " }{ $value3 }{ " 群组：" }{ $value4 }{ "|\u000A" }
+demo-1-violet-wolf-0-2-spam-box-0-0 = { "1 " }{ $value0 }{ " Violet Wolf|0\u000A2 " }{ $value1 }{ " 垃圾信息盒|0\u000A0 " }{ $value2 }{ " 广告牌|\u000A0 " }{ $value3 }{ " Group:" }{ $value4 }{ "|\u000A" }
 ui-land-dialogs-1-set-a-price = 1. 设置价格：
 build-ui-general-127-bytes-maximum = 最多 127 字节。
 ui-land-dialogs-2-sell-the-land-to = 2. 将土地出售给：
@@ -2204,7 +2204,7 @@ build-ui-general-63-characters-maximum-printable-ascii-excluding = 最多 63 个
 demo-game-table-current-game-category-8-players-select-a = { "==== 游戏桌 ====\u000A\u000A当前游戏类别：\"8 名玩家\"\u000A\u000A请选择游戏" }
 world-inventory-demo-a-personal-folder = A — 个人文件夹
 ui-land-dialogs-warning-all-sales-are-final = 警告：所有交易均不可撤销。
-ui-land-dialogs-warning-clicking-sell-to-anyone-makes-your-land-available = { "警告：单击“向任何人出售”会让您的土地对全体 Second Life 社区开放，包括本区域之外的人。\u000A\u000A所选 " }{ $value0 }{ " 平方米土地正在出售。您的报价为 L$ " }{ $price }{ "，买家将是 " }{ $name }。
+ui-land-dialogs-warning-clicking-sell-to-anyone-makes-your-land-available = { "警告：单击“向任何人出售”会让您的土地对全体 Second Life 社区开放，包括本区域之外的人。\u000A\u000A所选 " }{ $value0 }{ " 平方米土地正在出售。您的报价为" }{ $price }{ "L$，买家将是 " }{ $name }。
 build-land-lower = 降低
 build-ui-floaters-abandon = 放弃
 build-ui-floaters-abandon-this-parcel-it-will-return-to-the-region = 放弃此地块？它将归还给区域所有者。
@@ -2241,7 +2241,7 @@ ui-context-buy-access = 购买通行权
 ui-land-general-buy-a-pass = 购买通行证
 ui-land-pass-own-land = 您拥有此地块：无需通行证即可进入。
 ui-land-pass-not-sold = 此地块不出售通行证。
-ui-land-pass-banned = 您已被此地块屏蔽：无法为其购买通行证。
+ui-land-pass-banned = 您已被此地块封锁：无法为其购买通行证。
 ui-object-actions-buy-a-copy = 购买副本
 ui-land-general-acquired = 获取时间：
 ui-inventory-properties-acquired-on = 获取于：
@@ -2249,22 +2249,22 @@ ui-inventory-properties-creator-unknown-multiple = （未知 / 多个）
 ui-inventory-properties-creator-unknown-multiple-hint = 模拟主机未提供此项目的创造者：由多位居民分别制作部件的物件没有创造者。
 world-groups-action-denied = 操作被拒绝
 world-groups-error-while-moderating = 管理时出错。
-world-ban-all-title = 群组屏蔽
+world-ban-all-title = 群组封锁
 world-ban-all-started = { $count ->
-    [one] 正在更新 { $name } 在 { $count } 个群组中的屏蔽清单。完成后会给出报告。
-   *[other] 正在逐个更新 { $name } 在 { $count } 个群组中的屏蔽清单。完成后会给出报告。
+    [one] 正在更新 { $name } 在 { $count } 个群组中的封锁清单。完成后会给出报告。
+   *[other] 正在逐个更新 { $name } 在 { $count } 个群组中的封锁清单。完成后会给出报告。
 }
 world-ban-all-report =
     { $count ->
-        [one] { $name } 已在 { $done } 个群组中被屏蔽，共 { $count } 个。
-       *[other] { $name } 已在 { $done } 个群组中被屏蔽，共 { $count } 个。
+        [one] { $name } 已在 { $done } 个群组中被封锁，共 { $count } 个。
+       *[other] { $name } 已在 { $done } 个群组中被封锁，共 { $count } 个。
     }
-    已屏蔽：{ $succeeded }
+    已封锁：{ $succeeded }
     失败：{ $failed }
 world-unban-all-report =
     { $count ->
-        [one] 已解除 { $name } 在 { $done } 个群组中的屏蔽，共 { $count } 个。
-       *[other] 已解除 { $name } 在 { $done } 个群组中的屏蔽，共 { $count } 个。
+        [one] 已解除 { $name } 在 { $done } 个群组中的封锁，共 { $count } 个。
+       *[other] 已解除 { $name } 在 { $done } 个群组中的封锁，共 { $count } 个。
     }
     已解除：{ $succeeded }
     失败：{ $failed }
@@ -2554,6 +2554,9 @@ dlss-update-failed-title = NVIDIA DLSS 未更新
 dlss-update-logout = 重启会先让您退出世界。
 dlss-update-restart = 立即重启
 dlss-update-later = 稍后
+ui-options-fsr-fg = FSR 帧生成
+ui-options-fsr-fg-help = AMD FidelityFX 插帧技术：屏幕显示帧数最高可翻倍（开启垂直同步时，实际渲染帧率会稳定在刷新率的一半）。该功能会增加约半帧延迟，快速移动或新生成的粒子可能会出现画面伪影。VR 模式及拍照时不会启用。
+ui-options-fsr-fg-needs = FSR 帧生成需要在“抗锯齿”中选择 TAA 或 FSR 3.1。
 ui-options-specular-aa = 高光抗锯齿
 ui-options-specular-aa-help = 相机移动时，在表面变化快于一个像素处加宽高光，从而抑制细小亮高光的闪烁（细微浮雕、金属、亮泽头发）。几乎无消耗
 ui-options-transparency = 透明度
@@ -3653,7 +3656,7 @@ ui-options-font-style-bold = 粗体
 ui-options-font-style-italic = 斜体
 ui-options-font-style-bold-italic = 粗斜体
 ui-options-show-you = 用“(您)”代替您的名字
-ui-options-show-you-hint = 您在对话中的消息署名“(你)”，您的表情动作也以此开头。聊天记录中的行仍显示您的名字，其他人也始终能看到。
+ui-options-show-you-hint = 您在对话中的消息署名“(您)”，您的表情动作也以此开头。聊天记录中的行仍显示您的名字，其他人也始终能看到。
 ui-options-system-brackets = 为系统消息加方括号
 ui-options-system-brackets-hint = 对话中来自查看器与服务器的消息（如已发送的瞬间传送邀请）以方括号显示：[瞬间传送邀请已发送给 …]。
 common-copy = 复制
@@ -4047,8 +4050,8 @@ content-perms-demo-pebble = 鹅卵石盒
 content-perms-demo-stack = 木箱堆
 build-ui-floaters-content-permissions-sent = 内容权限已发送。
 ui-inventory-dialogs-duration-s = { "时长：" }{ $value0 }s
-ui-land-dialogs-ban-duration = 屏蔽时长
-ui-land-dialogs-ban-duration-2 = 屏蔽时长：
+ui-land-dialogs-ban-duration = 封锁时长
+ui-land-dialogs-ban-duration-2 = 封锁时长：
 ui-land-environment-day-length-hours = 昼夜时长（小时）
 ui-options-chat-bubble-duration = 聊天气泡时长
 ui-options-chat-console-max-lines = 聊天栏上方最多显示行数
@@ -5277,7 +5280,7 @@ inspect-owners-word = 位所有者
 inspect-triangles-word = 个三角面
 inspect-made-of = { $count } / { $all } 个项目
 inspect-kilobytes = { $n } KB
-inspect-linkset-order = { $count }，按链接集顺序
+inspect-linkset-order = { $count }，按链接组顺序
 inspect-reset-columns = 重置列
 inspect-by-creators = { $count ->
     [one] { $items }，来自 1 位创造者
@@ -5360,7 +5363,7 @@ ui-sound-experience-question = 新体验许可
 ui-sound-invalid-operation = 无效操作
 ui-sound-movelock-toggle = 移动锁定开 / 关
 world-mod-invitation-to-join-a-group = 加入群组的邀请
-world-notifications-group-fee = 入群费：{$fee }L$
+world-notifications-group-fee = 入群费：{$fee } L$
 ui-context-invite-to-group = 邀请加入群组
 ui-contacts-invite = 邀请…
 ui-contacts-invite-help = 邀请居民加入此群组
@@ -5657,7 +5660,7 @@ inventory-give-protected = 此项目位于受保护的库存文件夹中。
 inventory-give-take-off-first = 请先脱下此项目再给予。
 inventory-give-transfer-required = 没有转让权限，无法给予此项目。
 inventory-give-trash = 请先从垃圾桶恢复此项目再给予。
-inventory-give-use-original = 请给予原始项目或文件夹，而非其链接。
+inventory-give-use-original = 请给予原始项目或文件夹，而非其联结。
 ui-inventory-dialogs-no-copy-one-resident = 不可复制的项目一次只能给予一位居民。
 ui-inventory-dialogs-not-given = { $count ->
     [one] { $number } 个项目无法给予，将被排除。
@@ -5986,16 +5989,16 @@ ui-chat-moderator-options = 管理员选项
 ui-chat-eject-from-group = 从群组踢出
 ui-chat-allow-text-chat = 允许文字聊天
 ui-chat-forbid-text-chat = 禁止文字聊天
-ui-chat-ban-member = 屏蔽成员
-ui-chat-ban-from-all-groups = 从我的所有群组屏蔽
-ui-chat-unban-from-all-groups = 从我的所有群组解除屏蔽
+ui-chat-ban-member = 封锁成员
+ui-chat-ban-from-all-groups = 从我的所有群组封锁
+ui-chat-unban-from-all-groups = 从我的所有群组解除封锁
 ui-chat-ban-from-all-groups-confirm = { $count ->
-    [one] 您即将把 { $name } 从您唯一可管理屏蔽清单的群组中屏蔽：
-   *[other] 您即将把 { $name } 从您可管理屏蔽清单的全部 { $count } 个群组中屏蔽：
+    [one] 您即将把 { $name } 从您唯一可管理封锁清单的群组中封锁：
+   *[other] 您即将把 { $name } 从您可管理封锁清单的全部 { $count } 个群组中封锁：
 }
 ui-chat-unban-from-all-groups-confirm = { $count ->
-    [one] 您即将解除 { $name } 在您唯一可管理屏蔽清单的群组中的屏蔽：
-   *[other] 您即将解除 { $name } 在您可管理屏蔽清单的全部 { $count } 个群组中的屏蔽：
+    [one] 您即将解除 { $name } 在您唯一可管理封锁清单的群组中的封锁：
+   *[other] 您即将解除 { $name } 在您可管理封锁清单的全部 { $count } 个群组中的封锁：
 }
 common-moderate = 适度成人
 ui-worldmap-moderate = 适度成人
@@ -6346,7 +6349,7 @@ demo-land-aurora-viewer-s-offline-demo-parcel-visit-the-fountain = { "Aurora Vie
 demo-aurora-viewer-s-offline-demo-parcel = Aurora Viewer 的离线演示地块。
 ui-parcel-icons-isolated-parcel-you-cannot-see-residents-on-other-parcels = 隔离地块：您看不到其他地块上的居民，他们也看不到您，附近聊天不会跨越边界。
 ui-parcel-icons-frozen-you-cannot-move-or-interact = 被地块所有者或领地管理员冻结：在解除前您无法移动或与世界交互。
-ui-minimap-banned-parcels = 屏蔽地块
+ui-minimap-banned-parcels = 封锁地块
 ui-land-options-parks-and-nature = 公园与自然
 ui-skin-speak = 说话
 keybinds-speak-push-to-talk = 说话（按键通话）
@@ -6606,7 +6609,7 @@ ui-land-options-you-must-be-inside-the-parcel-to-set-its = 您必须位于地块
 build-ui-tools-drag-the-colored-bands-to-rotate-the-object = 拖动彩色环带以旋转物件。
 ui-land-general-you-must-approve-your-purchase-before-editing-this-land = 您必须先确认购买才能编辑此土地。
 ui-land-access-residents-must-have-payment-info-on-file-to-access = 居民须已登记支付信息才能访问此地块。
-ui-land-dialogs-the-asking-price-must-exceed-l-0-to-sell = 要出售给任何人，要价必须高于 L$ 0。为 L$ 0 时，必须选择特定买家。
+ui-land-dialogs-the-asking-price-must-exceed-l-0-to-sell = 要出售给任何人，要价必须高于 0 L$。为 0 L$ 时，必须选择特定买家。
 ui-land-dialogs-for-l-you-can-enter-this-parcel-and-stay = { "支付 L$ " }{ $value0 }{ " 即可进入此地块（" }{ $value1 }{ "），停留 " }{ $value2 }{ " 小时。\u000A\u000A购买通行证？" }
 build-ui-tools-click-and-drag-to-stretch-the-selected-side = 单击并拖动以拉伸选中的面。
 demo-premium = 高级会员
@@ -6846,7 +6849,9 @@ region-restart-final-text = 留在 { $region } 将被强制退出登录。
 region-restart-zero-title = { $region } 正在重启
 region-restart-zero-text = 如果您仍在此处，连接将被切断。
 region-restart-cancelled-title = 重启已取消
-region-restart-cancelled-text = 管理员已取消 { $region } 的重启。
+region-restart-cancelled-text = 管理员已取消重启 { $elide ->
+       *[other] { $region }
+    } 。
 region-restart-left-title = 您已离开 { $region }
 region-restart-left-text = 已抵达：{ $arrival }。警报关闭。
 region-restart-minimize = 最小化
@@ -8525,7 +8530,7 @@ hover-tips-legacy-no-terraform = 禁止编辑
 hover-tips-legacy-damage = 不安全
 hover-tips-legacy-group-scripts = 群组脚本
 hover-tips-legacy-no-scripts = 禁止脚本
-hover-tips-legacy-price = L${ $price }：{ $name }
+hover-tips-legacy-price = { $price } L$：{ $name }
 hover-tips-legacy-owner = 所有者：{ $name }
 hover-tips-legacy-group = { $name }（群组）
 hover-tips-legacy-land = 土地：{ $name }
@@ -8632,7 +8637,7 @@ photo-cannot-afford = 将照片保存到库存需要{ $cost } L$。您可以购�
 photo-encoding = 正在准备纹理…
 photo-uploading = 正在上传到库存…
 photo-uploaded = 已保存到相册。
-photo-upload-price-changed = 上传价格已变为{ $cost } L$：请重试以确认。
+photo-upload-price-changed = 上传价格已变为 { $cost } L$：请重试以确认。
 photo-upload-unknown = 上传结果未知：重试前请检查相册。
 photo-upload-refused = 服务器拒绝了该照片。
 photo-upload-failed = 照片未上传：{ $error }
@@ -9026,8 +9031,8 @@ photo-reel-in-folder = 在文件夹中显示
 photo-reel-in-inventory = 在库存中显示
 photo-reel-on-profile = 查看个人档案
 photo-reel-delete-title = 删除此照片？
-photo-reel-delete-recycle = { $name } 将被移到垃圾桶。
-photo-reel-delete-trash-file = { $name } 将被移到垃圾桶。
+photo-reel-delete-recycle = { $name } 将被移到系统回收站。
+photo-reel-delete-trash-file = { $name } 将被移到系统废纸篓。
 photo-reel-delete-item = 其相册内的项目将移到库存垃圾桶。
 photo-reel-delete-sent = 已发布或通过电子邮件发送的内容不会被撤回：它们无法被收回。
 photo-reel-delete-reel-only = 它只会从本次登录中的照片里删除。
@@ -9429,11 +9434,11 @@ world-mod-has-your-object = { $from }{ " " }{ $verb }{ "您的物件" }
 world-mod-group-notice-sent-by = { "发送者：" }{ $sender }
 world-groups-notice-in-chat = 群组通知发送者：{ $sender }
 world-mod-gives-you = { $from }{ " 给了您 " }{ $what }
-world-payments-paid-you = { $name }{ " 支付给您 L$" }{ $amount }
-world-payments-paid-you-message = { $name }{ " 支付给您 L$" }{ $amount }{ "：" }{ $message }
-world-payments-you-paid = { "您向 " }{ $name }{ " 支付了 L$" }{ $amount }
-world-payments-you-paid-message = { "您向 " }{ $name }{ " 支付了 L$" }{ $amount }{ "：" }{ $message }
-world-payments-paid-you-reason = { $name }{ " 付给您 L$" }{ $amount }{ " " }{ $reason }
+world-payments-paid-you = { $name }{ " 支付给您 " }{ $amount }{ " L$" }
+world-payments-paid-you-message = { $name }{ " 支付给您 " }{ $amount }{ " L$：" }{ $message }
+world-payments-you-paid = { "您向 " }{ $name }{ " 支付了 " }{ $amount }{ " L$" }
+world-payments-you-paid-message = { "您向 " }{ $name }{ " 支付了 " }{ $amount }{ " L$：" }{ $message }
+world-payments-paid-you-reason = { $name }{ " 付给您 " }{ $amount }{ " L$ " }{ $reason }
 world-payments-for-item = 用于 { $item }
 world-payments-for-land = 用于一块土地
 world-payments-for-land-pass = 用于土地通行证
@@ -9656,7 +9661,7 @@ ui-profile-aurora-delete-pick = 删除精选“{ $name }”？
 ui-profile-aurora-classifieds-empty = 无分类广告
 ui-profile-aurora-classifieds-empty-text = { $name } 没有已发布的分类广告。
 ui-profile-aurora-classifieds-empty-own = 让某个地点或服务为人所知
-ui-profile-aurora-classifieds-empty-own-text = 分类广告会出现在搜索中。这是付费的：至少 L${ $price }，发布时扣取。
+ui-profile-aurora-classifieds-empty-own-text = 分类广告会出现在搜索中。这是付费的：至少 { $price } L$，发布时扣取。
 ui-profile-aurora-new-classified = 新建分类广告
 ui-profile-aurora-published = 发布于 { $date }
 ui-profile-aurora-published-renewed = 发布于 { $date } · 每周续订
@@ -9672,7 +9677,7 @@ ui-profile-aurora-publish-ellipsis = 发布…
 ui-profile-aurora-publish = 发布“{ $name }”，花费
 ui-profile-aurora-publish-button = 发布
 ui-profile-aurora-publish-help = 您的分类广告将从发布之日起展示一周。它在列表中的位置取决于您支付的金额：付费最高的广告排在列表顶部，在搜索中也更靠前。
-ui-profile-aurora-classified-min-price = 刊登需支付的金额至少为 L${ $price }。请输入更高的价格。
+ui-profile-aurora-classified-min-price = 刊登需支付的金额至少为 { $price } L$。请输入更高的价格。
 ui-profile-aurora-classified-no-funds = 资金不足，无法创建分类广告。
 ui-profile-aurora-classified-blank-name = 您必须为分类广告指定名称。
 ui-profile-aurora-classified-alphanumeric = 分类广告的名称必须以 A 到 Z 的字母或数字开头。不允许使用标点。
@@ -9890,11 +9895,11 @@ extra-click-to-enable-mute-microphone = 单击以启用 / 静音麦克风（{ $s
 extra-fly-land-8 = 飞行 / 降落
 extra-day-night = 白天/夜晚
 extra-close-cancel = 关闭 / 取消
-extra-banned-max = 已屏蔽（{ $value0 }{ "，最多 " }{ $PARCEL_MAX_ACCESS_LIST }）
+extra-banned-max = 已封锁（{ $value0 }{ "，最多 " }{ $PARCEL_MAX_ACCESS_LIST }）
 extra-price-l-l-m = { "价格：" }{ $value0 }{ " L$（" }{ $per_m }{ " L$/平方米）" }
 extra-estate-homestead = 领地 / 家园
 extra-mainland-homestead = 大陆 / 家园
-extra-show-place-in-search-l-week = 在搜索中显示地点（{ $DIRECTORY_FEE }L$/周）
+extra-show-place-in-search-l-week = 在搜索中显示地点（{ $DIRECTORY_FEE } L$/周）
 extra-first-last-or-username = first.last 或用户名
 extra-limit-frame-rate = 限制帧率
 extra-reject-all-group-chats-fsmuteallgroups = 拒绝所有群组聊天（FSMuteAllGroups）
@@ -10011,7 +10016,7 @@ status-unknown = （未知）
 status-public = （公开）
 status-readme-txt = README.txt
 status-aurora-viewer-skin-theme-json-colors = { "Aurora Viewer 皮肤\u000A\u000Atheme.json  ：颜色（#RRGGBB）、圆角、字号\u000Alayout.json ：工具栏按钮（图标 + 命令）、对话选项\u000A（将 *.example.json 文件复制一份即可使用默认值）\u000Aicons/      ：替换内置图标的 PNG 文件（文件名相同）\u000A\u000A进入世界后更改会自动重新加载。\u000A命令：help、conversations、speak、fly、mouselook、people、friends、inventory、\u000Aappearance、search、worldmap、minimap、performance、sit、home、preferences。\u000A" }
-status-area-m-l-price-l-m = { $value0 }{ "\u000A" }{ $area }{ " 平方米 L$ " }{ $price }{ "（" }{ $value1 }{ " L$/平方米）" }
+status-area-m-l-price-l-m = { $value0 }{ "\u000A" }{ $area }{ " 平方米 " }{ $price }{ " L$（" }{ $value1 }{ " L$/平方米）" }
 status-days = { " 天" }
 status-hours = { " 小时" }
 status-hrs = { $value0 }{ " 小时" }
@@ -10148,10 +10153,11 @@ monitor-unit-pct-aurora = % Aurora
 monitor-tile-cpu-sub = 媒体 { $media } · 系统 { $machine }
 monitor-fps = { $fps } FPS
 perf-drawn = 绘制 { $drawn }
-perf-drawn-ms = 绘制 { $drawn }，{ $ms } 毫秒
+perf-drawn-ms = 绘制 { $ms } 毫秒
 monitor-fps-shown = { $fps } FPS / 显示 { $shown }
 fg-tag = 帧生成
 fg-tag-tip = 帧生成显示这些帧：DLSS 在查看器绘制的每两帧之间生成一帧。
+fg-tag-tip-fsr = 帧生成功能显示的帧数：FSR 会在客户端每渲染的两帧之间插入一帧。
 monitor-unit-ms-frame = 毫秒/帧
 monitor-tile-gpu-sub = 阴影 { $shadows } · 物件 { $objects }
 monitor-peak = 峰值 { $value }
@@ -10501,7 +10507,7 @@ monitor-script-time = 脚本时间
 monitor-active-scripts = { $count } 个脚本运行中
 monitor-spare-time = 空闲时间
 monitor-of-frame = 每帧共 { $frame }
-monitor-child-agents = + { $count } 在相邻区域
+monitor-child-agents = + { $count } 相邻区域
 monitor-capacity = 共 { $capacity } · 剩余 { $free }
 monitor-dilation-scale = 1.0 = 实时 · 60 秒
 monitor-sim-frame = 模拟主机每帧耗时
@@ -12108,7 +12114,7 @@ ui-land-overview-in-search = 在搜索中
 ui-land-overview-traffic = 人气
 ui-land-overview-acquired = 获得于
 ui-land-overview-sale = 出售
-ui-land-overview-for-sale-price = 出售：L$ { $price }
+ui-land-overview-for-sale-price = 出售：{ $price } L$
 ui-land-overview-land-id = 土地 ID
 ui-land-overview-click-to-copy = 点击复制
 ui-land-overview-media-and-sound = 媒体与声音
@@ -12125,24 +12131,24 @@ region-people-tab = 人员
 region-people-managers = 领地管理员
 region-people-allowed = 允许的居民
 region-people-groups = 允许的群组
-region-people-banned = 屏蔽的居民
+region-people-banned = 封锁的居民
 region-people-list-managers = 领地管理员
 region-people-list-allowed = 允许的居民
 region-people-list-groups = 允许的群组
-region-people-list-banned = 屏蔽的居民
+region-people-list-banned = 封锁的居民
 region-people-managers-hint = 管理员几乎拥有领地所有者的全部权限。
 region-people-allowed-hint = 即使该区域限制了访问权限，清单内的人员仍可正常进入。
 region-people-groups-hint = 即使该区域限制了进入权限，这些成员仍可正常进入。
-region-people-banned-hint = 无期限：领地屏蔽会持续到解除为止。
+region-people-banned-hint = 无期限：领地封锁会持续到解除为止。
 region-people-owner-only = 仅领地所有者可指定。
-region-people-linden-ban = 无法从林登领地中屏蔽任何人。
-region-people-ban = 屏蔽
+region-people-linden-ban = 无法从林登领地中封锁任何人。
+region-people-ban = 封锁
 region-people-remove = 移除……
 region-people-copy = 复制名称
 region-people-import = 导入含 UUID 列的 CSV 文件
 region-people-export = 导出为 CSV 文件
 region-people-head-resident = 居民
-region-people-head-banned = 屏蔽日期、执行者
+region-people-head-banned = 封锁日期、执行者
 region-people-head-login = 上次登录
 region-people-banned-on = { $date }，{ $by }
 region-people-you = 您
@@ -12150,7 +12156,7 @@ region-people-not-known = 无
 region-people-loading = 正在加载清单……
 region-people-refused = 模拟主机未发送领地的清单。
 region-people-not-sent-title = 清单仅提供给所有者与管理员
-region-people-not-sent = 模拟主机只向其发送管理员、允许与屏蔽的居民。
+region-people-not-sent = 模拟主机只向其发送管理员、允许与封锁的居民。
 region-people-owner-is = 领地所有者为 { $name }。
 region-people-and-more = { $names } 等 { $count } 人
 region-people-ask-add-managers-title = 添加领地管理员
@@ -12159,23 +12165,23 @@ region-people-ask-add-allowed-title = 在领地中允许
 region-people-ask-add-allowed = 即使访问仅限于清单，{ $names } 也能进入。
 region-people-ask-add-groups-title = 允许群组
 region-people-ask-add-groups = 即使访问仅限于清单，{ $names } 的成员也能进入。
-region-people-ask-add-banned-title = 从领地中屏蔽
-region-people-ask-add-banned = 在解除屏蔽前，{ $names } 将无法进入或飞越该领地范围。
+region-people-ask-add-banned-title = 从领地中封锁
+region-people-ask-add-banned = 在解除封锁前，{ $names } 将无法进入或飞越该领地范围。
 region-people-ask-remove-managers-title = 移除领地管理员
 region-people-ask-remove-allowed-title = 移除允许的居民
 region-people-ask-remove-groups-title = 移除允许的群组
-region-people-ask-remove-banned-title = 解除屏蔽
+region-people-ask-remove-banned-title = 解除封锁
 region-people-ask-remove-managers = { $names } 将不再管理该领地。
 region-people-ask-remove-allowed = { $names } 将从允许的居民中移除。
 region-people-ask-remove-groups = { $names } 将从允许的群组中移除。
-region-people-ask-remove-banned = 将解除对 { $names } 的屏蔽。
+region-people-ask-remove-banned = 将解除对 { $names } 的封锁。
 region-people-ask-sent-home = 当前在领地内的人会被送回家。
 region-people-applies-to = 适用于
 region-people-this-estate = 仅此领地
 region-people-all-owned = 您拥有的所有领地
 region-people-all-managed = 您为 { $owner } 管理的所有领地
 region-people-ok-allow = 允许
-region-people-ok-unban = 解除屏蔽
+region-people-ok-unban = 解除封锁
 region-people-ask-linden-title = 更改林登领地的清单？
 region-people-ask-linden = 您即将更改由 Linden Lab 拥有的领地（大陆、青少年服务器、迎新岛……）的访问清单。这很危险：会同时更改数千个区域并拖慢服务器。此操作仅用于将物件或 L$ 移入或移出服务器。
 region-people-ask-linden-ok = 更改清单
@@ -12183,14 +12189,14 @@ region-people-notice-title = 领地清单
 region-people-max-managers = 最多只能有 { $max } 名领地管理员。
 region-people-max-allowed = 最多只能有 { $max } 名允许的居民。
 region-people-max-groups = 最多只能有 { $max } 个允许的群组。
-region-people-max-banned = 最多只能有 { $max } 名屏蔽的居民。
+region-people-max-banned = 最多只能有 { $max } 名封锁的居民。
 region-people-batch-too-many = 无法添加 { $count } 名居民：将比清单上限 { $max } 多出 { $excess } 名。
 region-people-already = { $count ->
     [one] { $names } 已在{ $list }中。
    *[other] { $names } 已在{ $list }中。
     }
-region-people-owner-ban = 领地所有者无法被屏蔽。
-region-people-manager-ban = 无法屏蔽 { $names }：领地管理员无法被屏蔽。
+region-people-owner-ban = 领地所有者无法被封锁。
+region-people-manager-ban = 无法封锁 { $names }：领地管理员无法被封锁。
 region-people-list-empty = 清单为空。
 region-people-import-too-large = 条目过多：文件中有 { $count } 条，仅剩 { $max } 个空位。
 region-people-imported = { $count ->
@@ -12231,7 +12237,7 @@ region-weekday = { $day ->
    *[6] 星期六
     }
 region-open-to-all = 对所有人开放
-region-open-to-all-tip = 除被屏蔽者外，任何人皆可进入该领地
+region-open-to-all-tip = 除被封锁者外，任何人皆可进入该领地
 region-lists-only = 仅清单内
 region-lists-only-tip = 仅领地允许的居民与群组可进入
 region-terraform = 地形编辑
@@ -12257,7 +12263,7 @@ region-int-home = 瞬间传送回家
 region-int-home-desc = 将一名居民或此处所有人送回家。
 region-int-choose = 选择……
 region-int-kick = 从领地中踢出
-region-int-kick-desc = 将其送回；除非被屏蔽，否则可以返回。
+region-int-kick-desc = 将其送回；除非被封锁，否则可以返回。
 region-int-return = 归还居民的物件
 region-int-return-desc = 可在此区域或领地的所有区域中归还，支持过滤。
 region-int-restart = 重启区域
@@ -12286,10 +12292,10 @@ region-int-home-everyone = { $count ->
    *[other] 送 { $count } 名居民回家
     }
 region-int-kick-title = 从领地中踢出？
-region-int-kick-text = { $name } 将被送回并离开该领地的所有区域。除非其已被屏蔽，否则仍然可以返回。
-region-int-kick-ban = 同时屏蔽
-region-int-kick-ban-desc = 等同于“人员”中的“屏蔽”，适用于此领地。
-region-int-kick-ban-no = 管理员、领地所有者以及林登领地中的人员均无法被屏蔽。
+region-int-kick-text = { $name } 将被送回并离开该领地的所有区域。除非其已被封锁，否则仍然可以返回。
+region-int-kick-ban = 同时封锁
+region-int-kick-ban-desc = 等同于“人员”中的“封锁”，适用于此领地。
+region-int-kick-ban-no = 管理员、领地所有者以及林登领地中的人员均无法被封锁。
 region-int-kick-ok = 踢出
 region-int-return-title = 归还居民的物件
 region-int-change = 更改……
@@ -12650,7 +12656,7 @@ ui-land-picker-environment-none = 库存中没有此类设置项目。
 ui-land-picker-environment-apply = 应用
 ui-land-power-options = 管理地块选项
 ui-land-power-manage-allowed = 管理访问权清单
-ui-land-power-manage-banned = 管理屏蔽清单
+ui-land-power-manage-banned = 管理封锁清单
 ui-land-power-landing-point = 设置着陆点
 ui-land-power-edit = 编辑土地
 ui-land-power-find-places = 在搜索中显示地块
@@ -12683,7 +12689,7 @@ ui-land-manage-landing-point-at = （{ $position }），朝向 { $heading }°。
 ui-land-manage-landing-point-none = 无。必须位于地块上才能设置。
 ui-land-manage-clear = 清除
 ui-land-manage-set-here = 在此设置
-ui-land-manage-lists-elsewhere = 访问权与屏蔽清单：在“人员与物件”中
+ui-land-manage-lists-elsewhere = 访问权与封锁清单：在“人员与物件”中
 ui-land-manage-rules-why = “所有人”包含群组。领地可强制覆盖某些设置（伤害、推动）。
 ui-land-manage-everyone-head = 所有人
 ui-land-manage-group-head = 群组
@@ -12707,7 +12713,7 @@ ui-land-manage-return-group = 群组的
 ui-land-manage-return-owner = 所有者的
 ui-land-manage-show-tip = 在世界中高亮这些物件
 ui-land-people-show-tip = 在世界中高亮此所有者的物件
-ui-land-manage-search-desc = 每周 L$ { $fee }。结果使用类别、等级、图片与描述。
+ui-land-manage-search-desc = 每周 { $fee } L$。结果使用类别、等级、图片与描述。
 ui-land-manage-category-rating = 类别与等级
 ui-land-manage-visibility-advanced = 高级：名称、描述、图片（名称和图片也会显示在顶栏）
 ui-land-manage-name = 名称
@@ -12733,11 +12739,11 @@ ui-land-manage-sale-why = 出售（价格、买家、是否含物件）、取消
 ui-land-manage-ownership = 所有权
 ui-land-manage-acquired-on = 获得于 { $date }
 ui-land-people-allowed = 始终允许
-ui-land-people-banned = 屏蔽
-ui-land-people-ban = 屏蔽
+ui-land-people-banned = 封锁
+ui-land-people-ban = 封锁
 ui-land-people-left = 剩余 { $left }
 ui-land-people-allowed-hint = 即使访问权受限，他们也能进入。
-ui-land-people-banned-hint = 被屏蔽的居民既不能进入也不能飞越。
+ui-land-people-banned-hint = 被封锁的居民既不能进入也不能飞越。
 ui-land-people-selected = { $count ->
     [one] 已选 { $count }
    *[other] 已选 { $count }
@@ -12776,11 +12782,11 @@ ui-group-profile-leave = 退出
 ui-group-profile-invite = 邀请
 ui-group-profile-call = 通话
 ui-group-profile-join = 加入
-ui-group-profile-join-fee = 加入 · L$ { $fee }
+ui-group-profile-join-fee = 加入 · { $fee } L$
 ui-group-profile-join-title = 加入群组
-ui-group-profile-join-cost = 加入此群组需要 { $cost }L$。是否继续？
+ui-group-profile-join-cost = 加入此群组需要 L$ { $cost }。是否继续？
 ui-group-profile-join-free = 您即将加入群组 { $name }。是否继续？
-ui-group-profile-join-cannot-afford = 加入此群组需要 { $cost }L$。您的 L$ 不足，无法加入。
+ui-group-profile-join-cannot-afford = 加入此群组需要 L$ { $cost }。您的 L$ 不足，无法加入。
 ui-group-profile-too-many-groups = 您已达到群组数量上限。请先退出部分群组再加入或创建新群组。
 ui-group-create-title = 创建群组
 ui-group-create-classic-title = 群组创建
@@ -12796,7 +12802,7 @@ ui-group-create-rating = 内容
 ui-group-create-rating-to-choose = 待选等级
 ui-group-create-you-owner = 您，所有者
 ui-group-create-moderate-question = 此群组是否包含适度成人内容？
-ui-group-create-cost = 创建此群组将花费 { $cost }L$。
+ui-group-create-cost = 创建此群组将花费 { $cost } L$。
     群组需要两名以上成员，否则将被永久删除。
     请在 48 小时内邀请成员。
 ui-group-create-refused = 无法创建群组。
@@ -12966,11 +12972,11 @@ ui-group-invite-too-many = 群组邀请未发送：所选居民过多。每次�
 ui-group-invite-pick = 选择群组：
 ui-group-invite-pick-none = 您的群组中没有一个允许您邀请居民。
 ui-group-admin-eject = 踢出
-ui-group-admin-ban = 屏蔽
+ui-group-admin-ban = 封锁
 ui-group-admin-eject-one = 您即将把 { $name } 从群组中踢出。
 ui-group-admin-eject-many = 您即将从群组中踢出 { $count } 名成员。
-ui-group-admin-ban-one = 您即将从群组中屏蔽 { $name }。
-ui-group-admin-ban-many = 您即将从群组中屏蔽 { $count } 名成员。
+ui-group-admin-ban-one = 您即将从群组中封锁 { $name }。
+ui-group-admin-ban-many = 您即将从群组中封锁 { $count } 名成员。
 ui-group-admin-add-owners = 您即将把群组成员加入角色 { $role }。成员无法从该角色移除，必须由其自行退出。确定要继续吗？
 ui-group-admin-ejected = 您已将 { $name } 从群组 { $group } 中踢出。
 ui-group-admin-export = 导出成员列表
@@ -12989,7 +12995,7 @@ ui-group-admin-tab = 管理
 ui-group-admin-roles = 角色
 ui-group-admin-identity = 群组形象
 ui-group-admin-abilities = 权限
-ui-group-admin-bans = 屏蔽的居民
+ui-group-admin-bans = 封锁的居民
 ui-group-admin-invitations = 邀请
 ui-group-admin-new-role = 新建
 ui-group-admin-copy-role = 复制
@@ -13017,21 +13023,21 @@ ui-group-admin-members-with = { $count ->
    *[other] { $count } 名成员拥有此权限
     }
 ui-group-admin-nobody = 没有角色拥有此权限。
-ui-group-admin-bans-count = 已屏蔽 { $count }，上限 { $max }
-ui-group-admin-ban-residents = 屏蔽居民
-ui-group-admin-no-bans = 此群组未屏蔽任何人。
-ui-group-admin-unban = 解除屏蔽
-ui-group-admin-already-banned = 已屏蔽：{ $names }
-ui-group-admin-cannot-ban-yourself = 您无法屏蔽自己。
-ui-group-admin-ban-limit = 未屏蔽，屏蔽清单已满：{ $names }
+ui-group-admin-bans-count = 已封锁 { $count }，上限 { $max }
+ui-group-admin-ban-residents = 封锁居民
+ui-group-admin-no-bans = 此群组未封锁任何人。
+ui-group-admin-unban = 解除封锁
+ui-group-admin-already-banned = 已封锁：{ $names }
+ui-group-admin-cannot-ban-yourself = 您无法封锁自己。
+ui-group-admin-ban-limit = 未封锁，封锁清单已满：{ $names }
 group-abilities-membership = 成员管理
 group-abilities-membership-help = 此类权限包括添加与移除群组成员，以及允许新成员无需邀请即可加入。
 group-ability-member-invite = 邀请他人加入此群组
 group-ability-member-invite-help = 通过“成员与角色 > 成员”标签页中的“邀请”按钮邀请他人加入此群组。
 group-ability-member-eject = 从此群组踢出属于“所有人”角色的成员
 group-ability-member-eject-help = 通过“成员与角色 > 成员”标签页中的“踢出”按钮从此群组踢出成员。所有者可踢出任何人，但其他所有者除外。如果您不是所有者，只有当成员仅属于“所有人”角色而不属于任何其他角色时才能踢出。要将成员从角色中移除，需拥有“从角色中移除成员”权限。
-group-ability-allow-ban = 管理屏蔽清单
-group-ability-allow-ban-help = 允许群组成员屏蔽或解除屏蔽此群组的居民。
+group-ability-allow-ban = 管理封锁清单
+group-ability-allow-ban-help = 允许群组成员封锁或解除封锁此群组的居民。
 group-ability-member-options = 切换“公开招募”并更改“入群费”
 group-ability-member-options-help = 切换“公开招募”以允许新成员无需邀请加入，并在“常规”标签页更改“入群费”。
 group-abilities-roles = 角色
@@ -13100,8 +13106,8 @@ group-abilities-parcel-access = 地块访问权
 group-abilities-parcel-access-help = 此类权限包括允许或限制对群组拥有地块的访问权，包括冻结与踢出居民。
 group-ability-land-manage-allowed = 管理地块出入许可清单
 group-ability-land-manage-allowed-help = 在“土地信息 > 出入许可”标签页管理地块出入许可清单。
-group-ability-land-manage-banned = 管理地块屏蔽清单
-group-ability-land-manage-banned-help = 在“土地信息 > 出入许可”标签页管理地块屏蔽清单。
+group-ability-land-manage-banned = 管理地块封锁清单
+group-ability-land-manage-banned-help = 在“土地信息 > 出入许可”标签页管理地块封锁清单。
 group-ability-land-manage-passes = 更改地块“出售通行证给”设置
 group-ability-land-manage-passes-help = 在“土地信息 > 出入许可”标签页更改地块“出售通行证给”设置。
 group-ability-land-admin = 在地块上踢出和冻结居民
@@ -13201,7 +13207,7 @@ money-tracker-system = 支付给系统
 money-tracker-legacy-time = 时间
 money-tracker-legacy-name = 名称
 money-tracker-legacy-amount = 金额
-money-tracker-legacy-summary = 已付：L$ { $paid } - 已收：L$ { $received }
+money-tracker-legacy-summary = 已付：{ $paid } L$ - 已收：{ $received } L$
 money-tracker-legacy-always = 关闭时追踪
 money-tracker-legacy-copy = 复制为 CSV
 money-tracker-legacy-delete = 删除
@@ -13209,7 +13215,7 @@ ui-bars-balance-click-to-buy-l = 余额：点击购买 L$
 currency-you-have = 您现在拥有
 currency-you-want-to-buy = 选择购买数量
 currency-about = 约 { $amount }
-currency-estimate-zero = US$ 0.00
+currency-estimate-zero =  0.00 US$
 currency-usd = { $amount } US$
 currency-estimating = 估算中…
 currency-new-balance = 您的新余额将是
@@ -13225,10 +13231,10 @@ currency-add-payment-steps = 在下一页选择 L$ 数量并点击“下单”�
 currency-continue = 继续
 currency-later = 稍后
 currency-confirm-intro = 此交易将：
-currency-confirm-action = 以约 { $cost } 购买 L$ { $lindens }
+currency-confirm-action = 以约 { $cost } 购买 { $lindens } L$
 currency-confirm-question = 确定要继续此购买吗？
 currency-confirm-password = 请重新输入密码并点击“确定”。
-currency-bought = { "感谢您的支付！\u000A\u000A您的 L$ 余额将在处理完成后更新。若处理超过 20 分钟，交易可能被取消。届时，购买金额将计入您的 US$ 余额。\u000A\u000A您可在账号的“交易历史”页面查看支付状态。" }
+currency-bought = { "感谢您的支付！\u000A\u000A您的  L$ 余额将在处理完成后更新。若处理超过 20 分钟，交易可能被取消。届时，购买金额将计入您的 US$ 余额。\u000A\u000A您可在账号的“交易历史”页面查看支付状态。" }
 demo-currency-refused = 模拟 L$ 购买服务被拒绝（演示）。
 demo-pay-message = 谢谢这场演唱会 ✨
 buy-land-title = 购买土地
@@ -13260,20 +13266,20 @@ buy-land-insufficient-land-credits = 群组 { $group } 需要贡献足够的土�
 buy-land-parcel-meters = 此地块面积为 { $area } 平方米。
 buy-land-premium-land = 此土地为高级土地，将按 { $area } 平方米 计费。
 buy-land-discounted-land = 此土地有折扣，将按 { $area } 平方米 计费。
-buy-land-pay-to-for-land = 为此土地向 { $seller } 支付{ $amount } L$
+buy-land-pay-to-for-land = 为此土地向 { $seller } 支付 { $amount } L$
 buy-land-buy-for-local = 以约 { $cost } 购买{ $amount } L$，
-buy-land-have-enough = 您有{ $amount } L$，足够购买此土地。
-buy-land-not-enough = 您只有{ $amount } L$，还差 L$ { $missing }。
+buy-land-have-enough = 您有 { $amount } L$，足够购买此土地。
+buy-land-not-enough = 您只有 { $amount } L$，还差 { $missing } L$ 。
 buy-land-buy-additional = 购买更多 L$
 buy-land-for-approx = 约 { $cost }
-buy-land-balance-left = 购买后您还剩{ $amount } L$。
-buy-land-balance-needed = 您至少需购买{ $amount } L$才能负担此土地。
+buy-land-balance-left = 购买后您还剩 { $amount } L$。
+buy-land-balance-needed = 您至少需购买 { $amount } L$ 才能负担此土地。
 buy-land-remove-contribution = 从群组移除 { $area } 平方米 贡献。
 buy-land-no-parcel-selected = （未选择地块）
 buy-land-no-picture = 无图片
 buy-land-size = { $area } 平方米，支持 { $objects } 个物件
 buy-land-price = { $amount } L$
-buy-land-price-per-m2 = （L$ { $price }/平方米）
+buy-land-price-per-m2 = （{ $price } L$/平方米）
 buy-land-sold-with-objects = 随物件一同出售
 buy-land-sold-without-objects = 不含物件
 buy-land-region-section = 区域
@@ -14792,7 +14798,7 @@ rlva-temp-controllers-hint = 允许任何来源的临时附件发出 RLVa 命令
 rlva-im-blocked-receive = *** 私聊已被您的查看器拦截
 rlva-blocked-script-dialog = 由于 RLVa 限制，无法显示脚本对话框或文本框。
 rlva-blocked-autopilot = 由于 RLVa 限制，无法使用自动导航。
-rlva-blocked-nearby = 由于 RLV 限制，无法查看附近化身的在线状态
+rlva-blocked-nearby = 由于 RLV 限制，无法查看附近有哪些化身
 rlva-hidden-generic = （隐藏）
 rlva-experience-maturity = 控制器的最低体验分级
 rlva-experience-maturity-hint = “无”拒绝所有体验控制器。默认接受适度成人与完全成人体验。
@@ -15234,9 +15240,9 @@ livemesh-shape-section = 您在 Blender 或 Maya 中的身形
 blender-live-import-help = 为常规导入冻结该物件的快照：检查、计价后确认。之后在 Blender 或 Maya 中的修改不会改变它。
 blender-live-from = 来自
 blender-live-plugins-help = Aurora 会在每个 Blender 中安装匹配的插件，备份上一个，且绝不会安装更旧的版本。
-blender-live-ago-seconds = { $count } 秒前
-blender-live-ago-minutes = { $count } 分钟前
-blender-live-ago-hours = { $count } 小时前
+blender-live-ago-seconds = { $count } 秒
+blender-live-ago-minutes = { $count } 分钟
+blender-live-ago-hours = { $count } 小时
 blender-live-changed-tip = 距 Blender 或 Maya 上次修改此物件的时间
 blender-live-show-all = 全部显示
 blender-live-hide-all = 全部隐藏
@@ -15325,7 +15331,7 @@ parcel-environment-empty = 没有已保存的环境
 parcel-environment-remove-all = 全部移除
 parcel-environment-remove-all-title = 移除为地块保存的所有环境？
 parcel-environment-remove-all-text = 将移除此服务器上您为地块保存的环境。其他服务器的不受影响。此操作无法撤销。
-demo-parcel-visibility-pinned = 始终可见的邻居
+demo-parcel-visibility-pinned = 始终可见的相邻地块
 demo-parcel-visibility-long = Aurora 天文台与北花园 — 游客中心与展览馆
 portal-title = 传送门
 portal-drop = 在此处打开传送门
@@ -15567,26 +15573,26 @@ ui-context-freeze-question = 冻结 { $name }？
 ui-context-freeze-detail = 对方将暂时无法移动、对话或与世界交互。
 ui-context-unfreeze = 解冻
 ui-context-eject-question = 将 { $name } 踢出您的土地？
-ui-context-eject-and-ban = 踢出并屏蔽
+ui-context-eject-and-ban = 踢出并封锁
 ui-context-estate-kick = 从领地踢出
 ui-context-estate-teleport-home = 送回其家
-ui-context-estate-ban = 从领地屏蔽
+ui-context-estate-ban = 从领地封锁
 ui-context-estate-kick-question = 将 { $name } 从此领地踢出？
 ui-context-estate-teleport-home-question = 将 { $name } 送回家？
-ui-context-estate-ban-question = 将 { $name } 从此领地屏蔽，还是从您的所有领地屏蔽？
+ui-context-estate-ban-question = 将 { $name } 从此领地封锁，还是从您的所有领地封锁？
 ui-context-estate-ban-this = 此领地
 ui-context-estate-ban-all-owned = 您的所有领地
 ui-context-estate-ban-all-owned-by = { $owner } 拥有的所有领地
 ui-context-estate-ban-all-managed = 您管理的所有领地
-ui-context-estate-kick-detail = 他们会被踢出领地。除非被屏蔽，否则他们仍可再次进入。
+ui-context-estate-kick-detail = 他们会被踢出领地。除非被封锁，否则他们仍可再次进入。
 ui-context-estate-teleport-home-detail = 他们会被瞬间传送回家，并可立即再次返回。
-ui-context-estate-ban-detail = 他们将不再被允许进入。屏蔽清单位于“区域/领地 › 访问权”。
+ui-context-estate-ban-detail = 他们将不再被允许进入。封锁清单位于“区域/领地 › 访问权”。
 scene-object-hidden-person = 隐藏的居民
 scene-object-last-owner = 前任所有者：
 scene-object-created = 创建时间：
 scene-object-permissions = 权限
 scene-object-modify = 修改
-scene-object-sale-price = 出售：L$ { $price }
+scene-object-sale-price = 出售：{ $price } L$
 scene-object-no-longer-visible = 此物件已不在视野中。
 scene-object-edit-properties = 编辑属性…
 scene-object-created-at = 创建时间：{ $date }
@@ -15851,7 +15857,7 @@ area-search-objects-word = 物件
 area-search-in-reach = 此处
 area-search-tab-objects = 物件
 area-search-tab-owners = 所有者
-area-search-hint-wide = 物件、所有者、创造者或UUID
+area-search-hint-wide = 物件、所有者、创造者或 UUID
 area-search-kind-heading = 物件类型
 area-search-kind-tip = 点击：仅限此类。再点一次：隐藏。
 area-search-kind-any = 任意
@@ -15892,7 +15898,7 @@ area-search-card-more = 显示全部数据
 area-search-card-less = 收起详情
 area-search-open-group = 打开群组
 area-search-spoken = { $name }，距离{ $distance }，土地占用量{ $li }，所有者{ $owner }
-area-search-owner-spoken = { $name }，{ $count }个物件，土地占量 { $li }
+area-search-owner-spoken = { $name }，{ $count }个物件，土地占用量 { $li }
 area-search-stage-line = 距离{ $distance } · 土地占用量{ $li } · { $owner }
 area-search-tile-3d = 3D 视图
 area-search-on = { $count } 项已开启
@@ -16116,7 +16122,7 @@ ui-weather-fog-height-tip = 雾在地面之上延伸多高后变薄
 ui-weather-fog-low = 贴地
 ui-weather-fog-high = 高升
 ui-weather-fog-drift = 飘移
-ui-weather-fog-drift-tip = 雾气随风飘动的速度比例：开跟随天气系统风速，关闭时则跟随区域风速
+ui-weather-fog-drift-tip = 雾气随风飘动的速度比例：跟随天气系统风速，关闭时则跟随区域风速
 ui-weather-fog-still = 静止
 ui-weather-fog-windblown = 随风
 ui-weather-fog-glow = 灯光周围的光晕
@@ -16139,19 +16145,19 @@ ui-weather-precipitation-on-tip = 按下方设置降雨或降雪；关闭后不�
 ui-weather-wind-on-tip = 天气中的风会吹动雨雪，在户外可以听到；关闭后空气保持平静
 ui-weather-wind-follow-region = 区域的风
 ui-options-legacy-lists = 从传统查看器导入列表
-ui-options-legacy-lists-help = 添加此账号的瞬间传送历史、资源屏蔽清单、媒体筛选列表与联系人分组。传统查看器的文件只会被读取。
+ui-options-legacy-lists-help = 添加此账号的瞬间传送历史、资源屏蔽列表、媒体筛选列表与联系人分组。传统查看器的文件只会被读取。
 ui-options-legacy-lists-button = 从传统查看器导入…
 ui-options-legacy-lists-no-account = 请登录后导入此账号的列表。
 ui-options-legacy-lists-title = 从传统查看器导入
-ui-options-legacy-lists-policy = 此窗口会把所选列表添加到当前账号。传送历史还可在首次符合条件时自动导入一次。您删除过的旧瞬间传送记录保持删除。重新导入其他列表可能恢复已删除的条目。导入资源屏蔽清单中的物件会立即离开世界。
+ui-options-legacy-lists-policy = 此窗口会把所选列表添加到当前账号。传送历史还可在首次符合条件时自动导入一次。您删除过的旧瞬间传送记录保持删除。重新导入其他列表可能恢复已删除的条目。导入资源屏蔽列表中的物件会立即离开世界。
 ui-options-legacy-lists-searching = 正在查找传统查看器的文件夹…
 ui-options-legacy-lists-none = 未找到此账号含列表的传统查看器文件夹。
 ui-options-legacy-lists-teleports = 瞬间传送历史（{ $count }）
-ui-options-legacy-lists-derender = 资源屏蔽清单（{ $count }）
+ui-options-legacy-lists-derender = 资源屏蔽列表（{ $count }）
 ui-options-legacy-lists-media = 媒体筛选列表（{ $count }）
 ui-options-legacy-lists-contact-set-entries = 联系人分组条目（{ $count }）
 ui-options-legacy-lists-confirm = 导入
-ui-options-legacy-lists-added = 已添加或更新。瞬间传送历史：{ $teleports }，资源屏蔽清单：{ $derender }，媒体筛选：{ $media }，联系人分组条目：{ $sets }。
+ui-options-legacy-lists-added = 已添加或更新。瞬间传送历史：{ $teleports }，资源屏蔽列表：{ $derender }，媒体筛选：{ $media }，联系人分组条目：{ $sets }。
 ui-options-legacy-lists-nothing = 没有新内容：此账号已拥有这些列表。
 ui-options-legacy-lists-failed = 无法读取：{ $files }。
 ui-options-legacy-lists-unsaved = 无法保存，已保持原样：{ $files }。
@@ -16346,6 +16352,7 @@ wearable-favorites-new-folder-default = 新建文件夹
 wearable-favorites-rename-prompt = 为装扮收藏文件夹 { $name } 输入新名称：
 wearable-favorites-delete-confirm =
     删除装扮收藏文件夹“{ $name }”？
+
     这只会删除该文件夹及其收藏联结。原始库存项目不会被删除。
 wearable-favorites-delete-refused =
     文件夹“{ $name }”含有原始库存项目而非仅联结，因此未删除。请先把原始项目移出。
@@ -16890,7 +16897,7 @@ ao-mini-default = 默认动画
 ao-mini-sets-tip = 点击可切换套组
 ao-swim-ready-tag = 支持游泳
 ao-manage-sets = 管理套组…
-ao-rename-stack-or-layer = 重命名组合或图层
+ao-rename-stack-or-layer = 重命名联播或层级
 ao-combine-layer-choice = 叠加播放，并独立轮换
 ao-stack = 联播
 ao-layer = 层级
