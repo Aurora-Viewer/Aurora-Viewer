@@ -223,6 +223,17 @@ fn pressed_alone(ctx: &egui::Context, key: egui::Key, modifiers: egui::Modifiers
     })
 }
 
+/// Ctrl+W alone asks the window `id` to close on this frame: [`take`]
+/// without taking it, for what must know before the window answers (the
+/// inventory's split view leaves that frame's Enter to the tab it closes).
+pub fn asked(ctx: &egui::Context, id: Id) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| {
+        d.get_temp::<State>(state_id())
+            .is_some_and(|state| !state.all && state.target == Some((id, frame)))
+    })
+}
+
 /// Ctrl+W asks the window `id` to close on this frame, once. Ctrl+Shift+W
 /// asks every window drawn on the last frame; each of them hears it.
 pub fn take(ctx: &egui::Context, id: Id) -> bool {

@@ -223,6 +223,10 @@ pub(super) fn open_shortcut(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
+    // a row clicked in this frame may have given the list the keyboard after
+    // its first settle, which then skipped it: settle again (a second call
+    // finds nothing left to do)
+    settle_enter(ui, st);
     if take_enter(ui) {
         open_selected(inv, st, prefs, facts, actions);
         // An opened item changes the rows (a worn tag, a new window): keep the
@@ -261,10 +265,11 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// - A command in the frame cancels its Enter, wherever it is: a Delete or
 ///   Shift+Delete (`clipboard::deletes_pressed`), a list command
 ///   ([`list_command`]: New Folder, Properties, the context menu, Refresh,
-///   Undo, Redo), or a mouse button pressed or let go of after Enter, which
-///   cannot be held back (egui reads it as the pointer's state, and a row
-///   is selected when the button is let go of). The other keys then act on
-///   the rows as they are.
+///   Undo, Redo), or a mouse button pressed after Enter, or let go of
+///   after it to end a click, which cannot be held back (egui reads it as
+///   the pointer's state, and a row is selected when the button is let go
+///   of); the end of a drag (a scrollbar, a divider) is not a click. The
+///   other keys then act on the rows as they are.
 /// - Otherwise every key press, typed text and IME commit after Enter is
 ///   dropped: the folder Enter goes into is listed from the next frame
 ///   only. Copy, Cut and Paste are kept and act in it
@@ -273,23 +278,33 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// Every list calls it in `navigate`, before the selection keys, the
 /// explorer before its tabs, history and toolbar read theirs
 /// (`aurora::contents`), and the Marketplace Listings before its rows
-/// (`listings::Panel::focus`); a second call finds nothing left to do. Two
-/// keys are read before the window draws: the split view's Tab settles
-/// the focused pane first ([`settle`], `clipboard::split_tab`), and Ctrl+W,
-/// taken without its order, cancels the Enter in the tab it closes
-/// (`inventory.rs`). A plain Esc is not a case: it takes the keyboard from
+/// (`listings::Panel::focus`), and again where Enter is read
+/// (`open_shortcut`), for a list a click gave the keyboard in between; a
+/// second call finds nothing left to do. Two keys are read before the
+/// window draws: the split view's Tab settles the pane that gets the Enter
+/// first, the focused one or, with a Tab before Enter, the other one
+/// ([`settle`], `clipboard::split_tab`), and Ctrl+W, taken without its
+/// order, cancels the Enter in the tab it closes (`inventory.rs`), so the
+/// split view leaves Enter to it. A plain Esc is not a case: it takes the keyboard from
 /// the list at the start of the frame (egui's focus), so that frame's
 /// Enter is not read at all.
 pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
     if clipboard::list_has_focus(ui, st) {
-        settle(ui.ctx(), st);
+        settle_keys(ui.ctx(), st);
     }
 }
 
 /// [`settle_enter`] before the window draws, for the list that has the
-/// keyboard.
+/// keyboard: not under a modal, which the list's layer would refuse
+/// (`clipboard::list_has_focus`), the keys being the modal's.
 pub(super) fn settle(ctx: &egui::Context, st: &InventoryUi) {
-    if !clipboard::list_has_keys(ctx, st) || st.rename.is_some() {
+    if ctx.memory(|m| m.top_modal_layer()).is_none() && clipboard::list_has_keys(ctx, st) {
+        settle_keys(ctx, st);
+    }
+}
+
+fn settle_keys(ctx: &egui::Context, st: &InventoryUi) {
+    if st.rename.is_some() {
         return;
     }
     let deletes = clipboard::deletes_pressed(ctx);
@@ -302,9 +317,10 @@ pub(super) fn settle(ctx: &egui::Context, st: &InventoryUi) {
             matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
                 if keys.command(*key, *physical_key, *modifiers).is_some_and(list_command))
         });
+        let clicked = input.pointer.any_click();
         let click = input.events[enter..]
             .iter()
-            .any(|event| matches!(event, egui::Event::PointerButton { .. }));
+            .any(|event| matches!(event, egui::Event::PointerButton { pressed, .. } if *pressed || clicked));
         if deletes || command || click {
             input.events.retain(|event| !is_enter(event));
             return;
