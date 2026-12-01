@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   llui/llmenugl.cpp, llui/llmenugl.h, newview/lltoolbrush.cpp,
+//   newview/lltoolbrush.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! One command table for native input ownership and egui build actions.
 //! LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) leaves keys
 //! handled by menu_viewer.xml accelerators out of held movement controls.
@@ -99,6 +117,14 @@ impl Shortcut {
         Some(command)
     }
 
+    /// Whether the build tools run this press (`take_native_key`'s
+    /// command). They read it from egui (`shortcuts`): a viewer shortcut
+    /// bound to the same chord must not keep it from egui then, as Ctrl+L,
+    /// the address bar, kept Link from the build tools.
+    pub fn takes_press(key: &NativeKey, code: KeyCode, mods: Mods, open: bool, build_keyboard: bool) -> bool {
+        build_keyboard && crate::keybinds::native_shortcut_key(key, code).is_some_and(|key| Self::from_key(key, mods, open).is_some())
+    }
+
     /// Whether the shortcut keeps its key from the gestures. Menu
     /// accelerators go before gestures, but a disabled menu item lets its
     /// key through (LLViewerWindow::handleKey, LLMenuItemCallGL::
@@ -146,16 +172,16 @@ impl Shortcut {
                     tool.undo(world, history == EditHistory::Redo);
                 }
             }
+            // LLToolMgr::canEdit: no way into the build window under @edit
+            // and @rez (BuildTool::bar_click)
             Self::ToggleBuild => {
-                if tool.open {
-                    tool.close(world, settings);
-                } else if world.rlva_can_build() {
-                    tool.open_build(Tool::Create);
-                }
+                let can_build = world.rlva_can_build();
+                tool.bar_click(None, true, can_build, world, settings);
             }
-            // LLToolMgr::canEdit: no way into the build window under @edit and @rez
-            Self::Open(_) if !tool.open && !world.rlva_can_build() => {}
-            Self::Open(which) => tool.open_build(which),
+            Self::Open(which) => {
+                let can_build = world.rlva_can_build();
+                tool.bar_click(Some(which), false, can_build, world, settings);
+            }
             Self::GridOptions => tool.ui.grid_options_open = !tool.ui.grid_options_open,
             // Esc first turns "Place on surface" off
             Self::Close if tool.place.active => tool.toggle_place(world),
@@ -333,6 +359,34 @@ mod tests {
         let build = Shortcut::take_native_key(&NativeKey::Character("b".into()), KeyCode::KeyB, ctrl, false, true, &mut down);
         assert_eq!(build, Some(Shortcut::ToggleBuild));
         assert!(Shortcut::ToggleBuild.takes_gesture_key(false));
+    }
+
+    /// Ctrl+L is Link while building and the address bar otherwise: the
+    /// build tools take the press while they are open, so that the viewer's
+    /// binding does not keep it from egui, where they read it (human
+    /// report, 2026-11-26).
+    #[test]
+    fn ctrl_l_links_while_building_and_leaves_the_address_bar_otherwise() {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let l = NativeKey::Character("l".into());
+        assert_eq!(
+            crate::keybinds::KeyBindings::default().triggered(&Input::key(KeyCode::KeyL), ctrl),
+            Some(crate::keybinds::Action::AddressBar)
+        );
+        assert!(Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, true));
+        assert!(!Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, false, true), "build tools closed");
+        assert!(
+            !Shortcut::takes_press(&l, KeyCode::KeyL, ctrl, true, false),
+            "a field has the keyboard"
+        );
+        let mut down = HashSet::new();
+        assert_eq!(
+            Shortcut::take_native_key(&l, KeyCode::KeyL, ctrl, true, true, &mut down),
+            Some(Shortcut::Link)
+        );
     }
 
     /// "Place on surface" goes with the object snap, as its button: P does

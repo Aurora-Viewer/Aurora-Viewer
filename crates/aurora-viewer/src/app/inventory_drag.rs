@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llpermissions.cpp, llinventory/llpermissions.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Behaviour reference: LLToolDragAndDrop::{pick,dad3dRezObjectOnLand,
 //! dad3dRezObjectOnObject,dad3dRezFromObjectOnLand,dad3dRezFromObjectOnObject,
 //! dropObject,willObjectAcceptInventory} and FSCommon::getGroupForRezzing
@@ -970,6 +987,18 @@ mod tests {
         let object = rez(prepare(&w, item(8100), eye, (point, Some(object(&w))), false, false, true).unwrap());
         assert!(object.remove);
         assert!(object.source_folder.is_nil());
+    }
+
+    #[test]
+    fn a_marketplace_purchase_rezzes_on_land_with_its_purchase_folder() {
+        let mut w = world();
+        crate::world::inventory::demo::seed_received(&mut w.inventory, w.agent_id);
+        let point = Vec3::new(140.0, 130.0, 32.0);
+        let drop = prepare(&w, item(8_300_002), point + Vec3::Z * 4.0, (point, None), false, false, true).unwrap();
+        assert!(drop.consume.is_none());
+        let request = rez(drop);
+        assert!(!request.remove);
+        assert_eq!(request.source_folder, item(8_300_001));
     }
 
     #[test]

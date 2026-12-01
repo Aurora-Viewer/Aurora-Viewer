@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cloud.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
+//   newview/llviewerpartsource.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llvopartgroup.cpp,
+//   newview/llvopartgroup.h, newview/llwind.cpp, newview/llwind.h,
+//   newview/llworld.cpp, newview/llworld.h, newview/pipeline.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/particleeditor.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llviewerpartsource.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Particle sources attached to objects: simulation (aurora_prim::particles)
 //! and per-frame instance lists for the renderer.
 
@@ -233,8 +259,7 @@ impl ParticleManager {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
                 }
-                let Some((pos, right, up)) = pick_geometry(p, view) else { continue };
-                let Some(t) = quad_hit(origin, dir, right, up, pos) else {
+                let Some(t) = pick_distance(p, origin, dir, view) else {
                     continue;
                 };
                 if t <= max && best.is_none_or(|hit| t < hit.distance) {
@@ -566,20 +591,25 @@ impl ParticleManager {
                 if p.blend_dst == ps::LL_PART_BF_ONE {
                     flags |= particle_flags::ADDITIVE;
                 }
-                let Some((pos, axis, size, shape)) = geometry(p) else {
+                let Some(quad) = geometry(p) else {
                     continue;
                 };
-                flags |= shape;
+                flags |= quad.shape;
                 let inst = ParticleInstance {
-                    pos: pos.to_array(),
+                    pos: quad.pos.to_array(),
                     texture: slot,
-                    size,
+                    size: quad.size,
                     flags,
-                    color: [to_u8(p.color[0]), to_u8(p.color[1]), to_u8(p.color[2]), to_u8(p.color[3])],
-                    axis: axis.to_array(),
+                    color: p.color.map(to_u8),
+                    axis: quad.axis.to_array(),
                     glow: p.glow,
+                    prev_pos: quad.prev_pos.to_array(),
+                    prev_glow: p.prev_glow,
+                    prev_axis: quad.prev_axis.to_array(),
+                    prev_color: p.prev_color.map(to_u8),
                 };
-                self.order_tmp.push(far_first_key(pos.distance_squared(eye), self.inst_tmp.len()));
+                self.order_tmp
+                    .push(far_first_key(quad.centre().distance_squared(eye), self.inst_tmp.len()));
                 self.inst_tmp.push(inst);
             }
         }
@@ -592,63 +622,134 @@ impl ParticleManager {
     }
 }
 
-/// Quad of a particle: centre, axis, size and `particle_flags` shape bits,
-/// or `None` when it covers nothing (LLVOPartGroup::getGeometry).
+/// What a particle draws, as `ParticleInstance` takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quad {
+    /// The centre of a quad facing the camera; a ribbon's end at its
+    /// particle.
+    pos: Vec3,
+    /// The velocity a quad follows; a ribbon's width at `pos`: its
+    /// direction, as long as the ribbon is wide there.
+    axis: Vec3,
+    size: [f32; 2],
+    /// `particle_flags` shape bits.
+    shape: u32,
+    /// Ribbons: the parent's end of the segment and its width.
+    prev_pos: Vec3,
+    prev_axis: Vec3,
+}
+
+impl Quad {
+    /// Where it is, for the back to front order.
+    fn centre(&self) -> Vec3 {
+        if self.shape == particle_flags::RIBBON {
+            (self.pos + self.prev_pos) * 0.5
+        } else {
+            self.pos
+        }
+    }
+
+    /// A ribbon segment's two triangles, as LLVOPartGroup lays them: the
+    /// parent's two corners with the particle's corner on the side of the
+    /// axis, then the particle's two with the parent's corner on the other
+    /// side (object.wgsl::vs_particle draws the same two).
+    fn ribbon_triangles(&self) -> [[Vec3; 3]; 2] {
+        let (p0, p1) = (self.pos + self.axis * 0.5, self.pos - self.axis * 0.5);
+        let (p2, p3) = (self.prev_pos + self.prev_axis * 0.5, self.prev_pos - self.prev_axis * 0.5);
+        [[p2, p3, p0], [p3, p1, p0]]
+    }
+}
+
+/// Quad of a particle, or `None` when it covers nothing
+/// (LLVOPartGroup::getGeometry, indra/newview/llvopartgroup.cpp, originally
+/// LGPL 2.1).
 ///
-/// A ribbon segment runs to its parent particle and is `size.x` wide: its
-/// `size.y` is never used. Particles emitted in the same frame (several per
-/// burst, or several bursts in one frame) share their position and motion,
+/// A ribbon's segment runs from its particle to the parent (the next newer
+/// link, or the source for the newest), flat in the world: each end is as
+/// wide as its own x scale, along the Z axis the source had when that link
+/// left it, and `size.y` is never used. The oldest link of a chain has no
+/// axis, so a trail ends in a point. It does not turn to the camera: a
+/// kart's skid marks lie on the road and a blade's trail follows the blade
+/// (#4995), where a segment facing the camera stood half in the ground.
+///
+/// Particles emitted in the same frame (several per burst, or several
+/// bursts in one frame) share their position, their motion and their axis,
 /// so a segment between two of them stays empty all its life; the Legacy
 /// Viewer draws it as a zero-area quad. Drawing it as a billboard instead
 /// stood each such link of a leash chain up `size.y` tall (#1049).
-fn geometry(p: &ps::Particle) -> Option<(Vec3, Vec3, [f32; 2], u32)> {
+fn geometry(p: &ps::Particle) -> Option<Quad> {
     if p.is_ribbon() {
-        let seg = p.prev_pos - p.pos;
-        if seg.length_squared() <= 1e-8 {
-            return None;
-        }
-        return Some((p.pos + seg * 0.5, seg, [p.size.x, seg.length()], particle_flags::AXIS));
+        let quad = Quad {
+            pos: p.pos,
+            axis: p.axis * p.size.x,
+            size: [p.size.x, p.pos.distance(p.prev_pos)],
+            shape: particle_flags::RIBBON,
+            prev_pos: p.prev_pos,
+            prev_axis: p.prev_axis * p.prev_width,
+        };
+        let flat = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).length_squared() <= 1e-12;
+        return (!quad.ribbon_triangles().into_iter().all(flat)).then_some(quad);
     }
+    let billboard = |axis, shape| Quad {
+        pos: p.pos,
+        axis,
+        size: [p.size.x, p.size.y],
+        shape,
+        prev_pos: p.pos,
+        prev_axis: Vec3::ZERO,
+    };
     if p.flags & ps::LL_PART_FOLLOW_VELOCITY_MASK != 0 && p.vel.length_squared() > 1e-8 {
-        return Some((
-            p.pos,
-            p.vel.normalize() * p.size.y,
-            [p.size.x, p.size.y],
-            particle_flags::FOLLOW_VELOCITY,
-        ));
+        return Some(billboard(p.vel.normalize() * p.size.y, particle_flags::FOLLOW_VELOCITY));
     }
-    Some((p.pos, Vec3::ZERO, [p.size.x, p.size.y], 0))
+    Some(billboard(Vec3::ZERO, 0))
 }
 
-/// Full quad axes from object.wgsl::particle_vs, not an approximation facing
-/// the click ray. Picking must follow the geometry actually visible on screen.
-fn pick_geometry(p: &ps::Particle, (eye, mut right, mut up): (Vec3, Vec3, Vec3)) -> Option<(Vec3, Vec3, Vec3)> {
-    let (pos, axis, size, shape) = geometry(p)?;
-    if shape == particle_flags::FOLLOW_VELOCITY {
-        let to_cam = (eye - pos).try_normalize()?;
+/// Where the ray `origin` + t·`dir` crosses what the particle shows: the
+/// geometry of object.wgsl::vs_particle, not an approximation facing the
+/// click ray. Picking must follow what is visible on screen.
+fn pick_distance(p: &ps::Particle, origin: Vec3, dir: Vec3, (eye, mut right, mut up): (Vec3, Vec3, Vec3)) -> Option<f32> {
+    let quad = geometry(p)?;
+    if quad.shape == particle_flags::RIBBON {
+        return quad
+            .ribbon_triangles()
+            .into_iter()
+            .filter_map(|triangle| triangle_hit(origin, dir, triangle))
+            .min_by(f32::total_cmp);
+    }
+    if quad.shape == particle_flags::FOLLOW_VELOCITY {
+        let to_cam = (eye - quad.pos).try_normalize()?;
         let view_right = Vec3::Z.cross(to_cam);
         if view_right.length_squared() > 1e-8 {
             right = view_right.normalize();
             up = to_cam.cross(right).normalize();
         }
-        let projected = glam::Vec2::new(axis.dot(right), axis.dot(up));
+        let projected = glam::Vec2::new(quad.axis.dot(right), quad.axis.dot(up));
         if projected.length_squared() > 1e-8 {
             let direction = projected.normalize();
             (right, up) = (right * direction.y - up * direction.x, right * direction.x + up * direction.y);
         }
-    } else if shape == particle_flags::AXIS {
-        let to_cam = (eye - pos).try_normalize()?;
-        let side = to_cam.cross(axis.normalize());
-        if side.length_squared() > 1e-6 {
-            right = side.normalize();
-        }
-        return Some((pos, right * size[0], axis));
     }
-    Some((pos, right * size[0], up * size[1]))
+    quad_hit(origin, dir, right * quad.size[0], up * quad.size[1], quad.pos)
 }
 
-/// Ray/parallelogram intersection, with full edge vectors (also handles the
-/// ribbon fallback's non-orthogonal axes). Like LLVOPartGroup triangle picking.
+/// Ray/triangle intersection, from either side (a ribbon has no back).
+fn triangle_hit(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() <= 1e-10 {
+        return None;
+    }
+    let s = origin - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    let t = e2.dot(q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t.is_finite() && t >= 0.0).then_some(t)
+}
+
+/// Ray/parallelogram intersection, with full edge vectors. Like
+/// LLVOPartGroup triangle picking.
 fn quad_hit(origin: Vec3, dir: Vec3, right: Vec3, up: Vec3, pos: Vec3) -> Option<f32> {
     let normal = right.cross(up);
     let norm2 = normal.length_squared();
@@ -1139,11 +1240,131 @@ mod tests {
         let quads: Vec<_> = source.particles().iter().map(geometry).collect();
         assert!(quads.len() > 20);
         assert!(quads.iter().any(Option::is_none), "links of one burst share their position");
-        for (_, axis, size, shape) in quads.into_iter().flatten() {
-            assert_eq!(shape, particle_flags::AXIS);
-            assert_eq!(size, [0.07, axis.length()]);
-            assert!(size[1] < 0.5, "a segment runs between neighbouring links, not {}", size[1]);
+        for quad in quads.into_iter().flatten() {
+            assert_eq!(quad.shape, particle_flags::RIBBON);
+            assert_eq!(quad.size, [0.07, quad.pos.distance(quad.prev_pos)]);
+            assert!(
+                quad.size[1] < 0.5,
+                "a segment runs between neighbouring links, not {}",
+                quad.size[1]
+            );
+            // as wide as the x scale at most, never the long y scale
+            assert!(quad.axis.length() <= 0.0701 && quad.prev_axis.length() <= 0.0701);
         }
+    }
+
+    /// A trail laid by a source that moves along x, `links` long, its Z
+    /// axis turned to `across` (the width of the trail).
+    fn trail(links: usize, across: Vec3, width: f32) -> ParticleSource {
+        let mut data = ps::PartSysData {
+            pattern: ps::LL_PART_SRC_PATTERN_DROP,
+            burst_rate: 0.05,
+            burst_part_count: 1,
+            ..Default::default()
+        };
+        data.part.flags = ps::LL_PART_RIBBON_MASK | ps::LL_PART_INTERP_COLOR_MASK;
+        data.part.max_age = 10.0;
+        data.part.start_scale = glam::Vec2::new(width, 4.0);
+        data.part.end_scale = data.part.start_scale;
+        data.part.start_color = [0.0, 0.0, 0.0, 1.0];
+        data.part.end_color = [0.0, 0.0, 0.0, 0.0];
+        let mut source = ParticleSource::new(data, 1);
+        let rot = glam::Quat::from_rotation_arc(Vec3::Z, across);
+        let at = |x: f32| SourceContext {
+            pos: Vec3::new(100.0 + x, 50.0, 22.0),
+            rot,
+            ..Default::default()
+        };
+        let mut budget = usize::MAX;
+        for i in 0..links {
+            source.update_with_wind(0.06, &at(i as f32), &mut budget, |_| Vec3::ZERO);
+        }
+        // (the source half a metre past its newest link, which runs to it)
+        source.update_with_wind(0.0, &at(links as f32 - 0.5), &mut 0, |_| Vec3::ZERO);
+        source
+    }
+
+    /// LLVOPartGroup::getGeometry: a ribbon is as wide as its x scale along
+    /// the Z axis its source had, wherever the camera is. Skid marks, laid
+    /// by an emitter whose Z axis lies across the road, are flat on it:
+    /// facing the camera they stood half in the ground, and faded out there.
+    #[test]
+    fn a_ribbon_lies_along_the_axis_of_its_source_not_towards_the_camera() {
+        let source = trail(6, Vec3::Y, 0.3);
+        let links = source.particles();
+        assert_eq!(links.len(), 6);
+        let quads: Vec<Quad> = links.iter().filter_map(geometry).collect();
+        assert_eq!(quads.len(), links.len());
+        for (i, quad) in quads.iter().enumerate() {
+            assert_eq!(quad.shape, particle_flags::RIBBON);
+            // from its link to the next newer one (the source for the newest)
+            assert_eq!(quad.pos, links[i].pos);
+            assert_eq!(quad.prev_pos, links.get(i + 1).map_or(Vec3::new(105.5, 50.0, 22.0), |l| l.pos));
+            // flat on the road: every corner at the height of the source
+            for corner in quad.ribbon_triangles().into_iter().flatten() {
+                assert!((corner.z - 22.0).abs() < 1e-5, "{corner}");
+                assert!((corner.y - 50.0).abs() <= 0.15 + 1e-5, "{corner}");
+            }
+            assert!((quad.prev_axis - Vec3::Y * 0.3).length() < 1e-5, "{}", quad.prev_axis);
+        }
+        // the oldest link has no axis: the trail ends in a point
+        assert_eq!(quads[0].axis, Vec3::ZERO);
+        assert!((quads[1].axis - Vec3::Y * 0.3).length() < 1e-5);
+        // seen from above or from the side, the same quads
+        let hit = |from: Vec3, to: Vec3| {
+            let view = (from, Vec3::X, Vec3::Y);
+            links
+                .iter()
+                .filter_map(|p| pick_distance(p, from, (to - from).normalize(), view))
+                .min_by(f32::total_cmp)
+        };
+        let above = Vec3::new(102.5, 50.1, 30.0);
+        assert!((hit(above, Vec3::new(102.5, 50.1, 22.0)).expect("on the mark") - 8.0).abs() < 1e-3);
+        assert!(hit(above, Vec3::new(102.5, 50.3, 22.0)).is_none(), "beside the mark");
+        // edge on, a flat mark shows nothing above the road
+        assert!(
+            hit(Vec3::new(102.5, 40.0, 22.1), Vec3::new(102.5, 50.0, 22.1)).is_none(),
+            "nothing stands up from the road"
+        );
+    }
+
+    /// Upright, the same trail is a wall the height of its x scale: what a
+    /// source with its Z axis up lays (a blade's trail, a banner).
+    #[test]
+    fn a_ribbon_of_an_upright_source_stands_up() {
+        let source = trail(4, Vec3::Z, 0.5);
+        for quad in source.particles().iter().filter_map(geometry) {
+            for corner in quad.ribbon_triangles().into_iter().flatten() {
+                assert!((corner.y - 50.0).abs() < 1e-5, "{corner}");
+                assert!((corner.z - 22.0).abs() <= 0.25 + 1e-5, "{corner}");
+            }
+        }
+    }
+
+    /// Each end of a segment takes the colour of its own link (the parent's
+    /// for the far end), so a trail fades along its length instead of in
+    /// steps: LLVOPartGroup::getGeometry's pcolor and pglow.
+    #[test]
+    fn a_ribbon_segment_carries_the_colour_of_both_its_ends() {
+        let source = trail(6, Vec3::Y, 0.3);
+        let links = source.particles();
+        for pair in links.windows(2) {
+            assert_eq!(pair[0].prev_color, pair[1].color);
+            assert!(pair[0].color[3] < pair[1].color[3], "the older end is the more faded");
+        }
+        // the newest runs to the source, in the start colour
+        assert_eq!(links[links.len() - 1].prev_color, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_ray_picks_a_triangle_from_either_side() {
+        let triangle = [Vec3::new(10.0, -1.0, -1.0), Vec3::new(10.0, 1.0, -1.0), Vec3::new(10.0, 0.0, 1.0)];
+        assert_eq!(triangle_hit(Vec3::ZERO, Vec3::X, triangle), Some(10.0));
+        assert_eq!(triangle_hit(Vec3::X * 20.0, Vec3::NEG_X, triangle), Some(10.0));
+        // beside it, behind the eye, and along its plane
+        assert!(triangle_hit(Vec3::new(0.0, 0.9, 0.5), Vec3::X, triangle).is_none());
+        assert!(triangle_hit(Vec3::X * 11.0, Vec3::X, triangle).is_none());
+        assert!(triangle_hit(Vec3::new(10.0, 0.0, -5.0), Vec3::Z, triangle).is_none());
     }
 
     #[test]

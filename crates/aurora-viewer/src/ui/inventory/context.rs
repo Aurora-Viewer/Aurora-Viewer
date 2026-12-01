@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llinventorybridge.cpp, newview/llinventoryfunctions.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LL{Folder,Item,Animation,Object,Wearable}Bridge::buildContextMenu and
 //! menu_inventory.xml (Firestorm indra/newview, originally LGPL 2.1).
 
@@ -167,6 +180,21 @@ pub(super) fn new_folder(st: &mut InventoryUi, actions: &mut Vec<InvAction>, par
         && in_all
     {
         st.new_folder_in_all = Some(*id);
+    }
+    submit_named(st, actions, plan);
+}
+
+/// A change whose first operation creates a folder the user names next
+/// (New Folder, Create folder from selection, New Outfit): once it exists,
+/// its name opens for editing (`InventoryUi::finish_created`). Firestorm
+/// asks for the name of a folder made from the selection in a dialog
+/// before creating it (move_items_to_new_subfolder); Aurora names it in
+/// place, as a New Folder.
+pub(super) fn submit_named(st: &mut InventoryUi, actions: &mut Vec<InvAction>, plan: Result<Mutation, String>) {
+    if let Ok(change) = &plan
+        && let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first()
+    {
+        st.new_folders.insert(*id);
     }
     submit(st, actions, plan);
 }

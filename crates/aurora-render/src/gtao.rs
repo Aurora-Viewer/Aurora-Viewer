@@ -1,3 +1,7 @@
+// Constants and settings of Intel's XeGTAO, ported here.
+// Copyright (C) 2016-2021, Intel Corporation. MIT License: its text is at the
+// top of shaders/gtao.wgsl.
+
 //! Ground-truth ambient occlusion (GTAO), the option beside the Legacy
 //! Viewer's screen-space occlusion (shaders/ssao.wgsl): Intel's XeGTAO
 //! (MIT licence, see NOTICE.md) in compute steps from the depth prepass —
@@ -969,7 +973,9 @@ impl Gtao {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: NORMAL_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // (copied for DLSS Ray Reconstruction before the blended faces
+            // are drawn in, renderer.rs `RrInputs`)
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         }));
         let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)]| {
