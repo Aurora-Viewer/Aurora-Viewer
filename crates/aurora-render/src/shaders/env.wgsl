@@ -4124,52 +4124,80 @@ fn snow_memory_depth(xy: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
-// How deep a print stands in deep snow's coarse cells (a share of it), from
-// cells of SNOW_MESH_PRINT_CELL.x m (as deep as it is pressed) to .y and
-// wider (`snow_mesh_top_soft`).
-const SNOW_MESH_PRINT_FAR: f32 = 0.35;
-const SNOW_MESH_PRINT_CELL: vec2<f32> = vec2<f32>(0.05, 0.2);
-
-// The snow's top at `xy`: z the surface under it (-1e9: none to stand on),
-// w how high the snow stands on it (m), y how deep it lies (0..1).
+// The snow's top at `xy`, its footprints left out: z the surface under it
+// (-1e9: none to stand on), w how high the snow stands on it (m), y how deep
+// it lies (0..1). The grid draws the snow whole; its pixels carve the
+// footprints into it (`snow_mesh_carve`): pressed into the grid, a print's
+// wall dropped within a cell, and across the coarse cells out from the
+// finest square that drew every trench's edge as a saw along the triangles.
 fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
-    return snow_mesh_top_soft(xy, fade, 0.0);
-}
-
-// The same with the footprints read as a cell of `blur` m sees them (five
-// taps a cell apart, a tent over two cells): a coarse cell takes their mean,
-// not one sharp sample (spikes). A footprint's wall drops within a few
-// centimetres; across a cell wider than that it was a cliff along the
-// triangles, a saw edge along every trench out from the finest square. So
-// in coarse cells the print stands shallower (`SNOW_MESH_PRINT_FAR`), and
-// the pixels draw its edge (`snow_cover_lit` tilts the facing by the
-// footprints' map at 3 cm).
-fn snow_mesh_top_soft(xy: vec2<f32>, fade: f32, blur: f32) -> vec3<f32> {
     let surface = snow_mesh_surface(xy, frame.camera_pos.z);
     if (surface < -1e8 || surface < frame.params.y) { return vec3<f32>(-1e9, 0.0, 0.0); }
     let lying = snow_memory_depth(xy) * fade;
-    // as `snow_surface`, without its lumps: the vertex stage cannot read
-    // the texture array (they shade the surface in the fragment stage)
-    var pressed = 0.0;
-    let extent = frame.snow_trail.z;
-    if (extent > 0.0) {
-        let taps = array<vec2<f32>, 5>(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
-        let weights = array<f32, 5>(0.4, 0.15, 0.15, 0.15, 0.15);
-        for (var k = 0; k < 5; k++) {
-            let uv = (xy + taps[k] * blur - frame.snow_trail.xy) / extent;
-            if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
-                pressed += textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r * weights[k];
-            }
-        }
-        pressed *= mix(1.0, SNOW_MESH_PRINT_FAR, smoothstep(SNOW_MESH_PRINT_CELL.x, SNOW_MESH_PRINT_CELL.y, blur));
-    }
     // standing up only where it lies deep: as it thins (melting in rain),
     // the surface sinks into what it lies on, its footprints with it, and
     // the flat dusting is left (a thin layer kept its trenches, and the
     // puddles filled them). It stands from where the cover is whole
     // (SNOW_MESH_SOLID), so it is never seen through.
     let thick = smoothstep(SNOW_MESH_SOLID, 0.9, lying);
-    return vec3<f32>(surface, lying * thick * SNOW_DEEP_TOP * 0.8 * (1.0 - 0.9 * pressed), lying);
+    return vec3<f32>(surface, lying * thick * SNOW_DEEP_TOP * 0.8, lying);
+}
+
+// How deep the footprints' map is pressed at `xy` (0..1, none outside it).
+fn snow_print_at(xy: vec2<f32>) -> f32 {
+    let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return 0.0; }
+    return textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r;
+}
+
+// The steps of `snow_mesh_carve`'s march, and of its refinement.
+const SNOW_CARVE_STEPS: i32 = 24;
+const SNOW_CARVE_REFINE: i32 = 5;
+// How far along the view it looks (m): a trench seen at a grazing angle.
+const SNOW_CARVE_REACH: f32 = 1.5;
+
+// Where the view meets deep snow's surface with the footprints pressed into
+// it, from where it meets the grid's top (`top`, the snow whole there, over
+// `base` with the facing `n`): the footprints' map is marched along the
+// view below the top's plane until it meets the pressed snow (a print's
+// floor or the far wall), as deep as `snow_surface` presses it. The outline
+// is the map's own (3 cm, bilinear), whatever the cells: smooth at every
+// distance. w: how deep it is pressed there.
+fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>) -> vec4<f32> {
+    // the snow whole over its surface (less the grid's 8 mm lift)
+    let deepest = (top.z - 0.008 - base) * 0.9;
+    if (deepest < 0.005 || frame.snow_trail.z <= 0.0) { return vec4<f32>(top, 0.0); }
+    let first = snow_print_at(top.xy);
+    if (first < 0.002) { return vec4<f32>(top, 0.0); }
+    let d = normalize(top - frame.camera_pos.xyz);
+    // the top's plane, tilted by its facing (on a slope it rises ahead)
+    let g = -n.xy / max(n.z, 0.3);
+    // how fast the view sinks below it
+    let sink = dot(d.xy, g) - d.z;
+    if (sink <= 0.001) { return vec4<f32>(top, first); }
+    let reach = min(deepest / sink, SNOW_CARVE_REACH);
+    var lo = 0.0;
+    var hi = reach;
+    var hit = false;
+    for (var i = 1; i <= SNOW_CARVE_STEPS; i++) {
+        let t = reach * f32(i) / f32(SNOW_CARVE_STEPS);
+        let p = top + d * t;
+        // below the plane by t * sink; the pressed snow by deepest * pressed
+        if (t * sink >= deepest * snow_print_at(p.xy)) {
+            hi = t;
+            hit = true;
+            break;
+        }
+        lo = t;
+    }
+    if (hit) {
+        for (var k = 0; k < SNOW_CARVE_REFINE; k++) {
+            let t = 0.5 * (lo + hi);
+            if (t * sink >= deepest * snow_print_at((top + d * t).xy)) { hi = t; } else { lo = t; }
+        }
+    }
+    let p = top + d * hi;
+    return vec4<f32>(p, snow_print_at(p.xy));
 }
 
 @vertex
@@ -4230,7 +4258,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     let ground = snow_mesh_ground(xy);
     let fade = edge * smoothstep(0.55, 0.85, ground.z);
     let cell = s;
-    let c = snow_mesh_top_soft(xy, fade, cell);
+    let c = snow_mesh_top(xy, fade);
     out.base = c.x;
     // judged on level ground, the deep snow stood whole on a slope the
     // flat snow only dusted (two layouts of the same snow)
@@ -4274,12 +4302,10 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             }
         }
     }
-    // the facing, from the neighbours one cell away, their prints read as
-    // this vertex's are (sharp, a coarse cell's facing tilted as a cliff
-    // where its height did not drop)
+    // the facing, from the neighbours one cell away
     var h: array<f32, 4>;
     for (var k = 0; k < 4; k++) {
-        let t = snow_mesh_top_soft(xy + dirs[k] * cell, fade, cell);
+        let t = snow_mesh_top(xy + dirs[k] * cell, fade);
         h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * cell);
     }
     let top = c.x + c.y * keep;
@@ -4316,7 +4342,7 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     // centimetres), and no step inside it: each edge's middle on the line
     // between its ends. A fixed 10 cm across it dropped the outer, coarse
     // cells on any hill (they came back as I came nearer, finer)
-    // (and none of them under the water, where `snow_mesh_top_soft` puts
+    // (and none of them under the water, where `snow_mesh_top` puts
     // no snow: that vertex would stand at the camera's height)
     if (lowest < -1e8 || lowest < frame.params.y || highest - lowest > max(0.1, 0.7 * s * 1.4142)) { return false; }
     for (var k = 0u; k < 3u; k++) {
@@ -4364,14 +4390,21 @@ fn on_deep_snow(world: vec3<f32>) -> bool {
 }
 
 @fragment
-fn fs_snow_mesh(in: SnowMeshOut) -> @location(0) vec4<f32> {
+fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // (a triangle across a jump of the surface under it: its corners said so)
     if (in.valid < 0.999) { discard; }
+    // the footprints carved into the snow drawn whole (`snow_mesh_carve`):
+    // the view's own point on their floor or walls, at its own depth, so
+    // the feet standing in them show
+    let n = normalize(in.n);
+    let at = snow_mesh_carve(in.world, in.base, n).xyz;
     // where it lies by the level ground under it, lit by its own surface
-    let c = snow_cover_lit(in.clip.xy, in.world, vec3<f32>(in.world.xy, in.base), normalize(in.ground), normalize(in.n));
+    // (`snow_cover_lit` tilts it by the footprints' walls)
+    let c = snow_cover_lit(in.clip.xy, at, vec3<f32>(at.xy, in.base), normalize(in.ground), n);
     // opaque or not drawn at all (what it writes in the depth hides the
     // ground): where it is not whole (far, at the distance's fade), the
     // ground's own snow shows instead
     if (c.a < 0.5) { discard; }
-    return vec4<f32>(c.rgb / c.a, 1.0);
+    let clip = world_clip(at);
+    return WaterDepthOut(vec4<f32>(c.rgb / c.a, 1.0), clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0));
 }
