@@ -1413,6 +1413,8 @@ pub struct App {
     texture_res_demo: Option<crate::demo::texture_res::TextureResDemo>,
     /// AURORA_DEMO_AA_SWITCH: the anti-aliasing changes still to come.
     aa_switch_demo: Vec<(u64, u8)>,
+    /// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window sizes still to come.
+    window_size_demo: Vec<(u64, (u32, u32))>,
     /// AURORA_DEMO_RT_SWITCH: ray tracing turned on at given frames.
     rt_switch_demo: Option<crate::demo::rt_switch::RtSwitch>,
     /// AURORA_DEMO_SCULPT_MISSING: a sculpt whose map is missing.
@@ -1901,6 +1903,9 @@ fn apply_test_overrides(settings: &mut Settings) {
     }
     if let Some(v) = std::env::var("AURORA_FSR_QUALITY").ok().and_then(|v| v.parse::<u8>().ok()) {
         settings.fsr_quality = v.min(4);
+    }
+    if let Ok(v) = std::env::var("AURORA_FSR_FG") {
+        settings.fsr_fg = v.trim() == "1";
     }
     if let Some(v) = std::env::var("AURORA_RENDER_SCALE").ok().and_then(|v| v.parse::<u32>().ok()) {
         settings.render_scale_auto = false;
@@ -2676,6 +2681,11 @@ impl App {
             texture_res_demo: None,
             aa_switch_demo: if std::env::var_os("AURORA_DEMO").is_some() {
                 crate::demo::aa_switch::from_env()
+            } else {
+                Vec::new()
+            },
+            window_size_demo: if std::env::var_os("AURORA_DEMO").is_some() {
+                crate::demo::window_size::from_env()
             } else {
                 Vec::new()
             },
@@ -5206,7 +5216,24 @@ impl App {
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
-                    self.camera.on_teleport_arrival(&self.settings.camera, local);
+                    if self.camera.on_teleport_arrival(&self.settings.camera, local) {
+                        self.director.level_roll_on_close();
+                    }
+                    // the cameras the appearance editor, VR, the outfit
+                    // portrait and Avatar Studio give back when they let go
+                    // arrive too (a flycam or a tilt kept in one would
+                    // otherwise come back with it), like the sit response
+                    // VR's saved camera receives; Avatar Studio's is
+                    // usually given back already, when the teleport starts
+                    let saved = [
+                        self.shape_camera.as_mut(),
+                        self.vr_camera.as_mut(),
+                        self.outfit_portrait.as_mut().map(|s| &mut s.camera),
+                        self.studio_photo_session.as_mut().map(|s| &mut s.camera),
+                    ];
+                    for camera in saved.into_iter().flatten() {
+                        camera.on_teleport_arrival(&self.settings.camera, local);
+                    }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",
                         self.settings.camera.reset_on_teleport,
@@ -5245,7 +5272,17 @@ impl App {
                 camera_eye,
                 camera_at,
                 force_mouselook,
+                auto_pilot,
+                ..
             } => {
+                // the sit's walk replaces a running one (startAutoPilotGlobal
+                // ends it, its finish callback included) and the turn to a
+                // selection, which would otherwise turn the agent away from
+                // the seat's facing until the seat arrives (World::face_sit)
+                if self.world.sit_walk(object, auto_pilot) {
+                    self.selection_turn = None;
+                    self.stop_autopilot(false);
+                }
                 self.camera.on_sit_response(object, camera_eye, camera_at, force_mouselook);
                 // VR ignores creator poses, but the saved desktop view must
                 // receive seats entered while the headset is active.
@@ -7958,6 +7995,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // no frame is drawn from here on (Jobs::run_skipped_at_quit)
+        self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
@@ -9693,14 +9732,14 @@ impl App {
     /// Preflight before UI/simulation side effects, including offline demos.
     fn request_user_teleport(&mut self, command: NetCommand, dest: String, show_progress: bool) -> bool {
         if self.user_teleport_allowed(&command) {
-            if matches!(command, NetCommand::TeleportHome) {
-                // LLAgent::teleportViaLandmark with no landmark (home):
-                // resetView before the request, so a home inside the region
-                // brings the camera back even with "Return after teleporting"
-                // off
-                self.camera
-                    .reset_view(&mut self.world.agent, &self.settings.camera, true, false, false, false);
-            }
+            // A visible difference from Firestorm: LLAgent::teleportViaLandmark
+            // calls resetView before a teleport home (a null landmark), and
+            // no other. Aurora's follow camera orbits without turning the
+            // avatar, so that reset turned the avatar to where the camera
+            // looked just before it left; Firestorm's turns it too from a
+            // camera on a point (Alt+click: setFocusOnAvatar's resetAxes,
+            // llagentcamera.cpp). Home is an ordinary teleport here:
+            // the camera and the facing follow the arrival, like any other.
             self.begin_teleport(dest, show_progress);
             self.send(command);
             true
@@ -10486,7 +10525,8 @@ impl App {
                 steering,
             );
             // walking with the photo viewfinder open keeps its tilt: the shot
-            // being framed is the viewfinder's, levelled only when it closes
+            // being framed is the viewfinder's, levelled when it closes or by
+            // a teleport's arrival (Camera::on_teleport_arrival)
             if self.viewfinder_on() {
                 self.camera.roll = roll;
             }
@@ -11588,6 +11628,16 @@ impl App {
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
             self.request_exit();
         }
+        // AURORA_DEMO_JOB_HOLD: a thread counted with the jobs holds the
+        // staging memory past the quit's wait, to see what the quit leaves to the process
+        if self.demo
+            && let Some((frame, hold)) = crate::demo::job_hold()
+            && self.frame_count == frame
+            && let Some(gfx) = &self.gfx
+        {
+            log::warn!("AURORA_DEMO_JOB_HOLD: a thread holds the staging memory until {hold:?} after the quit's wait for the jobs begins");
+            self.scene.jobs.hold_past_quit(hold, gfx.renderer.staging_pool());
+        }
         // AURORA_DEMO_TELEPORT_ACCESS: a teleport to the eastern neighbour
         // (a lure accepted for `lure`), once settled
         if self.demo
@@ -12601,9 +12651,22 @@ impl App {
         };
         crate::scene::blend_order::set_user(self.settings.blend_order, gfx.renderer.blend_exact_supported() && !msaa);
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
-            log::info!("demo: anti-aliasing {mode} at frame {}", self.frame_count);
-            self.settings.antialiasing = mode;
+            if mode >= 8 {
+                log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
+                self.settings.fsr_fg = mode == 9;
+            } else {
+                log::info!("demo: anti-aliasing {mode} at frame {}", self.frame_count);
+                self.settings.antialiasing = mode;
+            }
             gfx.renderer.apply_settings(self.photo_render_settings());
+        }
+        if let Some((w, h)) = crate::demo::window_size::due(&mut self.window_size_demo, self.frame_count) {
+            log::info!("demo: window size {w}x{h} at frame {}", self.frame_count);
+            // (applied at once, as on Wayland, winit sends no Resized event:
+            // the renderer is told here)
+            if let Some(size) = gfx.window.request_inner_size(winit::dpi::LogicalSize::new(w, h)) {
+                gfx.renderer.resize(size.width, size.height);
+            }
         }
         let tracing = gfx.renderer.rt_tracing();
         if let Some(step) = self
@@ -14187,6 +14250,7 @@ impl App {
                             | "aurora-keyboard-down"
                             | "aurora-keyboard-wide"
                             | "enter-key"
+                            | "aurora-explorer-enter"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -15497,6 +15561,11 @@ impl App {
             for event in crate::demo::freeze_world::events(self.frame_count) {
                 self.world.apply(event);
             }
+            if crate::demo::freeze_world::teleport_at(self.frame_count) {
+                let to = self.world.agent.position + crate::demo::freeze_world::TELEPORT_BY;
+                self.teleport_to_location(aurora_i18n::tr!("common-aurora-demo").into(), to);
+                log::info!("demo freeze world: teleport to {to:.1?}, frozen {}", self.photo_world_frozen());
+            }
         }
         if self.demo && crate::demo::seat_kill::on() {
             for event in crate::demo::seat_kill::events(self.frame_count) {
@@ -16712,7 +16781,7 @@ impl App {
             for step in crate::build::demo::steps(&v, self.frame_count, &self.build, &self.world, &self.settings.build) {
                 match step {
                     crate::build::demo::Step::Open(t, m, land) => {
-                        self.build.open_build(t);
+                        self.build.open_by_user(t, &self.settings.build);
                         self.build.edit_mode = m;
                         crate::build::demo::apply_tab(&mut self.build);
                         crate::build::demo::apply_handle_size(&mut self.settings.build);
@@ -25700,6 +25769,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
+                        | "aurora-explorer-enter"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
@@ -26163,6 +26233,10 @@ impl ApplicationHandler for App {
                         if let Ok(change) =
                             crate::world::inventory::actions::create_folder(id, crate::text_validation::default_name("common-new-folder"))
                         {
+                            // a New Folder, so its name opens for editing (#5375)
+                            if let Some(aurora_net::inventory::operations::Operation::Folder { id, .. }) = change.operations.first() {
+                                self.inventory_ui.new_folders.insert(*id);
+                            }
                             self.apply_inventory_action(ui::inventory::InvAction::Edit(change));
                         }
                     } else if matches!(view.as_str(), "new-script" | "new-note") {
@@ -26887,7 +26961,11 @@ impl ApplicationHandler for App {
         // reference dropped on its thread during `exit` crashed the viewer
         // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
         // yet are dropped, apart from the disk cache writes; the others run
-        // and are waited for. The decodes running take milliseconds.
+        // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
+        // were skipped once the quit drew its last frame (`about_to_wait`),
+        // or from the start of `App::shutdown`, and from this wait in any
+        // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
+        // running take milliseconds.
         let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
@@ -26903,12 +26981,16 @@ impl ApplicationHandler for App {
         // renderers a GPU recovery replaced, which a job started before the
         // loss may still hold.
         if !jobs_done || !live_closed {
-            if let Some(gfx) = &self.gfx {
-                std::mem::forget(gfx.renderer.staging_pool());
-            }
+            let current = self.gfx.as_ref().map(|gfx| std::mem::forget(gfx.renderer.staging_pool())).is_some();
+            let mut replaced = 0;
             for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
                 std::mem::forget(pool);
+                replaced += 1;
             }
+            log::warn!(
+                "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
+                usize::from(current)
+            );
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
@@ -27722,7 +27804,16 @@ impl ApplicationHandler for App {
             if self.exit_prompt.quitting() {
                 if self.want_scene_capture || self.scene_capture_pending {
                     self.frame(event_loop);
+                    // the last capture taken: from here on no frame is
+                    // expected, and no frame job need start in the 16 ms
+                    // before the next call
+                    if !self.want_scene_capture && !self.scene_capture_pending {
+                        self.scene.jobs.no_more_frames();
+                    }
                 } else {
+                    // no frame is drawn while the logout reply is awaited
+                    // (Jobs::run_skipped_at_quit; `shutdown` sets it too)
+                    self.scene.jobs.no_more_frames();
                     self.pump_network_events(Instant::now());
                     if self.exit_prompt.finish(!self.in_world() || self.demo, Instant::now()).is_some() {
                         self.shutdown(event_loop);

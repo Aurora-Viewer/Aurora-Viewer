@@ -1073,6 +1073,13 @@ pub enum NetEvent {
         experience: Uuid,
         message: aurora_llsd::Llsd,
     },
+    /// ExperienceQuery: the experiences asked for that the parcel does not
+    /// allow.
+    ExperiencesRefused {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// Any ExperienceEvent (LLExperienceLogDispatchHandler), for the log.
     ExperienceLog(ExperienceLogEvent),
     /// GroupExperiences: the experiences a group owns (empty on a failure).
@@ -1110,6 +1117,11 @@ pub enum NetEvent {
         camera_eye: Vec3,
         camera_at: Vec3,
         force_mouselook: bool,
+        /// The simulator asks for the autopilot walk to the seat; the
+        /// session sits us at once instead (AgentSit).
+        auto_pilot: bool,
+        /// SitRotation: where the walk would leave the avatar facing.
+        sit_rotation: glam::Quat,
     },
     /// CameraConstraint: plane (normal, distance) between our head and
     /// the camera, region coordinates.
@@ -1299,6 +1311,14 @@ pub enum NetEvent {
     FreezeAlert(crate::freeze::Alert),
     /// The parcel the agent stands on (main region).
     AgentParcel(Arc<ParcelInfo>),
+    /// An agent parcel notification was accepted, after its AgentParcel: the
+    /// agent entered `local_id`, or the simulator sent it again because its
+    /// settings changed (LLAgent::changeParcels). Not a selection or a hover
+    /// reply that refreshes the agent's parcel.
+    AgentParcelChanged {
+        handle: RegionHandle,
+        local_id: i32,
+    },
     /// A pushed spatial voice change; other local parcel state stays intact.
     ParcelVoiceInfo {
         handle: RegionHandle,
@@ -2092,6 +2112,14 @@ pub enum NetCommand {
     },
     /// IsExperienceAdmin, answered by NetEvent::ExperienceAdmin.
     ExperienceAdmin(Uuid),
+    /// ExperienceQuery: whether these experiences may act on a parcel of
+    /// the agent's region, answered by NetEvent::ExperiencesRefused (nothing
+    /// comes back when none is refused or the query failed).
+    ExperienceQuery {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// UpdateExperience: the package `update_body` built, answered by
     /// NetEvent::ExperienceUpdated.
     UpdateExperience {

@@ -94,6 +94,11 @@ pub(super) enum FacePick {
     /// transparent pick, except a plain hidden media panel, which lets a
     /// button behind it take the click.
     HudClick,
+    /// Inventory dropped on a HUD (LLToolDragAndDrop::dragOrDrop3D's pick,
+    /// without `pick_transparent`): the texels shown, and the faces at alpha
+    /// 0 of a prim with the special cursor, an invisible button for example
+    /// (LLVOVolume::lineSegmentIntersect). `hud_drop_pick` only.
+    HudDrop,
     /// Left button: only world Blend faces test exact texels at the legacy alpha threshold.
     Left,
     LeftBlend,
@@ -1118,7 +1123,11 @@ impl Scene {
             // press keeps a face at 1/255, like the media hit test.
             let hidden = o.te.as_ref().is_some_and(|te| {
                 let alpha = te.face(face).color[3];
-                if hud_click { alpha <= 0.0 } else { alpha < 0.004 }
+                if hud_click || mode == FacePick::HudDrop {
+                    alpha <= 0.0
+                } else {
+                    alpha < 0.004
+                }
             });
             if only_hidden && !hidden && !Self::face_undrawn(g, face) {
                 return None;
@@ -1131,7 +1140,13 @@ impl Scene {
             // unless its own prim shows the special cursor (specialHoverCursor).
             let hud_clicker =
                 hud_click && (crate::interaction::special_hover_cursor(o) || !o.te.as_ref().is_some_and(|te| te.face(face).has_media()));
-            if !include_hidden && super::plants::plant_face(o).is_none() && hidden && !(g.hud && mode == FacePick::Surface) && !hud_clicker
+            let hud_button = mode == FacePick::HudDrop && crate::interaction::special_hover_cursor(o);
+            if !include_hidden
+                && super::plants::plant_face(o).is_none()
+                && hidden
+                && !(g.hud && mode == FacePick::Surface)
+                && !hud_clicker
+                && !hud_button
             {
                 return None;
             }
@@ -1186,8 +1201,18 @@ impl Scene {
                         .faces
                         .get(hit.face)
                         .and_then(Option::as_ref)
-                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset))?;
-                    if g.hud && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
+                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset));
+                    if mode == FacePick::HudDrop && draw.is_none_or(|draw| draw.pass == Pass::Hidden) {
+                        // Not drawn: an invisible button, or the transparent
+                        // texture, whose texels a drop passes.
+                        let texture = draw.map_or_else(|| o.visual_texture_face(hit.face).texture, |draw| draw.tex_id);
+                        let mask = self.textures.pick_masks.get(&texture);
+                        return (texture != aurora_prim::te::TRANSPARENT_TEXTURE
+                            && mask.is_none_or(|mask| mask.hits(self.inventory_uv(world, o, &hit, model, ray, now))))
+                        .then_some(hit);
+                    }
+                    let draw = draw?;
+                    if g.hud && mode != FacePick::HudDrop && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
                         return matches!(mode, FacePick::Surface | FacePick::HudClick).then_some(hit);
                     }
                     let ignore_alpha = draw.pbr_alpha == Some(0)
@@ -3863,6 +3888,102 @@ pub(crate) mod tests {
         assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, back);
         world.objects.get_mut(front).unwrap().render.blinn_phong_faces = 0;
         assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, front);
+    }
+
+    /// LLToolDragAndDrop::dragOrDrop3D's pick on our HUDs: what is seen, and
+    /// the invisible faces of a prim with the special hover cursor.
+    #[test]
+    fn inventory_drops_pick_the_hud_seen_under_the_pointer() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let target = |world: &World, scene: &Scene| scene.hud_drop_pick(world, cursor).map(|(idx, _)| idx);
+        let (idx, point) = scene.hud_drop_pick(&world, cursor).unwrap();
+        assert_eq!(idx, front);
+        assert!((point - Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+        // The click action does not let the drop go behind.
+        for action in [crate::interaction::code::IGNORE, crate::interaction::code::DISABLED] {
+            world.objects.get_mut(front).unwrap().click_action = action;
+            assert_eq!(target(&world, &scene), Some(front), "click action {action}");
+        }
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+
+        // Holes of the texture let the drop through, an opaque material has none.
+        let texture = Uuid::from_u128(8888);
+        let texels = |scene: &mut Scene, alpha: u8| {
+            let mask = super::super::textures::PickMask::from_rgba(1, 1, &[255, 255, 255, alpha]).unwrap();
+            scene.textures.pick_masks.insert(texture, mask);
+        };
+        scene.gpu[front].faces[0].tex_id = texture;
+        scene.gpu[front].faces[0].pass = Pass::Blend;
+        texels(&mut scene, 0);
+        assert_eq!(target(&world, &scene), Some(back));
+        scene.gpu[front].faces[0].pbr_alpha = Some(0);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.gpu[front].faces[0].pbr_alpha = None;
+        texels(&mut scene, 255);
+        assert_eq!(target(&world, &scene), Some(front));
+
+        // A face at alpha 0, kept in the draw records or not.
+        let set_alpha = |world: &mut World, scene: &mut Scene, alpha: f32| {
+            Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = alpha;
+            let draw = &mut scene.gpu[front].faces[0];
+            draw.te_alpha = alpha;
+            draw.pass = if alpha < 0.004 { Pass::Hidden } else { Pass::Blend };
+        };
+        set_alpha(&mut world, &mut scene, 1.0 / 255.0);
+        assert_eq!(target(&world, &scene), Some(front), "1/255 is not alpha 0");
+        set_alpha(&mut world, &mut scene, 0.0);
+        let drawn = scene.gpu[front].faces.clone();
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].texture = texture;
+        for faces in [drawn, Vec::new()] {
+            scene.gpu[front].faces = faces;
+            for (action, flags, expected) in [
+                (crate::interaction::code::NONE, 0, back),
+                (crate::interaction::code::SIT, 0, front),
+                (crate::interaction::code::NONE, crate::ui::context::flags::HANDLE_TOUCH, front),
+            ] {
+                let o = world.objects.get_mut(front).unwrap();
+                o.click_action = action;
+                o.update_flags = flags;
+                assert_eq!(target(&world, &scene), Some(expected), "invisible, {action}/{flags:#x}");
+            }
+            // The button's transparent texture is a hole too.
+            texels(&mut scene, 0);
+            assert_eq!(target(&world, &scene), Some(back));
+            texels(&mut scene, 255);
+        }
+        let te = Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap());
+        te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+        assert_eq!(target(&world, &scene), Some(back), "the transparent texture");
+        // Highlight transparent: every face counts.
+        scene.debug_alpha = Some(false);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.debug_alpha = None;
+
+        // Another resident's HUD, and ours while they are hidden.
+        scene.gpu[back].owner_avatar = None;
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert_eq!(target(&world, &scene), None);
+        scene.gpu[back].owner_avatar = Some(own);
+        scene.build_huds(&world, [1280, 720], false, |_| None);
+        assert_eq!(target(&world, &scene), None);
     }
 
     /// Ordinary HUD hover (no media focus) and HUD presses pick the same

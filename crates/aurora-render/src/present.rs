@@ -155,6 +155,13 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// `pause_presenter`): wgpu waits for the whole device when it makes a
 /// swapchain again, which no queue may be used beside.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    configure_locked(surface, device, config);
+}
+
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
+/// paused, the surface configured (also [`configure_main`]'s).
+fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
@@ -203,6 +210,56 @@ pub(crate) fn try_configure(
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
     }
+}
+
+/// [`configure`] for the main window's surface (the renderer's own; not the
+/// interface windows shown outside it nor the VR mirror): its size and
+/// recreations are what frame generation's pacing thread checks before
+/// presenting on that swapchain (frame_gen_present.rs).
+pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
+    MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
+    MAIN_OUTDATED.store(false, Ordering::Relaxed);
+    configure_locked(surface, device, config);
+}
+
+/// Held while a surface is configured, and by frame generation's pacing
+/// thread while it presents on the main window's swapchain itself
+/// (frame_gen_present.rs): the swapchain is never replaced under it.
+pub(crate) static SWAPCHAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The main window's size as last configured (width << 32 | height).
+static MAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain recreations.
+static MAIN_RECREATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain said it is out of date to a present the
+/// render thread does not make (frame generation's pacing thread): the
+/// render thread configures it again (`take_main_outdated`).
+static MAIN_OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window's size as last configured.
+pub(crate) fn main_size() -> (u32, u32) {
+    let v = MAIN_SIZE.load(Ordering::Relaxed);
+    ((v >> 32) as u32, v as u32)
+}
+
+/// The main window's swapchain recreations since the start.
+pub(crate) fn main_recreations() -> u64 {
+    MAIN_RECREATIONS.load(Ordering::Relaxed)
+}
+
+/// The main window's swapchain is out of date (a present elsewhere saw it).
+pub(crate) fn main_outdated() {
+    MAIN_OUTDATED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the main window's swapchain was said out of date since its last
+/// configuration (and the flag taken).
+pub(crate) fn take_main_outdated() -> bool {
+    MAIN_OUTDATED.swap(false, Ordering::Relaxed)
 }
 
 /// Swapchain recreations since the start.

@@ -118,15 +118,21 @@ impl Key {
         Names(hmac::Key::from(okm))
     }
 
-    /// The sealed file of `plain`.
-    pub fn seal(&self, plain: &[u8]) -> io::Result<Vec<u8>> {
+    /// A new file's header, with a fresh salt, and the key of that file.
+    fn new_file(&self, len: usize) -> io::Result<([u8; HEADER], LessSafeKey)> {
         let mut header = [0u8; HEADER];
         header[..4].copy_from_slice(MAGIC);
         SystemRandom::new()
             .fill(&mut header[4..4 + SALT])
             .map_err(|_| io::Error::other("sealed cache file: no random source"))?;
-        header[4 + SALT..].copy_from_slice(&(plain.len() as u64).to_le_bytes());
+        header[4 + SALT..].copy_from_slice(&(len as u64).to_le_bytes());
         let key = self.file_key(&header)?;
+        Ok((header, key))
+    }
+
+    /// The sealed file of `plain`.
+    pub fn seal(&self, plain: &[u8]) -> io::Result<Vec<u8>> {
+        let (header, key) = self.new_file(plain.len())?;
         let mut out = Vec::with_capacity(sealed_len(plain.len() as u64) as usize);
         out.extend_from_slice(&header);
         let mut parts: Vec<&[u8]> = plain.chunks(CHUNK).collect();
@@ -142,6 +148,28 @@ impl Key {
             out.extend_from_slice(tag.as_ref());
         }
         Ok(out)
+    }
+
+    /// [`Key::seal`] written to `out` one chunk at a time: the same file,
+    /// without its sealed copy in memory, only one chunk's. For the large
+    /// files (the inventory cache: a sealed copy of over 100 MB, on top of
+    /// the encoding whose growth failed on a PC out of memory in #5389).
+    pub fn seal_to(&self, plain: &[u8], out: &mut impl io::Write) -> io::Result<()> {
+        let (header, key) = self.new_file(plain.len())?;
+        out.write_all(&header)?;
+        let mut chunk = Vec::with_capacity(plain.len().min(CHUNK) + TAG);
+        for i in 0..chunks(plain.len() as u64) {
+            let start = (i as usize).saturating_mul(CHUNK).min(plain.len());
+            let end = start.saturating_add(CHUNK).min(plain.len());
+            chunk.clear();
+            chunk.extend_from_slice(&plain[start..end]);
+            let tag = key
+                .seal_in_place_separate_tag(nonce(i), Aad::from(&header), &mut chunk)
+                .map_err(|_| io::Error::other("sealed cache file: encryption"))?;
+            chunk.extend_from_slice(tag.as_ref());
+            out.write_all(&chunk)?;
+        }
+        Ok(())
     }
 
     /// The plain bytes of a sealed file read whole, decrypted in place. An
@@ -346,6 +374,22 @@ mod tests {
             assert_eq!(sealed.len() as u64, sealed_len(n as u64));
             assert!(is_sealed(&sealed));
             assert_eq!(key.open(sealed).expect("open"), plain, "{n} bytes");
+        }
+    }
+
+    #[test]
+    fn sealing_to_a_writer_makes_the_same_file() {
+        let key = Key::random().expect("random");
+        for n in [0, 1, CHUNK - 1, CHUNK, CHUNK + 1, 3 * CHUNK + 17] {
+            let plain = bytes(n);
+            let mut sealed = Vec::new();
+            key.seal_to(&plain, &mut sealed).expect("seal");
+            assert_eq!(sealed.len() as u64, sealed_len(n as u64));
+            assert_eq!(key.open(sealed.clone()).expect("open"), plain, "{n} bytes");
+            let mut reader = Reader::new(Cursor::new(sealed), &key).expect("reader");
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read).expect("read");
+            assert_eq!(read, plain, "{n} bytes read in chunks");
         }
     }
 
