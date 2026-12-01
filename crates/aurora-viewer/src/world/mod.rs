@@ -7556,21 +7556,26 @@ impl World {
     /// entered from its side). The session sits us without the walk: only the
     /// facing it ends with is kept. No walk for an unknown seat, nor when we
     /// already sit on that linkset, as there.
+    /// Whether process_avatar_sit_response starts the sit's autopilot walk:
+    /// asked for, to a known seat, not one of the linkset we already sit on.
+    /// That walk replaces any other (LLAgent::startAutoPilotGlobal), which the
+    /// app stops on the same answer.
+    pub fn sit_walk(&self, object: Uuid, auto_pilot: bool) -> bool {
+        let Some(target) = self.objects.index_of_uuid(&object).filter(|_| auto_pilot) else {
+            return false;
+        };
+        let root = self.objects.linkset_root(target);
+        let me = self.objects.index_of_uuid(&self.agent_id);
+        !(self.agent.seated && me.is_some_and(|me| self.objects.linkset_root(me) == root))
+    }
+
     fn face_sit(&mut self, object: Uuid, auto_pilot: bool, sit_rotation: glam::Quat) {
         let facing = (sit_rotation * Vec3::X).truncate();
         log::info!(
             "sit response: autopilot {auto_pilot}, sit facing {:.0}°",
             facing.y.atan2(facing.x).to_degrees()
         );
-        if !auto_pilot || !facing.is_finite() || facing.length_squared() < 1e-6 {
-            return;
-        }
-        let Some(target) = self.objects.index_of_uuid(&object) else {
-            return;
-        };
-        let root = self.objects.linkset_root(target);
-        let me = self.objects.index_of_uuid(&self.agent_id);
-        if self.agent.seated && me.is_some_and(|me| self.objects.linkset_root(me) == root) {
+        if !self.sit_walk(object, auto_pilot) || !facing.is_finite() || facing.length_squared() < 1e-6 {
             return;
         }
         // resetAxes with a level direction: the pitch goes too

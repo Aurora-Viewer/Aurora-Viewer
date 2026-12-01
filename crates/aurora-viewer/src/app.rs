@@ -5272,8 +5272,17 @@ impl App {
                 camera_eye,
                 camera_at,
                 force_mouselook,
+                auto_pilot,
                 ..
             } => {
+                // the sit's walk replaces a running one (startAutoPilotGlobal
+                // ends it, its finish callback included) and the turn to a
+                // selection, which would otherwise turn the agent away from
+                // the seat's facing until the seat arrives (World::face_sit)
+                if self.world.sit_walk(object, auto_pilot) {
+                    self.selection_turn = None;
+                    self.stop_autopilot(false);
+                }
                 self.camera.on_sit_response(object, camera_eye, camera_at, force_mouselook);
                 // VR ignores creator poses, but the saved desktop view must
                 // receive seats entered while the headset is active.
