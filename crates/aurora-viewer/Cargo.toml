@@ -140,7 +140,8 @@ windows = { version = "0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_No
 [target.'cfg(unix)'.dependencies]
 # getenv without allocating, for the allocator's choice (allocator.rs), the
 # signals that end a session on Linux (crash/native.rs) and the open-file
-# limit (open_files.rs); already in the tree
+# limit (open_files.rs), and the frame limiter's exact timer on macOS
+# (app/frame_wait.rs); already in the tree
 libc = "0.2.190"
 
 [target.'cfg(target_os = "macos")'.dependencies]
