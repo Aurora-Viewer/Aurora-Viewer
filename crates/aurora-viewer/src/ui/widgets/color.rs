@@ -600,15 +600,16 @@ fn picker_button(
 /// menu: a menu is a pop-up of its own, and a click in it would be a click
 /// away from this one, which closes it.
 fn saved_palette(ui: &mut egui::Ui, p: &Palette, palette: &mut crate::ui::color_picker::Preferences, color: &mut Rgba) {
+    use crate::ui::color_picker::{bytes, hex};
     const COLUMNS: usize = 16;
     const SLOT_GAP: f32 = 2.0;
+    const SLOT_HEIGHT: f32 = 19.0;
     ui.label(
         RichText::new(aurora_i18n::tr!("color-picker-palette"))
             .size(11.0)
             .strong()
             .color(p.muted),
     );
-    const SLOT_HEIGHT: f32 = 19.0;
     let width = (ui.available_width() - SLOT_GAP * (COLUMNS - 1) as f32) / COLUMNS as f32;
     // the radius of the construction picker's slots: cards, not buttons
     let radius = ui.visuals().window_corner_radius;
@@ -621,7 +622,8 @@ fn saved_palette(ui: &mut egui::Ui, p: &Palette, palette: &mut crate::ui::color_
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = SLOT_GAP;
             for slot in row * COLUMNS..((row + 1) * COLUMNS).min(count) {
-                let saved = slot_bytes(palette.palette[slot]);
+                // the same bytes and text as the construction picker's slots
+                let saved = bytes(palette.palette[slot]);
                 let (rect, response) = ui.allocate_exact_size(Vec2::new(width, SLOT_HEIGHT), Sense::click());
                 if ui.is_rect_visible(rect) {
                     let painter = ui.painter().with_clip_rect(rect);
@@ -637,7 +639,7 @@ fn saved_palette(ui: &mut egui::Ui, p: &Palette, palette: &mut crate::ui::color_
                 } else if response.secondary_clicked() {
                     palette.store(slot, [color[0], color[1], color[2]].map(|c| f32::from(c) / 255.0));
                 }
-                response.on_hover_text(format!("#{:02X}{:02X}{:02X}\n{hint}", saved[0], saved[1], saved[2]));
+                response.on_hover_text(format!("#{}\n{hint}", hex(palette.palette[slot])));
             }
         });
     }
@@ -646,17 +648,6 @@ fn saved_palette(ui: &mut egui::Ui, p: &Palette, palette: &mut crate::ui::color_
 /// Where a slot of the saved palette was drawn, for the tests.
 fn palette_slot_id(slot: usize) -> egui::Id {
     egui::Id::unique(("color_palette_slot", slot))
-}
-
-/// A saved slot (sRGB in 0..=1) as bytes.
-fn slot_bytes(rgb: [f32; 3]) -> [u8; 3] {
-    rgb.map(|c| {
-        if c.is_finite() {
-            (c.clamp(0.0, 1.0) * 255.0).round() as u8
-        } else {
-            0
-        }
-    })
 }
 
 /// Forget the state of a closed picker, and its eyedropper with it.
@@ -927,7 +918,7 @@ mod tests {
         bench.frame(vec![]);
         bench.right_click(bench.slot(31).center());
         let saved = bench.palette.as_ref().expect("palette").palette;
-        assert_eq!(slot_bytes(saved[31]), [255, 128, 0]);
+        assert_eq!(crate::ui::color_picker::bytes(saved[31]), [255, 128, 0]);
         assert_eq!(saved[..31], defaults.palette[..31], "the other slots are left alone");
         assert_eq!(bench.color, [255, 128, 0, 77]);
         assert!(bench.state().is_some());
