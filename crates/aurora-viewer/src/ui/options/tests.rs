@@ -629,6 +629,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     s.inventory.recent_sort.by_date = false;
     s.inventory.filter_defaults.types = 0;
     s.inventory.tab_filter_defaults[1].hours = 72;
+    s.inventory.tab_filters_saved = [true; 4];
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
@@ -651,6 +652,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert!(!s.inventory.sort.by_date, "other pages keep both inventory orders");
     assert!(s.inventory.received_sort.folders_by_name);
     assert!(!s.inventory.recent_sort.by_date);
+    assert_eq!(s.inventory.tab_filters_saved, [true; 4], "and the saved filters' marks");
     assert_eq!(s.plate_click, crate::settings::PlateClick::Profile);
     assert_eq!(s.plate_shift_click, crate::settings::PlateClick::InstantMessage);
     assert_eq!(s.plate_ctrl_click, crate::settings::PlateClick::Menu);
@@ -667,6 +669,10 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert_eq!(s.inventory.recent_sort, d.inventory.recent_sort);
     assert_eq!(s.inventory.filter_defaults, d.inventory.filter_defaults);
     assert_eq!(s.inventory.tab_filter_defaults, d.inventory.tab_filter_defaults);
+    assert_eq!(
+        s.inventory.tab_filters_saved, d.inventory.tab_filters_saved,
+        "the reset slots are unmarked with them"
+    );
     reset_page_settings(Page::Layout, &mut s);
     assert_eq!(s.ui_scale, d.ui_scale);
 }

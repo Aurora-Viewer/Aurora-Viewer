@@ -893,18 +893,18 @@ impl InventoryPreferences {
     }
 
     /// The filters a tab starts from: the ones saved for it (Keep by
-    /// default, Recent's memory), or its own defaults ([`Filters::for_tab`],
-    /// the Worn tab without links) while it was never saved and its slot
-    /// still holds the plain defaults. Settings from before the saved marker
-    /// keep a slot that differs from the plain defaults.
+    /// default, Recent's memory). A Worn slot never saved on purpose (new,
+    /// reset, or from settings before the saved marker) leaves links out,
+    /// its own default ([`Filters::for_tab`]), and keeps its other fields:
+    /// Include there was only the plain default, never a choice to show
+    /// links on Worn.
     pub(super) fn start_filters(&self, tab: usize) -> Filters {
-        let saved = self.filters_for(tab);
+        let mut filters = self.filters_for(tab).clone();
         let marked = tab > 0 && self.tab_filters_saved[tab.min(4) - 1];
-        if !marked && *saved == Filters::default() {
-            Filters::for_tab(tab)
-        } else {
-            saved.clone()
+        if tab == WORN_TAB && !marked && filters.links == Links::Include {
+            filters.links = Filters::for_tab(WORN_TAB).links;
         }
+        filters
     }
 
     /// A tab's saved filters, to change: marked saved, so that what is
@@ -1386,6 +1386,11 @@ impl ViewCache {
         let recent = recent_cutoff(prefs, time);
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
         let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
+        // The rules replace the quick filters, but the Worn tab keeps its
+        // links filter (by default leaving them out, `Filters::for_tab`), so
+        // an empty query or a name rule does not list the links again; a
+        // Link rule of the query says what it wants of them instead.
+        let worn_links = (tab == WORN_TAB && !smart.is_some_and(|q| q.uses(SmartField::Link))).then_some(filters.links);
         let folder_names: HashMap<Uuid, &str> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
             self.entries.iter().filter(|e| e.folder).map(|e| (e.id, e.name.as_str())).collect()
         } else {
@@ -1469,6 +1474,9 @@ impl ViewCache {
                         return false;
                     }
                     if tab == WORN_TAB && (!query.worn.contains(&original_id) || e.outfit) {
+                        return false;
+                    }
+                    if worn_links.is_some_and(|links| (links == Links::Only && !linked) || (links == Links::Exclude && linked)) {
                         return false;
                     }
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -2279,6 +2287,57 @@ mod tests {
         assert_eq!(Filters::for_tab(0), Filters::default());
     }
 
+    /// #5100 review: in advanced mode the Worn tab keeps its links filter,
+    /// so an empty query or a name rule leaves the link out as quick search
+    /// does, Only keeps just the link, and a Link rule still finds it.
+    #[test]
+    fn the_worn_tab_leaves_links_out_in_advanced_search_too() {
+        use super::super::smart::{Field, Group, Node, Op, Rule, SmartQuery};
+        let (mut inv, mut facts) = fixture();
+        let mut link = item(91, id(4), "A older", 100);
+        link.asset_type = 24;
+        link.asset_id = id(10);
+        inv.add_items(vec![link]);
+        facts.worn.insert(id(10));
+        let prefs = InventoryPreferences::default();
+        let advanced = |nodes: Vec<Node>, links: Links| Filters {
+            smart: Some(SmartQuery {
+                root: Group {
+                    any: false,
+                    not: false,
+                    nodes,
+                },
+            }),
+            links,
+            ..Filters::for_tab(WORN_TAB)
+        };
+        let name = || vec![Node::Rule(Rule::text(Field::Name, Op::Contains, "older"))];
+        for (what, nodes) in [("an empty query", Vec::new()), ("a name rule", name())] {
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes.clone(), Links::Exclude), WORN_TAB);
+            assert!(shown.contains(&id(10)), "{what}: the worn item is listed: {shown:?}");
+            assert!(!shown.contains(&id(91)), "{what}: its link is not: {shown:?}");
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes.clone(), Links::Include), WORN_TAB);
+            assert!(
+                shown.contains(&id(10)) && shown.contains(&id(91)),
+                "{what}: Include shows both: {shown:?}"
+            );
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes, Links::Only), WORN_TAB);
+            assert!(
+                shown.contains(&id(91)) && !shown.contains(&id(10)),
+                "{what}: Only shows the link: {shown:?}"
+            );
+        }
+        let link_rule = vec![Node::Rule(Rule {
+            field: Field::Link,
+            ..Rule::default()
+        })];
+        let shown = search(&inv, &facts, &prefs, &advanced(link_rule, Links::Exclude), WORN_TAB);
+        assert!(shown.contains(&id(91)), "a Link rule finds it: {shown:?}");
+        // the other tabs' advanced search is unchanged: the rules alone decide
+        let shown = search(&inv, &facts, &prefs, &advanced(Vec::new(), Links::Exclude), 0);
+        assert!(shown.contains(&id(91)), "the main tab still lists it: {shown:?}");
+    }
+
     /// #5100 review: a Worn tab saved with links included (Keep by default)
     /// keeps them; an untouched one, and settings from before the saved
     /// marker, start without links; Reset there is the tab's own default,
@@ -2289,6 +2348,22 @@ mod tests {
         assert_eq!(untouched.start_filters(WORN_TAB).links, Links::Exclude);
         let old: InventoryPreferences = serde_json::from_str(r#"{"tab_filter_defaults":[{},{},{},{}]}"#).expect("settings from before");
         assert_eq!(old.start_filters(WORN_TAB).links, Links::Exclude, "loads as untouched");
+        // a slot from before the marker that differs in another field: its
+        // Include was only the plain default, so links stay out, the rest kept
+        let mut old = InventoryPreferences::default();
+        old.tab_filter_defaults[WORN_TAB - 1] = Filters {
+            creator: Creator::Me,
+            ..Filters::default()
+        };
+        let start = old.start_filters(WORN_TAB);
+        assert_eq!(start.links, Links::Exclude, "an unmarked Include leaves links out");
+        assert_eq!(start.creator, Creator::Me, "and its other fields are kept");
+        // a choice of Only from then is a real one and stays
+        old.tab_filter_defaults[WORN_TAB - 1].links = Links::Only;
+        assert_eq!(old.start_filters(WORN_TAB).links, Links::Only);
+        // the other tabs start from their slot as it is
+        old.tab_filter_defaults[0].creator = Creator::Me;
+        assert_eq!(old.start_filters(1), old.tab_filter_defaults[0]);
         let mut kept = InventoryPreferences::default();
         // Keep by default with Include chosen on Worn
         kept.filters_for_mut(WORN_TAB).clone_from(&Filters {
