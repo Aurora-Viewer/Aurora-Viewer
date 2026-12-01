@@ -868,10 +868,19 @@ impl App {
     /// key: the movement keys stay the camera's and the avatar's.
     pub(super) fn viewfinder_key(&mut self, code: KeyCode, logical: &winit::keyboard::Key, pressed: bool, repeat: bool) -> bool {
         let mods = self.mods();
-        if !self.viewfinder_on() || mods.ctrl || mods.alt {
+        let letter = match logical {
+            winit::keyboard::Key::Character(c) => c.to_lowercase(),
+            _ => String::new(),
+        };
+        let Some(which) = viewfinder_action(
+            !self.viewfinder_on() || mods.ctrl || mods.alt,
+            self.vf_key_bound(code),
+            code,
+            &letter,
+        ) else {
             return false;
-        }
-        if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
+        };
+        if which == '\n' {
             if pressed && !repeat {
                 if let Some(mut gfx) = self.gfx.take() {
                     self.vf_half_press(&mut gfx.renderer);
@@ -883,28 +892,6 @@ impl App {
             }
             return true;
         }
-        let free = !self.vf_key_bound(code);
-        let letter = match logical {
-            winit::keyboard::Key::Character(c) => c.to_lowercase(),
-            _ => String::new(),
-        };
-        let which = match code {
-            KeyCode::Tab => Some('q'),
-            KeyCode::F1 => Some('h'),
-            KeyCode::Digit1 | KeyCode::Numpad1 => Some('1'),
-            KeyCode::Digit2 | KeyCode::Numpad2 => Some('2'),
-            KeyCode::Digit3 | KeyCode::Numpad3 => Some('3'),
-            KeyCode::Digit4 | KeyCode::Numpad4 => Some('4'),
-            KeyCode::Digit5 | KeyCode::Numpad5 => Some('5'),
-            _ if free => letter
-                .chars()
-                .next()
-                .filter(|c| matches!(c, 'q' | 'i' | 'n' | 'v' | 'g' | 'h' | 'l')),
-            _ => None,
-        };
-        let Some(which) = which else {
-            return false;
-        };
         if !pressed || repeat {
             return true;
         }
@@ -947,6 +934,84 @@ impl App {
             }
         }
         true
+    }
+
+    /// B in the viewfinder, when no shortcut of the viewer uses that key,
+    /// or the Nearby Chat / Conversations shortcut: open or close chat
+    /// over photo mode (`photo_chat_key`).
+    pub(super) fn photo_chat_decision(&self, code: KeyCode, logical: &winit::keyboard::Key, mods: Mods) -> PhotoChatKey {
+        let input = Input::key(code);
+        let shortcut = matches!(
+            self.settings.keybinds.triggered(&input, mods),
+            Some(Bind::NearbyChat | Bind::Conversations)
+        );
+        let letter = match logical {
+            winit::keyboard::Key::Character(c) => c.to_lowercase(),
+            _ => String::new(),
+        };
+        let plain = self.viewfinder_on() && !mods.ctrl && !mods.alt && !self.vf_key_bound(code) && letter == "b";
+        let viewfinder_key = viewfinder_action(
+            !self.viewfinder_on() || mods.ctrl || mods.alt,
+            self.vf_key_bound(code),
+            code,
+            &letter,
+        )
+        .is_some();
+        photo_chat_key(
+            self.photo_full_frame(),
+            self.snapshots.photo_chat,
+            self.snapshots.photo_chat && self.egui_ctx.egui_wants_keyboard_input(),
+            shortcut || plain,
+            plain,
+            viewfinder_key,
+        )
+    }
+
+    /// The keys the help names for chat: B when it is free, and the Nearby
+    /// Chat shortcut (Ctrl+H by default).
+    pub(super) fn photo_chat_keys_label(&self) -> String {
+        let shortcut = self.settings.keybinds.get(Bind::NearbyChat)[0]
+            .as_ref()
+            .map(|b| b.label())
+            .unwrap_or_default();
+        let letter = self.viewfinder_on() && !self.vf_key_bound(KeyCode::KeyB);
+        match (letter, shortcut.is_empty()) {
+            (true, false) => format!("B / {shortcut}"),
+            (true, true) => "B".to_owned(),
+            _ => shortcut,
+        }
+    }
+
+    /// Open chat over photo mode and give the nearby field the keyboard.
+    /// The Conversations window's own open flag is left as it was.
+    pub(super) fn open_photo_chat(&mut self) {
+        self.snapshots.photo_chat = true;
+        self.chat_ui.focus_nearby_for_photo();
+    }
+
+    /// Close chat over photo mode and give the keyboard back to the viewfinder.
+    pub(super) fn close_photo_chat(&mut self) {
+        if !self.snapshots.photo_chat {
+            return;
+        }
+        self.snapshots.photo_chat = false;
+        self.chat_ui.let_keyboard_go();
+        self.egui_ctx.memory_mut(|m| m.stop_text_input());
+    }
+
+    pub(super) fn toggle_photo_chat(&mut self) {
+        if self.snapshots.photo_chat {
+            self.close_photo_chat();
+        } else {
+            self.open_photo_chat();
+        }
+    }
+
+    /// Leaving photo mode drops the overlay (`photo_chat_stays`).
+    pub(super) fn settle_photo_chat(&mut self) {
+        if !photo_chat_stays(self.photo_full_frame(), self.snapshots.photo_chat, false) {
+            self.close_photo_chat();
+        }
     }
 
     /// A shortcut of the viewer uses this key alone.
@@ -1089,6 +1154,7 @@ impl App {
         let pitch = dir.z.clamp(-1.0, 1.0).asin().to_degrees();
         let review = self.photo_reel_card();
         let (af_key, menu_key, first_key) = self.vf_keys();
+        let chat_key = self.photo_chat_keys_label();
         let (isolate_rows, isolate_hover) = self.photo_isolate_rows();
         // an object anchor holds the object the camera is on, until one is
         // chosen in the scene
@@ -1127,7 +1193,9 @@ impl App {
                 menu: &menu_key,
                 af_mode: &af_key,
                 first_person: first_key.as_deref().filter(|_| first_allowed),
+                chat: &chat_key,
             },
+            chat: self.snapshots.photo_chat,
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
             isolate_hover,
@@ -1191,6 +1259,7 @@ impl App {
                 }
                 Out::Isolate(o) => self.photo_isolate_out(o, ctx.pixels_per_point()),
                 Out::Preset(o) => self.vf_preset(o, ctx.pixels_per_point()),
+                Out::Chat => self.toggle_photo_chat(),
                 Out::Poser => {
                     if self.ik_editor.toggle_poser() {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
@@ -1285,6 +1354,85 @@ pub(super) enum BehindDialog {
     Usual,
 }
 
+/// What a key does for chat drawn over photo mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PhotoChatKey {
+    /// The viewfinder and the usual shortcuts keep the key.
+    Pass,
+    /// Open or close the chat window. Not also a viewfinder key.
+    Toggle,
+    /// The chat field has the keyboard: the viewfinder's key waits
+    /// (Enter sends the line, a letter or a digit types).
+    Yield,
+}
+
+/// Chat over the full-frame photo view (the viewfinder or the strip).
+///
+/// `toggle_key` is the nearby-chat or conversations shortcut, or the
+/// viewfinder's B when no shortcut of the viewer uses it. `plain_letter`
+/// is that B: while the field is focused it types, it does not close the
+/// window. `viewfinder_key` is the shutter, a viewfinder letter or a digit.
+pub(super) fn photo_chat_key(
+    photo_mode: bool,
+    open: bool,
+    field_focused: bool,
+    toggle_key: bool,
+    plain_letter: bool,
+    viewfinder_key: bool,
+) -> PhotoChatKey {
+    if !photo_mode {
+        return PhotoChatKey::Pass;
+    }
+    // A focused field keeps the shutter, the viewfinder's letters and B
+    // (it types). A shortcut with a modifier still toggles, as the other
+    // Ctrl shortcuts do while typing.
+    if open && field_focused && (viewfinder_key || plain_letter) {
+        return PhotoChatKey::Yield;
+    }
+    if toggle_key { PhotoChatKey::Toggle } else { PhotoChatKey::Pass }
+}
+
+/// The chat window is painted over photo mode. A capture that includes the
+/// interface leaves it out, as `photo_ui` leaves out the photo window
+/// (`capturing.interface`).
+pub(super) fn photo_chat_drawn(open: bool, capture_includes_interface: bool) -> bool {
+    open && !capture_includes_interface
+}
+
+/// Chat stays up only while photo mode does, and while its window was not
+/// closed. Leaving photo mode or closing the window gives the viewfinder's
+/// keys back.
+pub(super) fn photo_chat_stays(photo_mode: bool, open: bool, window_closed: bool) -> bool {
+    photo_mode && open && !window_closed
+}
+
+/// The viewfinder's own key, or None when it is not (`viewfinder_key`).
+/// Enter is the shutter even when a shortcut uses it. Tab, F1 and the
+/// digits too. The letters only when `bound` is false: a shortcut of the
+/// viewer keeps the key. B is not one of them (chat, `photo_chat_key`).
+pub(super) fn viewfinder_action(blocked: bool, bound: bool, code: KeyCode, letter: &str) -> Option<char> {
+    if blocked {
+        return None;
+    }
+    if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) {
+        return Some('\n');
+    }
+    match code {
+        KeyCode::Tab => Some('q'),
+        KeyCode::F1 => Some('h'),
+        KeyCode::Digit1 | KeyCode::Numpad1 => Some('1'),
+        KeyCode::Digit2 | KeyCode::Numpad2 => Some('2'),
+        KeyCode::Digit3 | KeyCode::Numpad3 => Some('3'),
+        KeyCode::Digit4 | KeyCode::Numpad4 => Some('4'),
+        KeyCode::Digit5 | KeyCode::Numpad5 => Some('5'),
+        _ if !bound => letter
+            .chars()
+            .next()
+            .filter(|c| matches!(c, 'q' | 'i' | 'n' | 'v' | 'g' | 'h' | 'l')),
+        _ => None,
+    }
+}
+
 /// `BehindDialog` for a key, or None when the viewfinder handles it as
 /// usual (no viewfinder, or no dialog open over it).
 pub(super) fn behind_dialog(viewfinder_on: bool, dialog_open: bool, shutter: bool, pressed: bool) -> Option<BehindDialog> {
@@ -1309,6 +1457,63 @@ impl App {
             self.snapshots.vf.pressed = false;
         }
         behind
+    }
+}
+
+#[cfg(test)]
+mod photo_chat_tests {
+    use super::{PhotoChatKey, photo_chat_drawn, photo_chat_key, photo_chat_stays};
+
+    #[test]
+    fn chat_toggles_in_photo_mode_and_yields_the_viewfinder_keys_while_typing() {
+        // outside photo mode the keys stay what they are
+        assert_eq!(photo_chat_key(false, true, true, true, true, true), PhotoChatKey::Pass);
+        // closed: B, or the nearby-chat shortcut, opens the window
+        assert_eq!(photo_chat_key(true, false, false, true, true, false), PhotoChatKey::Toggle);
+        assert_eq!(photo_chat_key(true, false, false, true, false, false), PhotoChatKey::Toggle);
+        // open, the field not focused: the shortcut still toggles, and the
+        // shutter and the letters stay the viewfinder's
+        assert_eq!(photo_chat_key(true, true, false, true, false, false), PhotoChatKey::Toggle);
+        assert_eq!(photo_chat_key(true, true, false, false, false, true), PhotoChatKey::Pass);
+        // focused: Enter, the letters and the digits type or send; B types;
+        // the shortcut (Ctrl+H) still closes the window
+        assert_eq!(photo_chat_key(true, true, true, false, false, true), PhotoChatKey::Yield);
+        assert_eq!(photo_chat_key(true, true, true, true, true, false), PhotoChatKey::Yield);
+        assert_eq!(photo_chat_key(true, true, true, true, false, false), PhotoChatKey::Toggle);
+    }
+
+    #[test]
+    fn chat_is_left_out_of_a_capture_and_closes_with_photo_mode() {
+        assert!(!photo_chat_drawn(false, false));
+        assert!(photo_chat_drawn(true, false), "open chat is drawn over the live view");
+        assert!(
+            !photo_chat_drawn(true, true),
+            "a capture that includes the interface leaves the window out"
+        );
+        assert!(photo_chat_stays(true, true, false));
+        assert!(!photo_chat_stays(false, true, false), "leaving photo mode closes chat");
+        assert!(!photo_chat_stays(true, true, true), "closing the window closes chat");
+        assert!(!photo_chat_stays(true, false, false));
+    }
+
+    #[test]
+    fn the_viewfinder_keeps_its_letters_and_b_is_free_for_chat() {
+        use super::viewfinder_action;
+        use winit::keyboard::KeyCode;
+        assert_eq!(viewfinder_action(false, false, KeyCode::Enter, ""), Some('\n'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyQ, "q"), Some('q'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyH, "h"), Some('h'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyI, "i"), Some('i'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyG, "g"), Some('g'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyN, "n"), Some('n'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyV, "v"), Some('v'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyL, "l"), Some('l'));
+        assert_eq!(viewfinder_action(false, false, KeyCode::Digit3, "3"), Some('3'));
+        // B is the chat toggle, not a viewfinder key, so the two do not collide
+        assert_eq!(viewfinder_action(false, false, KeyCode::KeyB, "b"), None);
+        // a shortcut of the viewer keeps a letter; Ctrl blocks the shutter
+        assert_eq!(viewfinder_action(false, true, KeyCode::KeyQ, "q"), None);
+        assert_eq!(viewfinder_action(true, false, KeyCode::Enter, ""), None);
     }
 }
 

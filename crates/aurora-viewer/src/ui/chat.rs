@@ -846,6 +846,26 @@ impl ChatUi {
         }
     }
 
+    /// Photo mode shows the nearby chat and gives its field the keyboard.
+    /// Unlike [`Self::toggle_nearby_chat`], this never closes a window that
+    /// is already in front. The Conversations window's open flag is the
+    /// caller's.
+    pub fn focus_nearby_for_photo(&mut self) {
+        self.contacts = false;
+        self.show_profile = false;
+        if self.nearby_apart() {
+            self.popped.raise(None, true);
+        } else {
+            self.selected = None;
+            self.conv_focus_request = true;
+        }
+    }
+
+    /// A conversation torn off into its own window is on screen, expanded.
+    pub fn detached_shown(&self, ctx: &egui::Context) -> bool {
+        self.popped.any_shown(ctx)
+    }
+
     /// Communicate › Nearby Chat (menu_viewer.xml, `control|H`,
     /// Floater.ToggleOrBringToFront on `fs_nearby_chat`). Docked, that is
     /// the Conversations window on the nearby tab (FSFloaterNearbyChat::
@@ -4315,6 +4335,26 @@ pub(crate) fn default_rect(work: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_size(work.right_bottom() - egui::Vec2::splat(gap) - size, size)
 }
 
+fn photo_layer_id() -> egui::Id {
+    egui::Id::unique("photo_chat_over")
+}
+
+/// Chat drawn over photo mode uses the viewfinder's layer, so the overlay
+/// does not cover the window (`Floater::order`).
+pub(crate) fn set_over_photo(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| {
+        if on {
+            d.insert_temp(photo_layer_id(), true);
+        } else {
+            d.remove::<bool>(photo_layer_id());
+        }
+    });
+}
+
+pub(crate) fn over_photo(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(photo_layer_id()).unwrap_or(false))
+}
+
 /// Conversations floater (FSFloaterIMContainer): the tabs on the left
 /// (Contacts, nearby chat, sessions); on the right the contacts, or the
 /// toolbar, grouped messages and input (with emoji picker).
@@ -4479,6 +4519,9 @@ pub fn show(
         least.y = least.y.max(column);
     }
     floater.min_size = floater.min_size.max(least);
+    if over_photo(ctx) {
+        floater.order = egui::Order::Foreground;
+    }
     let image_bounds = floater.show(ctx, p, open, |ui| {
         let focus_before = focus_before_body(ui);
         let bounds = ui.available_rect_before_wrap().intersect(ui.clip_rect());

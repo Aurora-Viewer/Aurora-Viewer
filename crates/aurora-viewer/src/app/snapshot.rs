@@ -212,6 +212,9 @@ pub(super) struct Snapshots {
     job: Option<Job>,
     /// The photo frame of the frame being drawn (its interface hidden).
     pub capturing: Option<SnapshotSpec>,
+    /// Chat drawn over the full-frame photo view. Session only: leaving
+    /// photo mode closes it, and it does not change the Conversations window.
+    pub photo_chat: bool,
     preview: Option<egui::TextureHandle>,
     /// What the preview was drawn for (photo size, interface, HUDs).
     preview_for: Option<((u32, u32), bool, bool)>,
@@ -486,6 +489,7 @@ impl Default for Snapshots {
             preview: None,
             preview_for: None,
             preview_wanted: false,
+            photo_chat: false,
             was_open: false,
             camera: None,
             camera_moved: None,
@@ -2150,6 +2154,7 @@ impl App {
             Action::Saved => self.settings.save(),
             Action::ImportLut | Action::RemoveLut(_) | Action::OpenLutFolder => self.photo_lut_action(action, false),
             Action::Reel(a) => self.photo_reel_action(a, renderer),
+            Action::Chat => self.toggle_photo_chat(),
         }
     }
 
@@ -2591,6 +2596,8 @@ LUT_3D_SIZE {n}
             drop(view);
             self.env_ui = env_ui;
         } else if self.snapshots.ui.full_frame && self.panels.snapshot {
+            let chat_open = self.snapshots.photo_chat;
+            let chat_key = self.photo_chat_keys_label();
             actions.extend(self.snapshots.ui.full_frame(
                 ctx,
                 p,
@@ -2598,6 +2605,8 @@ LUT_3D_SIZE {n}
                 &mut self.settings.camera.fov,
                 crate::camera::DEFAULT_FOV,
                 photo,
+                chat_open,
+                &chat_key,
             ));
         } else if self.panels.snapshot {
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
@@ -2775,6 +2784,13 @@ LUT_3D_SIZE {n}
     /// closes, the free camera comes back, the first person view ends, then
     /// the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        // Chat over the photo closes first, as a menu does, and the
+        // viewfinder's keys come back. A focused field takes Escape itself
+        // (this shortcut does not run while typing).
+        if self.snapshots.photo_chat && self.photo_full_frame() {
+            self.close_photo_chat();
+            return true;
+        }
         if self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
             if v.countdown.is_some() {
