@@ -76,6 +76,9 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "EventQueueGet",
     // allow, block and forget an experience (LLExperienceCache::setExperiencePermission)
     "ExperiencePreferences",
+    // the pushed environments a parcel refuses
+    // (DayInjection::testExperiencesOnParcelCoro)
+    "ExperienceQuery",
     "ExtEnvironment",
     "FetchInventory2",
     "FetchInventoryDescendents2",

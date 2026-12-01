@@ -133,7 +133,8 @@ struct Params {
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
-    history: vec4<f32>,
+    sun: vec4<f32>,
+    history: vec4<f32>, // y: sun disc radius, z: ray reach
 };
 
 // Candidates a pixel draws among the lights reaching it, at most, and
@@ -391,8 +392,8 @@ fn nth_light(among: vec2<u32>, nth: u32) -> u32 {
 // The light ray `r` of a frame with no history goes to: the lights reaching
 // the pixel (`reaching`, `total` their light in all) drawn in proportion to
 // their light at even steps from `start` (systematic sampling).
-fn reset_light(r: u32, start: f32, total: f32, reaching: vec2<u32>, world: vec3<f32>, n: vec3<f32>) -> u32 {
-    let goal = (f32(r) + start) / f32(RESET_RAYS) * total;
+fn weighted_light(fraction: f32, total: f32, reaching: vec2<u32>, world: vec3<f32>, n: vec3<f32>) -> u32 {
+    let goal = fraction * total;
     var reached = 0.0;
     var to = 0u;
     var walk = reaching;
@@ -639,6 +640,98 @@ fn history_pixel(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) ->
     return vec3<i32>(-1);
 }
 
+@group(0) @binding(27) var layer_surface: texture_2d<f32>;
+@group(0) @binding(28) var layer_lighting: texture_storage_2d<rgba32uint, write>;
+
+// Firestorm's SSAO kernel (ssao.wgsl), evaluated at the secondary
+// receiver. Near-opaque fur in neighbouring pixels also occludes it.
+fn layer_ambient(px: vec2<i32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let count = i32(params.history.w);
+    if (count == 0) { return 1.0; }
+    let view_z = dot(world - params.camera.xyz, params.sets.xyz);
+    let scale = min(500.0 / max(view_z, 1e-3), 200.0);
+    let phase = pixel_noise(px) * (2.0 * PI);
+    let axis = vec2<f32>(cos(phase), sin(phase));
+    let dims = vec2<i32>(textureDimensions(layer_surface));
+    var hidden = 0.0;
+    var valid = 0.0;
+    for (var k = 0; k < count; k++) {
+        let at = clamp(vec2<i32>(floor(vec2<f32>(px) + 0.5 + scale * reflect(ao_kernel(k), axis))),
+            vec2<i32>(0), vec2<i32>(params.screen.xy)-1);
+        let d = textureLoad(depth_tex, at, 0);
+        let uv = (vec2<f32>(at) + 0.5) * params.screen.zw;
+        let other = textureLoad(layer_surface, min(vec2<i32>(uv * vec2<f32>(dims)), dims-1), 0);
+        var q = from_eye(at, max(d, 1e-7));
+        if (other.w > 0.0 && !direct_only_layer(other.w) && other.z < length(q)) { q = normalize(q) * other.z; }
+        let v = q - (world - params.camera.xyz);
+        if (dot(v, n) > 0.05) { hidden += min(0.3 / max(dot(v,v), 1e-6), 1.0); }
+        valid += select(0.0, 1.0, dot(q, params.sets.xyz) - view_z > -1.0);
+    }
+    return select(1.0, 1.0 - min(hidden/max(valid,1.0), 1.0), valid > 0.0);
+}
+
+// A fading surface and the background both contribute to the pixel. The
+// primary mask belongs to the background. Trace the same visibility at the
+// layer's own position, only where the raster pass found such a receiver.
+@compute @workgroup_size(8, 8)
+fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
+    let hp = vec2<i32>(id.xy);
+    let size = vec2<i32>(textureDimensions(layer_surface));
+    if (any(hp >= size)) { return; }
+    let layer = textureLoad(layer_surface, hp, 0);
+    let uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(size);
+    let px = min(vec2<i32>(uv * params.screen.xy), vec2<i32>(params.screen.xy) - 1);
+    let depth = textureLoad(depth_tex, px, 0);
+    if (layer.z <= 0.0 || (depth > 0.0 && length(from_eye(px, depth)) + max(0.03, 0.01 * layer.z) < layer.z)) {
+        textureStore(layer_lighting, hp, vec4<u32>(0u));
+        return;
+    }
+    let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let world = params.camera.xyz + normalize(from_eye_ndc(ndc, 0.5)) * layer.z;
+    let n = mesh_normal(layer.xy);
+    let bits = u32(abs(layer.w)) - 1u;
+    let flat = mesh_normal(vec2<f32>(f32(bits & 31u), f32((bits >> 5u) & 31u)) / 31.0);
+    let origin = ray_origin(world, flat, layer.z);
+    var sun = vec4<f32>(1.0);
+    if (params.sun.w > 0.5) {
+        sun = vec4<f32>(0.0);
+        // A stationary pattern on the disc keeps fractional shadows stable
+        // without mixing this receiver into the background's temporal history.
+        let samples = select(1u, 4u, params.history.y > 0.0);
+        for (var r = 0u; r < samples; r++) {
+            let disk = vec2<f32>((f32(r)+0.5)/f32(samples), fract(f32(r)*0.618034));
+            let dir = sun_direction(params.sun.xyz, params.history.y, disk);
+            sun += sun_ray(origin, flat, dir, layer.z, params.history.z, params.mode.y > 0.5);
+        }
+        sun /= f32(samples);
+    }
+    var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
+    var reaching = vec2<u32>(0u);
+    var total = 0.0;
+    for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
+        let weight = light_target(i, world, n);
+        if (weight > 0.0) { total += weight; reaching = with_light(reaching, i); }
+    }
+    var lamps = vec3<f32>(1.0);
+    if (total > 0.0) {
+        var sent = vec3<f32>(0.0);
+        var arrived = vec3<f32>(0.0);
+        let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+        for (var r = 0u; r < count; r++) {
+            let t = (f32(r)+0.5)/f32(count);
+            let i = weighted_light(t, total, reaching, world, n);
+            let tint = light_tint(i);
+            let ray = light_ray(i, origin, flat, vec2<f32>(t, fract(f32(r)*0.618034)));
+            sent += tint;
+            arrived += tint * ray.rgb;
+        }
+        lamps = select(vec3<f32>(dot(arrived,LUMA)/max(dot(sent,LUMA),1e-6)), arrived/max(sent,vec3<f32>(1e-6)), sent > vec3<f32>(0.0));
+    }
+    var ao = 1.0;
+    if (!direct_only_layer(layer.w)) { ao = layer_ambient(px,world,flat); }
+    textureStore(layer_lighting, hp, vec4<u32>(bitcast<u32>(layer.z), pack4x8unorm(sun), pack4x8unorm(vec4<f32>(lamps,ao)), select(0u,1u,direct_only_layer(layer.w))));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = vec2<i32>(id.xy);
@@ -755,7 +848,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var r = 0u; r < rays; r++) {
             var to = chosen;
             if (reset) {
-                to = reset_light(r, start, total, reaching, world, n);
+                to = weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n);
             }
             let ray = light_ray(to, origin, flat, fract(at + f32(r) * vec2<f32>(0.7548777, 0.5698403)));
             if (ray.w < 0.0) {
@@ -774,7 +867,7 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
             var got = vec3<f32>(0.0);
             var lit = 0.0;
             for (var r = 0u; r < RESET_RAYS; r++) {
-                let tint = light_tint(reset_light(r, start, total, reaching, world, n));
+                let tint = light_tint(weighted_light((f32(r) + start) / f32(RESET_RAYS), total, reaching, world, n));
                 sent += tint;
                 got += tint * through[r];
                 lit += dot(through[r], LUMA);

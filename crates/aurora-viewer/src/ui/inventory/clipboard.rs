@@ -1067,6 +1067,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
     };
     let cut = mode.starts_with("clipboard-cut");
     let folder = mode == "clipboard-folder" || mode.starts_with("clipboard-cut-folder");
+    // copies the empty "Test destination" into the subfolder (#5375)
+    let empty = mode == "clipboard-empty-folder";
     if folder && frame == 785 {
         st.expand_all = Some(true);
         st.reveal = st.selected;
@@ -1095,6 +1097,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
                 source_ui,
                 if folder {
                     8001
+                } else if empty {
+                    8300
                 } else if cut {
                     8109
                 } else {
@@ -1103,7 +1107,7 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
             ),
             false,
         ),
-        665 | 666 if !window && !folder => (row(source_ui, if cut { 8110 } else { 8104 }), true),
+        665 | 666 if !window && !folder && !empty => (row(source_ui, if cut { 8110 } else { 8104 }), true),
         700 | 701 if window => (
             st.windows
                 .get(1)

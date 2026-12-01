@@ -146,6 +146,17 @@ pub(super) struct DirectorState {
     library: library::DirectorLibrary,
 }
 
+impl DirectorState {
+    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
+    /// the roll the window gives back when it closes is level too, or
+    /// closing it would tilt the arrived view again.
+    pub(super) fn level_roll_on_close(&mut self) {
+        if let Some((_, roll)) = self.before.as_mut() {
+            *roll = 0.0;
+        }
+    }
+}
+
 impl App {
     /// The track plays: the world alone, the interface out of sight.
     pub(super) fn director_playing(&self) -> bool {
@@ -1262,5 +1273,20 @@ impl App {
             self.director.demo_record = false;
             self.director.record_request = ready;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_levelled_arrival_levels_the_roll_given_back_on_close() {
+        let mut state = DirectorState::default();
+        state.level_roll_on_close();
+        assert_eq!(state.before, None);
+        state.before = Some((1.0, 0.4));
+        state.level_roll_on_close();
+        assert_eq!(state.before, Some((1.0, 0.0)));
     }
 }

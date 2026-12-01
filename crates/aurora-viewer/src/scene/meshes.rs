@@ -872,7 +872,7 @@ impl MeshStreamer {
                 return;
             };
             let bytes = e.bytes.clone();
-            jobs.spawn(move || {
+            jobs.kept().spawn(move || {
                 let _ = bytes.save(&path);
                 JobResult::Done
             });
@@ -1347,7 +1347,7 @@ impl MaterialStreamer {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "mat", &id, "mat");
                 // (a failed parse is a material that does not parse)
-                jobs.spawn_or(
+                jobs.kept().spawn_or(
                     move || {
                         let material = aurora_assets::parse_material_asset(&d).ok();
                         if material.is_some() {

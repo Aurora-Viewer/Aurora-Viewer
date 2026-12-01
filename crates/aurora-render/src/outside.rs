@@ -170,8 +170,24 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
 
 impl Surfaces {
     /// The openings and closings a packet carries, then its frames.
-    pub fn take(&mut self, device: &wgpu::Device, adapter: &wgpu::Adapter, format: wgpu::TextureFormat, packet: Packet) {
+    pub fn take(
+        &mut self,
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        lost: &crate::device_lost::DeviceLost,
+        packet: Packet,
+    ) {
         for change in packet.changes {
+            // a device lost by a change of this packet (a window whose
+            // swapchain lost it): the rest goes as a packet after a loss
+            // does (`draw_outside`), and the windows kept, the one that lost
+            // it too, wait for the recovery to leave their surfaces to the
+            // process (`leak`): a close here would destroy one under a
+            // swapchain the loss may have left
+            if lost.get() {
+                return;
+            }
             match change {
                 Change::Open {
                     key,
@@ -186,15 +202,24 @@ impl Surfaces {
                     } else {
                         Err("the viewer's graphics card does not draw to it".into())
                     };
+                    // (kept only once configured: a surface wgpu refused
+                    // panics at its first draw, `present::try_configure`)
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
                         Ok(config) => {
-                            crate::present::configure(&surface, device, &config);
-                            log::info!(
-                                "window outside {key:x}: {} x {}, presentation {:?}",
-                                config.width,
-                                config.height,
-                                config.present_mode
-                            );
+                            // (a lost device gives `Ok` with no
+                            // configuration: the window waits for the
+                            // recovery and is never drawn)
+                            if lost.get() {
+                                log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
+                            } else {
+                                log::info!(
+                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    config.width,
+                                    config.height,
+                                    config.present_mode
+                                );
+                            }
                             self.entries.insert(
                                 key,
                                 Entry {

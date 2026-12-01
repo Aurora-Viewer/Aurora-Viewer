@@ -1583,6 +1583,22 @@ fn image(cx: &mut Cx) {
                 "%",
             );
         });
+        // FSR frame generation (aurora_render frame_gen.rs), an Aurora
+        // addition, experimental, off by default: beside DLSS's, which
+        // takes its place while DLSS draws (DLSS chosen and refused, FSR
+        // draws, and FSR's runs, as the renderer has it: `taa.dlss` none).
+        // It follows the motion vectors of TAA and FSR, on Vulkan (not
+        // macOS)
+        cx.conditional(!dlss_draws && cfg!(not(target_os = "macos")), |cx| {
+            let usable = matches!(cx.s.antialiasing, 5 | 7);
+            cx.also_greyed(!usable);
+            cx.experimental()
+                .keywords("FidelityFX FSR")
+                .toggle(tr!("ui-options-fsr-fg"), tr!("ui-options-fsr-fg-help"), &field!(fsr_fg));
+            if !usable {
+                cx.note(tr!("ui-options-fsr-fg-needs"));
+            }
+        });
     });
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone
