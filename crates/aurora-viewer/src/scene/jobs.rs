@@ -1278,8 +1278,13 @@ mod tests {
         impl Drop for Held {
             fn drop(&mut self) {
                 let _ = self.entered.send(std::time::Instant::now());
-                // (the test's sender, dropped if it fails, lets it go too)
-                let _ = self.release.recv();
+                // Only on the hold's thread: dropped on the test's (no
+                // thread for the hold), it would wait for itself; the test
+                // then fails on the count instead.
+                if std::thread::current().name() == Some("aurora-demo-hold") {
+                    // (the test's sender, dropped if it fails, lets it go too)
+                    let _ = self.release.recv();
+                }
                 let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
             }
         }
