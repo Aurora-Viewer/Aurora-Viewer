@@ -21,24 +21,25 @@
 //! A new Second Life account comes without a Trash, Landmarks, Favorites,
 //! Settings, Materials or Received Items folder (#5057): with no Trash,
 //! nothing can be deleted ("Trash folder not found"), and a new landmark falls
-//! in the root. Firestorm makes each one missing from the root, under the name
-//! LLViewerFolderType::lookupNewCategoryName gives its type (English, as the
-//! server stores it), with no name of our own.
+//! in the root. The Legacy Viewer makes each one missing from the root, under
+//! the name LLViewerFolderType::lookupNewCategoryName gives its type (English,
+//! as the server stores it), with no name of our own.
 //!
 //! - Only a folder listed directly under the root counts, the smallest id of a
 //!   type first, as ensureCategoryForTypeExists reads mParentChildCategoryTree:
 //!   a folder of that type deeper in the tree does not.
-//! - Once per login: Firestorm asks once and logs a creation that fails.
-//! - One change per folder, as Firestorm sends one request per type: a
-//!   creation that fails loses only its own folder. Each change only creates
+//! - Once per login: the Legacy Viewer asks once and logs a creation that
+//!   fails.
+//! - One change per folder, as the Legacy Viewer sends one request per type:
+//!   a creation that fails loses only its own folder. Each change only creates
 //!   (`defer_folder_contents`), so the reply carries the new folder without
 //!   reading the root again, and the application files it in the model.
 //! - Aurora waits for the root's own listing too (the Aurora bridge does the
 //!   same before it makes `#Aurora`), and for the cache file to be read, so
 //!   that a folder the skeleton missed is never made twice. The application
 //!   also waits for the region's capabilities, which the cache can beat:
-//!   asked before them, the session refuses the change at once. Firestorm
-//!   waits for its creations before going on with the login
+//!   asked before them, the session refuses the change at once. The Legacy
+//!   Viewer waits for its creations before going on with the login
 //!   (STATE_INVENTORY_CALLBACKS); Aurora goes on, and what needs one of those
 //!   folders finds it once the server answers.
 
