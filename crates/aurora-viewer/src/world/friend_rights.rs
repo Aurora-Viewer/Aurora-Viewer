@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llcallingcard.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// November 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rights given to friends, one grant in flight per friend.
 //!
 //! Each change sends GrantUserRights with the friend's full rights, and the
