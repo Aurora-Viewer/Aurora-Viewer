@@ -375,7 +375,7 @@ impl Manager {
             let mut answer = None;
             let modal = widgets::Modal::new(egui::Id::unique("remove_grid")).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(aurora_i18n::tr!("grids-remove-question", name = name));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("grids-remove-question", name = name));
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled_ui(can_edit, |ui| {

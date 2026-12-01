@@ -139,7 +139,7 @@ impl UpdateDemo {
                     Some(hours) => aurora_i18n::tr!("update-grace", hours = hours),
                     None => aurora_i18n::tr!("update-intro").to_owned(),
                 };
-                ui.label(RichText::new(intro).size(13.0).color(p.muted));
+                crate::ui::widgets::dialog_text(ui, RichText::new(intro).size(13.0).color(p.muted));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let card_width = (width - 44.0) / 2.0;
@@ -388,7 +388,7 @@ pub fn show_real(
                                 .map(|r| r.notes.as_str())
                                 .filter(|s| !s.is_empty())
                                 .unwrap_or(aurora_i18n::tr!("update-no-notes"));
-                            ui.label(RichText::new(notes).size(13.0).color(p.muted));
+                            crate::ui::widgets::dialog_text(ui, RichText::new(notes).size(13.0).color(p.muted));
                         });
                     });
                     // known before the click: no Update that can only fail (#4290)

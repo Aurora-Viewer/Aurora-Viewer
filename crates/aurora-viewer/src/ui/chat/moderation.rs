@@ -323,7 +323,7 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, world: &World, c: &Confirm) -> 
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(("group_chat_moderation_confirm", agent))).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         if !groups.is_empty() {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {

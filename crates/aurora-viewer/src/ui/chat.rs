@@ -8467,9 +8467,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
