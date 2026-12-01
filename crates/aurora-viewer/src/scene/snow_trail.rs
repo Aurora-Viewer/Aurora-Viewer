@@ -48,9 +48,10 @@ const BODY_DOWN: f32 = 0.2;
 const BODY_ABOVE: f32 = 0.15;
 /// A body part presses another print once it has moved this far (m).
 const BODY_EVERY: f32 = 0.08;
-/// What is physical or moving (a ball, a sled, a vehicle's wheels): each of
-/// its prims is looked at once it has moved this far (m), pressing a print
-/// where its underside is within `OBJECT_DOWN` of the ground below it.
+/// What is physical or moving (a ball, a sled, a vehicle's wheels): its
+/// linkset is looked at once its root has moved this far (m), each prim at
+/// its bottom pressing a print where its underside is within `OBJECT_DOWN`
+/// of the ground below it.
 const OBJECT_EVERY: f32 = 0.15;
 const OBJECT_DOWN: f32 = 0.3;
 /// Prims wider than this (half, m) press none (a moving platform, a ship).
@@ -120,7 +121,7 @@ pub struct SnowTrails {
     feet: HashMap<(Uuid, u8), Foot>,
     /// Where each body part (`BODY`'s index) pressed its last print.
     parts: HashMap<(Uuid, u8), glam::Vec2>,
-    /// Where each moving prim was last looked at.
+    /// Where each moving linkset's root was last looked at.
     objects: HashMap<Uuid, glam::Vec2>,
     /// The region's footprints (the renderer's `snow_prints`), and their
     /// generation.
@@ -257,60 +258,84 @@ impl SnowTrails {
                 }
             }
         }
-        // what is physical or moving, prim by prim (not worn, not avatars).
-        // Only the prims at the bottom of their linkset look for the ground
-        // (a car's wheels and underside, not its roof, seats and lights),
-        // none too wide to press, and at most `GROUND_RAYS` a frame, those
-        // moved furthest since they were last looked at first. At speed
-        // every prim of a car moves past `OBJECT_EVERY` each frame, and a
-        // ground ray for each of them (a mesh road's faces under every one)
-        // took most of the frame (#4399).
+        // what is physical or moving (not worn, not avatars), a linkset at a
+        // time: a car is one vehicle, not its hundreds of prims. One that has
+        // not moved `OBJECT_EVERY` since it was last looked at (parked, or
+        // creeping) costs its root's position and nothing more. One that has
+        // looks for the ground once, below its lowest prim, and its prims at
+        // its bottom (the wheels and underside, not its roof, seats and
+        // lights; none too wide to press) find theirs on the plane through
+        // that point square to the vehicle's own up: on a slope or a ramp
+        // the wheels sit on it. At most `GROUND_RAYS` vehicles a frame, those
+        // moved furthest first. A ground ray for every prim of a car at
+        // speed (a mesh road's faces under every one) took most of the frame
+        // (#4399).
         let mut seen_objects = HashSet::new();
-        let mut prims: Vec<MovingPrim> = Vec::new();
-        let mut roots: HashMap<usize, Bottom> = HashMap::new();
+        let mut linksets: HashMap<usize, Vec<usize>> = HashMap::new();
         for (idx, g) in scene.gpu.iter().enumerate() {
-            if !g.physical || g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() {
-                continue;
+            if g.physical && !g.is_avatar && !g.hud && !g.rigged && g.owner_avatar.is_none() {
+                linksets.entry(world.objects.linkset_root(idx)).or_default().push(idx);
             }
-            let Some(o) = world.objects.get(idx) else {
+        }
+        let mut vehicles: Vec<Vehicle> = Vec::new();
+        for (root, prims) in linksets {
+            let Some(o) = world.objects.get(root) else {
                 continue;
             };
-            let Some((p, r, _)) = Scene::object_transform(world, idx, now, 0) else {
+            let Some((p, r, _)) = Scene::object_transform(world, root, now, 0) else {
                 continue;
             };
             if (p - centre).truncate().length() > reach {
                 continue;
             }
             seen_objects.insert(o.full_id);
-            let root = world.objects.linkset_root(idx);
-            let bottom = roots.entry(root).or_insert_with(|| Bottom::new(world, root, now));
-            let m = Mat4::from_scale_rotation_translation(o.scale * 0.5, r, p);
-            let under = bottom.note(m);
             let moved = scene
                 .snow_trails
                 .objects
                 .get(&o.full_id)
                 .map_or(f32::INFINITY, |l| l.distance(p.truncate()));
-            prims.push(MovingPrim {
-                id: o.full_id,
-                root,
-                m,
-                under,
-                moved,
-            });
+            if moved > OBJECT_EVERY {
+                vehicles.push(Vehicle {
+                    id: o.full_id,
+                    at: p,
+                    up: r * Vec3::Z,
+                    moved,
+                    prims,
+                });
+            }
         }
-        prims.retain(|q| q.moved > OBJECT_EVERY && !too_wide(q.m) && roots.get(&q.root).is_some_and(|b| b.holds(q.under)));
-        prims.sort_unstable_by(|a, b| b.moved.total_cmp(&a.moved));
-        prims.truncate(GROUND_RAYS);
-        for q in prims {
-            let p = q.m.w_axis.truncate();
-            scene.snow_trails.objects.insert(q.id, p.truncate());
-            // the ground just below its underside (not itself: it moves)
-            let Some(ground) = scene.ground_below(world, Vec3::new(p.x, p.y, q.under.x + 0.05), OBJECT_DOWN + 0.05) else {
+        vehicles.sort_unstable_by(|a, b| b.moved.total_cmp(&a.moved));
+        vehicles.truncate(GROUND_RAYS);
+        for v in vehicles {
+            scene.snow_trails.objects.insert(v.id, v.at.truncate());
+            let mut bottom = Bottom::new(v.up);
+            let prims: Vec<(Mat4, glam::Vec2)> = v
+                .prims
+                .iter()
+                .filter_map(|&idx| {
+                    let o = world.objects.get(idx)?;
+                    let (p, r, _) = Scene::object_transform(world, idx, now, 0)?;
+                    let m = Mat4::from_scale_rotation_translation(o.scale * 0.5, r, p);
+                    Some((m, bottom.note(m)))
+                })
+                .collect();
+            let prims: Vec<(Mat4, glam::Vec2)> = prims
+                .into_iter()
+                .filter(|(m, under)| !too_wide(*m) && bottom.holds(*under))
+                .collect();
+            // the ground just below its lowest prim (not itself: it moves)
+            let Some((low, under)) = prims.iter().min_by(|a, b| a.1.x.total_cmp(&b.1.x)) else {
                 continue;
             };
-            if let Some(print) = object_print(q.m, ground, fallen) {
-                pressed.push(print);
+            let at = low.w_axis.truncate();
+            let Some(ground) = scene.ground_below(world, Vec3::new(at.x, at.y, under.x + 0.05), OBJECT_DOWN + 0.05) else {
+                continue;
+            };
+            let hit = Vec3::new(at.x, at.y, ground);
+            for (m, _) in &prims {
+                if let Some(print) = object_print(*m, ground_along(v.up, hit, m.w_axis.truncate().truncate()), fallen) {
+                    pressed.push(print);
+                }
             }
         }
         let trails = &mut scene.snow_trails;
@@ -329,19 +354,32 @@ impl SnowTrails {
     }
 }
 
-/// The most moving prims that look for the ground below them in a frame.
+/// The most moving linksets that look for the ground below them in a frame
+/// (one ray each).
 const GROUND_RAYS: usize = 32;
 
-/// A physical or moving prim near the footprints' centre this frame.
-struct MovingPrim {
+/// A physical or moving linkset near the footprints' centre this frame,
+/// moved far enough since it was last looked at to press again.
+struct Vehicle {
+    /// Its root's id, position and up.
     id: Uuid,
-    root: usize,
-    /// Its half size, rotation and position.
-    m: Mat4,
-    /// Its underside: world z, and along its linkset's own down.
-    under: glam::Vec2,
+    at: Vec3,
+    up: Vec3,
     /// How far it moved since it was last looked at (m; never: infinite).
     moved: f32,
+    /// Its physical prims (scene indices).
+    prims: Vec<usize>,
+}
+
+/// The ground's height below `at` (seen from above), on the plane through
+/// `hit` (the ground found below a vehicle's lowest prim) square to the
+/// vehicle's `up`: a car on a slope has its wheels on it. Tipped over more
+/// than 60°, its up says nothing of the ground, taken as level.
+fn ground_along(up: Vec3, hit: Vec3, at: glam::Vec2) -> f32 {
+    if up.z < 0.5 {
+        return hit.z;
+    }
+    hit.z - (up.x * (at.x - hit.x) + up.y * (at.y - hit.y)) / up.z
 }
 
 /// The bottom of a linkset: its lowest underside, in the world and along
@@ -353,8 +391,7 @@ struct Bottom {
 }
 
 impl Bottom {
-    fn new(world: &World, root: usize, now: Instant) -> Self {
-        let up = Scene::object_transform(world, root, now, 0).map_or(Vec3::Z, |(_, r, _)| r * Vec3::Z);
+    fn new(up: Vec3) -> Self {
         Self {
             up,
             lowest: glam::Vec2::splat(f32::INFINITY),
@@ -525,6 +562,26 @@ mod tests {
         // the body, clear of the ground 40 cm above its wheels' undersides,
         // is not either
         assert!(!bottom.holds(unders[4]), "{unders:?}");
+        // one ground ray, below the lowest wheel (a rear one), on the slope
+        // the wheels touch: the front wheels find the slope 1.2 m higher on
+        // the plane square to the car's up, and press; the level ground the
+        // ray found would leave them in the air
+        let up = tilt * Vec3::Z;
+        let contact = wheels[2].w_axis.truncate() - up * 0.3;
+        let slope = |at: glam::Vec2| contact.z - (up.x * (at.x - contact.x) + up.y * (at.y - contact.y)) / up.z;
+        let rear = wheels[2].w_axis.truncate().truncate();
+        let hit = rear.extend(slope(rear));
+        for w in &wheels {
+            let at = w.w_axis.truncate().truncate();
+            let ground = ground_along(up, hit, at);
+            assert!((ground - slope(at)).abs() < 1e-4, "{ground} {}", slope(at));
+            assert!(object_print(*w, ground, 1.0).is_some(), "every wheel presses");
+        }
+        let front = wheels[0].w_axis.truncate().truncate();
+        assert!(object_print(wheels[0], hit.z, 1.0).is_none(), "not on level ground");
+        assert!(ground_along(up, hit, front) - hit.z > 1.0);
+        // tipped onto its side: its up says nothing of the ground
+        assert_eq!(ground_along(Vec3::X, hit, front), hit.z);
         // too wide to press: refused before any ground ray, as
         // `object_print` refuses it after
         assert!(!too_wide(wheels[0]) && !too_wide(body));
