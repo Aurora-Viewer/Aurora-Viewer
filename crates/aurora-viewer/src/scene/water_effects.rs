@@ -46,6 +46,8 @@ pub struct Effects {
     shore_tag: u64,
     shore_request: Option<aurora_render::water_shore::ShoreRequest>,
     shore_map: Option<(u64, std::sync::Arc<[aurora_render::water_shore::ShoreCell]>)>,
+    /// The shelter (`parts[0]`) its prims were last logged for.
+    sea_logged_shelter: u64,
     /// The last sea grid baked: where, when it was last checked, what it
     /// was made of, and the grid.
     sea_grid: Option<SeaGrid>,
@@ -221,6 +223,13 @@ fn shelter_boxes(scene: &Scene, world: &World, origin: Vec2, extent: f32) -> Vec
         if c.cmplt(lo).any() || c.cmpgt(hi).any() {
             return None;
         }
+        // what is not drawn at all (an invisible prim: a sound or particle
+        // emitter, a collision box) shelters nothing: its box calmed the
+        // water all round it (the human, 2026-11-30). (Its faces built, none
+        // drawn: a shape not loaded yet stays as before.)
+        if g.built_faces > 0 && g.faces.iter().all(|f| f.pass == super::Pass::Hidden || f.fully_transparent()) {
+            return None;
+        }
         let o = world.objects.get(i)?;
         // what moves for the rain's shelter moves for the sea's: physical,
         // drawn moving, or stepped by a script a while ago (shelter_hold.rs)
@@ -266,8 +275,8 @@ fn shelter_boxes(scene: &Scene, world: &World, origin: Vec2, extent: f32) -> Vec
 
 /// How long a prim seen moving is left out of the shelter (s).
 const MOVER_HOLD: f32 = 120.0;
-/// The sea grid is centred on our avatar while the camera is within this
-/// of it (m), on the camera otherwise.
+/// The sea grid is centred on our avatar while what the camera looks at is
+/// within this of it (m), on that otherwise.
 const GRID_ON_AVATAR: f32 = 160.0;
 
 /// A shelter prim's place and size as the sea grid's signature counts them
@@ -578,6 +587,7 @@ impl Effects {
         scene: &Scene,
         world: &World,
         eye: Vec3,
+        focus: Vec3,
         time: f32,
         settings: WaterEffects,
     ) -> (Vec<WaterEvent>, Vec<WaterEvent>, WaterGround) {
@@ -615,15 +625,20 @@ impl Effects {
             let (sea_grid, sea_prev, sea_origin) = if settings.waves {
                 let step = 64.0;
                 // centred on our avatar, not on the camera: orbiting or
-                // zooming the camera moved it, a new grid each time (the
-                // camera's when it is far from the avatar)
+                // zooming the camera moved it, a new grid each time; on what
+                // the camera looks at when that is far from the avatar (not
+                // on the camera itself: zoomed out past the reach, it slid
+                // under the camera, hundreds of metres from what it looked
+                // at, a new grid at each step of the zoom, the islands' shores
+                // jumping, the human, 2026-11-30)
+                let looked_at = if focus.is_finite() { focus } else { eye };
                 let eye = world
                     .objects
                     .index_of_uuid(&world.agent_id)
                     .and_then(|i| Scene::object_transform(world, i, Instant::now(), 0))
                     .map(|(p, _, _)| p)
-                    .filter(|p| p.is_finite() && (p.truncate() - eye.truncate()).length() < GRID_ON_AVATAR)
-                    .unwrap_or(eye);
+                    .filter(|p| p.is_finite() && (p.truncate() - looked_at.truncate()).length() < GRID_ON_AVATAR)
+                    .unwrap_or(looked_at);
                 // (it stays where it is until the camera is well past the
                 // next step: a camera orbiting across the line moved it back
                 // and forth, baking and fading in a grid each time)
@@ -796,6 +811,33 @@ impl Effects {
                             log::info!("water sea grid: baking again, changed: {}", changed.join(", "));
                         }
                         self.sea_parts = parts;
+                        // the largest of what shelters it, to find a prim
+                        // calming more water than it seems to
+                        if parts[0] != self.sea_logged_shelter {
+                            self.sea_logged_shelter = parts[0];
+                            let mut largest: Vec<(usize, &super::water_shelter::ShelterBox)> =
+                                self.crash_objects.iter().copied().zip(&boxes).collect();
+                            largest.sort_by(|a, b| (b.1.half.x * b.1.half.y).total_cmp(&(a.1.half.x * a.1.half.y)));
+                            let names: Vec<String> = largest
+                                .iter()
+                                .take(5)
+                                .map(|(i, b)| {
+                                    let local = world.objects.get(*i).map_or(0, |o| o.key.local_id);
+                                    let size = b.half * 2.0;
+                                    format!(
+                                        "{local}{} {:.1}x{:.1}x{:.1} m at ({:.0}, {:.0}, {:.1})",
+                                        if b.mesh { " (mesh)" } else { "" },
+                                        size.x,
+                                        size.y,
+                                        size.z,
+                                        b.center.x,
+                                        b.center.y,
+                                        b.center.z
+                                    )
+                                })
+                                .collect();
+                            log::info!("water sea grid: {} shelter prims, the largest: {}", boxes.len(), names.join(", "));
+                        }
                         let heights = super::water_shelter::sample_ground(sea_origin, SEA_EXTENT, ground_water);
                         // the meshes standing in it are drawn into a shore map
                         // (by their shape: their boxes are no stand-in), which
@@ -1109,6 +1151,7 @@ impl Scene {
         &mut self,
         world: &World,
         eye: Vec3,
+        focus: Vec3,
         time: f32,
         settings: WaterEffects,
         wind: glam::Vec2,
@@ -1257,7 +1300,7 @@ impl Scene {
             log::info!("water sea toward the shore:{row}");
         }
         effects.take_shore_maps(shore_maps);
-        let (events, contacts, ground) = effects.update(self, world, eye, time, settings);
+        let (events, contacts, ground) = effects.update(self, world, eye, focus, time, settings);
         // the shore map asked for this frame, drawn with it
         self.lists.water_shore = effects.shore_request.take();
         self.water_effects = effects;

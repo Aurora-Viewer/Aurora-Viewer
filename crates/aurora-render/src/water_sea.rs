@@ -126,8 +126,55 @@ pub fn whitecap_folds(maps: &OceanMaps, scale: f32, coverage: f32, samples: usiz
         folds.push(1.0 - det.max(0.25));
     }
     folds.sort_by(f32::total_cmp);
-    let at = |share: f32| folds[((1.0 - share.clamp(0.0, 1.0)) * (folds.len() - 1) as f32).round() as usize];
+    // (a share of the sea that does not fold at all, a chop at 0 % or
+    // nearly, whitens nothing: read as 0, the shader took it for no
+    // measure and whitened by the roughness alone, and the foam lingering
+    // there spread over the whole sea, the human, 2026-11-30)
+    let at = |share: f32| {
+        let fold = folds[((1.0 - share.clamp(0.0, 1.0)) * (folds.len() - 1) as f32).round() as usize];
+        if fold > 0.01 { fold } else { 1.0 }
+    };
     [at(coverage / 3.0), at(coverage)]
+}
+
+/// `whitecap_folds` for the stylized sea, its chop the crossing `trains`
+/// (direction xy, wavenumber, amplitude, as the shaders take `trains[1..]`):
+/// the folds past which `coverage / 3` and `coverage` of the open sea lie,
+/// over `samples` points of their phases. Without it the shaders' fixed
+/// thresholds whitened a gale's tall stylized crests in sheets (the human,
+/// 2026-11-30).
+pub fn train_whitecap_folds(trains: &[[f32; 4]], coverage: f32, samples: usize) -> [f32; 2] {
+    if trains.is_empty() || coverage <= 1e-4 || samples < 16 {
+        return [1.0, 1.0];
+    }
+    let mut folds: Vec<f32> = (0..samples)
+        .map(|i| {
+            // (each train's phase, spread over the samples: the same each time)
+            let mut j = [1.0_f32, 0.0, 1.0];
+            for (n, t) in trains.iter().enumerate() {
+                let u = ((i as f32 * (12.9898 + 7.31 * n as f32)).sin() * 43_758.547).fract().abs();
+                let s = (u * TAU).sin();
+                let w = t[3] * t[2] * 0.85 * s;
+                j[0] -= w * t[0] * t[0];
+                j[1] -= w * t[0] * t[1];
+                j[2] -= w * t[1] * t[1];
+            }
+            1.0 - (j[0] * j[2] - j[1] * j[1]).max(0.25)
+        })
+        .collect();
+    folds.sort_by(f32::total_cmp);
+    let at = |share: f32| {
+        let fold = folds[((1.0 - share.clamp(0.0, 1.0)) * (folds.len() - 1) as f32).round() as usize];
+        if fold > 0.01 { fold } else { 1.0 }
+    };
+    [at(coverage / 3.0), at(coverage)]
+}
+
+/// The whitecaps' folds (`Sea::foam`) eased toward `aim` over `dt` s,
+/// at once from none; z the `coverage`.
+fn ease_foam(foam: &mut [f32; 4], aim: [f32; 2], coverage: f32, dt: f32) {
+    let k = if foam[0] > 0.0 { 1.0 - (-dt / WHITECAP_EASE).exp() } else { 1.0 };
+    *foam = [foam[0] + (aim[0] - foam[0]) * k, foam[1] + (aim[1] - foam[1]) * k, coverage, 0.0];
 }
 
 /// How much of the open sea's two cascades (x) and of the lakes' (y) the
@@ -263,9 +310,14 @@ impl Sea {
     /// How much of the sea a `clearance` leaves (0..1): the metres from
     /// the still water up to the lowest underside above it, or the top of
     /// what crosses it (a floor at the water); crests stay under 60 % of it.
-    /// Same as `water_sea_cap`.
+    /// Open water (`OPEN_CLEARANCE`, the most a cell keeps) caps nothing,
+    /// the last metre under it fading to that: taken as 6 m of room, it
+    /// held every sea whose crests passed 3.6 m, open water too (a 24 m
+    /// swell drawn at 15 %, the human, 2026-11-30). Same as `water_sea_cap`.
     pub fn clearance_cap(&self, clearance: f32) -> f32 {
-        (0.6 * clearance.max(0.0) / self.wind[3].max(0.01)).min(1.0)
+        let open = crate::water_effects::OPEN_CLEARANCE;
+        let cap = (0.6 * clearance.max(0.0) / self.wind[3].max(0.01)).min(1.0);
+        cap + (1.0 - cap) * smoothstep(open - 1.0, open, clearance)
     }
 
     fn anchor(&self) -> Vec2 {
@@ -344,11 +396,25 @@ impl Sea {
         })
     }
 
+    /// The crest over the depth `d` (m) past which it breaks white (same as
+    /// `water_depth_cap`; its height is held to 0.28 d, `local`): 0.28 d in
+    /// the shallows, as a real sea's (up to 3 m); from 10 m down it grows
+    /// for the open sea's own swell to flatten to the depth unbroken, a region's sea floor (often 7 to
+    /// 20 m) standing for the open ocean's: by depth alone a gale's swell
+    /// broke all over it, the whole sea white, then (taken from 5 to 20 m)
+    /// its surf foam lay in patches all over the Blake Sea's 10 to 15 m
+    /// (the human, 2026-11-30). Only the last shallows by the land surf.
+    pub fn depth_cap(&self, d: f32) -> f32 {
+        // (room for the swell as it has grown by 10 m, Green's law)
+        let room = (self.trains[0][3] / (0.25 * 0.28 * 0.5 * OPEN_DEPTH)).max(1.0);
+        0.28 * d.max(0.0) * (1.0 + (room - 1.0) * smoothstep(0.15 * OPEN_DEPTH, 0.5 * OPEN_DEPTH, d))
+    }
+
     /// How the sea meets the bed where it is read as `at` (same as
     /// `water_sea_local`). The main swell, refracted to face the shore
     /// (water_shelter.rs), grows as the water shallows (Green's law, up to
     /// twice), dims behind islands, is capped by the depth (a crest at most
-    /// 0.28 d) and breaks by the beach's surf similarity; in the last
+    /// 0.28 d), breaks where `depth_cap` says, by the beach's surf similarity; in the last
     /// decimetres it runs up the beach as swash. The shorter wind chop is
     /// capped by the depth too, and dims less behind islands (the wind
     /// raises it again).
@@ -365,10 +431,15 @@ impl Sea {
         let crash = smoothstep(2.5, 4.0, surf);
         let dry = smoothstep(0.08, 0.3, d);
         let grown = wave_now.amp * (OPEN_DEPTH / d.max(0.05)).powf(0.25).clamp(1.0, 2.0);
+        // the crest's height held by the depth, as a real sea's; whether it
+        // breaks, by the open water's room (`depth_cap`): a region's 10 to
+        // 20 m stand for the open ocean, where a big swell flattens to the
+        // depth without breaking white (its room for the height too drew a
+        // gale's swell towering over the shore, the human, 2026-11-30)
         let cap = 0.28 * d.max(0.0);
         // (a wave a few centimetres high laps; it does not break white, however
         // shallow the water: without this a lake's ripples ringed it with surf)
-        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / cap.max(1e-3)) * dry * smoothstep(0.03, 0.15, grown);
+        let breaking = smoothstep(0.35 + 0.25 * plunge, 1.0, grown / self.depth_cap(d).max(1e-3)) * dry * smoothstep(0.03, 0.15, grown);
         let wall = crash * (1.0 - smoothstep(0.5, 6.0, d));
         // shelter (piers, walls) holds the swell back; the wind still
         // ruffles a harbour, so its chop keeps more of itself. Under a deck
@@ -979,21 +1050,16 @@ impl SeaDriver {
                 self.foam_at = Some(time);
                 self.foam_aim = whitecap_folds(&self.maps, sea.look[1], coverage, WHITECAP_SAMPLES);
             }
-            let k = if sea.foam[0] > 0.0 {
-                1.0 - (-dt / WHITECAP_EASE).exp()
-            } else {
-                1.0
-            };
-            sea.foam = [
-                sea.foam[0] + (self.foam_aim[0] - sea.foam[0]) * k,
-                sea.foam[1] + (self.foam_aim[1] - sea.foam[1]) * k,
-                coverage,
-                0.0,
-            ];
+            ease_foam(&mut sea.foam, self.foam_aim, coverage, dt);
         } else {
-            // (the stylized trains: the shaders' own thresholds)
-            sea.foam = [0.0; 4];
-            self.foam_at = None;
+            // the stylized trains: as many whitecaps as the wind makes on
+            // their crossing chop too
+            let coverage = whitecap_coverage(speed);
+            if self.foam_at.is_none_or(|at| !(0.0..0.5).contains(&(time - at))) {
+                self.foam_at = Some(time);
+                self.foam_aim = train_whitecap_folds(&sea.trains[1..], coverage, WHITECAP_SAMPLES);
+            }
+            ease_foam(&mut sea.foam, self.foam_aim, coverage, dt);
         }
         self.sea
     }
@@ -1220,6 +1286,15 @@ mod tests {
         let h0 = before.surface(p, t, 4, 0.0, &open);
         assert!((before.clearance_cap(6.0) - 1.0).abs() < 1e-6, "open water");
         assert_eq!(before.clearance_cap(0.0), 0.0, "a deck at the water");
+        // a sea whose crests stand 12 m: open water still caps nothing, a
+        // deck 2 m up holds it to a tenth
+        let mut high = before;
+        high.wind[3] = 12.0;
+        assert!(
+            (high.clearance_cap(crate::water_effects::OPEN_CLEARANCE) - 1.0).abs() < 1e-6,
+            "open water, a high sea"
+        );
+        assert!((high.clearance_cap(2.0) - 0.1).abs() < 1e-6, "a deck 2 m up, a high sea");
         // same wind (eased already), a moved camera and a later epoch
         driver.speed = before.wind[2];
         let after = driver.advance(
@@ -1295,6 +1370,17 @@ mod tests {
                 coverage / 3.0
             );
             assert!(b > coverage * 0.5 && b < coverage * 2.0, "{speed} m/s veil: {b} for {coverage}");
+            // the stylized trains, as many as the wind makes on them too
+            let mut styl = Sea::default();
+            styl.shape(Vec2::X, speed);
+            let [sc, sv] = train_whitecap_folds(&styl.trains[1..], coverage, WHITECAP_SAMPLES);
+            assert!(sc >= sv && sv < 1.0, "{speed} m/s stylized: {sc} {sv}");
+            // the Sea page's chop at 0 %: nothing folds, no whitecaps
+            assert_eq!(
+                whitecap_folds(&maps, 0.0, coverage, WHITECAP_SAMPLES),
+                [1.0, 1.0],
+                "{speed} m/s, no chop"
+            );
         }
         // no wind, no whitecaps
         assert_eq!(whitecap_folds(&OceanMaps::default(), 1.0, 0.05, 64), [1.0, 1.0]);
@@ -1424,6 +1510,22 @@ mod tests {
         assert!(sea.local(&at(-0.5, 0.1), 1.0, 1.0).swash > 0.5, "the swash runs up the beach");
         assert_eq!(sea.local(&at(-SWASH_REACH - 0.3, 0.1), 1.0, 1.0).swash, 0.0, "dry, past the swash");
         assert_eq!(sea.local(&at(0.01, 0.1), 1.0, 1.0).main, 0.0);
+        // a gale's swell, held to the depth but unbroken over the region's
+        // open water, still breaking in the shallows
+        let mut gale = Sea::default();
+        gale.shape(Vec2::X, 24.0);
+        assert!(gale.trains[0][3] > 4.0, "{:?}", gale.trains[0]);
+        let open = gale.local(&at(OPEN_DEPTH, 0.0), 1.0, 1.0);
+        assert!((open.main - gale.trains[0][3].min(0.28 * OPEN_DEPTH)).abs() < 1e-4, "{open:?}");
+        assert_eq!(open.breaking, 0.0, "{open:?}");
+        // a region's sea floor 10 m down is open water too
+        let ten = gale.local(&at(10.0, 0.0), 1.0, 1.0);
+        assert_eq!(ten.breaking, 0.0, "{ten:?}");
+        assert!(gale.local(&at(3.0, 0.05), 1.0, 1.0).breaking > 0.9);
+        assert!(
+            gale.local(&at(3.0, 0.05), 1.0, 1.0).main <= 0.28 * 3.0 + 1e-5,
+            "the shallows as before"
+        );
         assert_eq!(sea.local(&at(1.0, 0.0), 1.0, 1.0).swash, 0.0, "flat shallows: no swash");
         // the back of a land bridge, turned away from the swell: none
         let back = SeaPoint {

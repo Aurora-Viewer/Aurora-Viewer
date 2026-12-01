@@ -217,13 +217,23 @@ fn water_swash_wet(theta: f32, reach: f32, e: f32) -> f32 {
 }
 // How much of the sea a clearance leaves (Sea::clearance_cap): crests stay
 // under 60 % of it (up to an underside, or the top of a floor at the water).
+// The crest over the depth `d` past which it breaks white (Sea::depth_cap;
+// its height is held to 0.28 d): 0.28 d in the shallows (up to 3 m),
+// growing from 10 m down for the open sea's swell to flatten unbroken.
+fn water_depth_cap(sea: WaterSea, d: f32) -> f32 {
+    let room=max(sea.trains[0].w/(0.25*0.28*10.0),1.0);
+    return 0.28*max(d,0.0)*(1.0+(room-1.0)*smoothstep(3.0,10.0,d));
+}
+// (open water, OPEN_CLEARANCE's 6 m, caps nothing, the last metre under it
+// fading to that)
 fn water_sea_cap(sea: WaterSea, clearance: f32) -> f32 {
-    return min(0.6*max(clearance,0.0)/max(sea.wind.w,0.01),1.0);
+    let cap=min(0.6*max(clearance,0.0)/max(sea.wind.w,0.01),1.0);
+    return cap+(1.0-cap)*smoothstep(5.0,6.0,clearance);
 }
 // The whole sea at `p`, read there as `at` (Sea::local and Sea::open). The
 // main swell, refracted to face the shore, grows as the water shallows
 // (Green's law, up to twice), dims behind islands, is capped by the depth
-// (a crest at most 0.28 d), leans forward and breaks by the beach's surf
+// (a crest at most 0.28 d), breaks where water_depth_cap says, leans forward and breaks by the beach's surf
 // similarity, and in the last decimetres runs up the beach as swash. The
 // wind chop goes on as plane waves, capped by the depth too and dimmed
 // less behind islands; with a spectrum (sea.shore.w > 0) the chop is its
@@ -238,9 +248,11 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     let plunge=smoothstep(0.4,1.2,surf);let crash=smoothstep(2.5,4.0,surf);
     let dry=smoothstep(0.08,0.3,d);
     let grown=m.amp*clamp(pow(20.0/max(d,0.05),0.25),1.0,2.0);
+    // (the crest held by the depth; whether it breaks, by the open water's
+    // room: water_depth_cap)
     let cap=0.28*max(d,0.0);
     // (a wave a few centimetres high laps, it does not break white)
-    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(cap,1e-3))*dry*smoothstep(0.03,0.15,grown);
+    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,d),1e-3))*dry*smoothstep(0.03,0.15,grown);
     // (the spectrum's: the open sea's or a lake's chop, by the fetch here;
     // `ocean` is read with the same shares, water_fx_ocean)
     let weights=water_ocean_weights(at.chop);

@@ -13689,6 +13689,8 @@ impl App {
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
+                // what it looks at, for where the sea grid lies
+                self.camera.target,
                 world_clock(),
                 self.settings.water_effects.render(),
                 wind,

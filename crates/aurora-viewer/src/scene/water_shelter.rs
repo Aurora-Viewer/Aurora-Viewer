@@ -4,7 +4,8 @@
 //! calms it. The shaders and the CPU samplers read it the same way.
 //!
 //! Two things per cell: how calm it is kept by something crossing the water
-//! there (a pier's piling, a hull, a wall, a house's foundations), spread a
+//! there (a hull, a wall, a house's foundations; not a buoy nor a piling,
+//! which the waves pass round: `SMALL`), spread a
 //! few metres around and further downwind, its lee; and the clearance up to
 //! the lowest underside above the water (a deck, a floor on stilts), under
 //! which the crests are kept. The Legacy Viewer's water has no waves to
@@ -94,6 +95,17 @@ impl ShelterBox {
     }
 }
 
+/// What is narrower than this across in both ways (m) stands in the waves
+/// without holding them (a buoy, a post, a piling): they pass round it. As a
+/// crossing it calmed the water round it and held it under its top, a disc
+/// of still water a dozen metres wide that stood up from every trough
+/// (the human, 2026-11-30).
+const SMALL: f32 = 2.5;
+/// A shore map's crossing alone in its cell, with none beside it, holds
+/// nothing under this share of the cell (a mesh buoy); a wall crosses a run
+/// of cells, a pontoon fills its own.
+const SMALL_SHARE: f32 = 0.25;
+
 /// How much of a cell an underside of the shore map must cover to hold the
 /// cell's crests under it (a deck's edge over a corner of a cell does not;
 /// `lowest` then spreads what holds to the cells around).
@@ -104,8 +116,8 @@ const UNDER_SHARE: f32 = 0.25;
 /// toward `wind` (zero: no lee). Per cell: [calm, clearance]. With `shore`
 /// (aurora_render::water_shore: the meshes seen from below, per cell), the
 /// meshes stand in the water by their real shape and their boxes are left
-/// out; the prims keep their boxes, near enough their shape (a piling
-/// thinner than the map's texels is still seen).
+/// out; the prims keep their boxes, near enough their shape (what is
+/// small, `SMALL` and `SMALL_SHARE`, holds nothing).
 pub fn bake(
     origin: Vec2,
     extent: f32,
@@ -128,13 +140,30 @@ pub fn bake(
     };
     let mut crossed = vec![false; size * size];
     if let Some(cells) = shore {
+        let solid = |i: usize| cells[i].inside > 0.0 && cells[i].top < NONE && cells[i].top >= levels[i] - PIERCE;
+        // (a crossing alone in its cell and thin in it: something small)
+        let alone = |i: usize| {
+            let (x, y) = ((i % size) as i32, (i / size) as i32);
+            !(-1..=1).any(|dy| {
+                (-1..=1).any(|dx| {
+                    let (nx, ny) = (x + dx, y + dy);
+                    (dx, dy) != (0, 0)
+                        && nx >= 0
+                        && ny >= 0
+                        && nx < size as i32
+                        && ny < size as i32
+                        && solid(ny as usize * size + nx as usize)
+                })
+            })
+        };
         for (i, c) in cells.iter().enumerate() {
             let water = levels[i];
             // seen from inside a solid cut just under the water: it crosses
             // it, and holds the sea under its top (a floor laid at the
             // water); unless the cut was under a lower region's water and
-            // all of it lies under this one's
-            if c.inside > 0.0 && c.top < NONE && c.top >= water - PIERCE {
+            // all of it lies under this one's; not something small standing
+            // in the waves (`SMALL_SHARE`)
+            if solid(i) && !(c.inside < SMALL_SHARE && alone(i)) {
                 crossed[i] = true;
                 grid[i][1] = grid[i][1].min((c.top - water).max(0.0));
             }
@@ -172,6 +201,10 @@ pub fn bake(
             b
         };
         let (lo, hi, bottom, top) = b.bounds();
+        // the waves pass round something small (`SMALL`)
+        if (hi - lo).max_element() < SMALL {
+            continue;
+        }
         let Some(home) = index(b.center.truncate()) else {
             continue;
         };
@@ -179,7 +212,7 @@ pub fn bake(
         if top < water - PIERCE || bottom > water + OVERHEAD {
             continue;
         }
-        // a box thinner than a cell (a piling) still marks the cell it
+        // a box thinner than a cell (a thin wall) still marks the cells it
         // stands in
         let mesh = b.mesh;
         let reach = |water: f32, (enter, leave): (f32, f32), i: usize, grid: &mut Vec<[f32; 2]>, crossed: &mut Vec<bool>| {
@@ -742,18 +775,27 @@ mod tests {
     }
 
     #[test]
-    fn a_piling_calms_around_it_and_further_downwind() {
-        let piling = ShelterBox {
+    fn a_wall_calms_around_it_and_further_downwind_a_piling_nothing() {
+        // a thin wall across the wind
+        let wall = ShelterBox {
             center: Vec3::new(64.5, 64.5, 19.0),
             rotation: Quat::IDENTITY,
-            half: Vec3::new(0.15, 0.15, 3.0),
+            half: Vec3::new(0.15, 3.0, 3.0),
             mesh: false,
         };
-        let grid = bake_one(piling, Vec2::X);
+        let grid = bake_one(wall, Vec2::X);
         assert!((at(&grid, 64.5, 64.5)[0] - CALMEST).abs() < 1e-5, "{:?}", at(&grid, 64.5, 64.5));
         assert!(at(&grid, 72.5, 64.5)[0] < 0.9, "the lee, 8 m downwind: {:?}", at(&grid, 72.5, 64.5));
         assert_eq!(at(&grid, 56.5, 64.5)[0], 1.0, "8 m upwind is open");
         assert_eq!(at(&grid, 20.5, 20.5), [1.0, OPEN_CLEARANCE]);
+        // a piling, or a buoy, stands in the waves: they pass round it
+        let piling = ShelterBox {
+            half: Vec3::new(0.15, 0.15, 3.0),
+            ..wall
+        };
+        let grid = bake_one(piling, Vec2::X);
+        assert_eq!(at(&grid, 64.5, 64.5), [1.0, OPEN_CLEARANCE], "a piling");
+        assert_eq!(at(&grid, 72.5, 64.5), [1.0, OPEN_CLEARANCE], "nor its lee");
     }
 
     #[test]

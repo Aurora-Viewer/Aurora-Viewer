@@ -321,8 +321,8 @@ pub struct WaterGround {
 }
 
 /// The clearance of a cell with nothing above its water, and the most any
-/// cell keeps: high enough for a gale's crests, low enough that it blends
-/// over a cell into a deck's beside it.
+/// cell keeps: low enough that it blends over a cell into a deck's beside
+/// it; it caps no sea, however high (`Sea::clearance_cap`).
 pub const OPEN_CLEARANCE: f32 = 6.0;
 /// Water this deep is open sea to the waves (m); land counts down to
 /// `-LAND_DEPTH` (where the swash runs up).
