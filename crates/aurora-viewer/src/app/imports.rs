@@ -686,7 +686,7 @@ impl App {
                                 .map(|(_, object)| object.full_id)
                                 .collect(),
                         });
-                        self.build.open_build(crate::build::Tool::Create);
+                        self.build.open_by_user(crate::build::Tool::Create, &self.settings.build);
                         self.imports.message = aurora_i18n::tr!("import-local-mesh-rez-hint").into();
                     }
                 }

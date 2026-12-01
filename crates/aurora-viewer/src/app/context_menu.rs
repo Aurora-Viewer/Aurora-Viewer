@@ -1125,7 +1125,7 @@ impl App {
             }
             // LLToolMgr::canEdit: not under @edit and @rez together
             CtxAction::Build if !self.build.open && !self.world.rlva_can_build() => {}
-            CtxAction::Build => self.build.open_build(crate::build::Tool::Create),
+            CtxAction::Build => self.build.open_by_user(crate::build::Tool::Create, &self.settings.build),
             CtxAction::EditTerrain => self.build.open_build(crate::build::Tool::Land),
             CtxAction::SetRender(id, mode) => {
                 self.set_avatar_render_settings(&[id], mode);
