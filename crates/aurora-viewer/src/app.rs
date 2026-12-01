@@ -7975,6 +7975,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // no frame is drawn from here on (Jobs::run_skipped_at_quit)
+        self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
         self.instances.leave();
         // closed while the graphics card still holds a frame, from its
@@ -26914,7 +26916,11 @@ impl ApplicationHandler for App {
         // reference dropped on its thread during `exit` crashed the viewer
         // in the NVIDIA driver (scene/jobs.rs). The result jobs not started
         // yet are dropped, apart from the disk cache writes; the others run
-        // and are waited for. The decodes running take milliseconds.
+        // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
+        // were skipped once the quit drew its last frame (`about_to_wait`),
+        // or from the start of `App::shutdown`, and from this wait in any
+        // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
+        // running take milliseconds.
         let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
         // memory. It usually ends within 150 ms; a large snapshot being
@@ -27749,7 +27755,16 @@ impl ApplicationHandler for App {
             if self.exit_prompt.quitting() {
                 if self.want_scene_capture || self.scene_capture_pending {
                     self.frame(event_loop);
+                    // the last capture taken: from here on no frame is
+                    // expected, and no frame job need start in the 16 ms
+                    // before the next call
+                    if !self.want_scene_capture && !self.scene_capture_pending {
+                        self.scene.jobs.no_more_frames();
+                    }
                 } else {
+                    // no frame is drawn while the logout reply is awaited
+                    // (Jobs::run_skipped_at_quit; `shutdown` sets it too)
+                    self.scene.jobs.no_more_frames();
                     self.pump_network_events(Instant::now());
                     if self.exit_prompt.finish(!self.in_world() || self.demo, Instant::now()).is_some() {
                         self.shutdown(event_loop);
