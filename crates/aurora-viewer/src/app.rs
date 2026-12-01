@@ -1330,6 +1330,11 @@ pub struct App {
     /// The main window not shown by the compositor, on Wayland, where
     /// winit tells nothing of it (window_hidden.rs).
     window_hidden: crate::window_hidden::WindowHidden,
+    /// The session's lock, followed once the window's signal is on and the
+    /// mute when minimised first is (session_lock.rs): only the mute reads
+    /// it, and waits a lock out.
+    #[cfg(target_os = "linux")]
+    session_lock: Option<crate::session_lock::SessionLock>,
     /// The graphics card stopped finishing frames (app/gpu_stall.rs).
     gpu_stall: gpu_stall::GpuStall,
     /// The 3D paused behind on a busy card (app/busy_pause.rs).
@@ -2642,6 +2647,8 @@ impl App {
             crash_timeline: Default::default(),
             occluded: false,
             window_hidden: Default::default(),
+            #[cfg(target_os = "linux")]
+            session_lock: None,
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
@@ -7868,6 +7875,25 @@ impl App {
         self.settings.save();
     }
 
+    /// The session locked (session_lock.rs), followed from the frame after
+    /// the window's signal found Wayland with "Mute when minimised" on, its
+    /// only reader; `None` while the option is off (the follower, once
+    /// started, keeps running), before it starts, and elsewhere.
+    fn session_locked(&mut self) -> Option<bool> {
+        #[cfg(target_os = "linux")]
+        {
+            if !self.settings.audio.mute_when_minimized {
+                return None;
+            }
+            if self.session_lock.is_none() && self.window_hidden.on_wayland() {
+                self.session_lock = Some(crate::session_lock::SessionLock::follow());
+            }
+            self.session_lock.as_ref().map(crate::session_lock::SessionLock::locked)
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     /// MuteWhenMinimized (audio_update_volume): every sound stops while the
     /// window is minimised, losing the focus alone does not. Called each
     /// frame and when the window's size changes, frames being rare while it
@@ -11584,13 +11610,14 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let locked = self.session_locked();
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
             g.renderer.mark_input(Instant::now());
             self.vr_focused = g.renderer.vr_focused();
             // the compositor's answers, on Wayland (window_hidden.rs)
-            self.window_hidden.frame(event_loop, &g.window, self.focused);
+            self.window_hidden.frame(event_loop, &g.window, self.focused, locked);
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)

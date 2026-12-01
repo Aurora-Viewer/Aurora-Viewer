@@ -57,10 +57,14 @@ impl<S> Queue<S> {
     }
 
     pub fn flush(&self) {
-        let _ = self.connection.flush();
+        // (a full socket keeps them for the next flush)
+        if let Err(e) = self.connection.flush() {
+            log::debug!("wayland: our requests were not sent ({e})");
+        }
     }
 
-    /// `surface` as an object of this connection.
+    /// `surface` as an object of this connection: used before the caller
+    /// returns, while its window is open, and never kept.
     pub fn object(&self, surface: NonNull<c_void>) -> Option<wl_surface::WlSurface> {
         // SAFETY: the surface of a window of winit's that is open (the
         // callers take it from the window): a live `wl_surface` of the

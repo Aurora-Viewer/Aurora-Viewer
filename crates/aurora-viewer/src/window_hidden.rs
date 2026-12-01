@@ -26,27 +26,35 @@
 //! Off Wayland nothing changes: X11, Windows and macOS keep winit's
 //! `Window::is_minimized`. The value goes beside winit's
 //! `WindowEvent::Occluded` (`App::occluded`), never in its place: a winit
-//! that reports it on Wayland changes no consumer.
+//! that reports it on Wayland changes no consumer. xdg-shell's `suspended`
+//! state, which some compositors send for a window they do not show, is
+//! not read for that reason: winit keeps it private, and a winit that
+//! reports it as `Occluded` (rust-windowing/winit#4709) feeds it in there
+//! once released.
 
 use std::time::{Duration, Instant};
 
 use winit::event_loop::ActiveEventLoop;
 use winit::window::Window;
 
-#[cfg(target_os = "linux")]
-use crate::session_lock::SessionLock;
-
 /// How long the compositor may hold the callback without answering before
 /// the window counts as hidden: the delay mutter waits before it suspends
-/// a window it does not show, and Chromium's for the same signal. Gaming
-/// mode's slowest loop (2 frames a second) presents several times within it.
+/// a window it does not show (`SUSPEND_HIDDEN_TIMEOUT_S`, src/core/window.c)
+/// and Chromium's for the same signal (`kFrameCallbackOcclusionTimeout`,
+/// ui/ozone/platform/wayland/host/wayland_frame_manager.cc). Gaming mode's
+/// slowest loop (2 frames a second) presents several times within it.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const UNANSWERED: Duration = Duration::from_secs(3);
 
-/// The renderer reports a present one frame late (the statistics of
-/// `Renderer::render` are those of the frame before): the first report
-/// after the request may be of a frame that left before it, the second is
-/// of a frame handed after it, whose commit carried the request.
+/// The renderer reports a present at most one frame late: the render
+/// thread hands back the result of the frame before when it takes the next
+/// (`Submitted::previous`, aurora-render render_thread.rs, pinned by its
+/// test `results_come_back_in_order_one_frame_late`; `Renderer::render_output`
+/// in main_thread.rs reports that result), and draws one frame at a time.
+/// The first report after the request may be of the frame that left before
+/// it, the second is of a frame handed after it, whose commit carried the
+/// request; inline (`AURORA_RENDER_THREAD=0`) the reports come sooner, and
+/// the clock only starts later than it could.
 const CARRIED: u8 = 2;
 
 /// What the frame callbacks, the presents, the keyboard and the session's
@@ -65,12 +73,17 @@ struct Watch {
     unlocked: Option<Instant>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 struct Asked {
+    /// When it was asked.
+    since: Instant,
     /// The presents reported since it was asked, up to `CARRIED`.
     presents: u8,
     /// Since when the compositor surely has it.
     held: Option<Instant>,
+    /// `present_stalled` said so.
+    stall_told: bool,
 }
 
 /// The main window for the two that read it.
@@ -84,9 +97,29 @@ struct State {
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 impl Watch {
-    /// A callback was asked of the window.
-    fn asked(&mut self) {
-        self.asked = Some(Asked::default());
+    /// A callback was asked of the window at `now`. (The window's clock
+    /// starts with the present that carries it, `presented`; `now` only
+    /// tells a present that never comes, `present_stalled`.)
+    fn asked(&mut self, now: Instant) {
+        self.asked = Some(Asked {
+            since: now,
+            presents: 0,
+            held: None,
+            stall_told: false,
+        });
+    }
+
+    /// True once for a callback asked `UNANSWERED` ago that no present has
+    /// carried yet: the loop, or its presents, stalled, and the window
+    /// keeps its last state.
+    fn present_stalled(&mut self, now: Instant) -> bool {
+        match &mut self.asked {
+            Some(asked) if asked.held.is_none() && !asked.stall_told && now.saturating_duration_since(asked.since) >= UNANSWERED => {
+                asked.stall_told = true;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// The compositor answered the callback: it draws the window.
@@ -147,21 +180,20 @@ pub(crate) struct WindowHidden {
     started: bool,
     #[cfg(target_os = "linux")]
     wayland: Option<imp::Wayland>,
-    #[cfg(target_os = "linux")]
-    lock: Option<SessionLock>,
 }
 
 impl WindowHidden {
     /// Once a frame, before the window's state is read: on a Wayland
     /// session, reads the compositor's answers and asks the next callback
-    /// of `window`, the main one; `focused`, it has the keyboard.
-    pub fn frame(&mut self, event_loop: &ActiveEventLoop, window: &Window, focused: bool) {
+    /// of `window`, the main one; `focused`, it has the keyboard; `locked`,
+    /// the session is locked (session_lock.rs), `None` while the lock is not
+    /// read: "Mute when minimized" off, or its follower not started yet.
+    pub fn frame(&mut self, event_loop: &ActiveEventLoop, window: &Window, focused: bool, locked: Option<bool>) {
         #[cfg(target_os = "linux")]
         {
             if !std::mem::replace(&mut self.started, true) {
                 self.wayland = imp::Wayland::new(event_loop);
                 if self.wayland.is_some() {
-                    self.lock = Some(SessionLock::follow());
                     log::info!("window: shown or hidden as the compositor's frame callbacks tell (Wayland)");
                 }
             }
@@ -170,8 +202,13 @@ impl WindowHidden {
             };
             let undrawn = self.watch.undrawn;
             wayland.frame(window, &mut self.watch);
-            let locked = self.lock.as_ref().is_some_and(SessionLock::locked);
-            let state = self.watch.state(Instant::now(), focused, locked);
+            let now = Instant::now();
+            if self.watch.present_stalled(now) {
+                log::debug!(
+                    "window: a frame callback waits and fewer than two presents were reported in 3 s: the window keeps its last state"
+                );
+            }
+            let state = self.watch.state(now, focused, locked.unwrap_or(false));
             if self.watch.undrawn != undrawn {
                 if self.watch.undrawn {
                     log::info!("window: the compositor stopped drawing the main window (its frame callback unanswered for 3 s)");
@@ -180,8 +217,12 @@ impl WindowHidden {
                 }
             }
             if state != self.state {
+                let lock = match locked {
+                    Some(locked) => format!("session locked {locked}"),
+                    None => "session lock not followed".to_owned(),
+                };
                 log::info!(
-                    "window: hidden {}, for the mute {} (keyboard {focused}, session locked {locked})",
+                    "window: hidden {}, for the mute {} (keyboard {focused}, {lock})",
                     state.hidden,
                     state.muted
                 );
@@ -189,7 +230,7 @@ impl WindowHidden {
             self.state = state;
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (event_loop, window, focused);
+        let _ = (event_loop, window, focused, locked);
     }
 
     /// The renderer's report of a frame (`RenderStats::presented`).
@@ -199,7 +240,8 @@ impl WindowHidden {
         }
     }
 
-    fn on_wayland(&self) -> bool {
+    /// The signal is on: a Wayland session, found at the first frame.
+    pub fn on_wayland(&self) -> bool {
         #[cfg(target_os = "linux")]
         return self.wayland.is_some();
         #[cfg(not(target_os = "linux"))]
@@ -207,7 +249,8 @@ impl WindowHidden {
     }
 
     /// The main window minimised, as `Window::is_minimized` says it: on
-    /// Wayland, not shown by the compositor; elsewhere winit's answer.
+    /// Wayland, not drawn by the compositor and not holding the keyboard;
+    /// elsewhere winit's answer.
     pub fn minimized(&self, window: &Window) -> Option<bool> {
         if self.on_wayland() {
             Some(self.state.hidden)
@@ -243,13 +286,15 @@ mod imp {
     use winit::event_loop::ActiveEventLoop;
     use winit::window::{Window, WindowId};
 
+    use std::time::Instant;
+
     use super::Watch;
     use crate::wayland_queue::{Queue, surface};
 
-    /// What the compositor told our objects.
+    /// What the compositor told our objects: the callbacks it answered.
     #[derive(Default)]
     struct Seen {
-        answered: bool,
+        answered: Vec<wl_callback::WlCallback>,
     }
 
     pub(super) struct Wayland {
@@ -272,7 +317,9 @@ mod imp {
             if let Err(e) = self.queue.pump(&mut self.seen) {
                 log::debug!("window: an event of the compositor was not read: {e}");
             }
-            if std::mem::take(&mut self.seen.answered) {
+            // (an answer counts only from the callback asked)
+            let answered = std::mem::take(&mut self.seen.answered);
+            if self.asked.as_ref().is_some_and(|(_, asked)| answered.contains(asked)) {
                 self.asked = None;
                 watch.answered();
             }
@@ -293,14 +340,19 @@ mod imp {
             };
             self.queue.flush();
             self.asked = Some((window.id(), callback));
-            watch.asked();
+            watch.asked(Instant::now());
         }
 
         /// The callback asked is left: one of a window gone is never
-        /// answered, and its object would stay on the queue.
+        /// answered, and its object would stay on the queue. Its `done` may
+        /// still come: wayland-backend drops the events of an object whose
+        /// data `destroy_object` cleared (its `dispatcher_func`), and `frame`
+        /// takes an answer only from the callback it asked.
         fn forget(&mut self) {
-            if let Some((_, callback)) = self.asked.take() {
-                let _ = self.queue.connection().backend().destroy_object(&callback.id());
+            if let Some((_, callback)) = self.asked.take()
+                && let Err(e) = self.queue.connection().backend().destroy_object(&callback.id())
+            {
+                log::debug!("window: the frame callback left not destroyed ({e})");
             }
         }
     }
@@ -308,14 +360,22 @@ mod imp {
     impl Drop for Wayland {
         fn drop(&mut self) {
             self.forget();
+            // (a failed flush is logged there)
             self.queue.flush();
         }
     }
 
     impl Dispatch<wl_callback::WlCallback, ()> for Seen {
-        fn event(seen: &mut Self, _: &wl_callback::WlCallback, event: wl_callback::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        fn event(
+            seen: &mut Self,
+            callback: &wl_callback::WlCallback,
+            event: wl_callback::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
             if let wl_callback::Event::Done { .. } = event {
-                seen.answered = true;
+                seen.answered.push(callback.clone());
             }
         }
     }
@@ -331,7 +391,7 @@ mod tests {
 
     /// Asked at `start`, then carried by two presents 10 ms apart.
     fn held(watch: &mut Watch, start: Instant) {
-        watch.asked();
+        watch.asked(start);
         watch.presented(at(start, 10));
         watch.presented(at(start, 20));
     }
@@ -356,7 +416,7 @@ mod tests {
             State::default(),
             "the first answer shows it"
         );
-        watch.asked();
+        watch.asked(at(start, 4010));
         assert!(
             !watch.state(at(start, 9000), false, false).hidden,
             "a new callback starts from nothing"
@@ -368,7 +428,7 @@ mod tests {
         let start = Instant::now();
         let mut watch = Watch::default();
         for frame in 0..1000u64 {
-            watch.asked();
+            watch.asked(at(start, frame * 16));
             watch.presented(at(start, frame * 16));
             watch.presented(at(start, frame * 16 + 8));
             assert!(!watch.state(at(start, frame * 16 + 10), false, false).hidden);
@@ -380,7 +440,7 @@ mod tests {
     fn a_loop_that_presents_nothing_keeps_the_last_state() {
         let start = Instant::now();
         let mut watch = Watch::default();
-        watch.asked();
+        watch.asked(start);
         assert!(
             !watch.state(at(start, 60_000), false, false).hidden,
             "never handed to the compositor"
@@ -401,7 +461,7 @@ mod tests {
         // comes after the delay, and the compositor has had no time
         let start = Instant::now();
         let mut watch = Watch::default();
-        watch.asked();
+        watch.asked(start);
         watch.presented(at(start, 10));
         watch.presented(at(start, 4000));
         assert!(!watch.state(at(start, 4005), false, false).hidden);
@@ -447,6 +507,22 @@ mod tests {
     }
 
     #[test]
+    fn a_present_that_never_comes_is_told_once() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        watch.asked(start);
+        assert!(!watch.present_stalled(at(start, 2990)));
+        assert!(watch.present_stalled(at(start, 3000)), "3 s with no present");
+        assert!(!watch.present_stalled(at(start, 6000)), "once for that callback");
+        assert!(!watch.state(at(start, 6000), false, false).hidden, "the window keeps its state");
+        // carried, then held: the window's own clock, never a stall
+        let mut watch = Watch::default();
+        held(&mut watch, start);
+        assert!(!watch.present_stalled(at(start, 10_000)));
+        assert!(watch.state(at(start, 10_000), false, false).hidden);
+    }
+
+    #[test]
     fn another_window_starts_from_nothing() {
         let start = Instant::now();
         let mut watch = Watch::default();
@@ -454,7 +530,7 @@ mod tests {
         assert!(watch.state(at(start, 3100), false, false).hidden);
         watch.forget();
         assert_eq!(watch.state(at(start, 3110), false, false), State::default());
-        watch.asked();
+        watch.asked(at(start, 3110));
         watch.presented(at(start, 3120));
         assert!(!watch.state(at(start, 9000), false, false).hidden, "one present, not yet carried");
     }

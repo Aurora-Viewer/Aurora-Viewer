@@ -8993,6 +8993,14 @@ failure. Grid validation and any paid upload are performed by the human.
   in gaming mode for 1 s, freeing up video memory`, and 3 s in `gaming mode: memory
   given back, working set … MB, private … MB`, before and after; the
   textures load again once it ends (`textures load as before`).
+  On Wayland the rate out of sight follows the compositor
+  (`window_hidden.rs`): once gaming mode is on, send the window to another
+  workspace or minimise it. About 3 s later the log says
+  `window: hidden true`, and the loop falls from 5 to 2 frames a second,
+  which shows as a drop of the viewer's processor use in `top`. Back in
+  sight, the log says `window: the compositor draws the main window again`
+  and the rate is 5 frames a second (until the focus comes back and ends
+  gaming mode).
 - **`AURORA_DEMO_ATTENTION=1|front|capture`**: the window goes to the
   taskbar at frame 700, then an IM (760), a mention in nearby chat (820), a
   mention in a group chat (880), an object's message (940), a teleport offer
@@ -13563,7 +13571,9 @@ What the inventory must show with these scenarios:
   window again` and playback comes back at once. With the screens asleep
   (DPMS) while the viewer has the focus, the first line comes but no
   `hidden true` follows, and playback goes on. A locked
-  session logs `session lock: locked` (logind's `LockedHint`) and
+  session logs `session lock: locked` with the source that told it
+  (`logind's LockedHint`, `org.freedesktop.ScreenSaver` for KDE and
+  hypridle, `org.gnome.Shell.ScreenShield` for GNOME) and
   `for the mute false`: playback goes on behind the lock screen and after
   the unlock. `window: shown or hidden as the compositor's frame callbacks
   tell (Wayland)` at the start says the signal is on; X11 (XWayland)
