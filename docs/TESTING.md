@@ -1568,7 +1568,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1619,6 +1619,12 @@ when unfocused") is ignored during a screenshot.
   camera looks at that point. Its avatar arrives at frame 700 and the camera
   turns to face it: in the log, `target` at f760 is 0.6 m above the f700
   one and the camera has moved round to the avatar's front.
+  `sit-side` turns that seat a quarter turn, so the avatar comes at it from
+  its side, without a sit camera, the simulator's answer asking for the
+  autopilot walk as the grid's does: the log has `sit response: autopilot
+  true, sit facing 90°` at frame 300 and a capture at 690 shows the avatar's
+  back, the rear view behind it as it sits; before the fix it showed the
+  avatar's side.
   `sit-ml` and `sit-ml-reclined` use that seat upright or tilted by 1.1 radians,
   delayed 400 frames past the loading fade. First person runs from 760 to 1060;
   mouse motion looks up at 880–900, down at 950–970 and sideways at 1020–1040.
@@ -2818,7 +2824,8 @@ part A2, without passing over B or C. The `demo build cycle` lines of the
 log give the selections and check that the camera and the HUD zoom do not
 change during the gesture. Capture around frame 690 (start 600 by default).
 
-`AURORA_DEMO_BUILD=create-preview,640,430,0` opens Create directly and aims
+`AURORA_DEMO_BUILD=create-preview,640,430,0` opens Create directly (with the
+main build window beside it while "Open Build too" is on) and aims
 at nearby terrain without creating an object. The final index selects one
 of the 13 primitives (0 cube, 8 sphere, 10 torus); its size is 2 m for a
 readable capture around frame 700. Compare `AURORA_REZ_EFFECT=0` and `1`:
@@ -7255,6 +7262,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
 | `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
+| `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
 | `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
@@ -7348,7 +7356,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_MODERATE=menu\|eject\|ban\|banned\|error\|ban-all\|unban-all\|ban-all-run\|profile` | A group chat's moderator options on a member: the menu, the eject and ban questions, a ban sent, a refused text mute, a ban in all our groups and its report, the profile's menu (with `AURORA_DEMO_CONV=aurora:group`) |
 | `AURORA_DEMO_PROFILE=<avatar>[:tab\|edit\|compact\|classic\|form\|publish\|new-pick]` | An avatar's profile window |
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
-| `AURORA_DEMO_CONTENTS_DROP=world\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object or onto its Contents tab, with or without Ctrl |
+| `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
 | `AURORA_DEMO_SHARE=multi[:n=<count>]` | Dozens of Orion-like friends (default 80) for inventory Share multi-select (#3074) |
 | `AURORA_DEMO_GIVE=profile\|avatar\|texture[:over\|:drop]` | Inventory carried to a resident's profile window or to their avatar in the world: hint, outline, give confirmation (#991) |
 | `AURORA_DEMO_FEED=<url>` | Profile "Feed" tab on this page |
@@ -8382,6 +8390,12 @@ failure. Grid validation and any paid upload are performed by the human.
   tooltip names F6; a key the list keeps (Enter, an arrow) is refused with a
   notice; Ctrl+Shift+A still opens People when the list does not have the
   keyboard, and unbinding Invert selection gives the chord back to People.
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-enter`**: the medium explorer in
+  the right-click tests folder; at frame 640 its `Subfolder` is selected with
+  the list holding the keyboard, at frame 680 Enter is pressed and the
+  explorer goes into the subfolder, as a double-click does (#5376). The log's
+  `demo inventory explorer enter` lines give the folder listed at frames 660
+  and 690; capture at 700 or later (`AURORA_CAPTURE_FRAMES=700`).
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-undo`**: the wide explorer in
   the right-click tests folder after a Delete of its notecard and an undone
   rename of its animation, the menu of the empty space open: "Undo delete of
@@ -9351,7 +9365,7 @@ failure. Grid validation and any paid upload are performed by the human.
   together, and checks that a target drawn before the source receives the
   item once. A short click still selects normally.
 
-- **`AURORA_DEMO_CONTENTS_DROP=world|panel[:ctrl][:drop]`**: with
+- **`AURORA_DEMO_CONTENTS_DROP=world|hud|panel[:ctrl][:drop]`**: with
   `AURORA_DEMO_INVENTORY=1` and `AURORA_DEMO_ACTIONS=1`, a selection of
   four entries (a notecard, a script, a sound and an object) is carried
   from frame 700, without a press. `world` puts the pointer on the yellow
@@ -9359,7 +9373,9 @@ failure. Grid validation and any paid upload are performed by the human.
   selection needs Ctrl, so nothing is outlined and `:drop` says "Hold Ctrl
   over an object…"; with `:ctrl` the box gets the violet outline and
   `:drop` (frame 720) puts the four entries into its contents, the script
-  stopped. `panel` puts the pointer on the Contents tab: add
+  stopped. `hud` does the same over one of the worn HUDs: add
+  `AURORA_DEMO_HUDS=1`; the HUD gets the outline, never an object of the
+  world behind it. `panel` puts the pointer on the Contents tab: add
   `AURORA_DEMO_BUILD=move,object:976` and `AURORA_DEMO_BUILD_TAB=contents`
   (also useful with `world` to see the contents arrive); the list gets its
   violet outline and `:drop` adds the four entries, the script running
@@ -9860,7 +9876,9 @@ failure. Grid validation and any paid upload are performed by the human.
   recovery at the next launch (relaunch with `normal`). Linux has no
   watcher: every mode's window opens at the next launch, as with
   `recovery`, and a session closed normally is removed then, as is one
-  ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window). No
+  ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window); one
+  that crashed after its normal close (a native crash trace written in
+  the exit that follows) is reported instead. No
   connection and no GPU initialisation, except for `freeze` and
   `freeze-answered`: the viewer
   starts and its main thread stops answering once the window shows. With
@@ -10162,6 +10180,31 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (a GPU-drawn terminal, a browser, another viewer) may lose their work or
   close. With the recovery off (`AURORA_GPU_RECOVERY=0`, or Preferences ›
   Graphics) the viewer then closes as after any loss. Once a run.
+- **`AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`**, with `AURORA_DEMO=1`: at
+  that frame a thread of its own, counted with the background jobs, takes
+  the renderer's staging memory and keeps it until `<seconds>` (8 by
+  default, decimals allowed) after the quit's 5 s wait for the jobs has
+  begun (after the logout and the saves), longer than that wait. With
+  `AURORA_DEMO_EXIT=quit` (the quit at frame 800), the log says
+  `AURORA_DEMO_JOB_HOLD: a thread holds …`, then at the quit `waiting for 1
+  background job(s) before closing`, `1 background job(s) still running
+  after 5 s: left to the process` and `staging pools left to the process: 1
+  of the renderer, 0 of renderers a GPU recovery replaced`; the viewer
+  closes about 5 s after the quit. With a GPU loss after the hold's frame
+  and the recovery on (`AURORA_DEMO_JOB_HOLD=300 AURORA_DEMO_GPU_LOST=400
+  AURORA_GPU_RECOVERY=1`), the thread holds the replaced renderer's pool,
+  and the line says `1 of renderers a GPU recovery replaced`. Without
+  `AURORA_DEMO_EXIT`, quit by hand; with it, the frame is 800 or earlier,
+  since the quit closes the viewer there and a later frame never comes. A
+  value the viewer cannot read holds nothing and is logged:
+  `AURORA_DEMO_JOB_HOLD="…" not understood, no hold`. A hold well past 5 s
+  (the default 8 s) runs the wait out; one well under it ends inside it, and
+  the viewer closes with neither of the last two lines, which does not test
+  what happens when the wait runs out. Within a few hundredths of a second
+  of 5 s it can go either way: those two lines say which. The freeze
+  watchdog's limit is the same 5 s: a wait that runs out can leave a
+  `freeze.txt` in the profile, which is not a failure (the session still
+  ends `normal`, and the next start removes it without a report).
 - **`AURORA_GPU_RECOVERY=1` / `=0`**: forces the recovery on or off for the
   launch, whatever Preferences › Graphics › "Reopen after a graphics card
   reset" says (`gpu_recovery`, on by default; `=0` also stops egui's CPU

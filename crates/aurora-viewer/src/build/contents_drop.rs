@@ -186,9 +186,29 @@ pub(crate) fn linkset(world: &World, idx: usize) -> Option<(usize, bool)> {
     None
 }
 
+/// Whether the prim `idx` is on one of our own HUDs, which
+/// LLToolDragAndDrop::pick keeps as an object of its own (DT_OBJECT) where
+/// any other attachment stands for its wearer.
+pub(crate) fn own_hud(world: &World, idx: usize) -> bool {
+    world.objects.worn_on_hud(idx)
+        && linkset(world, idx)
+            .and_then(|(root, _)| world.objects.parent_of(world.objects.get(root)?))
+            .and_then(|wearer| world.objects.get(wearer))
+            .is_some_and(|wearer| wearer.full_id == world.agent_id)
+}
+
+/// A Ctrl drop into the contents of the prim `idx`: `target_allowed` with
+/// Ctrl, our own HUDs included (dad3dApplyToObject with MASK_CONTROL).
+pub fn contents_allowed(world: &World, idx: usize, item: &InvItem) -> Result<(), &'static str> {
+    if !own_hud(world, idx) {
+        surface_allowed(world, idx)?;
+    }
+    accepts(world, idx, item)
+}
+
 /// The world rules of an inventory drag over the prim `idx`: never an avatar,
-/// a tree or what an avatar wears (they are avatar targets in the Legacy
-/// Viewer). With Ctrl the item goes into the contents and the object must
+/// a tree or what an avatar wears (an avatar target in Firestorm, but for our
+/// HUDs, which take contents only: `contents_allowed`). With Ctrl the item goes into the contents and the object must
 /// accept it.
 pub fn target_allowed(world: &World, idx: usize, item: &InvItem, ctrl: bool) -> Result<(), &'static str> {
     surface_allowed(world, idx)?;
@@ -376,12 +396,18 @@ fn needs_ctrl(world: &World, id: Uuid) -> bool {
 /// to the linkset root, like the Legacy Viewer; objects, textures, materials
 /// and folders (which need Ctrl) go into the prim under the pointer. On the
 /// Contents tab everything goes into the object it lists.
+///
+/// One of our HUDs takes them as a world object does, folders excepted
+/// (dad3dUpdateInventoryCategory refuses every attachment).
 pub fn plan(world: &World, ids: &[Uuid], idx: usize, ctrl: bool, target: Target) -> Result<Vec<ContentsDrop>, &'static str> {
     let o = world.objects.get(idx).ok_or("rez-no-surface")?;
     let (root, attached) = linkset(world, idx).ok_or("rez-no-surface")?;
     if target == Target::World {
-        if attached || o.is_tree() {
+        if attached && !own_hud(world, idx) || o.is_tree() {
             return Err("rez-no-surface");
+        }
+        if attached && ids.iter().any(|id| world.inventory.folders.contains_key(id)) {
+            return Err("rez-contents-denied");
         }
         if !ctrl && ids.iter().any(|&id| needs_ctrl(world, id)) {
             return Err("rez-hold-ctrl");

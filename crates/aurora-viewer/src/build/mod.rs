@@ -303,6 +303,12 @@ pub struct BuildSettings {
     /// The Aurora Create window shows its options under the shapes (the
     /// section folds; Aurora's own).
     pub create_options_shown: bool,
+    /// The Aurora Create window opening opens the main window too ("Open
+    /// Build too", on; Aurora's own, human request, 2026-12-01).
+    pub create_opens_main: bool,
+    /// The Aurora main window closed closes the Create window too ("Close
+    /// with Build", on; Aurora's own, human request, 2026-12-01).
+    pub create_closes_with_main: bool,
     /// Firestorm RezUnderLandGroup, enabled by default.
     pub rez_under_land_group: bool,
     /// New prim size (FSBuildPrefs_X/Y/Zsize).
@@ -999,6 +1005,8 @@ impl Default for BuildSettings {
             create_shape: 0,
             keep_tool: false,
             create_options_shown: true,
+            create_opens_main: true,
+            create_closes_with_main: true,
             captured_shapes: Vec::new(),
             rez_under_land_group: true,
             new_prim_size: [0.5; 3],
