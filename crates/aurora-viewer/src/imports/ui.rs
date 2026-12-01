@@ -133,6 +133,7 @@ pub enum Action {
     Cancel,
     Preview(Uuid),
     Play(Uuid, bool),
+    SeekSound(Uuid, f32),
     AnimationModel(Uuid),
     SelectAnimationModel(Uuid, Uuid),
     RemoveAnimationModel(Uuid),

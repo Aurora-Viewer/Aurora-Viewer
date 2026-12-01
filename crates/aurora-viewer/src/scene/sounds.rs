@@ -708,7 +708,7 @@ impl SoundManager {
             Ok(d) => {
                 let path = cache_file(&self.cache_dir, &id);
                 let tx = self.tx.clone();
-                jobs.spawn(move || {
+                jobs.kept().spawn(move || {
                     // (a failed decode counts as a failure: retried later)
                     let clip = super::jobs::caught(|| match SoundClip::decode_asset(&d) {
                         Ok(c) => {

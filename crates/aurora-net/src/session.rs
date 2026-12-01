@@ -374,6 +374,14 @@ async fn post_appearance_request(http: &reqwest::Client, request: appearance_que
     }
 }
 
+/// LLFloaterPermsDefault's session state (sCapSent and the masks to post).
+#[derive(Default)]
+struct DefaultPerms {
+    masks: Option<caps::ObjectPermMasks>,
+    /// A post succeeded: shared with the post's task, which sets it.
+    sent: Arc<std::sync::atomic::AtomicBool>,
+}
+
 struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
@@ -413,6 +421,9 @@ struct Session<'a> {
     fov: f32,
     /// The interest list mode asked of the regions (LLAgent::mInterestListMode).
     interest_list: InterestListMode,
+    /// LLFloaterPermsDefault for this session: the default object
+    /// permissions to post, and whether a post succeeded (sCapSent).
+    default_perms: DefaultPerms,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -660,6 +671,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         refuse_neighbours: false,
         fov: DEFAULT_FOV,
         interest_list: InterestListMode::Default,
+        default_perms: DefaultPerms::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -1205,6 +1217,11 @@ impl Session<'_> {
         }
         if self.main == Some(addr) {
             self.update_agent_language();
+            // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
+            // until one post has succeeded this session
+            if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
+                self.post_default_perms();
+            }
             // LLEnvironment::onRegionChange -> requestRegion once caps arrive
             self.request_environment(None);
             // LLAgent::capabilityReceivedCallback: the 360° snapshot's mode
@@ -1424,7 +1441,15 @@ impl Session<'_> {
             );
             return;
         }
+        let local_id = info.local_id;
         self.publish_agent_parcel(Arc::new(info));
+        emit(
+            self.sh,
+            NetEvent::AgentParcelChanged {
+                handle: self.handle_of(sim),
+                local_id,
+            },
+        );
     }
 
     /// LLViewerParcelMgr::processParcelProperties also unpacks a selected or
@@ -1865,6 +1890,12 @@ impl Session<'_> {
         match c {
             NetCommand::UpdateAgentLanguage => self.update_agent_language(),
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
+            NetCommand::SetDefaultObjectPerms { masks, initial } => {
+                self.default_perms.masks = Some(masks);
+                if !initial || !self.default_perms.sent.load(Ordering::Relaxed) {
+                    self.post_default_perms();
+                }
+            }
             NetCommand::SetMaturityPreference(maturity) => self.set_maturity_preference(maturity),
             NetCommand::SetHomeLocation { position, look_at } => self.set_home_location(position, look_at),
             NetCommand::RequestUserInfo => self.request_user_info(),
@@ -2149,6 +2180,11 @@ impl Session<'_> {
             NetCommand::MyExperiences => self.request_my_experiences(),
             NetCommand::ExperiencePermission { experience, change } => self.experience_permission(experience, change),
             NetCommand::ExperienceAdmin(experience) => self.experience_admin(experience),
+            NetCommand::ExperienceQuery {
+                handle,
+                parcel,
+                experiences,
+            } => self.query_experiences(handle, parcel, experiences),
             NetCommand::UpdateExperience { experience, body } => self.update_experience(experience, body),
             NetCommand::Touch { local_id } => {
                 // a click is a grab immediately followed by a release
@@ -3990,6 +4026,40 @@ impl Session<'_> {
         });
     }
 
+    /// DayInjection::testExperiencesOnParcelCoro, on a task. A command that
+    /// waited across a region change asks nothing: the parcel's local id
+    /// means another parcel there.
+    fn query_experiences(&self, handle: RegionHandle, parcel: i32, experiences: Vec<Uuid>) {
+        let Some(sim) = self.main.and_then(|a| self.sims.get(&a)).filter(|sim| sim.handle == handle) else {
+            return;
+        };
+        let Some(cap) = sim.caps.get("ExperienceQuery").cloned() else {
+            log::info!("ExperienceQuery: not offered by region {handle:x}");
+            return;
+        };
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        tokio::spawn(async move {
+            match crate::experience::refused_on_parcel(&http, &cap, parcel, &experiences).await {
+                Ok(refused) => {
+                    log::info!(
+                        "ExperienceQuery (parcel {parcel}): {} asked, {} refused",
+                        experiences.len(),
+                        refused.len()
+                    );
+                    if !refused.is_empty() {
+                        let _ = events.send(NetEvent::ExperiencesRefused {
+                            handle,
+                            parcel,
+                            experiences: refused,
+                        });
+                    }
+                }
+                Err(e) => log::warn!("ExperienceQuery (parcel {parcel}): {e}"),
+            }
+        });
+    }
+
     /// LLExperienceCache::updateExperience, on a task.
     fn update_experience(&self, experience: Uuid, body: aurora_llsd::Llsd) {
         let cap = self.main_cap("UpdateExperience");
@@ -4028,6 +4098,53 @@ impl Session<'_> {
                 log::warn!("Could not update avatar hover height");
             }
             let _ = events.send(NetEvent::HoverHeightUpdated { region, request, success });
+        });
+    }
+
+    /// LLFloaterPermsDefault::updateCap / updateCapCoro: the masks to the
+    /// agent region's AgentPreferences, tried MAX_HTTP_RETRIES (5) times,
+    /// RETRY_TIMEOUT (5 s) apart. Without the capability yet, the region's
+    /// capabilities post them when they arrive (`on_caps`). One difference
+    /// on purpose: once a post has succeeded (sCapSent), updateCapCoro shows
+    /// the DefaultObjectPermissions alert at each new failure reason during
+    /// the retries; here the failure is told once, with the last reason,
+    /// after the fifth try, so a passing outage shows one alert, not five.
+    fn post_default_perms(&self) {
+        let Some(masks) = self.default_perms.masks else {
+            return;
+        };
+        let Some(url) = self
+            .main
+            .and_then(|address| self.sims.get(&address))
+            .and_then(|sim| sim.caps.get("AgentPreferences"))
+            .cloned()
+        else {
+            log::debug!("default object permissions: AgentPreferences not available yet");
+            return;
+        };
+        let body = caps::default_object_perms_body(masks);
+        let http = self.sh.caps_http.clone();
+        let events = self.sh.events.clone();
+        let sent = self.default_perms.sent.clone();
+        tokio::spawn(async move {
+            let mut reason = String::new();
+            for attempt in 1..=5 {
+                match tokio::time::timeout(Duration::from_secs(20), caps::post_llsd(&http, &url, &body)).await {
+                    Ok(Ok(_)) => {
+                        sent.store(true, Ordering::Relaxed);
+                        log::info!("default object permissions sent to the simulator");
+                        let _ = events.send(NetEvent::DefaultObjectPermsSent { result: Ok(()) });
+                        return;
+                    }
+                    Ok(Err(e)) => reason = e.to_string(),
+                    Err(_) => reason = "timeout".into(),
+                }
+                if attempt < 5 {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+            log::warn!("Unable to send default permissions ({reason}), giving up for now");
+            let _ = events.send(NetEvent::DefaultObjectPermsSent { result: Err(reason) });
         });
     }
 
@@ -6909,14 +7026,79 @@ mod event_queue_tests {
             assert!(received.is_empty());
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &original));
         }
+        let handle = session.handle_of(main);
         for (sequence, local_id) in [(8, 43), (0, 42)] {
             session.on_eq_event(parcel_event(main, sequence, local_id, crate::parcel_flags::ALLOW_VOICE_CHAT));
-            assert!(
-                received
-                    .try_iter()
-                    .any(|(_, e)| matches!(e, NetEvent::AgentParcel(p) if p.local_id == local_id))
-            );
+            // the parcel first, then LLAgent::changeParcels
+            let events: Vec<_> = received.try_iter().map(|(_, e)| e).collect();
+            let parcel = events
+                .iter()
+                .position(|e| matches!(e, NetEvent::AgentParcel(p) if p.local_id == local_id));
+            let changed = events
+                .iter()
+                .position(|e| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: id } if (*h, *id) == (handle, local_id)));
+            assert!(parcel.is_some() && parcel < changed, "{parcel:?} {changed:?}");
         }
+        // the same parcel sent again is a change too (its settings may differ)
+        session.on_eq_event(parcel_event(main, 9, 42, 0));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, e)| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: 42 } if h == handle))
+        );
+    }
+
+    /// The parcel check asks the agent's region only, and a refusal comes
+    /// back with the region and the parcel it is about.
+    #[tokio::test]
+    async fn the_parcel_query_answers_the_refused_experiences_of_the_agents_region() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let url = format!("http://{}/query", server.local_addr().unwrap());
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let handle = session.handle_of(main);
+        let experience = Uuid::from_u128(0xE1);
+        // no capability yet, then another region: nothing is asked
+        session.query_experiences(handle, 42, vec![experience]);
+        Arc::make_mut(&mut session.sims.get_mut(&main).unwrap().caps).insert("ExperienceQuery".into(), url);
+        session.query_experiences(handle + 1, 42, vec![experience]);
+        session.query_experiences(handle, 43, vec![experience]);
+        let mut socket = server.accept().await.unwrap().0;
+        let mut request = vec![0; 4096];
+        let n = socket.read(&mut request).await.unwrap();
+        let request = String::from_utf8_lossy(&request[..n]).into_owned();
+        assert!(
+            request.starts_with(&format!("GET /query?parcelid=43&experiences={experience} ")),
+            "{request}"
+        );
+        let mut answers = std::collections::BTreeMap::new();
+        answers.insert(experience.to_string(), Llsd::Boolean(false));
+        let body = aurora_llsd::to_xml(&aurora_llsd::llsd_map! { "experiences" => Llsd::Map(answers) });
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(head.as_bytes()).await.unwrap();
+        socket.write_all(&body).await.unwrap();
+        crate::test_http::finish(socket);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Ok((_, event)) = received.try_recv() {
+                    return event;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("an answer");
+        assert!(matches!(
+            answer,
+            NetEvent::ExperiencesRefused { handle: h, parcel: 43, experiences } if h == handle && experiences == [experience]
+        ));
     }
 
     #[tokio::test]
@@ -7318,6 +7500,7 @@ mod event_queue_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -7807,6 +7990,7 @@ mod script_dialog_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,

@@ -17,7 +17,7 @@ use std::sync::Arc;
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
-use symphonia::core::formats::well_known::FORMAT_ID_OGG;
+use symphonia::core::formats::well_known::{FORMAT_ID_MP3, FORMAT_ID_OGG};
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::{MetadataOptions, StandardTag};
@@ -241,6 +241,65 @@ fn make_decoder(format: &dyn FormatReader, layout: Layout) -> Result<(Box<dyn Au
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(dec_err)?;
     Ok((decoder, track.id))
+}
+
+/// Decode a selected MP3 as 44.1 kHz mono PCM, for the sound import editor.
+/// Returns the samples and the original channel count. The editor receives
+/// the source audio without the edge fade applied for local playback.
+pub fn decode_mp3_for_upload(bytes: Vec<u8>, max_seconds: u32) -> Result<(Vec<f32>, u16), AudioError> {
+    let mut stream = DecodeStream::open(Box::new(Cursor::new(bytes)), Some("mp3"))?;
+    if stream.format.format_info().format != FORMAT_ID_MP3 {
+        return Err(AudioError::Decode("expected MP3 audio".into()));
+    }
+    let mut next = stream.next_chunk()?;
+    let first = next.as_ref().ok_or_else(|| AudioError::Decode("no audio decoded".into()))?;
+    let (channels, rate) = (first.channels, first.rate);
+    if !matches!(channels, 1 | 2) {
+        return Err(AudioError::Decode("expected mono or stereo MP3 audio".into()));
+    }
+    let mut resampler = (rate != LEGACY_ASSET_RATE).then(|| Resampler::new(rate, LEGACY_ASSET_RATE, 1));
+    let mut output = Vec::new();
+    let mut mono = Vec::new();
+    let mut input_frames = 0_u64;
+    let mut last_sample = 0.0;
+    while let Some(chunk) = next {
+        if chunk.rate != rate || chunk.channels != channels {
+            return Err(AudioError::Decode("MP3 sample rate or channel count changed".into()));
+        }
+        input_frames += (chunk.samples.len() / channels) as u64;
+        if input_frames > u64::from(max_seconds) * u64::from(rate) {
+            return Err(AudioError::Decode("sound duration exceeds the import limit".into()));
+        }
+        let samples = if channels == 1 {
+            chunk.samples
+        } else {
+            mono.clear();
+            mono.extend(chunk.samples.as_chunks::<2>().0.iter().map(|&[left, right]| (left + right) * 0.5));
+            &mono
+        };
+        if let Some(resampler) = &mut resampler {
+            resampler.process(samples, &mut output);
+        } else {
+            output.extend_from_slice(samples);
+        }
+        // Keep the last sample for the interpolator's lookahead at EOF.
+        if let Some(last) = samples.last() {
+            last_sample = *last;
+        }
+        next = stream.next_chunk()?;
+    }
+    if let Some(resampler) = &mut resampler {
+        let rate = u64::from(rate);
+        let frames = ((input_frames * u64::from(LEGACY_ASSET_RATE) + rate / 2) / rate) as usize;
+        resampler.push(&[last_sample; 2]);
+        let remaining = frames.saturating_sub(output.len());
+        resampler.pull(&mut output, remaining);
+        output.truncate(frames);
+    }
+    if output.is_empty() || output.iter().any(|sample| !sample.is_finite()) {
+        return Err(AudioError::Decode("invalid MP3 samples".into()));
+    }
+    Ok((output, channels as u16))
 }
 
 /// Maps a stream `Content-Type` to a symphonia extension hint.
@@ -647,6 +706,22 @@ pub(crate) mod tests {
         }
         assert_eq!(rate, 44_100);
         assert!(frames >= 1152 * 25, "{frames}");
+    }
+
+    #[test]
+    fn upload_mp3_resamples_to_the_exact_grid_clip_length_and_rejects_long_or_mislabeled_sources() {
+        // Silent MPEG-1 Layer III stereo, 48 kHz and 128 kbit/s. Each frame
+        // contains 1152 samples per channel and occupies 384 bytes.
+        let mut frame = [0; 384];
+        frame[..4].copy_from_slice(&[0xFF, 0xFB, 0x94, 0x00]);
+        let data = frame.repeat(1250);
+        let (samples, channels) = decode_mp3_for_upload(data.clone(), 30).expect("resampled MP3");
+        assert_eq!(channels, 2);
+        assert_eq!(samples.len(), 44_100 * 30);
+        assert!(samples.iter().all(|sample| *sample == 0.0));
+        assert!(decode_mp3_for_upload(data, 29).is_err());
+        assert!(decode_mp3_for_upload(adts_silence(20), 30).is_err());
+        assert!(decode_mp3_for_upload(Vec::new(), 30).is_err());
     }
 
     #[test]

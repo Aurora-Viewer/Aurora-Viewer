@@ -368,7 +368,7 @@ fn protected_upload_defaults_survive_loading_locking_and_queueing_every_asset_ty
             Source::Texture(image(4, 4)),
             Source::Sound(Arc::new(Sound {
                 source_channels: 1,
-                source_bits: 16,
+                source_bits: Some(16),
                 mono: vec![0.0; 44100],
             })),
             Source::Animation {
@@ -1150,7 +1150,7 @@ fn mixed_uploads_freeze_each_type_and_material_textures_use_texture_permissions(
             "Sound",
             Source::Sound(Arc::new(Sound {
                 source_channels: 1,
-                source_bits: 16,
+                source_bits: Some(16),
                 mono: vec![0.8; 44100],
             })),
         ),
@@ -1274,7 +1274,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
     );
     let source = Arc::new(Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.3; 44100 * 7],
     });
     let mut entry = Entry::new("Track.wav".into(), Ok(Source::Sound(source.clone())), Default::default());

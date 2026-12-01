@@ -149,9 +149,10 @@ impl App {
                 }
             }
             (false, Some(fov)) => {
-                // Only closing the viewfinder levels the view; ordinary camera
-                // controls also own roll while the viewfinder is closed. Its
-                // tilt is kept for the next opening.
+                // Closing the viewfinder levels the view (so does a
+                // teleport's arrival, Camera::on_teleport_arrival); ordinary
+                // camera controls also own roll while the viewfinder is
+                // closed. Its tilt is kept for the next opening.
                 self.snapshots.roll_kept = self.camera.roll;
                 self.camera.roll = 0.0;
                 self.snapshots.fov_before = None;

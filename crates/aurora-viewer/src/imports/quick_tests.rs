@@ -223,7 +223,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     let mut f = fixture(10);
     let long = Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.0; 44100 * 40],
     }));
     f.pick(Choice::Sound, vec![Entry::new("long.wav".into(), Ok(long), Default::default())]);
@@ -233,7 +233,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     let mut f = fixture(10);
     let short = Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.0; 44100],
     }));
     f.pick(Choice::Sound, vec![Entry::new("bell.wav".into(), Ok(short), Default::default())]);
@@ -253,7 +253,7 @@ fn quick_sound_piece_count_appears_with_the_price_and_insufficient_balance() {
     f.world.balance = Some(5);
     let source = Source::Sound(Arc::new(Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.0; 13 * 44100],
     }));
     let mut entry = Entry::new("track.wav".into(), Ok(source.clone()), Default::default());

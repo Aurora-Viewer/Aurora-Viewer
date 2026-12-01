@@ -327,22 +327,21 @@ impl App {
             );
         }
         for Playback::Audio { entry, clip, duration } in self.imports.playback.drain(..) {
-            let editor = self
+            let Some(editor) = self
                 .imports
                 .entries
                 .iter_mut()
-                .find(|sound| sound.id == entry)
-                .map(|entry| &mut entry.sound);
-            if let Some(editor) = editor {
-                editor.preparing = false;
-                if self.audio_engine.is_some() {
-                    editor.started = Some(std::time::Instant::now());
-                    editor.playing_duration = duration;
-                    self.imports.sound_playing = Some(entry);
-                }
-            }
+                .find(|candidate| candidate.id == entry && candidate.sound.preparing)
+                .map(|entry| &mut entry.sound)
+            else {
+                continue;
+            };
             if let Some(engine) = &self.audio_engine {
                 engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &clip, false, (1.0, 1.0));
+                editor.start(clip, duration);
+                self.imports.sound_playing = Some(entry);
+            } else {
+                editor.stop();
             }
         }
         // Seed the scripted preview before tracking user preference changes.
@@ -428,14 +427,10 @@ impl App {
             if let Some(request) = self.imports.play_request.take() {
                 self.world.preview_animation(request, false);
             }
-            if let Some(engine) = &self.audio_engine {
-                engine.stop_world(SOUND_PREVIEW);
-            }
+            self.stop_import_sound();
             for entry in &mut self.imports.entries {
                 entry.player.playing = false;
-                entry.sound.stop();
             }
-            self.imports.sound_playing = None;
         } else {
             let stop_sound = self
                 .imports
@@ -517,18 +512,30 @@ impl App {
                     }
                 }
                 Action::Play(id, start) => {
-                    for entry in &mut self.imports.entries {
-                        entry.sound.stop();
-                    }
-                    self.imports.sound_playing = None;
+                    self.stop_import_sound();
                     if let Some(previous) = self.imports.play_request.take() {
                         self.world.preview_animation(previous, false);
                     }
-                    if let Some(engine) = &self.audio_engine {
-                        engine.stop_world(SOUND_PREVIEW);
-                    }
                     if start {
                         self.imports.play(id, &self.scene.jobs, ctx, self.scene.avatar_lib.rig.clone());
+                    }
+                }
+                Action::SeekSound(id, position) => {
+                    if self.imports.sound_playing == Some(id)
+                        && let Some(engine) = &self.audio_engine
+                    {
+                        let clip = self
+                            .imports
+                            .entries
+                            .iter_mut()
+                            .find(|entry| entry.id == id)
+                            .and_then(|entry| entry.sound.seek(position));
+                        if let Some(clip) = clip {
+                            engine.play_world(SOUND_PREVIEW, aurora_audio::Channel::Ui, &clip, false, (1.0, 1.0));
+                        } else {
+                            engine.stop_world(SOUND_PREVIEW);
+                            self.imports.sound_playing = None;
+                        }
                     }
                 }
                 Action::AnimationModel(id) => {
@@ -549,13 +556,7 @@ impl App {
                     if self.imports.sound_playing == Some(id)
                         || self.imports.entries.iter().any(|entry| entry.id == id && entry.sound.preparing)
                     {
-                        if let Some(engine) = &self.audio_engine {
-                            engine.stop_world(SOUND_PREVIEW);
-                        }
-                        if let Some(entry) = self.imports.entries.iter_mut().find(|entry| entry.id == id) {
-                            entry.sound.stop();
-                        }
-                        self.imports.sound_playing = None;
+                        self.stop_import_sound();
                         self.imports.play(id, &self.scene.jobs, ctx, self.scene.avatar_lib.rig.clone());
                     }
                 }
@@ -567,10 +568,7 @@ impl App {
                         .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Sound(_))))
                     {
                         self.imports.play_request = None;
-                        self.imports.sound_playing = None;
-                        if let Some(engine) = &self.audio_engine {
-                            engine.stop_world(SOUND_PREVIEW);
-                        }
+                        self.stop_import_sound();
                     }
                     self.imports.reload(id, &self.scene.jobs, ctx);
                 }
@@ -688,7 +686,7 @@ impl App {
                                 .map(|(_, object)| object.full_id)
                                 .collect(),
                         });
-                        self.build.open_build(crate::build::Tool::Create);
+                        self.build.open_by_user(crate::build::Tool::Create, &self.settings.build);
                         self.imports.message = aurora_i18n::tr!("import-local-mesh-rez-hint").into();
                     }
                 }
@@ -713,10 +711,7 @@ impl App {
                         .any(|entry| entry.id == id && matches!(entry.source, Some(Source::Sound(_))))
                     {
                         self.imports.play_request = None;
-                        self.imports.sound_playing = None;
-                        if let Some(engine) = &self.audio_engine {
-                            engine.stop_world(SOUND_PREVIEW);
-                        }
+                        self.stop_import_sound();
                     }
                     let targets: Vec<_> = self
                         .imports
@@ -858,10 +853,28 @@ impl App {
                 self.ui_images.insert(entry.id, image.clone());
             }
         }
+        if let Some(id) = self.imports.sound_playing
+            && let Some(entry) = self.imports.entries.iter_mut().find(|entry| entry.id == id)
+            && entry.sound.position().is_none()
+            && entry.sound.seek_drag.is_none()
+        {
+            entry.sound.stop();
+            self.imports.sound_playing = None;
+        }
         self.imports.save_local_registry(false);
         self.show_local_appearance_status(ctx, palette);
         if self.avatar_studio.active && self.avatar_studio.animation_editor && !self.imports.any_window_open() {
             self.ik_editor.resume_after_upload(&self.world);
+        }
+    }
+
+    fn stop_import_sound(&mut self) {
+        for entry in &mut self.imports.entries {
+            entry.sound.stop();
+        }
+        self.imports.sound_playing = None;
+        if let Some(engine) = &self.audio_engine {
+            engine.stop_world(SOUND_PREVIEW);
         }
     }
 

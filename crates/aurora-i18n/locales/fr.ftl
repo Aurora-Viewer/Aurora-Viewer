@@ -1260,6 +1260,7 @@ import-settings-title = Paramètres d’import
 import-texture = Texture
 import-sound = Son
 import-sound-volume = Volume d’import
+import-sound-seek = Déplacer la tête de lecture de l’aperçu
 import-sound-split = Découper en morceaux
 import-sound-piece-max = Max.
 import-sound-pieces = { $count } morceaux · { $first } … { $last }
@@ -1293,6 +1294,7 @@ import-done = Importé
 import-cancelled = Annulé
 import-permissions = Permissions des imports
 inventory-default-permissions = Permissions par défaut
+build-default-object-permissions-failed = Problème lors de l’enregistrement des droits d’objet par défaut : { $reason }. Réessayez de définir les droits par défaut ultérieurement.
 inventory-default-permissions-help = Modifier, Copier et Transférer concernent le prochain propriétaire. Ces réglages s’appliquent aux nouveaux éléments et sont enregistrés automatiquement.
 inventory-default-permissions-creations = Créations dans Second Life
 inventory-default-permissions-type = Type d’élément
@@ -1386,6 +1388,10 @@ import-sound-info = { $duration } s · { $channels } { $channels ->
     [one] canal
     *[other] canaux
     } · { $bits } bits
+import-sound-mp3-info = MP3 · { $duration } s · { $channels } { $channels ->
+    [one] canal
+    *[other] canaux
+    }
 import-sound-conversion = Envoi en Vorbis mono à 44 100 Hz.
 import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] articulation
@@ -2568,6 +2574,9 @@ dlss-update-failed-title = NVIDIA DLSS non mis à jour
 dlss-update-logout = Le redémarrage vous déconnecte d'abord du monde.
 dlss-update-restart = Redémarrer maintenant
 dlss-update-later = Plus tard
+ui-options-fsr-fg = FSR Frame Generation
+ui-options-fsr-fg-help = Interpolation d'images AMD FidelityFX : jusqu'à deux fois plus d'images à l'écran (avec la synchronisation verticale, les images dessinées se fixent à la moitié de la fréquence de l'écran). Ajoute environ une demi-image de délai ; les mouvements rapides et les nouvelles particules peuvent laisser des défauts. Non utilisée en VR ni pour les photos.
+ui-options-fsr-fg-needs = FSR Frame Generation nécessite TAA ou FSR 3.1 dans l'anticrénelage.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit
 ui-options-transparency = Transparence
@@ -9257,6 +9266,12 @@ ui-places-all = Tous les lieux
 ui-places-all-hint = Repères, favoris et lieux visités
 ui-places-favorites-hint = Glissez pour changer l’ordre de la barre des favoris
 ui-places-history = Historique
+ui-places-legacy-history-import = Importer depuis les Legacy Viewers détectés
+ui-places-legacy-history-folder = Choisir le dossier du Legacy Viewer…
+ui-places-legacy-history-imported-at-login = { $count ->
+    [one] Un lieu importé depuis l’historique du Legacy Viewer à la connexion.
+   *[other] { $count } lieux importés depuis l’historique du Legacy Viewer à la connexion.
+    }
 ui-places-history-hint = Chaque téléportation, du plus récent au plus ancien
 ui-places-folder-hint = Dossier de repères
 ui-places-folders = Dossiers de repères
@@ -10169,6 +10184,7 @@ perf-drawn-ms = dessin { $ms } ms
 monitor-fps-shown = { $fps } i/s/{ $shown }
 fg-tag = FG
 fg-tag-tip = La génération d'images affiche ces images : DLSS en crée une entre chaque paire que la visionneuse dessine.
+fg-tag-tip-fsr = La génération d'images affiche ces images : FSR en crée une entre chaque paire que la visionneuse dessine.
 monitor-unit-ms-frame = ms par image
 monitor-tile-gpu-sub = Ombres { $shadows } · objets { $objects }
 monitor-peak = pic { $value }
@@ -11007,6 +11023,8 @@ build-create-keep-creating = Continuer à créer
 build-create-center-on-prim = Centrer sur le prim
 build-create-copy-prim-rotation = Copier la rotation du prim
 build-create-align-to-surface = Aligner sur la surface
+build-create-open-build-too = Ouvrir aussi Construction
+build-create-close-with-build = Fermer avec Construction
 build-capture-shape-button = Copier la forme d’une prim : cliquez ici, puis sur une prim dans le monde
 build-capture-shape-armed = Cliquez sur une prim pour copier sa forme (Échap annule)
 build-capture-shape-full = 20 formes sont gardées. Retirez-en une pour en copier une autre
@@ -16369,7 +16387,7 @@ ui-options-legacy-lists-help = Ajoute l'historique des téléportations, la list
 ui-options-legacy-lists-button = Importer depuis le Legacy Viewer…
 ui-options-legacy-lists-no-account = Connectez-vous pour importer les listes de ce compte.
 ui-options-legacy-lists-title = Importer depuis le Legacy Viewer
-ui-options-legacy-lists-text = Tout est ajouté aux listes de ce compte et rien n'est retiré ici. Ce que nomme la liste noire des ressources quitte le monde aussitôt. Importer à nouveau ramène ce que vous avez retiré ici.
+ui-options-legacy-lists-policy = Cette fenêtre ajoute les listes sélectionnées à ce compte. L’historique de téléportation peut aussi être importé automatiquement une seule fois, à la première connexion éligible à Second Life. Les anciennes visites supprimées restent supprimées. Réimporter les autres listes peut restaurer des entrées supprimées. Les objets de la liste noire importée quittent aussitôt le monde.
 ui-options-legacy-lists-searching = Recherche des dossiers du Legacy Viewer…
 ui-options-legacy-lists-none = Aucun dossier du Legacy Viewer contenant des listes n'a été trouvé pour ce compte.
 ui-options-legacy-lists-teleports = Historique des téléportations ({ $count })

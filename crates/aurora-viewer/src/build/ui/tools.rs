@@ -78,7 +78,7 @@ pub fn focus_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, mods: M
         let r = ui.add_enabled(
             tool.focus_mode == FocusMode::Zoom,
             egui::Slider::new(&mut v, 0.0..=0.5)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(super::common::parse_expression)
                 .show_value(false),
         );
         // no step, and only the user's own move: egui rounded a value off
@@ -344,7 +344,8 @@ fn capture_button(ui: &mut egui::Ui, p: &Palette, s: &BuildSettings, rect: egui:
 /// (human requests, 2026-11-25) have no "Copy selection", and its own
 /// placement options for every shape it makes (`BuildSettings::
 /// create_centers`); "Copy prim rotation" and "Align to surface" are one
-/// or the other.
+/// or the other. Then whether it opens and closes with the main window
+/// (human request, 2026-12-01).
 /// True when "Keep creating" was just turned on.
 fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy: bool) -> bool {
     let mut kept = false;
@@ -420,6 +421,15 @@ fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy:
                 s.create_aligns = v;
                 s.create_rotates &= !v;
             }
+            // the window and the main one (tool_windows.rs), whatever the shape
+            let opens = aurora_i18n::tr!("build-create-open-build-too");
+            if let Some(v) = check(ui, p, s.create_opens_main, false, opens, true) {
+                s.create_opens_main = v;
+            }
+            let closes = aurora_i18n::tr!("build-create-close-with-build");
+            if let Some(v) = check(ui, p, s.create_closes_with_main, false, closes, true) {
+                s.create_closes_with_main = v;
+            }
         }
         // tree_grass_combo (FIRE-7802)
         let tree = s.create_shape == shapes().len();
@@ -479,7 +489,7 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             label(ui, p, aurora_i18n::tr!("build-ui-tools-size"));
             ui.add(
                 egui::Slider::new(&mut s.land_brush_size, 1.0..=11.0)
-                    .custom_parser(aurora_i18n::parse_number)
+                    .custom_parser(super::common::parse_expression)
                     .show_value(false),
             );
         });
@@ -490,7 +500,7 @@ pub fn land_panel(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
             if ui
                 .add(
                     egui::Slider::new(&mut lg, -1.0..=2.0)
-                        .custom_parser(aurora_i18n::parse_number)
+                        .custom_parser(super::common::parse_expression)
                         .show_value(false),
                 )
                 .changed()
