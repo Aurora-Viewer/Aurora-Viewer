@@ -33,7 +33,9 @@ const PERIOD: f64 = 0.5;
 /// Rises and falls (FlashCount).
 const COUNT: f64 = 8.0;
 /// The violet's strength at the top of a rise, and once the flash is over:
-/// below the selected entry's 0.22, which it must not be mistaken for.
+/// below the selected entry's 0.22, which it must not be mistaken for (an
+/// outlined entry goes past it at the button's strength: the outline sets
+/// it apart, and the entry shown is never outlined).
 const PEAK: f32 = 0.17;
 const REST: f32 = 0.06;
 /// The Conversations button's wash, against an entry's.
@@ -347,7 +349,10 @@ mod tests {
         let (top, moving) = f.outline(A, 1, 0.35, true, false);
         assert!(moving && (top - BUTTON * PEAK).abs() < 1e-3, "{top}");
         assert_eq!(f.outline(A, 1, 0.5, true, true), (BUTTON * PEAK, true), "Reduce motion: held");
-        f.begin(4.2);
+        // the list drawn on, frame after frame, until the eight rises end
+        for t in [0.9, 1.4, 1.9, 2.4, 2.9, 3.4, 3.9, 4.2] {
+            f.begin(t);
+        }
         assert_eq!(f.outline(A, 1, 4.2, true, false), (OUTLINE_REST, false), "over: faint");
         let mut f = Flashes::default();
         f.begin(0.0);
