@@ -363,7 +363,9 @@ mod wearable_editor;
 mod wearable_favorites;
 mod world_click_demo;
 mod world_look;
+mod worn_complete;
 mod worn_demo;
+mod worn_trace;
 
 enum Screen {
     Login,
@@ -1181,6 +1183,10 @@ pub struct App {
     area_search_feed: area_search::Feed,
     /// What the regions send (app/interest_list.rs).
     interest_list: interest_list::InterestList,
+    /// AURORA_WORN_TRACE (app/worn_trace.rs).
+    worn_trace: worn_trace::WornTraceLog,
+    /// Avatars left without what they wear (app/worn_complete.rs).
+    worn_complete: worn_complete::WornComplete,
     /// "Asset blacklist" (World menu).
     blacklist_ui: ui::blacklist::BlacklistUi,
     group_titles_ui: ui::group_titles::GroupTitlesUi,
@@ -2539,6 +2545,8 @@ impl App {
             avatar_render_settings_ui: Default::default(),
             area_search_feed: Default::default(),
             interest_list: Default::default(),
+            worn_trace: Default::default(),
+            worn_complete: Default::default(),
             blacklist_ui: Default::default(),
             group_titles_ui: Default::default(),
             bumps_ui: Default::default(),
@@ -4219,6 +4227,7 @@ impl App {
         self.screen = Screen::Login;
         // (the next session starts in the default mode: asked again there)
         self.interest_list = Default::default();
+        self.worn_complete = Default::default();
         self.login_form.busy = false;
         self.login_form.transition = None;
         self.login_form.pending_connect = None;
@@ -12287,7 +12296,9 @@ impl App {
         // part of it this frame draws, the height its details are chosen for
         // a 360° snapshot's face this frame: its camera swapped in, the
         // square photo frame asked (app/capture_360.rs)
+        self.worn_complete_frame();
         self.interest_list_frame();
+        self.worn_trace_frame();
         self.capture_360_frame(&mut gfx.renderer);
         self.outfit_batch_frame();
         self.outfit_portrait_frame(&gfx.renderer);

@@ -6536,7 +6536,8 @@ both open states and the selection count. Capture at frame 620.
   texture a second later: the grid, then one line for the linkset. We rez a
   cube at 960 (FLAGS_CREATE_SELECTED) and copy it at 1020, both ready at
   once: a quick line, no grid. An avatar comes into view at 1080: the grid
-  instead of the cloud while it loads, the line around 1265. Thirty boxes
+  instead of the cloud while it loads, 5 s longer as its list of worn
+  objects is empty, the line around 1440. Thirty boxes
   rezzed at once at 1380: six lines, the others show at once. A building at
   1560, its textures 1.5 s later: the grid, then a slower line. The avatar
   puts on a hat at 1640 (it rezzes on its head) and takes it off at 1760
@@ -7359,6 +7360,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>` | Size of the Appearance window in the Appearance demo |
 | `AURORA_DEMO_OUTFIT_RESTORE=warm\|cold` | The outfit's attachments restored at login against a region that puts part of it back by itself |
 | `AURORA_DEMO_AVATAR_CACHE=1` | Avatars drawn from the cache until the region sends them: Violet Wolf's look and worn objects; ours with `AURORA_DEMO_OUTFIT_RESTORE` |
+| `AURORA_DEMO_WORN_COMPLETE=1` | An avatar missing three listed objects, which come once everything is asked for |
+| `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor and permission scenarios |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
@@ -12396,6 +12399,45 @@ the Appearance window then opens on its Worn tab with the five objects
 worn. `cold` hides the five items from the inventory until FetchItems asks
 for them (`5 to look up`), as a cold inventory cache.
 
+**`AURORA_WORN_TRACE=1`** — where what the avatars wear is lost (issue
+#1858, `app/worn_trace.rs`, `aurora_net::worn_trace`). Nothing is asked of
+the region by it. While an avatar around has missed a listed object for
+10 s, the log says every 15 s, in lines opening with `worn trace`: how many
+avatars are incomplete, in view or not, beyond the draw distance or not;
+how many of the missing objects are `NeverReceived` (in no packet),
+`Unread`, `Killed` (by the region), `KeptOut` (blacklist, friends only),
+`Parked` (region out of reach), `Elsewhere` (in the scene, under something
+else) or `Lost` (read, not killed, nowhere: the viewer's fault); the
+objects asked for and never received, the packets lost, the local ids taken
+from another object, the camera last told to the region against ours, the
+avatars whose appearance never came; one
+line per avatar, nearest first, and one per object that came. An avatar
+that completes after 10 s has a line too. J2 writes the report at once.
+
+**`AURORA_WORN_COMPLETE=0`** — the avatars left without what they wear are
+not completed, to compare (`app/worn_complete.rs`). Otherwise, once avatars
+within the draw distance, in view or not, have missed as many listed objects
+for 10 s (25 s when others are still arriving), their region alone is asked
+for everything, until none is missing and their prims have stopped coming for
+5 s, or until the region has sent fewer than 30 new objects in 15 s (45 s
+before its first ones, 5 minutes at most); the next request waits 30 s, and
+what did not come is asked for again three times at most, 30 s later twice,
+then 4 minutes. Meanwhile an avatar of which less than three quarters has come
+stays a cloud or the rez effect's grid, past the 60 s limit, until given up
+after three requests. The log says it in lines opening with `avatars without what they wear`. "Reload
+avatar" on someone else makes the same request for at least 20 s.
+
+**`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
+and three that come 3 s after they are asked for. Expected in the log, after
+10 s: `1 within the draw distance, 3 objects missing, everything asked of 1
+region(s)`, then, 8 s later or so, `request over, 1 avatars, … 0 objects
+still missing`.
+
+**`AURORA_DEMO_WORN_TRACE=1`** (with `AURORA_WORN_TRACE=1`): Violet Wolf's
+list names its two objects and four missing ones. Expected in the log after
+10 s: `missing objects {NeverReceived: 1, Unread: 1, Killed: 1, Lost: 1}`
+and one line for each of the last three.
+
 **`AURORA_DEMO_AVATAR_CACHE=1`** — avatars drawn from the cache while the
 region sends them (`world/avatar_cache`). The cache holds how Violet Wolf
 looked the last time it was seen (the classic look, without its pigtails
@@ -12415,8 +12457,9 @@ hair's script plays its animation again`). Right-clicking a copy finds no object
 The log says `demo avatar cache: the region sends Violet Wolf's
 appearance`, then `demo avatar cache: the region sends Violet Wolf's worn
 objects (<n> copies drawn now)`, then `avatar cache: <n> copies drawn, <n>
-handed over to the region's objects` once every copy is gone. With the
-setting off (Preferences › Graphics, "Avatars from the cache"), Violet
+handed over to the region's objects` once every copy is gone (another
+avatar's stay as long as the region lists their object and has not sent it).
+With the setting off (Preferences › Graphics, "Avatars from the cache"), Violet
 Wolf is a cloud until its appearance comes, and nothing is drawn before
 the region's objects.
 
@@ -13976,6 +14019,8 @@ What the inventory must show with these scenarios:
 | `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says |
 | `AURORA_DEMO_NET_ADAPTER=<description>` | This network adapter instead of the computer's, for the download connections (e.g. `Marvell AQtion 10Gbit Network Adapter`: always limited, "Follow the connection" greyed) |
 | `AURORA_AREA_SEARCH_360=0` | Area Search leaves the regions' interest list to the camera's view, as before, to compare the objects listed and the load |
+| `AURORA_WORN_COMPLETE=0` | The avatars left without what they wear are not completed, to compare |
+| `AURORA_WORN_TRACE=1` | Where what the avatars wear is lost: the log says what came of each listed object that is missing |
 | `AURORA_SYNC_SLICE=1` or `alt` | Scene sync by slice of all the objects, as before |
 | `AURORA_PENDING_PARK=0` | Every object waiting for its geometry asked about by the sync's round, as before |
 | `AURORA_SYNC_CHECK=1` | What the scene sync visits each frame |
