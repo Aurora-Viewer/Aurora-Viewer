@@ -45,12 +45,14 @@ impl Default for SavedDisplay {
 }
 
 impl SavedDisplay {
-    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Self {
+    /// None for a screen the system no longer describes: winit 0.30 panics
+    /// reading its name or size on Windows, so both go through
+    /// screen_info.rs (#4851), and such a screen is no place for a window.
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        let size = crate::screen_info::size(monitor)?;
         let position = monitor.position();
-        let size = monitor.size();
-        Self {
-            name: monitor
-                .name()
+        Some(Self {
+            name: crate::screen_info::name(monitor)
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| name.chars().take(256).collect()),
             x: position.x,
@@ -58,7 +60,7 @@ impl SavedDisplay {
             width: size.width,
             height: size.height,
             scale_milli: scale_milli(monitor.scale_factor()),
-        }
+        })
     }
 }
 
@@ -85,10 +87,23 @@ impl Display {
     }
 }
 
-impl From<&MonitorHandle> for Display {
-    fn from(monitor: &MonitorHandle) -> Self {
-        SavedDisplay::from_monitor(monitor).into()
+impl Display {
+    /// None for a screen the system no longer describes
+    /// ([`SavedDisplay::from_monitor`]).
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        SavedDisplay::from_monitor(monitor).map(Self::from)
     }
+}
+
+/// The screens the system still describes, with their displays: the same
+/// index in both, so a placement's `monitor_index` names its screen.
+pub(crate) fn described(monitors: impl Iterator<Item = MonitorHandle>) -> (Vec<MonitorHandle>, Vec<Display>) {
+    monitors
+        .filter_map(|monitor| {
+            let display = Display::from_monitor(&monitor)?;
+            Some((monitor, display))
+        })
+        .unzip()
 }
 
 impl From<SavedDisplay> for Display {
@@ -135,7 +150,7 @@ impl SavedWindowPlacement {
         let position = normal_position(window)?;
         Some(Self {
             position: Some(position),
-            display: window.current_monitor().as_ref().map(SavedDisplay::from_monitor),
+            display: window.current_monitor().as_ref().and_then(SavedDisplay::from_monitor),
         })
     }
 }
@@ -164,7 +179,7 @@ pub(crate) struct Placement {
 
 /// Finds the current monitor corresponding to a winit handle.
 pub(crate) fn monitor_index(monitor: Option<&MonitorHandle>, displays: &[Display]) -> Option<usize> {
-    let saved = monitor.map(SavedDisplay::from_monitor)?;
+    let saved = monitor.and_then(SavedDisplay::from_monitor)?;
     matching_display(&saved, displays)
 }
 

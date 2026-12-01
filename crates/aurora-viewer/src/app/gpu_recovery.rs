@@ -341,8 +341,26 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
-            fullscreen: old.window.fullscreen(),
+            // (borderless again only on a screen the system still
+            // describes, screen_info.rs: winit would panic sizing it; a
+            // kept screen it no longer describes gives way to the one the
+            // window is on now)
+            fullscreen: match old.window.fullscreen() {
+                Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
+                    monitor
+                        .filter(|monitor| crate::screen_info::size(monitor).is_some())
+                        .or_else(|| old.window.current_monitor()),
+                ),
+                other => other,
+            },
         };
+        // a full screen the new window could not take is not applied: the
+        // setting asks for it again once the window is there
+        // (apply_fullscreen_setting, which leaves the window windowed while
+        // no screen under it is described)
+        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+            self.fullscreen_applied = false;
+        }
         let maximized = old.window.is_maximized();
         let Gfx { mut renderer, window, .. } = old;
         let released = Instant::now();
