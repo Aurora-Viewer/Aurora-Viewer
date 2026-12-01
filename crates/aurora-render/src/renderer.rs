@@ -11983,8 +11983,10 @@ impl Backend {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
         }
         {
-            // after the scene moved as a whole, the last frame's camera is
-            // in the old coordinates: the frame counts as still
+            // after the scene moved as a whole or the camera jumped
+            // (`cut_motion_history`), the last frame's camera is in the old
+            // coordinates or another view: the frame counts as still, and TAA
+            // and DLSS drop their history on it
             let (prev_proj, prev_view) = self.prev_motion_view.filter(|_| !self.motion_cut).unwrap_or((f.proj, f.view));
             let eye = Vec3::from_slice(&main.eye[..3]);
             main.motion_vp = eye_view_proj(f.proj, f.view, eye, false).to_cols_array_2d();
@@ -15725,7 +15727,10 @@ impl Backend {
                 let w = taa.parity;
                 let u = taa_uniform(
                     Mat4::from_cols_array_2d(&main.motion_reproj),
-                    taa.reset || self.prev_view_proj.is_none(),
+                    // a cut frame reprojects through the identity: after a
+                    // camera jump the history is another view, so drop it (as
+                    // DLSS does)
+                    taa.reset || self.prev_view_proj.is_none() || self.motion_cut,
                     world_size,
                     taa_motion_now(),
                     self.taa_jitter,
