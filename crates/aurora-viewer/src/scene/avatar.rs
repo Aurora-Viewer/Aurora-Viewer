@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llavatarjointmesh.cpp, llappearance/llavatarjointmesh.h,
+//   llmath/llquaternion.cpp, llmath/xform.cpp,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! System avatar: base meshes (`*.llm`), skeleton and attachment points,
 //! rendered in default pose with server-side baked textures.
 

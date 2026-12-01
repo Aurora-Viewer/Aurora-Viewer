@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo window, anchored on the right of the world (Firestorm's
 //! snapshot floater, floater_snapshot.xml / panel_snapshot_local.xml, laid
 //! out for photographers: preview with its guide, proportions and sizes in

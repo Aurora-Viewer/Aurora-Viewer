@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llnotificationhandlerutil.cpp,
+//   newview/llnotificationofferhandler.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Teleports from other residents: offers (IM_LURE_USER), requests
 //! (IM_TELEPORT_REQUEST), gods' lures and the answers to our own offers, as
 //! process_improved_im handles them (indra/newview/llimprocessing.cpp,

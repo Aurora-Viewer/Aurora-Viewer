@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/lllocalbitmaps.cpp, newview/llmaterialeditor.cpp,
+//   newview/llviewermenufile.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Asset import controller. Firestorm reference: llviewermenufile.cpp,
 //! llfloaterimagepreview.cpp, llfloaterbvhpreview.cpp, llmaterialeditor.cpp.
 //! Pure codecs live in aurora-assets; filesystem work and conversion are
@@ -18,6 +32,7 @@ pub mod mesh;
 pub mod permissions;
 pub mod persistence;
 pub mod preview;
+pub mod quick;
 pub mod sound;
 mod stage;
 #[cfg(test)]
@@ -116,7 +131,6 @@ impl ImageSizeLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub icon_bar: bool,
     /// Shared by texture uploads, material maps and mesh images. Keep the
     /// serialized name so an existing explicit 1K choice survives the change.
     pub limit_texture_size: bool,
@@ -128,6 +142,9 @@ pub struct Preferences {
     pub everyone_copy: bool,
     pub permissions_by_type: permissions::ByType,
     pub show_payment: bool,
+    /// The toolbar's quick import sends free images at 2048 × 2048 without
+    /// asking the size (human request, 2026-11-25; off by default).
+    pub quick_free_full_size: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
@@ -156,7 +173,6 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            icon_bar: false,
             limit_texture_size: false,
             lossless_small: true,
             next_modify: false,
@@ -166,6 +182,7 @@ impl Default for Preferences {
             everyone_copy: false,
             permissions_by_type: Default::default(),
             show_payment: true,
+            quick_free_full_size: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
@@ -556,6 +573,14 @@ struct Step {
     permissions: Permissions,
 }
 
+/// The window id that keeps the quick import bar's place on the screen.
+pub const LAUNCHER_WINDOW: &str = "import_launcher";
+
+struct Estimate {
+    cost: i32,
+    sound_pieces: Option<usize>,
+}
+
 pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
@@ -583,6 +608,11 @@ pub struct Imports {
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
+    /// The toolbar's quick import under way (`quick`).
+    pub quick: Option<quick::Quick>,
+    /// The entries an upload is for, when not all the selected ones
+    /// (a quick import's).
+    only: Option<Vec<Uuid>>,
     uploaded: HashMap<Uuid, Receipt>,
     pub play_request: Option<Uuid>,
     pub sound_playing: Option<Uuid>,
@@ -645,6 +675,8 @@ impl Default for Imports {
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
+            quick: None,
+            only: None,
             uploaded: HashMap::new(),
             play_request: None,
             sound_playing: None,
@@ -704,13 +736,38 @@ impl Imports {
         self.entries.push(entry);
         self.open(Choice::Animation);
     }
-    /// The shortcut and menu use the same saved entry point.
-    pub fn toggle_import(&mut self, ctx: &egui::Context, prefs: &Preferences) {
-        if prefs.icon_bar {
-            crate::ui::widgets::toggle_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
-        } else {
-            self.toggle_window(ctx);
+    /// Import (Build › Import, its shortcut, the toolbar's "Import"): the
+    /// import window. The quick import bar it could open is the import
+    /// floating block now, with its own Ctrl+U (human request, 2026-11-25).
+    pub fn toggle_import(&mut self, ctx: &egui::Context) {
+        self.toggle_window(ctx);
+    }
+
+    /// The import floating block, shown or hidden (its button, its Ctrl+U).
+    pub fn toggle_bar(&mut self, ctx: &egui::Context) {
+        crate::ui::widgets::toggle_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
+    }
+
+    /// The quick import bar's Folder and the toolbar's "Advanced import": the
+    /// import window on its batch, for files of every type. True when a
+    /// folder may be chosen now (nothing being read, sent or waiting for a
+    /// confirmation).
+    pub fn open_folder_import(&mut self, ctx: &egui::Context) -> bool {
+        let free = !self.busy() && self.pending_files.is_none() && !self.confirm;
+        if free {
+            self.select_type(Choice::Bulk);
+            self.type_filters = [true; 5];
+            self.tab = ui::Tab::Batch;
         }
+        self.open_window(ctx);
+        free
+    }
+
+    /// The quick import bar's Settings: the import window on its
+    /// permissions and options.
+    pub fn open_import_settings(&mut self, ctx: &egui::Context) {
+        self.tab = ui::Tab::Permissions;
+        self.open_window(ctx);
     }
 
     /// Open the queue without requesting a native file picker.
@@ -840,6 +897,10 @@ impl Imports {
         }
     }
     pub fn total(&self, prices: &Prices) -> Option<i32> {
+        self.estimate(prices).map(|estimate| estimate.cost)
+    }
+
+    fn estimate(&self, prices: &Prices) -> Option<Estimate> {
         if self
             .entries
             .iter()
@@ -848,6 +909,8 @@ impl Imports {
             return None;
         }
         let mut total: i32 = 0;
+        let mut sound_pieces = 0_usize;
+        let mut splitting_sounds = false;
         let mut images = HashSet::new();
         for entry in self
             .entries
@@ -860,7 +923,10 @@ impl Imports {
                 if !entry.sound.options.importable(sound, self.sound_limit) {
                     return None;
                 }
-                i32::try_from(entry.sound.pending(sound).ok()?).ok()?
+                let pending = entry.sound.pending(sound).ok()?;
+                sound_pieces = sound_pieces.checked_add(pending)?;
+                splitting_sounds |= entry.sound.options.segment.is_some();
+                i32::try_from(pending).ok()?
             } else {
                 1
             };
@@ -881,7 +947,10 @@ impl Imports {
                 }
             }
         }
-        Some(total)
+        Some(Estimate {
+            cost: total,
+            sound_pieces: splitting_sounds.then_some(sound_pieces),
+        })
     }
     pub fn has_shared_textures(&self) -> bool {
         let mut images = HashSet::new();
@@ -1247,6 +1316,7 @@ impl Imports {
                     let failed = std::mem::take(&mut self.picker_files)
                         .then(|| entries.iter().find(|e| matches!(e.status, Status::Error(_))).map(|e| e.id))
                         .flatten();
+                    self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
                     if let Some(choice) = loaded_choice {
                         self.reconcile_window(choice);

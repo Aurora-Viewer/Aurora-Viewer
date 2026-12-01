@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The poser's compact window, the default one (the title bar's button
 //! switches to the full window of `ui.rs`, and the choice is remembered):
 //! the subject (its picture opens the subject menu: you, your animesh and
@@ -728,6 +740,13 @@ impl Editor {
                     .map(|s| s.base.matrices(rig, frame.model)[bone].w_axis.truncate());
                 if self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone]) {
                     self.apply_joint_value(rig, frame, bone, value);
+                }
+                // the full window's Position switch: the joint alone, or its
+                // chain bending to follow (FSFloaterPoser's position mode)
+                if self.poser.transform == 1 {
+                    ui.add_space(4.0);
+                    widgets::switch_labeled(ui, p, &mut self.poser.move_joint_only, aurora_i18n::tr!("poser-move-joint-only"))
+                        .on_hover_text(aurora_i18n::text("poser-move-joint-only-hint"));
                 }
             });
     }

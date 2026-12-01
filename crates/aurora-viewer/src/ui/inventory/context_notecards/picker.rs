@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltexturectrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterTexturePicker's searchable, non-empty folder presentation
 //! (indra/newview/lltexturectrl.cpp), restricted to native notecards.
 //! Uses the inventory's cached sort, ancestor filtering and virtual rows.
@@ -18,6 +29,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 pub(crate) struct Picker {
+    owner: Option<&'static str>,
     view: view::ViewCache,
     tree: view::TreeState,
     known: HashSet<Uuid>,
@@ -30,6 +42,13 @@ pub(crate) struct Picker {
 }
 
 impl Picker {
+    pub(crate) fn with_id(owner: &'static str) -> Self {
+        Self {
+            owner: Some(owner),
+            ..Default::default()
+        }
+    }
+
     pub(super) fn reveal(&mut self, item: Uuid) {
         self.reveal = Some(item);
     }
@@ -81,12 +100,15 @@ impl Picker {
         // the normal window layer. Retire the owner popup before opening.
         if !self.focus {
             egui::Popup::close_all(ctx);
+            if let Some(owner) = self.owner {
+                widgets::bring_floater_front(ctx, owner);
+            }
         }
         let mut open = true;
         let mut cancel = false;
         let mut chosen = None;
         widgets::Floater::new(
-            "inventory_menu_notecard_picker",
+            self.owner.unwrap_or("inventory_menu_notecard_picker"),
             aurora_i18n::tr!("inventory-menu-load-notecard"),
             ctx.content_rect().center() - egui::vec2(220.0, 240.0),
             egui::vec2(440.0, 480.0),

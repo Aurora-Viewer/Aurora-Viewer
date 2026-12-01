@@ -96,13 +96,21 @@ impl Options {
 pub struct Editor {
     pub options: Options,
     pub peaks: Arc<[f32]>,
-    pub started: Option<Instant>,
-    pub playing_duration: f32,
     pub preparing: bool,
+    pub seek_drag: Option<f32>,
+    audition: Option<Audition>,
     /// Acknowledged pieces of the last confirmed edit, retained across retry.
     pub completed: std::collections::HashSet<usize>,
     pub completed_options: Options,
 }
+
+struct Audition {
+    clip: aurora_audio::SoundClip,
+    started: Instant,
+    offset: f32,
+    duration: f32,
+}
+
 impl Editor {
     pub fn new(source: Option<&Source>) -> Self {
         let peaks = if let Some(Source::Sound(sound)) = source {
@@ -120,14 +128,35 @@ impl Editor {
             ..Default::default()
         }
     }
-    pub fn stop(&mut self) {
-        self.started = None;
+    pub fn start(&mut self, clip: aurora_audio::SoundClip, duration: f32) {
         self.preparing = false;
+        self.audition = Some(Audition {
+            clip,
+            started: Instant::now(),
+            offset: 0.0,
+            duration,
+        });
     }
-    pub fn elapsed(&self) -> Option<f32> {
-        self.started
-            .map(|started| started.elapsed().as_secs_f32())
-            .filter(|elapsed| *elapsed < self.playing_duration)
+    pub fn stop(&mut self) {
+        self.audition = None;
+        self.preparing = false;
+        self.seek_drag = None;
+    }
+    pub fn position(&self) -> Option<f32> {
+        let audition = self.audition.as_ref()?;
+        let position = audition.offset + audition.started.elapsed().as_secs_f32();
+        (position < audition.duration).then_some(position)
+    }
+    /// Starts a one-shot voice at a selection-relative time using shared PCM.
+    pub fn seek(&mut self, position: f32) -> Option<aurora_audio::SoundClip> {
+        let audition = self.audition.as_mut()?;
+        if !position.is_finite() || position >= audition.duration {
+            self.stop();
+            return None;
+        }
+        audition.offset = position.max(0.0);
+        audition.started = Instant::now();
+        Some(audition.clip.rotated(audition.offset / audition.duration))
     }
     pub fn pending(&self, sound: &Sound) -> Result<usize, String> {
         let count = self.options.pieces(sound)?;
@@ -152,11 +181,30 @@ pub fn piece_name(name: &str, index: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sound_preview_seek_uses_a_playback_offset_within_the_selection() {
+        let clip = aurora_audio::SoundClip::from_pcm(&vec![0.25; 48_000 * 4], 1, 48_000);
+        let mut editor = Editor::default();
+        editor.start(clip, 4.0);
+
+        let tail = editor.seek(1.0).expect("offset voice");
+        assert_eq!(tail.played_duration().as_secs_f32(), 3.0);
+        assert!(editor.position().is_some_and(|position| position >= 1.0));
+
+        let tail = editor.seek(0.5).expect("seek backwards");
+        assert_eq!(tail.played_duration().as_secs_f32(), 3.5);
+        assert_eq!(editor.options, Options::default());
+
+        assert!(editor.seek(4.0).is_none());
+        assert!(editor.position().is_none());
+    }
+
     #[test]
     fn sound_edits_preserve_the_source_and_use_exact_sample_bounds() {
         let sound = Sound {
             source_channels: 2,
-            source_bits: 16,
+            source_bits: Some(16),
             mono: (0..RATE).map(|sample| sample as f32 / RATE as f32).collect(),
         };
         let edit = Options {
@@ -188,7 +236,7 @@ mod tests {
     fn boosted_pieces_are_contiguous_bounded_and_keep_the_short_tail() {
         let source = Sound {
             source_channels: 1,
-            source_bits: 16,
+            source_bits: Some(16),
             mono: vec![0.4; RATE as usize * 8],
         };
         let options = Options {

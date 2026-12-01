@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llhudobject.cpp, newview/llhudobject.h,
+//   newview/llviewerdisplay.cpp
+//     Copyright (C) 2002-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the interface paints for the world (avatar name tags, floating
 //! texts, the tracking beacon) lies under everything else on screen: the
 //! viewer paints it first and ends it with a marker; the renderer draws what

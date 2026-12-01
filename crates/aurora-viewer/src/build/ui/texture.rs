@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llface.cpp, newview/llface.h, llprimitive/llgltfmaterial.cpp,
+//   llprimitive/llgltfmaterial.h, newview/lllocalbitmaps.cpp,
+//   newview/lllocalbitmaps.h, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, newview/llpanelface.cpp,
+//   newview/llpanelface.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_fs_tools_texture.xml,
+//   newview/skins/default/xui/en/panel_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture tab (FSPanelFace, indra/newview/fspanelface.cpp and
 //! panel_fs_tools_texture.xml of the Legacy Viewer, originally LGPL 2.1): the PBR,
 //! Blinn-Phong and Media sub-tabs of the selected faces, copy / paste of
