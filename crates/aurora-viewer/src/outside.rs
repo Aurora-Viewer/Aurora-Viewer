@@ -758,15 +758,17 @@ impl Route {
     /// The pass of a dialog over the window: what the window's pass in this
     /// frame handed on. Nothing handed on: over it since the last frame, it
     /// runs before the window (asked earlier in the viewer's pass) and
-    /// takes what the window held back whole; opened in this frame, after
-    /// the window's pass, what the window held back waits for the next
-    /// frame, the dialog then the top one and its Enter not the one that
-    /// opened it.
+    /// takes what the window held back whole; opened in this frame, what
+    /// the window held back waits for the next frame, the dialog then the
+    /// top one and its Enter not the one that opened it, and this frame's
+    /// events wait behind it (a dialog asked before the window has them).
     fn dialog(&mut self, fresh: impl FnOnce() -> egui::RawInput, cut: Cut) -> egui::RawInput {
         self.held.take().unwrap_or_else(|| {
             let mut raw = fresh();
             if self.overlaid {
                 cut(&mut self.keys_held, &mut raw.events, false);
+            } else if !self.keys_held.is_empty() {
+                self.keys_held.append(&mut raw.events);
             }
             raw
         })
@@ -901,7 +903,12 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
             let (input, window) = (&mut native.input, &native.window);
-            native.route.dialog(|| input.take_egui_input(window), &mut cut)
+            let raw = native.route.dialog(|| input.take_egui_input(window), &mut cut);
+            // what waits for the dialog's next pass
+            if !native.route.keys_held.is_empty() {
+                ctx.request_repaint();
+            }
+            raw
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
@@ -2264,7 +2271,7 @@ mod tests {
     /// or before it, and in a frame the viewer runs twice.
     #[test]
     fn keys_reach_the_window_or_its_dialog_once_in_order() {
-        use egui::Key::{A, B, C, Delete, Enter};
+        use egui::Key::{A, B, C, D, Delete, Enter};
         let answered = vec![(0, "window", Delete), (1, "dialog", Enter)];
         // Delete opens the inventory's confirmation, its pass after the
         // window's: its opening pass ignores Enter (`modal_keys::begin`)
@@ -2290,11 +2297,13 @@ mod tests {
         f.end();
         assert_eq!(f.got, answered, "a second pass of the viewer");
         // a dialog asked before the window (the viewer's own) opens over it
-        // while keys are held back: they wait for it
+        // while keys are held back: they wait for it, and the keys of its
+        // opening frame wait behind them
         let mut f = Frames::default();
         f.send(&[A, B, C]);
         f.window();
         f.end();
+        f.send(&[D]);
         f.dialog();
         f.window();
         f.end();
@@ -2303,7 +2312,7 @@ mod tests {
         f.end();
         assert_eq!(
             f.got,
-            vec![(0, "window", A), (2, "dialog", B), (2, "dialog", C)],
+            vec![(0, "window", A), (2, "dialog", B), (2, "dialog", C), (2, "dialog", D)],
             "the dialog before the window"
         );
     }
