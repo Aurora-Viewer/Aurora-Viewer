@@ -4150,54 +4150,70 @@ fn snow_print_at(xy: vec2<f32>) -> f32 {
     return snow_pressed(xy).x;
 }
 
-// The steps of `snow_mesh_carve`'s march, and of its refinement.
-const SNOW_CARVE_STEPS: i32 = 24;
-const SNOW_CARVE_REFINE: i32 = 5;
-// How far along the view it looks (m): a trench seen at a grazing angle.
-const SNOW_CARVE_REACH: f32 = 1.5;
+// `snow_mesh_carve`'s march: a step every SNOW_CARVE_STEP m along the
+// ground (half a texel of the footprints' map), SNOW_CARVE_STEPS at most,
+// SNOW_CARVE_REACH m at most along the view (a trench seen at a grazing
+// angle); then SNOW_CARVE_REFINE halvings and a last straight-line guess.
+// With 24 steps over up to 1.5 m, a step was 6 cm, twice the map's texel:
+// seen low, the view stepped over a print's rim and its walls came out in
+// layers, a saw along each.
+const SNOW_CARVE_STEP: f32 = 0.015;
+const SNOW_CARVE_STEPS: i32 = 64;
+const SNOW_CARVE_REFINE: i32 = 4;
+const SNOW_CARVE_REACH: f32 = 1.0;
 
 // Where the view meets deep snow's surface with the footprints pressed into
 // it, from where it meets the grid's top (`top`, the snow whole there, over
-// `base` with the facing `n`): the footprints' map is marched along the
-// view below the top's plane until it meets the pressed snow (a print's
-// floor or the far wall), as deep as `snow_surface` presses it. The outline
-// is the map's own (3 cm, bilinear), whatever the cells: smooth at every
-// distance. w: how deep it is pressed there.
-fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>) -> vec4<f32> {
+// `base` with the facing `n`; `pixel` its place on the screen): the
+// footprints' map is marched along the view below the top's plane until it
+// meets the pressed snow (a print's floor or the far wall), as deep as
+// `snow_surface` presses it. The outline is the map's own, whatever the
+// cells: smooth at every distance. The march starts at a pixel's own
+// fraction of a step (interleaved gradient noise): what one step still
+// leaves is a fine grain the temporal AA smooths, not bands.
+fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
     // the snow whole over its surface (less the grid's 8 mm lift)
     let deepest = (top.z - 0.008 - base) * 0.9;
-    if (deepest < 0.005 || frame.snow_trail.z <= 0.0) { return vec4<f32>(top, 0.0); }
-    let first = snow_print_at(top.xy);
-    if (first < 0.002) { return vec4<f32>(top, 0.0); }
+    if (deepest < 0.005 || frame.snow_trail.z <= 0.0) { return top; }
+    if (snow_print_at(top.xy) < 0.002) { return top; }
     let d = normalize(top - frame.camera_pos.xyz);
     // the top's plane, tilted by its facing (on a slope it rises ahead)
     let g = -n.xy / max(n.z, 0.3);
     // how fast the view sinks below it
     let sink = dot(d.xy, g) - d.z;
-    if (sink <= 0.001) { return vec4<f32>(top, first); }
+    if (sink <= 0.001) { return top; }
     let reach = min(deepest / sink, SNOW_CARVE_REACH);
+    let along = max(length(d.xy), 1e-3);
+    let steps = clamp(i32(ceil(reach * along / SNOW_CARVE_STEP)), 4, SNOW_CARVE_STEPS);
+    let step = reach / f32(steps);
+    // how far above the pressed snow the view is at `t` (below it: < 0)
+    let jitter = fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
     var lo = 0.0;
+    var above_lo = deepest * snow_print_at(top.xy);
     var hi = reach;
+    var above_hi = 0.0;
     var hit = false;
-    for (var i = 1; i <= SNOW_CARVE_STEPS; i++) {
-        let t = reach * f32(i) / f32(SNOW_CARVE_STEPS);
-        let p = top + d * t;
-        // below the plane by t * sink; the pressed snow by deepest * pressed
-        if (t * sink >= deepest * snow_print_at(p.xy)) {
+    for (var i = 0; i < steps; i++) {
+        let t = min((f32(i) + jitter) * step + step * 0.001, reach);
+        let above = deepest * snow_print_at((top + d * t).xy) - t * sink;
+        if (above <= 0.0) {
             hi = t;
+            above_hi = above;
             hit = true;
             break;
         }
         lo = t;
+        above_lo = above;
     }
-    if (hit) {
-        for (var k = 0; k < SNOW_CARVE_REFINE; k++) {
-            let t = 0.5 * (lo + hi);
-            if (t * sink >= deepest * snow_print_at((top + d * t).xy)) { hi = t; } else { lo = t; }
-        }
+    if (!hit) { return top + d * reach; }
+    for (var k = 0; k < SNOW_CARVE_REFINE; k++) {
+        let t = 0.5 * (lo + hi);
+        let above = deepest * snow_print_at((top + d * t).xy) - t * sink;
+        if (above <= 0.0) { hi = t; above_hi = above; } else { lo = t; above_lo = above; }
     }
-    let p = top + d * hi;
-    return vec4<f32>(p, snow_print_at(p.xy));
+    // where the line between the last two crosses
+    let t = mix(lo, hi, clamp(above_lo / max(above_lo - above_hi, 1e-6), 0.0, 1.0));
+    return top + d * t;
 }
 
 @vertex
@@ -4397,7 +4413,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the view's own point on their floor or walls, at its own depth, so
     // the feet standing in them show
     let n = normalize(in.n);
-    let at = snow_mesh_carve(in.world, in.base, n).xyz;
+    let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy);
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
     let c = snow_cover_lit(in.clip.xy, at, vec3<f32>(at.xy, in.base), normalize(in.ground), n);
