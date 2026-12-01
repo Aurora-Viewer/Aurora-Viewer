@@ -3454,6 +3454,11 @@ pub fn show(
             _ => &mut *st,
         };
         if pane.tabs.len() > 1 && super::close_key::take(ctx, egui::Id::unique("inventory")) {
+            // a command, taken before the window draws and without its
+            // order: it cancels the list's Enter (`keyboard::settle_enter`)
+            if ctx.memory(|m| m.has_focus(clipboard::focus_id(pane))) {
+                ctx.input_mut(|input| input.events.retain(|event| !keyboard::is_enter(event)));
+            }
             aurora::tabs::close_shown(pane, prefs);
         }
     }

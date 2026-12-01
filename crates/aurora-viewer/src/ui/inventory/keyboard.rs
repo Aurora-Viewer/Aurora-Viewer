@@ -38,7 +38,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
-    drop_selection_after_enter(ui, st, explorer);
+    settle_enter(ui, st);
     let selected_by_key = select_keys::handle(ui, inv, st, explorer);
     let mut keys = Vec::new();
     ui.input_mut(|input| {
@@ -100,19 +100,7 @@ pub(super) fn commands(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    let wanted = |c: shortcuts::Command| {
-        matches!(
-            c,
-            shortcuts::Command::NewFolder
-                | shortcuts::Command::Properties
-                | shortcuts::Command::Purge
-                | shortcuts::Command::ContextMenu
-                | shortcuts::Command::Refresh
-                | shortcuts::Command::Undo
-                | shortcuts::Command::Redo
-        )
-    };
-    for command in shortcuts::take(ui, wanted) {
+    for command in shortcuts::take(ui, list_command) {
         match command {
             shortcuts::Command::NewFolder => {
                 let (to, in_all) = st.new_folder_target(inv, root, st.aurora.map(|frame| frame.layout));
@@ -264,71 +252,77 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
     })
 }
 
-/// Takes out of this frame's input the keys that move the selection and come
-/// after a plain Enter. LLFolderView handles each key in turn, so Enter acts
-/// on the rows selected when it was pressed; here the selection keys run
-/// while the list draws, and the explorer's history keys before it, both
-/// before Enter (`clipboard::shortcuts`, `clipboard::explorer_open`), and
-/// would move the rows Enter opens. The folder Enter goes into is listed
-/// from the next frame only, so they are dropped rather than kept for it. A
-/// Delete in the frame drops that Enter instead (`clipboard::shortcuts`), so
-/// the keys are kept and Delete takes the rows they move to. `explorer`:
-/// a single folder list (`InventoryUi::lists_flat`), which the history's
-/// keys run before it can say.
-pub(super) fn drop_selection_after_enter(ui: &egui::Ui, st: &InventoryUi, explorer: bool) {
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() || st.dialog.is_some() || clipboard::deletes_pressed(ui) {
+/// Settles this frame's plain Enter before any key of the frame is read.
+/// LLFolderView handles each key in turn (handleKeyHere), so Enter acts on
+/// the rows selected when it was pressed. Here each key is read where its
+/// code runs: the explorer's tabs and history, the toolbar's keys and the
+/// selection keys before Enter, the list's commands after it, on the folder
+/// it went into. So two rules:
+/// - A command in the frame cancels its Enter, wherever it is: a Delete or
+///   Shift+Delete (`clipboard::deletes_pressed`), a list command
+///   ([`list_command`]: New Folder, Properties, the context menu, Refresh,
+///   Undo, Redo), or a mouse button pressed after Enter, which cannot be
+///   held back (egui reads it as the pointer's state). The other keys then
+///   act on the rows as they are.
+/// - Otherwise every key press, typed text and IME commit after Enter is
+///   dropped: the folder Enter goes into is listed from the next frame
+///   only. Copy, Cut and Paste are kept and act in it
+///   (`clipboard::shortcuts`).
+///
+/// Every list calls it in `navigate`, before the selection keys, and the
+/// explorer before its tabs, history and toolbar read theirs
+/// (`aurora::contents`); a second call finds nothing left to do. Ctrl+W is
+/// taken before the window draws, without its order: a tab it closes
+/// cancels the Enter there (`inventory.rs`). A plain Esc is not a case: it
+/// takes the keyboard from the list at the start of the frame (egui's
+/// focus), so that frame's Enter is not read at all.
+pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
+    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return;
     }
+    let deletes = clipboard::deletes_pressed(ui);
     let keys = shortcuts::get(ui.ctx());
     ui.input_mut(|input| {
         let Some(enter) = input.events.iter().position(is_enter) else {
             return;
         };
-        let held = input.modifiers;
+        let command = input.events.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, physical_key, pressed: true, repeat: false, modifiers }
+                if keys.command(*key, *physical_key, *modifiers).is_some_and(list_command))
+        });
+        let click = input.events[enter..]
+            .iter()
+            .any(|event| matches!(event, egui::Event::PointerButton { pressed: true, .. }));
+        if deletes || command || click {
+            input.events.retain(|event| !is_enter(event));
+            return;
+        }
         let mut at = 0;
         input.events.retain(|event| {
             let after = at > enter;
             at += 1;
-            !after || !moves_selection(&keys, event, explorer, held)
+            !after
+                || !matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_))
+                )
         });
     });
 }
 
-/// A press that moves the selection before Enter, by the rules of the code
-/// that takes it: `navigate`'s and the Gallery's arrows (Shift extends),
-/// `select_keys::handle` (Home, End, Page Up and Down with or without Shift,
-/// Ctrl+Up and Down for the keyboard's row in a single folder list, the
-/// selection commands, typed letters) and the explorer's history (Back,
-/// Forward, Up and the root select the folder left). Esc is not here: a
-/// plain Esc takes the keyboard from the list (egui's focus, `list_filter`),
-/// so that frame's Enter is not read at all.
-fn moves_selection(keys: &shortcuts::InventoryKeys, event: &egui::Event, explorer: bool, held: egui::Modifiers) -> bool {
-    use egui::Key;
-    use shortcuts::Command;
-    match event {
-        egui::Event::Key {
-            key,
-            physical_key,
-            pressed: true,
-            modifiers,
-            ..
-        } => {
-            let plain = !modifiers.alt && !modifiers.command && !modifiers.ctrl;
-            let ctrl = modifiers.ctrl && !modifiers.alt && !modifiers.shift;
-            let command = keys.command(*key, *physical_key, *modifiers);
-            (matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) && plain)
-                || (matches!(key, Key::ArrowUp | Key::ArrowDown) && ctrl && explorer)
-                || (matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown) && plain)
-                || matches!(command, Some(Command::SelectAll | Command::InvertSelection))
-                || (explorer
-                    && matches!(
-                        command,
-                        Some(Command::ToggleSelection | Command::Back | Command::Forward | Command::Up | Command::Root)
-                    ))
-        }
-        egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_)) => !held.command && !held.ctrl && !held.alt,
-        _ => false,
-    }
+/// The list's commands ([`commands`]), which act on the selection after
+/// Enter has run and so cancel that frame's Enter ([`settle_enter`]).
+pub(super) fn list_command(command: shortcuts::Command) -> bool {
+    matches!(
+        command,
+        shortcuts::Command::NewFolder
+            | shortcuts::Command::Properties
+            | shortcuts::Command::Purge
+            | shortcuts::Command::ContextMenu
+            | shortcuts::Command::Refresh
+            | shortcuts::Command::Undo
+            | shortcuts::Command::Redo
+    )
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {

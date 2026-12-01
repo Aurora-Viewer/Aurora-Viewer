@@ -553,8 +553,6 @@ fn zoom_steps(total: f32) -> (i32, f32) {
 /// moveRight); Shift extends the selection from its anchor. A selection in
 /// the list after the tiles is the list's to move.
 fn keys(ui: &egui::Ui, st: &mut InventoryUi, grid: Grid, tiles: usize, more: bool) -> bool {
-    // an arrow after Enter must not move the tile Enter opens
-    keyboard::drop_selection_after_enter(ui, st, true);
     let arrow = |event: &egui::Event| {
         matches!(
             event,

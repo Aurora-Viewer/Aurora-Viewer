@@ -1373,6 +1373,9 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    // the interface's frame starts here: Ctrl+W goes to the
+                    // window in front
+                    super::super::super::close_key::begin(ui.ctx());
                     actions = show(
                         ui.ctx(),
                         &crate::theme::Theme::default().palette(),
@@ -2174,11 +2177,12 @@ mod tests {
         }
     }
 
-    /// The keys that move the selection run while the list draws, and the
-    /// history's before it, both before Enter: one pressed after Enter in the
-    /// same frame is dropped, so Enter goes into the folder selected when it
-    /// was pressed and opens nothing else. A paste after it still lands in
-    /// that folder (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
+    /// The selection keys run while the list draws, the explorer's tabs,
+    /// history and toolbar keys before it, all before Enter: every key
+    /// pressed after Enter in the same frame is dropped, so Enter goes into
+    /// the folder selected when it was pressed and opens nothing else. A
+    /// paste after it still lands in that folder
+    /// (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
     #[test]
     fn keys_after_enter_leave_its_folder_in_the_explorer() {
         let shift = egui::Modifiers::SHIFT;
@@ -2198,6 +2202,10 @@ mod tests {
             Event::Text("a".into()),
             Event::Ime(egui::ImeEvent::Commit("a".into())),
             ctrl(egui::Key::A),
+            // a new tab, which Enter would act in; the path field, which
+            // would take the keyboard and the Enter
+            ctrl(egui::Key::T),
+            ctrl(egui::Key::L),
             // Invert Selection
             key_with(
                 egui::Key::A,
@@ -2211,8 +2219,10 @@ mod tests {
         ];
         if !cfg!(target_os = "macos") {
             // Ctrl+Space toggles the row; Backspace and Alt+Up go up and
-            // select the folder left (`aurora::history`)
+            // select the folder left (`aurora::history`); F3 gives the
+            // search field the keyboard
             keys.extend([
+                key(egui::Key::F3),
                 ctrl(egui::Key::Space),
                 key(egui::Key::Backspace),
                 key_with(egui::Key::ArrowUp, egui::Modifiers::ALT),
@@ -2225,6 +2235,7 @@ mod tests {
             actions.extend(h.frame(Vec::new()));
             assert_eq!(h.st.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
             assert!(actions.is_empty(), "{after:?}: nothing else opens: {} actions", actions.len());
+            assert!(h.st.tabs.len() < 2, "{after:?}: no tab opens");
         }
         // Ctrl+arrow moves the keyboard's row, which Enter reads when it is
         // selected: with both folders selected, Ctrl+Up after Enter would
@@ -2266,9 +2277,9 @@ mod tests {
         }
     }
 
-    /// A Delete in the frame drops its Enter (`shortcuts`), so the keys
-    /// between them are kept: Delete asks for the rows they moved to, as it
-    /// does with no Enter.
+    /// A Delete in the frame cancels its Enter (`keyboard::settle_enter`), so
+    /// the keys between them are kept: Delete asks for the rows they moved
+    /// to, as it does with no Enter.
     #[test]
     fn a_delete_after_enter_asks_for_the_rows_the_keys_moved_to() {
         for start in [8001, 8100] {
@@ -2296,6 +2307,123 @@ mod tests {
                     "{start} {between:?}: Delete asks for the rows the key moved to"
                 );
             }
+        }
+    }
+
+    /// Ctrl+W is taken before the window draws: with Enter in its frame, it
+    /// closes the tab shown and cancels that Enter, which would otherwise
+    /// open the folder selected in the tab shown next.
+    #[test]
+    fn ctrl_w_after_enter_closes_the_tab_and_opens_nothing() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.click(h.row_in(id(8030), "inventory"), egui::Modifiers::NONE);
+        h.frame(vec![ctrl(egui::Key::T)]);
+        assert_eq!(h.st.tabs.len(), 2, "Ctrl+T opens a tab on the same folder");
+        h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+        let mut actions = h.frame(vec![enter_key(), ctrl(egui::Key::W)]);
+        actions.extend(h.frame(Vec::new()));
+        assert!(h.st.tabs.len() < 2, "Ctrl+W closes the tab");
+        assert_eq!(h.st.browse, id(8000), "nothing is entered in the tab shown next");
+        assert_eq!(h.st.selection, HashSet::from([id(8030)]), "its selection is kept");
+        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
+    }
+
+    /// The list's commands act after Enter, on the folder it went into: one
+    /// anywhere in Enter's frame cancels that Enter, and acts where it was
+    /// pressed, as it does with no Enter.
+    #[test]
+    fn a_command_in_the_frame_of_enter_cancels_it() {
+        let new_folder = key_with(
+            egui::Key::N,
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                shift: true,
+                ..Default::default()
+            },
+        );
+        let parent = |actions: &[InvAction]| {
+            actions.iter().find_map(|action| match action {
+                InvAction::Edit(change) => change.operations.iter().find_map(|operation| match operation {
+                    aurora_net::inventory::operations::Operation::Folder { parent, .. } => Some(*parent),
+                    _ => None,
+                }),
+                _ => None,
+            })
+        };
+        let created = |events: Vec<Event>| {
+            let mut h = explorer_with_two_folders(800.0);
+            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+            let actions = h.frame(events);
+            assert_eq!(h.st.browse, id(8000), "New Folder cancels the Enter");
+            parent(&actions).expect("a new folder")
+        };
+        let alone = created(vec![new_folder.clone()]);
+        assert_eq!(created(vec![new_folder.clone(), enter_key()]), alone, "New Folder then Enter");
+        assert_eq!(created(vec![enter_key(), new_folder]), alone, "Enter then New Folder");
+        // Alt+Enter: a press of Enter, which egui reads as a repeat unless it
+        // is let go of before the plain one
+        let properties = key_with(egui::Key::Enter, egui::Modifiers::ALT);
+        for events in [
+            vec![properties.clone(), enter_release(), enter_key()],
+            vec![enter_key(), enter_release(), properties],
+        ] {
+            let mut h = explorer_with_two_folders(800.0);
+            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+            h.frame(events.clone());
+            assert_eq!(h.st.browse, id(8000), "{events:?}: Properties cancels the Enter");
+            assert!(
+                h.st.windows
+                    .iter()
+                    .any(|window| matches!(window.state.dialog, Some(EditDialog::Properties(item)) if item == id(8001))),
+                "{events:?}: the folder's properties open"
+            );
+        }
+    }
+
+    /// A mouse button pressed after Enter cannot be held back (egui reads it
+    /// as the pointer's state, while the list draws): it cancels that Enter,
+    /// and the click selects as it does with no Enter.
+    #[test]
+    fn a_click_after_enter_cancels_it() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+        let pos = h.row_in(id(8030), "inventory");
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = h.frame(vec![enter_key(), Event::PointerMoved(pos), button(true)]);
+        actions.extend(h.frame(vec![button(false)]));
+        assert_eq!(h.st.browse, id(8000), "the click cancels the Enter");
+        assert_eq!(h.st.selected, Some(id(8030)), "and selects");
+        assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
+    }
+
+    /// The same rule in the tree, the Legacy one and the explorer's Compact
+    /// layout: an arrow after Enter in its frame is dropped, and Enter folds
+    /// the folder it was pressed on.
+    #[test]
+    fn an_arrow_after_enter_leaves_its_folder_in_the_tree() {
+        for (classic, width) in [(true, 680.0), (false, 440.0)] {
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.select(id(8000), false);
+            assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: open to show the item");
+            h.frame(vec![enter_key(), key(egui::Key::ArrowDown)]);
+            h.frame(Vec::new());
+            assert!(
+                !h.st.plain.is_open(id(8000)),
+                "{classic}, {width}: Enter folds the folder it was pressed on"
+            );
+            assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}: the arrow is dropped");
         }
     }
 

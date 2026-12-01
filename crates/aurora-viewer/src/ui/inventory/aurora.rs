@@ -333,6 +333,8 @@ pub(super) fn contents(
         columns: prefs.explorer,
         explorer: false,
     });
+    // before the tabs, the history and the toolbar read their keys
+    keyboard::settle_enter(ui, st);
     controls::init_filters(st, prefs);
     if st.scope.is_nil() {
         st.counts.update(inv, prefs, facts.worn.len());

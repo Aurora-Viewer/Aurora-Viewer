@@ -254,9 +254,6 @@ pub(crate) fn input(
     if !clipboard::list_has_focus(ui, st) {
         return;
     }
-    // Back or Up after Enter would select the folder left, and Enter go
-    // back into it
-    keyboard::drop_selection_after_enter(ui, st, true);
     let navigation = |c: Command| {
         matches!(
             c,
