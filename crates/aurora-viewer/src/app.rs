@@ -5206,11 +5206,7 @@ impl App {
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
-                    // the "Freeze the world" switch, not a 360° capture's own
-                    // hold: its faces have their own view, and the camera it
-                    // gives back arrives like any other
-                    let frozen = self.snapshots.ui.freeze_world;
-                    if self.camera.on_teleport_arrival(&self.settings.camera, local, frozen) {
+                    if self.camera.on_teleport_arrival(&self.settings.camera, local) {
                         self.director.level_roll_on_close();
                     }
                     // the cameras the appearance editor, VR, the outfit
@@ -5226,7 +5222,7 @@ impl App {
                         self.studio_photo_session.as_mut().map(|s| &mut s.camera),
                     ];
                     for camera in saved.into_iter().flatten() {
-                        camera.on_teleport_arrival(&self.settings.camera, local, frozen);
+                        camera.on_teleport_arrival(&self.settings.camera, local);
                     }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",
