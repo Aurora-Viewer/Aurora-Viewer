@@ -8995,7 +8995,7 @@ failure. Grid validation and any paid upload are performed by the human.
   textures load again once it ends (`textures load as before`).
   On Wayland the rate out of sight follows the compositor
   (`window_hidden.rs`): once gaming mode is on, send the window to another
-  workspace or minimise it. About 3 s later the log says
+  workspace or minimise it. Within about a second the log says
   `window: hidden true`, and the loop falls from 5 to 2 frames a second,
   which shows as a drop of the viewer's processor use in `top`. Back in
   sight, the log says `window: the compositor draws the main window again`
@@ -13563,10 +13563,16 @@ What the inventory must show with these scenarios:
   toggle. Debug logging reports `audio: minimized mute true/false`
   (`RUST_LOG=info,aurora_viewer::app=debug`).
   On Wayland the window counts as minimized once the compositor has not
-  drawn it for 3 s (`window_hidden.rs`): minimize it, switch to another
+  drawn it for 1 s (`window_hidden.rs`): minimize it, switch to another
   workspace, or send it to a special workspace and hide that (Hyprland).
-  The log shows `window: the compositor stopped drawing the main window`,
-  then `window: hidden true, for the mute true`, and playback stops;
+  The log shows `window: the compositor stopped drawing the main window`
+  with the callback's wait and the content updates the compositor
+  discarded, then `window: hidden true, for the mute true`, and playback
+  stops; where the compositor gives presentation feedback (the start of the
+  log says `window: the compositor's presentation feedback is read too`),
+  three discarded updates bring it within a fraction of a second, else the
+  wait reaches 1 s. Just after the window appears, before the compositor
+  has drawn it once, nothing counts;
   showing the window again logs `window: the compositor draws the main
   window again` and playback comes back at once. With the screens asleep
   (DPMS) while the viewer has the focus, the first line comes but no

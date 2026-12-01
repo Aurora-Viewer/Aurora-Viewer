@@ -193,22 +193,27 @@ your desktop (GNOME, KDE and other GLib desktops read such paths).
 ## Mute when minimised
 
 The "Mute when minimised" option (Preferences, Sound and voice page) works
-on Wayland too, where the compositor does not tell a window that it is
-minimised. The viewer counts its window as minimised once the compositor
-has stopped drawing it for three seconds: minimised, on another workspace,
-or the screens asleep while the viewer does not have the focus (some
-compositors, such as GNOME's, also stop drawing a window that another one
-covers entirely). The sound comes back as soon as the compositor draws the
-window again.
+on Wayland too. Firestorm mutes only when its window is minimised, which
+Wayland does not report to a window; the viewer counts its window as not
+shown when the compositor stops drawing it: minimised, on another
+workspace, or the screens asleep while the viewer does not have the focus.
+Whether a window that another one covers entirely counts depends on the
+compositor: KWin keeps drawing it, GNOME (Mutter) and sway stop. The sound
+stops once no frame of the window has been drawn for about a second; where
+the compositor also reports what it does with each picture (presentation
+feedback), three pictures in a row that it discards stop it sooner, within
+a fraction of a second. The sound comes back as soon as the compositor
+draws the window again.
 
-It never does while the session is locked, as logind's `LockedHint` or a
-screen saver on the session bus tells it (`org.freedesktop.ScreenSaver`,
-held by KDE's screen locker and by hypridle, or GNOME Shell's): the sound
-stays on behind the lock screen on KDE, on GNOME and on Hyprland with
-hypridle. A screen saver that quits counts as unlocked, and one that comes
-back is asked again. A screen locker that tells neither (hyprlock started
-without hypridle, swaylock and the like) is not seen: there the sound stops
-three seconds after the screen locks, as for any window that is not drawn.
+The sound never stops this way while the session is locked, as logind's
+`LockedHint` or a screen saver on the session bus tells it
+(`org.freedesktop.ScreenSaver`, held by KDE's screen locker and by
+hypridle, or GNOME Shell's): the sound stays on behind the lock screen on
+KDE, on GNOME and on Hyprland with hypridle. A screen saver that quits
+counts as unlocked, and one that comes back is asked again. A screen locker
+that tells neither (hyprlock started without hypridle, swaylock and the
+like) is not seen: there the sound stops within about a second after the
+screen locks, as for any window that is not drawn.
 
 Under X11 the viewer reads the window manager's hidden state (X11 is not
 tested yet).
