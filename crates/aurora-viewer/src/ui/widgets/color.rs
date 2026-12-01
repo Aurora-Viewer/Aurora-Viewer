@@ -489,8 +489,9 @@ pub fn color_button(ui: &mut egui::Ui, p: &Palette, id_salt: impl egui::AsIdSalt
 /// slot takes its color, a right-click saves the current color there. The
 /// Legacy Viewer's swatches (LLColorSwatchCtrl, llcolorswatch.cpp) all open
 /// LLFloaterColorPicker, whose ColorPaletteEntry01..32 slots every swatch
-/// shares, the appearance editor's tints included (llfloatercolorpicker.cpp,
-/// originally LGPL 2.1). The caller compares `palette` before and after to
+/// shares, the appearance editor's tints included (llfloatercolorpicker.cpp).
+/// Only that behaviour is followed, no code is ported. The caller compares
+/// `palette` before and after to
 /// know when to save the settings.
 pub fn color_button_with_palette(
     ui: &mut egui::Ui,
