@@ -610,9 +610,29 @@ fn own_record(dir: &Path) -> bool {
 }
 
 /// A viewer stopped by Windows ending the session (shutdown, restart, sign
-/// out) did not crash: nothing to report.
+/// out) did not crash: nothing to report. A session marked `normal` with a
+/// fatal trace crashed after its end was marked, in the exit that follows
+/// (a graphics driver's own exit handlers on Linux): no watcher reads its
+/// exit code there, and the next start would delete it unseen. Linux only:
+/// on Windows the watcher has the exit code, and the stack overflow handler
+/// writes `native.txt` before a native handler may still recover.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
-    !dir.join("system-ending").exists() && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists())
+    !dir.join("system-ending").exists()
+        && (exit_code != 0
+            || dir.join("failed").exists()
+            || !dir.join("normal").exists()
+            || (cfg!(target_os = "linux") && fatal_trace(dir)))
+}
+
+/// The native crash handler's trace: on Linux a fatal signal writes it (a
+/// fatal out-of-memory abort too, as SIGABRT), and the process ends unless a
+/// handler installed before ours, which it hands the signal on to, recovers
+/// from it. Not `panic.txt`:
+/// a panic the session survives (a background thread's) writes it too; nor
+/// `oom.txt`: an allocation that fails without ending the process
+/// (`try_reserve`) writes it too.
+fn fatal_trace(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("native.txt")).is_ok_and(|m| m.len() > 0)
 }
 
 fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
@@ -649,8 +669,10 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             continue;
         }
         if !should_report(&dir, 0) {
-            // Closed normally, but its watcher could not start and remove
-            // it: nothing to report, and nobody else will ever clean it.
+            // Nothing to report (a normal close with no crash trace after
+            // it, or a system shutdown), and no watcher removed it: none
+            // outlives the viewer on Linux, and on Windows it could not
+            // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
@@ -1144,6 +1166,38 @@ mod tests {
         shown.clear();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A crash in the exit that follows the `normal` marker (a graphics
+    /// driver's own exit handlers, on Linux): the next launch reports it
+    /// instead of deleting it. The traces every session opens empty, a
+    /// panic the session survived and an allocation failure it handled
+    /// still make a clean close; so does any trace on Windows, whose
+    /// watcher has the exit code.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_after_the_normal_marker_is_reported_by_the_next_launch() {
+        let root = scratch_root();
+        let session = |trace: &str, text: &str| {
+            let dir = test_session(&root, std::process::id(), 1, &["normal"]);
+            for name in ["panic.txt", "native.txt", "oom.txt"] {
+                std::fs::write(dir.join(name), if name == trace { text } else { "" }).unwrap();
+            }
+            dir
+        };
+        let closed = session("", "");
+        let survived = session("panic.txt", "Rust panic: on a background thread\n");
+        let crashed = session("native.txt", "Native signal 11 (SIGSEGV)\n");
+        let handled = session("oom.txt", "Out of memory: 64 bytes\n");
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(shown, if linux { vec![crashed.clone()] } else { Vec::new() });
+        assert!(!closed.exists());
+        assert!(!survived.exists());
+        assert!(!handled.exists());
+        assert_eq!(crashed.exists(), linux);
         std::fs::remove_dir_all(root).unwrap();
     }
 
