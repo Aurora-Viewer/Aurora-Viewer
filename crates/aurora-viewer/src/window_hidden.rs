@@ -14,11 +14,19 @@
 //! present; the viewer never commits the surface itself. A callback the
 //! compositor has held for `UNANSWERED` makes the window not drawn:
 //! minimised, on another workspace, behind a lock screen, or its screen
-//! asleep; one that has the keyboard still counts as shown. The first
-//! answer draws it again. A loop that presents nothing hands the
-//! compositor no callback, and the window keeps its last state. A surface
-//! never answered yet (the window being mapped, when an answer can take
-//! most of a second) is not counted hidden.
+//! asleep; while the viewer has the focus (its window or one of its windows
+//! outside, `App::in_front`) it still counts as shown. The first answer
+//! draws it again. A loop that presents nothing hands the compositor no
+//! callback, and the window keeps its last state. A surface never answered
+//! yet (the window being mapped, when an answer can take most of a second)
+//! is not counted hidden.
+//!
+//! The compositor is asked nothing while no reader wants the state (the
+//! mute when minimised off and gaming mode off): no frame callback, no
+//! presentation feedback, no read of the screen's name or state, and the
+//! window reads as shown (`WindowHidden::stop`). Started again later, the
+//! watch knows nothing of the window, and nothing counts before the
+//! compositor's first answer, as for a window being mapped.
 //!
 //! Where the compositor offers presentation feedback (`wp_presentation`),
 //! the viewer also asks it, after each present, what became of the content
@@ -30,24 +38,28 @@
 //! some compositors answer the callbacks of a window they do not show about
 //! once a second (Smithay's throttle for windows out of sight, in
 //! cosmic-comp; the fallback timer of niri 26.04), and each answer would
-//! show it for a moment.
+//! show it for a moment. A compositor that leaves `PENDING` feedback
+//! unresolved counts as one without it until it resolves some
+//! (`presentation_read`): the answers show the window again, so that a
+//! window it shows is not kept muted for want of a word on its updates.
 //!
 //! Not drawn is not always hidden for the mute: a locked session
 //! (session_lock.rs) and a screen asleep or switched off stop the drawing
 //! too, and keep the sound. The cause is decided once, when the window
 //! stops being drawn (`Episode`): the session locked or the screen off, the
-//! sound stays; the screen lit, the window is hidden while it does not have
-//! the keyboard; the screen's state unknown, hidden only when the window
-//! lost the keyboard just before (`KEYBOARD_LOST`), as a minimise or a
-//! workspace switch moves the keyboard first. A lock or the screen off told
-//! soon after (`LATE`) still keeps the sound; once neither holds any more
-//! (the screen read lit, for `WAKE` if it read off, and unlocked for
-//! `UNANSWERED`), a window still not drawn is hidden, while an unknown
-//! reading keeps the sound. The cause is not checked again each frame: a
-//! lock would then bring back the sound of a window hidden before it. The
-//! screen is the one the window was last drawn on, its state the kernel's
-//! connector state (screen_power.rs); where that cannot be read, the
-//! keyboard alone tells.
+//! sound stays; the screen lit, the window is hidden while the viewer does
+//! not have the focus; the screen's state unknown, hidden only when the
+//! viewer lost the focus just before (`FOCUS_LOST`), as a minimise or a
+//! workspace switch moves the focus first. The focus moving between the
+//! main window and a window outside stays the viewer's: it is no loss. A
+//! lock or the screen off told soon after (`LATE`) still keeps the sound;
+//! once neither holds any more (the screen read lit, for `WAKE` if it read
+//! off, and unlocked for `UNANSWERED`), a window still not drawn is hidden,
+//! while an unknown reading keeps the sound. The cause is not checked again
+//! each frame: a lock would then bring back the sound of a window hidden
+//! before it. The screen is the one the window was last drawn on, its state
+//! the kernel's connector state (screen_power.rs); where that cannot be
+//! read, the focus alone tells.
 //!
 //! Off Wayland nothing changes: X11, Windows and macOS keep winit's
 //! `Window::is_minimized`. The value goes beside winit's
@@ -57,7 +69,11 @@
 //! not read for that reason: winit keeps it private, and a winit that
 //! reports it as `Occluded` (rust-windowing/winit#4709) feeds it in there
 //! once released.
+//!
+//! The decision is built on Linux, and in the tests on every system; off
+//! Linux the window's state is winit's alone.
 
+#[cfg(any(target_os = "linux", test))]
 use std::time::{Duration, Instant};
 
 use winit::event_loop::ActiveEventLoop;
@@ -71,7 +87,7 @@ use winit::window::Window;
 /// leaves the screen. Gaming mode's slowest loop (2 frames a second) still
 /// runs two frames within it after the present that starts the clock
 /// (`CARRIED`), and each frame reads the compositor's answers first.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const UNANSWERED: Duration = Duration::from_secs(1);
 
 /// The quicker way to a hidden window, where the compositor tells what it
@@ -81,21 +97,20 @@ const UNANSWERED: Duration = Duration::from_secs(1);
 /// callback answered within a frame; one that presents faster than its
 /// screen (Mailbox) has some updates discarded too, but within that frame
 /// and with others presented, which the two conditions leave aside.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const DISCARDED: Duration = Duration::from_millis(200);
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const DISCARDS: u16 = 3;
 
-/// How long before the window stops being drawn it may have lost the
-/// keyboard for a screen of unknown state to count as a hide. A hide by a
-/// keyboard shortcut moves the keyboard first: a workspace switch on
-/// Hyprland took it about 0.7 s before the window counted as not drawn.
-/// 5 s keeps a wide margin over that and over the 1 s of silence of a
-/// compositor without presentation feedback, while a screen that goes to
-/// sleep after an idle time finds the keyboard where it has been for
-/// minutes.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-const KEYBOARD_LOST: Duration = Duration::from_secs(5);
+/// How long before the window stops being drawn the viewer may have lost
+/// the focus for a screen of unknown state to count as a hide. A hide by a
+/// keyboard shortcut moves the focus first: a workspace switch on Hyprland
+/// took it about 0.7 s before the window counted as not drawn. 5 s keeps a
+/// wide margin over that and over the 1 s of silence of a compositor
+/// without presentation feedback, while a screen that goes to sleep after
+/// an idle time finds the focus where it has been for minutes.
+#[cfg(any(target_os = "linux", test))]
+const FOCUS_LOST: Duration = Duration::from_secs(5);
 
 /// How long after the window counts as not drawn a lock, or its screen read
 /// off, still keeps the sound. On Hyprland, after the command that turns
@@ -105,7 +120,7 @@ const KEYBOARD_LOST: Duration = Duration::from_secs(5);
 /// (one that stops drawing before it turns the screen off), and a screen
 /// locker can be told on the session bus after its lock screen is up. 2 s
 /// covers several times that gap.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const LATE: Duration = Duration::from_secs(2);
 
 /// How long the screen must read lit, after a reading said it off, before a
@@ -113,20 +128,20 @@ const LATE: Duration = Duration::from_secs(2);
 /// on as soon as the commit that wakes the screen starts, before its first
 /// frame is shown, and a monitor can take seconds to wake: 10 s leaves the
 /// compositor that time to draw the window again.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const WAKE: Duration = Duration::from_secs(10);
 
 /// How often the screen is read while a lock or the screen off keeps the
 /// sound of a window not drawn, past `LATE`: about once a second, a tenth
 /// of `WAKE`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const REREAD: Duration = Duration::from_secs(1);
 
 /// How often the screen is read in the `LATE` after the verdict: a screen
 /// turned off is seen within 0.1 s, in about 20 reads over the 2 s, where a
 /// read each frame would scan the connectors hundreds of times at a high
 /// refresh rate.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 const LATE_REREAD: Duration = Duration::from_millis(100);
 
 /// The renderer reports a present at most one frame late: the render
@@ -138,12 +153,29 @@ const LATE_REREAD: Duration = Duration::from_millis(100);
 /// it, the second is of a frame handed after it, whose commit carried the
 /// request; inline (`AURORA_RENDER_THREAD=0`) the reports come sooner, and
 /// the clock only starts later than it could.
+#[cfg(any(target_os = "linux", test))]
 const CARRIED: u8 = 2;
 
-/// What the frame callbacks, the presents, the keyboard and the session's
-/// lock say of the main window: the decision, apart from Wayland.
+/// Presentation feedback asked and not resolved at most: a compositor that
+/// keeps them unresolved gets no more until it resolves some.
+#[cfg(any(target_os = "linux", test))]
+const PENDING: usize = 8;
+
+/// Whether presentation feedback decides what shows the window
+/// (`Watch::presentation`): the compositor offers it (`bound`), and fewer
+/// than `PENDING` are left unresolved (`pending`). With the list full the
+/// compositor counts as one without it, and its answers to the callbacks
+/// show the window again: a compositor that stops resolving the feedback
+/// would otherwise keep a window it shows muted.
+#[cfg(any(target_os = "linux", test))]
+fn presentation_read(bound: bool, pending: usize) -> bool {
+    bound && pending < PENDING
+}
+
+/// What the frame callbacks, the presents, the focus and the session's lock
+/// say of the main window: the decision, apart from Wayland.
 #[derive(Debug, Default)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 struct Watch {
     /// The callback asked and not answered yet.
     asked: Option<Asked>,
@@ -154,13 +186,14 @@ struct Watch {
     /// that, while the window is mapped, a slow answer says nothing.
     drawn_once: bool,
     /// The compositor tells what it did with each content update
-    /// (`wp_presentation`): an answer no longer shows the window, an
-    /// update presented does.
+    /// (`wp_presentation`, `presentation_read`): an answer no longer shows
+    /// the window, an update presented does.
     presentation: bool,
-    /// The window had the keyboard at the last frame.
-    focused: bool,
-    /// When the window last lost the keyboard.
-    keyboard_lost: Option<Instant>,
+    /// The viewer had the focus at the last frame: its window or one of its
+    /// windows outside (`App::in_front`).
+    in_front: bool,
+    /// When the viewer last lost the focus.
+    focus_lost: Option<Instant>,
     /// The session is locked (session_lock.rs).
     locked: bool,
     /// When the last lock of the session ended.
@@ -175,7 +208,7 @@ struct Watch {
 /// drawn) until it is drawn again: what it does to the sound, decided once
 /// at the verdict, and what may change it.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 struct Episode {
     /// The verdict.
     since: Instant,
@@ -194,29 +227,29 @@ struct Episode {
 
 /// What a window not drawn does to the sound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 enum Sound {
     /// Hidden: the mute when minimised.
     Mutes,
     /// The session locked or the screen off: the sound stays, until
     /// neither holds any more.
     Excused,
-    /// The screen's state unknown and the keyboard not lost just before:
-    /// the sound stays until the window is drawn again.
+    /// The screen's state unknown and the focus not lost just before: the
+    /// sound stays until the window is drawn again.
     Kept,
 }
 
 /// What an episode decided, for the log (`told_line`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 enum Told {
-    /// At the verdict; `keyboard`, how long before it the window lost the
-    /// keyboard, within `KEYBOARD_LOST`.
+    /// At the verdict; `focus`, how long before it the viewer lost the
+    /// focus, within `FOCUS_LOST`.
     Verdict {
         sound: Sound,
         screen: Option<bool>,
         locked: bool,
-        keyboard: Option<Duration>,
+        focus: Option<Duration>,
     },
     /// A lock or the screen off, `after` the verdict, within `LATE`.
     Excused {
@@ -234,7 +267,7 @@ enum Told {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 struct Asked {
     /// When it was asked.
     since: Instant,
@@ -253,6 +286,7 @@ struct Asked {
 
 /// The main window for the two that read it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg(any(target_os = "linux", test))]
 struct State {
     /// Not shown: gaming mode's rate out of sight.
     hidden: bool,
@@ -261,18 +295,18 @@ struct State {
     muted: bool,
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 impl Episode {
     /// The window stopped being drawn at `now`: `locked`, the session is
     /// locked; `screen`, the window's screen lit, off or unknown;
-    /// `keyboard_lost`, when the window last lost the keyboard.
-    fn start(now: Instant, locked: bool, screen: Option<bool>, keyboard_lost: Option<Instant>) -> (Self, Told) {
-        let keyboard = keyboard_lost
+    /// `focus_lost`, when the viewer last lost the focus.
+    fn start(now: Instant, locked: bool, screen: Option<bool>, focus_lost: Option<Instant>) -> (Self, Told) {
+        let focus = focus_lost
             .map(|at| now.saturating_duration_since(at))
-            .filter(|ago| *ago <= KEYBOARD_LOST);
+            .filter(|ago| *ago <= FOCUS_LOST);
         let sound = if locked || screen == Some(false) {
             Sound::Excused
-        } else if screen == Some(true) || keyboard.is_some() {
+        } else if screen == Some(true) || focus.is_some() {
             Sound::Mutes
         } else {
             Sound::Kept
@@ -290,7 +324,7 @@ impl Episode {
             sound,
             screen,
             locked,
-            keyboard,
+            focus,
         };
         (episode, told)
     }
@@ -355,7 +389,7 @@ impl Episode {
     }
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 impl Watch {
     /// A callback was asked of the window at `now`. (The window's clock
     /// starts with the present that carries it, `presented`; `now` only
@@ -444,11 +478,12 @@ impl Watch {
         }
     }
 
-    /// Once a frame, after the compositor's answers are read: `focused`,
-    /// the window has the keyboard; `locked`, the session is locked;
-    /// `screen`, the window's screen lit, off or unknown, read only when
-    /// the episode needs it (`Episode::wants_screen`).
-    fn state(&mut self, now: Instant, focused: bool, locked: bool, screen: impl FnOnce() -> Option<bool>) -> State {
+    /// Once a frame, after the compositor's answers are read: `in_front`,
+    /// the viewer has the focus (`App::in_front`: its window or one of its
+    /// windows outside); `locked`, the session is locked; `screen`, the
+    /// window's screen lit, off or unknown, read only when the episode
+    /// needs it (`Episode::wants_screen`).
+    fn state(&mut self, now: Instant, in_front: bool, locked: bool, screen: impl FnOnce() -> Option<bool>) -> State {
         if self.drawn_once
             && let Some(asked) = self.asked
             && let Some(held) = asked.held
@@ -459,10 +494,10 @@ impl Watch {
                 self.undrawn = true;
             }
         }
-        if self.focused && !focused {
-            self.keyboard_lost = Some(now);
+        if self.in_front && !in_front {
+            self.focus_lost = Some(now);
         }
-        self.focused = focused;
+        self.in_front = in_front;
         if self.locked && !locked {
             self.unlocked = Some(now);
         }
@@ -474,11 +509,11 @@ impl Watch {
             let reading = episode.wants_screen(now).then(screen);
             self.told = episode.step(now, locked, self.unlocked, reading);
         } else {
-            let (episode, told) = Episode::start(now, locked, screen(), self.keyboard_lost);
+            let (episode, told) = Episode::start(now, locked, screen(), self.focus_lost);
             self.episode = Some(episode);
             self.told = Some(told);
         }
-        let hidden = self.undrawn && !focused;
+        let hidden = self.undrawn && !in_front;
         State {
             hidden,
             muted: hidden && self.episode.is_some_and(|episode| episode.sound == Sound::Mutes),
@@ -488,7 +523,7 @@ impl Watch {
 
 /// The log line of an episode's decision; `output`, the name of the screen
 /// the window was last drawn on.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(any(target_os = "linux", test))]
 fn told_line(told: Told, output: Option<&str>) -> String {
     let output = output.unwrap_or("(unnamed)");
     let screen = |screen: Option<bool>| match screen {
@@ -502,22 +537,22 @@ fn told_line(told: Told, output: Option<&str>) -> String {
             sound,
             screen: reading,
             locked,
-            keyboard,
+            focus,
         } => {
             let screen = screen(reading);
             match sound {
                 Sound::Excused if locked => format!("window: not drawn; {screen}, session locked: the sound stays"),
                 Sound::Excused => format!("window: not drawn; {screen}: the sound stays"),
-                Sound::Mutes => match keyboard.filter(|_| reading.is_none()) {
+                Sound::Mutes => match focus.filter(|_| reading.is_none()) {
                     Some(ago) => format!(
-                        "window: not drawn; {screen}, the keyboard lost {} before: hidden for the mute",
+                        "window: not drawn; {screen}, the viewer lost the focus {} before: hidden for the mute",
                         seconds(ago)
                     ),
                     None => format!("window: not drawn; {screen}: hidden for the mute"),
                 },
                 Sound::Kept => format!(
-                    "window: not drawn; {screen}, the keyboard not lost in the {} before: the sound stays until the window is drawn again",
-                    seconds(KEYBOARD_LOST)
+                    "window: not drawn; {screen}, the viewer did not lose the focus in the {} before: the sound stays until the window is drawn again",
+                    seconds(FOCUS_LOST)
                 ),
             }
         }
@@ -551,11 +586,16 @@ fn told_line(told: Told, output: Option<&str>) -> String {
 /// The main window as the compositor shows it, on Wayland.
 #[derive(Default)]
 pub(crate) struct WindowHidden {
-    watch: Watch,
-    state: State,
-    /// Wayland was looked for, once.
     #[cfg(target_os = "linux")]
-    started: bool,
+    watch: Watch,
+    #[cfg(target_os = "linux")]
+    state: State,
+    /// A Wayland session, found the first time a reader wanted the state
+    /// (`None` before): from then on the state is the compositor's, read as
+    /// shown while no reader wants it.
+    #[cfg(target_os = "linux")]
+    session: Option<bool>,
+    /// The compositor's answers, read while a reader wants them.
     #[cfg(target_os = "linux")]
     wayland: Option<imp::Wayland>,
     /// A present was reported since the last feedback was asked.
@@ -570,15 +610,28 @@ pub(crate) struct WindowHidden {
 
 impl WindowHidden {
     /// Once a frame, before the window's state is read: on a Wayland
-    /// session, reads the compositor's answers and asks the next callback
-    /// of `window`, the main one; `focused`, it has the keyboard; `locked`,
-    /// the session is locked (session_lock.rs), `None` while the lock is not
-    /// read: "Mute when minimized" off, or its follower not started yet.
-    pub fn frame(&mut self, event_loop: &ActiveEventLoop, window: &Window, focused: bool, locked: Option<bool>) {
+    /// session, while `wanted` (a reader wants the state: the mute when
+    /// minimised or gaming mode is on), reads the compositor's answers and
+    /// asks the next callback of `window`, the main one; `in_front`, the
+    /// viewer has the focus: its window or one of its windows outside
+    /// (`App::in_front`); `locked`, the session is locked (session_lock.rs),
+    /// `None` while the lock is not read: "Mute when minimized" off, or its
+    /// follower not started yet.
+    pub fn frame(&mut self, event_loop: &ActiveEventLoop, window: &Window, wanted: bool, in_front: bool, locked: Option<bool>) {
         #[cfg(target_os = "linux")]
         {
-            if !std::mem::replace(&mut self.started, true) {
+            if !wanted {
+                if self.wayland.is_some() {
+                    self.stop();
+                    log::info!(
+                        "window: the compositor's frame callbacks no longer read, neither the mute when minimized nor gaming mode is on: shown"
+                    );
+                }
+                return;
+            }
+            if self.wayland.is_none() && self.session != Some(false) {
                 self.wayland = imp::Wayland::new(event_loop);
+                self.session = Some(self.wayland.is_some());
                 if self.wayland.is_some() {
                     log::info!("window: shown or hidden as the compositor's frame callbacks tell (Wayland)");
                 }
@@ -605,7 +658,7 @@ impl WindowHidden {
             let output = self.output.as_deref();
             let state = self
                 .watch
-                .state(now, focused, locked.unwrap_or(false), || output.and_then(crate::screen_power::lit));
+                .state(now, in_front, locked.unwrap_or(false), || output.and_then(crate::screen_power::lit));
             if self.watch.undrawn != undrawn {
                 if self.watch.undrawn {
                     let (waited, discards) = self.watch.asked.map_or((Duration::ZERO, 0), |asked| {
@@ -630,7 +683,7 @@ impl WindowHidden {
                     None => "session lock not followed".to_owned(),
                 };
                 log::info!(
-                    "window: hidden {}, for the mute {} (keyboard {focused}, {lock})",
+                    "window: hidden {}, for the mute {} (viewer focused {in_front}, {lock})",
                     state.hidden,
                     state.muted
                 );
@@ -638,48 +691,62 @@ impl WindowHidden {
             self.state = state;
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (event_loop, window, focused, locked);
+        let _ = (event_loop, window, wanted, in_front, locked);
     }
 
-    /// The renderer's report of a frame (`RenderStats::presented`).
+    /// No reader wants the state any more: the compositor's answers stop
+    /// being read (the callback and the feedback asked go with the queue,
+    /// `imp::Wayland`'s drop), no screen is named or read, and the window
+    /// reads as shown. Started again, the watch knows nothing of the
+    /// window: nothing counts before the compositor's first answer.
+    #[cfg(target_os = "linux")]
+    fn stop(&mut self) {
+        self.wayland = None;
+        self.watch = Watch::default();
+        self.state = State::default();
+        self.presented_since = false;
+        self.output = None;
+    }
+
+    /// The renderer's report of a frame (`RenderStats::presented`): counted
+    /// only while the compositor's answers are read.
     pub fn presented(&mut self, presented: bool) {
-        if presented {
+        #[cfg(target_os = "linux")]
+        if presented && self.wayland.is_some() {
             self.watch.presented(Instant::now());
-            #[cfg(target_os = "linux")]
-            {
-                self.presented_since = true;
-            }
+            self.presented_since = true;
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = presented;
     }
 
-    /// The signal is on: a Wayland session, found at the first frame.
+    /// A Wayland session, found the first time a reader wanted the state:
+    /// the state is the compositor's, shown while no reader wants it.
+    #[cfg(target_os = "linux")]
     pub fn on_wayland(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return self.wayland.is_some();
-        #[cfg(not(target_os = "linux"))]
-        false
+        self.session == Some(true)
     }
 
     /// The main window minimised, as `Window::is_minimized` says it: on
-    /// Wayland, not drawn by the compositor and not holding the keyboard;
-    /// elsewhere winit's answer.
+    /// Wayland, not drawn by the compositor while the viewer does not have
+    /// the focus; elsewhere winit's answer.
     pub fn minimized(&self, window: &Window) -> Option<bool> {
+        #[cfg(target_os = "linux")]
         if self.on_wayland() {
-            Some(self.state.hidden)
-        } else {
-            window.is_minimized()
+            return Some(self.state.hidden);
         }
+        window.is_minimized()
     }
 
     /// `minimized` for the mute when minimised: on Wayland, only for a
     /// window not drawn from a cause that mutes (`Episode`), not for a
     /// locked session or a screen off at the time.
     pub fn minimized_for_mute(&self, window: &Window) -> Option<bool> {
+        #[cfg(target_os = "linux")]
         if self.on_wayland() {
-            Some(self.state.muted)
-        } else {
-            window.is_minimized()
+            return Some(self.state.muted);
         }
+        window.is_minimized()
     }
 
     /// At exit, with the windows: the queue goes before winit's event loop
@@ -702,12 +769,8 @@ mod imp {
 
     use std::time::Instant;
 
-    use super::Watch;
+    use super::{PENDING, Watch, presentation_read};
     use crate::wayland_queue::{Queue, surface};
-
-    /// Feedback asked and not resolved at most: a compositor that keeps
-    /// them unresolved gets no more until it resolves some.
-    const PENDING: usize = 8;
 
     /// What the compositor told our objects.
     #[derive(Default)]
@@ -755,7 +818,13 @@ mod imp {
             if let Err(e) = self.queue.pump(&mut self.seen) {
                 log::debug!("window: an event of the compositor was not read: {e}");
             }
-            watch.presentation = self.seen.presentation.is_some();
+            let presentation = presentation_read(self.seen.presentation.is_some(), self.seen.pending.len());
+            if watch.presentation && !presentation {
+                log::debug!(
+                    "window: {PENDING} presentation feedback left unresolved: the frame callbacks' answers show the window again until the compositor resolves some"
+                );
+            }
+            watch.presentation = presentation;
             // (the feedback of the callback asked counts, before its answer;
             // an earlier one only when presented)
             for (request, presented) in std::mem::take(&mut self.seen.updates) {
@@ -1020,15 +1089,42 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_keeps_the_window_shown() {
-        // not drawn on a lit screen, the keyboard in the window
+    fn the_focus_keeps_the_window_shown() {
+        // not drawn on a lit screen, the focus in the viewer
         let start = Instant::now();
         let mut watch = drawn();
         held(&mut watch, start);
         assert_eq!(watch.state(at(start, U + 2000), true, false, LIT), State::default());
         let state = watch.state(at(start, U + 2010), false, false, LIT);
-        assert!(state.hidden && state.muted, "another program took the keyboard");
+        assert!(state.hidden && state.muted, "another program took the focus");
         assert!(!watch.state(at(start, U + 2020), true, false, LIT).hidden, "back in it");
+    }
+
+    #[test]
+    fn a_window_outside_with_the_focus_is_the_viewer_in_front() {
+        // the focus moves from the main window to a window outside
+        // (`App::in_front`), then the main window is not drawn (that
+        // window covers it): neither hidden nor a focus loss
+        let front = crate::outside::in_front;
+        let start = Instant::now();
+        let mut watch = drawn();
+        watch.state(start, front(true, false), false, UNKNOWN);
+        watch.state(at(start, 100), front(false, true), false, UNKNOWN);
+        let t0 = verdict(&mut watch, at(start, 200));
+        assert_eq!(watch.state(t0, front(false, true), false, UNKNOWN), State::default());
+        // another program takes the focus: hidden, and the screen's state
+        // unknown, the sound stays (the viewer had not lost the focus
+        // before the verdict)
+        let state = watch.state(at(t0, 1000), front(false, false), false, UNKNOWN);
+        assert!(state.hidden && !state.muted);
+        // the window outside loses the focus to another program just before
+        // the verdict: that is the viewer's loss, and it mutes
+        let mut watch = drawn();
+        watch.state(start, front(false, true), false, UNKNOWN);
+        watch.state(at(start, 100), front(false, false), false, UNKNOWN);
+        let t0 = verdict(&mut watch, at(start, 200));
+        let state = watch.state(t0, front(false, false), false, UNKNOWN);
+        assert!(state.hidden && state.muted);
     }
 
     #[test]
@@ -1099,8 +1195,8 @@ mod tests {
 
     #[test]
     fn a_screen_off_or_unplugged_at_onset_never_mutes() {
-        // the screens asleep, the keyboard lost as they went (another
-        // program took it); an unplugged screen reads off too
+        // the screens asleep, the focus lost as they went (another program
+        // took it); an unplugged screen reads off too
         let start = Instant::now();
         let mut watch = drawn();
         watch.state(start, true, false, OFF);
@@ -1179,23 +1275,23 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_screen_mutes_only_after_a_keyboard_loss() {
+    fn an_unknown_screen_mutes_only_after_a_focus_loss() {
         let start = Instant::now();
-        let lost = KEYBOARD_LOST.as_millis() as u64;
+        let lost = FOCUS_LOST.as_millis() as u64;
         for (before, mutes) in [(700, true), (lost - 100, true), (lost + 100, false)] {
             let mut watch = drawn();
             watch.state(start, true, false, UNKNOWN);
-            // the verdict at 10 s, the keyboard lost `before` ms earlier
+            // the verdict at 10 s, the focus lost `before` ms earlier
             let t0 = verdict(&mut watch, at(start, 10_000 - U - 20));
             assert_eq!(t0, at(start, 10_000));
             watch.state(at(start, 10_000 - before), false, false, UNKNOWN);
             assert_eq!(
                 watch.state(t0, false, false, UNKNOWN).muted,
                 mutes,
-                "the keyboard lost {before} ms before"
+                "the focus lost {before} ms before"
             );
         }
-        // never had the keyboard
+        // never had the focus
         let mut watch = drawn();
         let t0 = verdict(&mut watch, start);
         assert!(!watch.state(t0, false, false, UNKNOWN).muted);
@@ -1208,7 +1304,7 @@ mod tests {
         let t0 = verdict(&mut watch, start);
         let state = watch.state(t0, false, false, UNKNOWN);
         assert!(state.hidden && !state.muted);
-        // lit, locked and unlocked, the keyboard lost: the sound stays
+        // lit, locked and unlocked, the focus lost: the sound stays
         for ms in (100..60_000).step_by(100) {
             let locked = (10_000..20_000).contains(&ms);
             let focused = (30_000..31_000).contains(&ms);
@@ -1317,7 +1413,7 @@ mod tests {
             sound: Sound::Excused,
             screen: Some(false),
             locked: false,
-            keyboard: None,
+            focus: None,
         };
         assert_eq!(
             told_line(off, Some("DP-3")),
@@ -1327,22 +1423,38 @@ mod tests {
             sound: Sound::Mutes,
             screen: Some(true),
             locked: false,
-            keyboard: Some(Duration::from_millis(700)),
+            focus: Some(Duration::from_millis(700)),
         };
         assert_eq!(
             told_line(lit, Some("DP-3")),
             "window: not drawn; screen DP-3 lit (kernel connector state): hidden for the mute"
         );
-        let keyboard = Told::Verdict {
+        let focus = Told::Verdict {
             sound: Sound::Mutes,
             screen: None,
             locked: false,
-            keyboard: Some(Duration::from_millis(700)),
+            focus: Some(Duration::from_millis(700)),
         };
         assert_eq!(
-            told_line(keyboard, None),
-            "window: not drawn; screen (unnamed) state unknown, the keyboard lost 0.7 s before: hidden for the mute"
+            told_line(focus, None),
+            "window: not drawn; screen (unnamed) state unknown, the viewer lost the focus 0.7 s before: hidden for the mute"
         );
+    }
+
+    #[test]
+    fn each_decision_is_told_once() {
+        // the frame that decides it, for the log, and none after
+        let start = Instant::now();
+        let mut watch = drawn();
+        let t0 = verdict(&mut watch, start);
+        watch.state(t0, false, false, LIT);
+        assert!(matches!(watch.told, Some(Told::Verdict { sound: Sound::Mutes, .. })));
+        watch.state(at(t0, 100), false, false, LIT);
+        assert_eq!(watch.told, None);
+        watch.state(at(t0, 200), false, false, OFF);
+        assert!(matches!(watch.told, Some(Told::Excused { .. })), "the screen read off");
+        watch.state(at(t0, 300), false, false, OFF);
+        assert_eq!(watch.told, None);
     }
 
     #[test]
@@ -1402,7 +1514,7 @@ mod tests {
         assert!(!watch.state(at(start, 20 + short - 1), false, false, LIT).hidden);
         let state = watch.state(at(start, 20 + short), false, false, LIT);
         assert!(state.hidden && state.muted, "long before the 1 s of silence");
-        // the keyboard and the lock still say no
+        // the focus and the lock still say no
         assert!(!watch.state(at(start, 20 + short), true, false, LIT).hidden);
         assert!(!watch.state(at(start, 20 + short + 1), false, true, LIT).muted);
     }
@@ -1454,6 +1566,33 @@ mod tests {
     }
 
     #[test]
+    fn feedback_left_unresolved_lets_the_answers_show_the_window() {
+        assert!(presentation_read(true, 0));
+        assert!(presentation_read(true, PENDING - 1));
+        assert!(!presentation_read(true, PENDING), "the list full: as without it");
+        assert!(!presentation_read(false, 0));
+        // hidden, with feedback: an answer alone keeps it hidden
+        let start = Instant::now();
+        let mut watch = drawn_with_feedback();
+        held(&mut watch, start);
+        assert!(watch.state(at(start, U + 20), false, false, LIT).hidden);
+        watch.answered();
+        assert!(watch.state(at(start, U + 30), false, false, LIT).hidden);
+        // back in sight, the compositor resolving none of the feedback: once
+        // the list is full, the next answer shows the window
+        held(&mut watch, at(start, U + 30));
+        watch.presentation = presentation_read(true, PENDING);
+        watch.answered();
+        assert_eq!(watch.state(at(start, U + 60), false, false, LIT), State::default());
+        // some resolved: only a presented update shows it again
+        watch.presentation = presentation_read(true, PENDING - 1);
+        held(&mut watch, at(start, U + 60));
+        assert!(watch.state(at(start, 2 * U + 80), false, false, LIT).hidden);
+        watch.answered();
+        assert!(watch.state(at(start, 2 * U + 90), false, false, LIT).hidden);
+    }
+
+    #[test]
     fn without_presentation_feedback_the_silence_alone_counts() {
         let start = Instant::now();
         let mut watch = drawn();
@@ -1502,6 +1641,36 @@ mod tests {
         assert!(
             !watch.state(at(start, 10 * U), false, false, LIT).hidden,
             "one present, not yet carried"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_stopped_watch_reads_shown_and_starts_again_from_nothing() {
+        let start = Instant::now();
+        let mut hidden = WindowHidden {
+            session: Some(true),
+            watch: drawn(),
+            ..WindowHidden::default()
+        };
+        held(&mut hidden.watch, start);
+        hidden.state = hidden.watch.state(at(start, U + 20), false, false, LIT);
+        assert!(hidden.state.muted);
+        // neither the mute nor gaming mode wants it any more
+        hidden.stop();
+        assert!(hidden.on_wayland(), "still the compositor's view");
+        assert_eq!(hidden.state, State::default(), "read as shown");
+        hidden.presented(true);
+        assert!(!hidden.presented_since, "no present counted while stopped");
+        // started again while the window is hidden: no answer comes, and
+        // nothing counts before the first
+        held(&mut hidden.watch, at(start, 10 * U));
+        assert!(!hidden.watch.state(at(start, 20 * U), false, false, LIT).hidden);
+        hidden.watch.answered();
+        held(&mut hidden.watch, at(start, 20 * U));
+        assert!(
+            hidden.watch.state(at(start, 21 * U + 20), false, false, LIT).hidden,
+            "drawn once since the start, then not"
         );
     }
 }

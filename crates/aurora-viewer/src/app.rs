@@ -7899,11 +7899,13 @@ impl App {
     /// frame and when the window's size changes, frames being rare while it
     /// is minimised. Wayland tells no window that it is minimised: there
     /// the window counts as minimised while the compositor does not draw it
-    /// and it does not have the keyboard, from a cause that mutes
-    /// (window_hidden.rs): not a locked session, nor its screen asleep or
-    /// switched off, which keep the sound as in Firestorm. That is also on
-    /// another workspace, where Firestorm, which follows a minimise only
-    /// (LLViewerWindow::handleActivate), keeps the sound.
+    /// and the viewer (its window or a window outside) does not have the
+    /// focus, from a cause that mutes (window_hidden.rs): not a locked
+    /// session, nor its screen asleep or switched off, which keep the
+    /// sound. Firestorm mutes on a minimise only
+    /// (LLViewerWindow::handleActivate): with a lock or the screens asleep
+    /// what it does depends on whether the system minimises its window,
+    /// and on another workspace, where this mutes, it keeps the sound.
     fn sync_minimized_mute(&mut self) {
         let minimized = self
             .gfx
@@ -11611,13 +11613,19 @@ impl App {
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
         let locked = self.session_locked();
+        // the window's state on Wayland has two readers, the mute when
+        // minimised and gaming mode's rate out of sight: while both are off
+        // the compositor is asked nothing (window_hidden.rs)
+        let wanted = self.settings.audio.mute_when_minimized || self.gaming_mode.on;
+        let in_front = self.in_front();
         // the input this frame reads came with the events just handled: its
         // time to the screen starts here (Performance › latency, pacing.rs)
         if let Some(g) = &mut self.gfx {
             g.renderer.mark_input(Instant::now());
             self.vr_focused = g.renderer.vr_focused();
-            // the compositor's answers, on Wayland (window_hidden.rs)
-            self.window_hidden.frame(event_loop, &g.window, self.focused, locked);
+            // the compositor's answers, on Wayland (window_hidden.rs); the
+            // focus in a window outside is the viewer's too
+            self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)

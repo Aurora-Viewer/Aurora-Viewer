@@ -13528,7 +13528,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_SOUND_REVERB=1`, `room` or `hall` | A clapper above our avatar, a small room and a large hall to walk into (or to start in), for the reverb of the surroundings; its estimate in the log |
 | `AURORA_SOUND_REVERB=0` or `1` | "Reverb from the surroundings" forced off or on for this launch, without saving it |
 | `AURORA_DEMO_MINIMIZED_MUTE=1\|off` | Force mute when minimized on or off for an offline run |
-| `AURORA_SCREEN_STATE=0` | Wayland: the screens' power state not read for the mute when minimized, the keyboard alone telling a hidden window from screens asleep |
+| `AURORA_SCREEN_STATE=0` | Wayland: the screens' power state not read for the mute when minimized, the focus alone telling a hidden window from screens asleep |
 | `AURORA_DEMO_SOUND_EXPLORER=1\|all\|blacklist\|blacklist-ignored\|avatar-menu\|avatar-menu-mixed\|avatar-menu-pie` | Sound Explorer, separate blacklist categories, ignored objects or avatar sound-category switches |
 | `AURORA_DEMO_ANIMATION_EXPLORER=1\|blacklist` | Animation explorer with a stand-in preview, or a blacklisted animation |
 | `AURORA_DEMO_WIND=<x>,<y>[,fly]` | Uniform region wind for the wind sound; `fly`: arrive flying |
@@ -13565,15 +13565,16 @@ What the inventory must show with these scenarios:
   (`RUST_LOG=info,aurora_viewer::app=debug`).
   On Wayland the window counts as minimized once the compositor has not
   drawn it for 1 s (`window_hidden.rs`) on a lit screen while the viewer
-  does not have the focus: minimize it, switch to another workspace, or
+  does not have the focus (neither its window nor a window outside has
+  it): minimize it, switch to another workspace, or
   send it to a special workspace and hide that (Hyprland). The log shows
   `window: the compositor stopped drawing the main window` with the
   callback's wait and the content updates the compositor discarded, then
   `window: not drawn; screen DP-3 lit (kernel connector state): hidden for
   the mute` (the screen the window was on) and `window: hidden true, for
   the mute true`, and playback stops; where the compositor gives
-  presentation feedback (the start of the log says `window: the
-  compositor's presentation feedback is read too`), three discarded
+  presentation feedback (the log says `window: the compositor's
+  presentation feedback is read too` as the signal starts), three discarded
   updates bring it within a fraction of a second, else the wait reaches 1
   s. Just after the window appears, before the compositor has drawn it
   once, nothing counts; showing the window again logs `window: the
@@ -13586,17 +13587,21 @@ What the inventory must show with these scenarios:
   hidden for the mute, the sound stays`; a window still not drawn once the
   screen has read lit for 10 s logs `window: still not drawn; ...: hidden
   for the mute`. A screen of unknown state logs `state unknown` and counts
-  as hidden only when the window lost the keyboard in the 5 s before
+  as hidden only when the viewer lost the focus in the 5 s before
   (`AURORA_SCREEN_STATE=0` below). A locked session logs `session lock:
   locked` with the source that told it (`logind's LockedHint`,
-  `org.freedesktop.ScreenSaver` for KDE and hypridle,
-  `org.gnome.Shell.ScreenShield` for GNOME), `window: not drawn; ...,
-  session locked: the sound stays` and `for the mute false`: playback goes
-  on behind the lock screen; still not drawn 1 s after the unlock, the
-  window is hidden again. A viewer muted on another workspace before the
-  lock stays muted. `window: shown or hidden as the compositor's frame
-  callbacks tell (Wayland)` at the start says the signal is on; X11
-  (XWayland) keeps the window manager's minimized state.
+  `org.freedesktop.ScreenSaver` for KDE and hypridle, as seen with
+  hypridle 0.1.8, `org.gnome.Shell.ScreenShield` for GNOME), `window: not
+  drawn; ..., session locked: the sound stays` and `for the mute false`:
+  playback goes on behind the lock screen; still not drawn 1 s after the
+  unlock, the window is hidden again. A viewer muted on another workspace
+  before the lock stays muted. `window: shown or hidden as the
+  compositor's frame callbacks tell (Wayland)` says the signal is on, from
+  the first frame the mute when minimized or gaming mode is on; while both
+  are off the compositor is asked nothing and the window reads as shown
+  (`window: the compositor's frame callbacks no longer read` once they
+  both turn off). X11 (XWayland) keeps the window manager's minimized
+  state.
 
 - **`AURORA_SCREEN_STATE=0`** (Wayland): when the compositor stops drawing
   the window, the mute when minimized reads the kernel's state of the
@@ -13608,11 +13613,11 @@ What the inventory must show with these scenarios:
   not keep `enabled` current, a sandbox without `/sys`, a nested or remote
   session). The first time the window stops being drawn the log says
   `screen state: not read (AURORA_SCREEN_STATE=0)`, the decision lines say
-  `state unknown`, and the window counts as hidden only when it lost the
-  keyboard in the 5 s before. With `AURORA_DEMO_MINIMIZED_MUTE=1
+  `state unknown`, and the window counts as hidden only when the viewer
+  lost the focus in the 5 s before. With `AURORA_DEMO_MINIMIZED_MUTE=1
   AURORA_DEMO_SOUND=1`, check that fallback: a workspace switch by a
   shortcut still stops playback; the screens turned off while another
-  program has had the keyboard for more than 5 s keep it going.
+  program has had the focus for more than 5 s keep it going.
 
 - **`AURORA_DEMO_VOICE`**: `speaking` animates the outline of our own name
   tag and of the other avatar's with realistic synthetic levels (0.35 to

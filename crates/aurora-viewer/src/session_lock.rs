@@ -5,17 +5,19 @@
 //!   viewer's own or else the user's display session), which GNOME Shell
 //!   sets while its lock screen is up;
 //! - a screen saver active on the session bus: the freedesktop one
-//!   (`org.freedesktop.ScreenSaver`, held by KDE's screen locker and by
-//!   hypridle) and GNOME Shell's (the interface `org.gnome.ScreenSaver`, on
-//!   the bus name `org.gnome.Shell.ScreenShield`): `GetActive` first, then
-//!   each `ActiveChanged`.
+//!   (`org.freedesktop.ScreenSaver`, held by KDE's screen locker and, as
+//!   seen with hypridle 0.1.8, by hypridle) and GNOME Shell's (the
+//!   interface `org.gnome.ScreenSaver`, on the bus name
+//!   `org.gnome.Shell.ScreenShield`): `GetActive` first, then each
+//!   `ActiveChanged`.
 //!
 //! Both kinds are followed because neither covers every desktop: hyprlock
 //! locks through ext-session-lock and sets no `LockedHint`, and hypridle,
-//! which starts it, reports the lock only as the freedesktop screen saver.
-//! A source that is missing (no logind, no screen saver on the bus) never
-//! counts. One thread of its own (`session-lock`) follows them all: nothing
-//! waits on a bus in the frame. Linux only.
+//! which starts it, reports the lock only as the freedesktop screen saver
+//! (as seen with hypridle 0.1.8). A source that is missing (no logind, no
+//! screen saver on the bus) never counts. One thread of its own
+//! (`session-lock`) follows them all: nothing waits on a bus in the frame.
+//! Linux only.
 //!
 //! On Wayland a locked screen hides every window as a minimise does
 //! (window_hidden.rs): the mute when minimised waits the lock out, as on
@@ -284,7 +286,8 @@ mod tests {
         let mut sources = Sources::default();
         assert!(!sources.locked());
         assert_eq!(sources.said(Source::Saver(0), false), None, "nothing changed");
-        // hyprlock: only the freedesktop screen saver (hypridle) says it
+        // hyprlock: only the freedesktop screen saver (hypridle, as seen
+        // with 0.1.8) says it
         assert_eq!(sources.said(Source::Saver(0), true), Some(true));
         assert_eq!(sources.said(Source::Saver(0), false), Some(false));
         // GNOME: logind and its own screen saver, in either order
@@ -357,14 +360,21 @@ mod tests {
         }
     }
 
-    /// The next value, or None after a second.
-    async fn next_within<S: futures_lite::Stream<Item = bool> + Unpin>(said: &mut S) -> Option<bool> {
+    /// The next value, or None after `wait`.
+    async fn within<S: futures_lite::Stream<Item = bool> + Unpin>(said: &mut S, wait: std::time::Duration) -> Option<bool> {
         use futures_lite::StreamExt;
         futures_lite::future::race(said.next(), async {
-            async_io::Timer::after(std::time::Duration::from_secs(1)).await;
+            async_io::Timer::after(wait).await;
             None
         })
         .await
+    }
+
+    /// The next value of a step that expects one, or None after 5 s: the
+    /// test binary runs thousands of tests at once, and a bus round trip
+    /// can wait its turn for well over a second.
+    async fn next_within<S: futures_lite::Stream<Item = bool> + Unpin>(said: &mut S) -> Option<bool> {
+        within(said, std::time::Duration::from_secs(5)).await
     }
 
     #[test]
@@ -401,7 +411,9 @@ mod tests {
                 interface: "org.example.NoScreenSaver",
             };
             let mut nothing = Box::pin(bus::screen_saver(&client, &missing).await?);
-            assert_eq!(next_within(&mut nothing).await, None, "a missing screen saver never counts");
+            // (a step that expects silence waits 1 s)
+            let silence = within(&mut nothing, std::time::Duration::from_secs(1)).await;
+            assert_eq!(silence, None, "a missing screen saver never counts");
             zbus::Result::Ok(())
         })
         .expect("the test bus answers");

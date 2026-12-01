@@ -2,7 +2,7 @@
 //! the screen's connector. Read on Wayland by the window's state
 //! (window_hidden.rs) once the compositor stops drawing the main window:
 //! a screen asleep or switched off keeps the sound, a window not drawn on a
-//! lit screen is hidden while it does not have the keyboard.
+//! lit screen is hidden while the viewer does not have the focus.
 //!
 //! No Wayland protocol open to ordinary clients reports an output's power
 //! state. wlroots' output power management (`zwlr_output_power_v1`)
@@ -20,22 +20,24 @@
 //! probe of the screen: a read costs a small file read.
 //!
 //! The connector is found by the name of the window's Wayland output, the
-//! kernel's on most compositors; Mutter names an `HDMI-A` connector
-//! `HDMI-<n>`, which is matched to `HDMI-A-<n>`. The kernel numbers the
-//! connectors of each type across all the cards of the system (one counter
-//! per type, drm_connector.c, `connector_type_id`), so a name finds one
-//! connector whichever card has it: with two cards, one can hold `DP-4`,
-//! `DP-5` and `HDMI-A-2`, the other `DP-1` to `DP-3` and `HDMI-A-1`.
-//! `disconnected` (a screen switched off at its button that drops its link
-//! reads so) or `dpms` not `On`: off. `dpms` `On` and enabled: lit, the
-//! status `connected` or `unknown`. Anything else is unknown: a status
-//! the kernel does not print today, a driver that does not keep `enabled`
-//! current (it reads `disabled` with the screen lit), a sandbox without
-//! `/sys`, a nested or remote session whose output is no connector, a read
-//! that fails. An unknown screen
-//! leaves the decision to the keyboard (window_hidden.rs): this module can
-//! be dropped, its one call returning `None`, with no other change.
-//! `AURORA_SCREEN_STATE=0` does that for one launch.
+//! kernel's on most compositors, though the protocol does not promise that
+//! (wayland.xml, `wl_output.name`: no convention for its contents), so a
+//! name that matches no connector reads unknown; Mutter names an `HDMI-A`
+//! connector `HDMI-<n>`, which is matched to `HDMI-A-<n>`. The kernel
+//! numbers the connectors of each type across all the cards of the system
+//! (one counter per type, drm_connector.c, `connector_type_id`), so a name
+//! finds one connector whichever card has it: with two cards, one can hold
+//! `DP-4`, `DP-5` and `HDMI-A-2`, the other `DP-1` to `DP-3` and
+//! `HDMI-A-1`. `disconnected` (a screen switched off at its button that
+//! drops its link reads so) or `dpms` not `On`: off. `dpms` `On` and
+//! enabled: lit, the status `connected` or `unknown`. Anything else is
+//! unknown: a status the kernel does not print today, a driver that does
+//! not keep `enabled` current (it reads `disabled` with the screen lit), a
+//! sandbox without `/sys`, a nested or remote session whose output is no
+//! connector, a read that fails. An unknown screen leaves the decision to
+//! the focus (window_hidden.rs): this module can be dropped, its one call
+//! returning `None`, with no other change. `AURORA_SCREEN_STATE=0` does
+//! that for one launch.
 
 use std::path::Path;
 
@@ -47,7 +49,7 @@ pub fn lit(output: &str) -> Option<bool> {
     let not_read = *NOT_READ.get_or_init(|| {
         let not_read = std::env::var("AURORA_SCREEN_STATE").is_ok_and(|v| v.trim() == "0");
         if not_read {
-            log::info!("screen state: not read (AURORA_SCREEN_STATE=0), the keyboard alone tells a hidden window from a screen asleep");
+            log::info!("screen state: not read (AURORA_SCREEN_STATE=0), the focus alone tells a hidden window from a screen asleep");
         }
         not_read
     });
