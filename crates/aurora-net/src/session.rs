@@ -5177,6 +5177,8 @@ impl Session<'_> {
                     camera_eye: st.camera_eye_offset,
                     camera_at: st.camera_at_offset,
                     force_mouselook: st.force_mouselook,
+                    auto_pilot: st.auto_pilot,
+                    sit_rotation: st.sit_rotation,
                 },
             );
             if m.sit_transform.auto_pilot {

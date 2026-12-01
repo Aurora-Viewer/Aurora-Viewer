@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/lldrawable.cpp, newview/lldrawable.h, newview/lldrawpoolalpha.cpp,
-//   newview/lldrawpoolalpha.h, newview/llviewerdisplay.cpp,
+//   newview/lldrawpoolalpha.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/llviewerdisplay.cpp,
 //   newview/llviewertexture.cpp, newview/llviewerwindow.cpp,
 //   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
 //   newview/llvoavatarself.h, newview/llvovolume.cpp, newview/llvovolume.h
@@ -144,7 +145,9 @@ impl Scene {
                         _ => {}
                     }
                 }
-                if super::face_pattern::has_face(&self.selection_faces, idx, face.te_index) {
+                if super::face_pattern::has_face(&self.selection_faces, idx, face.te_index)
+                    || (self.give_marks.1.contains(&idx) && face.pass != Pass::Hidden)
+                {
                     self.lists.hud_select_faces.push(face.cmd);
                 }
                 if super::face_pattern::has_face(&self.pattern_faces, idx, face.te_index) {
@@ -205,6 +208,17 @@ impl Scene {
             .map(|(idx, _, _)| idx)
     }
 
+    /// Inventory carried over our HUDs (LLToolDragAndDrop::dragOrDrop3D): the
+    /// prim seen under the pointer takes the drop, its transparent parts let
+    /// it through to the world. CLICK_ACTION_IGNORE prims count too, where
+    /// Firestorm passes them unless the build window is open: the click
+    /// action does not decide what a drop lands on (as `inventory_surface`),
+    /// and a drop on a HUD must not go to the object behind it.
+    pub fn hud_drop_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3)> {
+        self.hud_pick_impl(world, cursor, self.debug_alpha.is_some(), true, picking::FacePick::HudDrop)
+            .map(|(idx, point, _)| (idx, point))
+    }
+
     /// Editing and right-click selection also reach CLICK_ACTION_IGNORE
     /// prims, as LLViewerWindow::cursorIntersect does in build mode.
     pub fn hud_edit_pick(&self, world: &World, cursor: (f32, f32)) -> Option<(usize, Vec3, (Vec3, Vec3))> {
@@ -239,7 +253,10 @@ impl Scene {
                 || g.owner_avatar != Some(own)
                 || world.concealed(idx)
                 || (!include_hidden
-                    && !matches!(mode, picking::FacePick::Surface | picking::FacePick::HudClick)
+                    && !matches!(
+                        mode,
+                        picking::FacePick::Surface | picking::FacePick::HudClick | picking::FacePick::HudDrop
+                    )
                     && g.faces.iter().all(|f| f.pass == Pass::Hidden))
                 || (!include_ignored && o.click_action == crate::interaction::code::IGNORE)
                 || !picking::ray_may_hit(g, ray)
