@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/lldate.cpp, llcommon/llfile.cpp, llcommon/llfile.h,
+//   llcommon/llsdjson.cpp, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llpreviewscript.cpp,
+//   newview/llscripteditorws.cpp, newview/llstartup.cpp, newview/llstartup.h,
+//   newview/llsyntaxid.cpp
+//     Copyright (C) 2010-2025, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The external script editor sync, on the viewer's side: the local
 //! WebSocket server of `aurora_editor_sync` started for the scripts the
 //! user sends to the external editor, the scripts an editor may follow,

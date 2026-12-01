@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The field of a conversation in Aurora's workspace: who is typing above
 //! it, then a wide box with the emoji, the volume of the nearby chat (a
 //! menu of whisper, say, shout, kept at every width: the Shout and Whisper
@@ -173,6 +186,13 @@ pub(super) fn show(
                     // the box as it grows (human request of 2026-11-15)
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        // the recent emojis' arrow, before the emoji button
+                        // (`emoji::recent`): up shows the row, down hides it
+                        let (arrow, tip) = st.recent_emojis.arrow();
+                        if box_button(ui, p, arrow, tip, false).clicked() {
+                            st.recent_emojis.ask_toggle();
+                            st.conv_focus_request = true;
+                        }
                         let b = box_button(ui, p, "mood-smile-filled", aurora_i18n::tr!("ui-chat-emoji"), st.emoji_open);
                         emoji_btn = Some(b.rect);
                         if b.clicked() {
@@ -292,7 +312,9 @@ pub(super) fn show(
                                 st.recent_emojis.toggle_favorite(c);
                             }
                             if let Some(c) = picked.chosen {
-                                draft.push(c);
+                                // at the caret, which follows it (chat.rs,
+                                // the Legacy style, does the same)
+                                crate::ui::emoji::recent::place(ui.ctx(), conv_input, &mut draft, c);
                                 close = !ui.input(|i| i.modifiers.shift);
                             }
                             close |= picked.escape;

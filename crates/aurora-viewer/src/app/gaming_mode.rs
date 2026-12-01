@@ -17,8 +17,11 @@
 //! VR alone the same way).
 //!
 //! Memory goes back too, so that the game gets it: the textures' video
-//! memory as from a minimised window (`Textures::set_stepped_back`, within
-//! a second; the 3D targets already shrink with the pause), and
+//! memory a second in, at the next computation of the textures' wants
+//! (every 30 frames), every texture to its last level and the avatars'
+//! bakes too, which a minimised window keeps (`Textures::set_stepped_back`,
+//! #4155; the 3D targets already shrink with the pause; a photo taken then
+//! waits for them to load again, `Textures::wants_dropped`), and
 //! `RELEASE_AFTER` into it the decoded sounds nothing plays, the pages the
 //! allocator holds free and the process's working set (`release_memory`).
 //! Everything comes back from the disk cache once it ends, the textures

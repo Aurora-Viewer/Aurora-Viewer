@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsareasearch.cpp, newview/fsareasearch.h
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Prepared, virtualized results. Text normalization and ordering run in parallel.
 //! Matching follows FSAreaSearch::matchObject (indra/newview/fsareasearch.cpp;
 //! originally LGPL 2.1). Compiled filters survive live snapshot replacements.

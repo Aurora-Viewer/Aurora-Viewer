@@ -1,9 +1,73 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/desktopnotifierlinux.cpp
+//     Copyright (c) 2010 Discrete Dreamscape All rights reserved
+//     3-clause BSD
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fskeywords.cpp, newview/fskeywords.h
+//     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/growl_notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/growlnotifierwin.cpp
+//     Copyright (c) 2009, Greg Hendrickson (LordGregGreg Back)
+//     3-clause BSD
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
+//   llwindow/llwindow.cpp, llwindow/llwindow.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// ----------------------------------------------------------------------------
+// Notice of indra/newview/growlmanager.cpp, kept as its licence asks:
+//
+// Copyright (c) 2010 Katharine Berry All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or
+// without modification, are permitted provided that the following
+// conditions are met:
+//
+//   1. Redistributions of source code must retain the above copyright
+//      notice, this list of conditions and the following disclaimer.
+//   2. Redistributions in binary form must reproduce the above
+//      copyright notice, this list of conditions and the following
+//      disclaimer in the documentation and/or other materials provided
+//      with the distribution.
+//   3. Neither the name Katharine Berry nor the names of any contributors
+//      may be used to endorse or promote products derived from this
+//      software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY KATHARINE BERRY AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+// THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+// PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL KATHARINE BERRY OR CONTRIBUTORS
+// BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+// CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+// SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+// INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+// CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+// ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+// THE POSSIBILITY OF SUCH DAMAGE.
+// ----------------------------------------------------------------------------
+
 //! What asks for the user's attention while Aurora is in the background:
 //! the taskbar flash of the messages (LLIMProcessing::processNewMessage →
 //! LLWindow::flashIcon, FSFlashOnMessage / FSFlashOnObjectIM /
-//! FSFlashOnScriptDialog) and the system notifications of the Legacy
-//! Viewer's Growl manager (growlmanager.cpp, growl_notifications.xml),
-//! originally LGPL 2.1. The world only records what happened; the app
+//! FSFlashOnScriptDialog, originally LGPL 2.1) and the system notifications
+//! of the Legacy Viewer's Growl manager (growlmanager.cpp,
+//! growl_notifications.xml, originally BSD-3-Clause: its notice is above and
+//! in NOTICE.md). The world only records what happened; the app
 //! decides from the settings, the focus and do not disturb
 //! (`app/attention.rs`).
 
