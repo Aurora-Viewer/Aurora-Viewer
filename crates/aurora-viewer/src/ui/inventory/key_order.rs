@@ -24,8 +24,8 @@
 //! So while a list has the keyboard of its window, that window's pass takes
 //! one key: the events up to the next key are cut off and handed to its
 //! next pass, in their order.
-//! A key held down (its repeats) and a run of typed text (the type-ahead)
-//! stay in one pass; what comes between the keys (their releases, the
+//! A key held down (its repeats, a held copy, cut or paste's too) and a run
+//! of typed text (the type-ahead) stay in one pass; what comes between the keys (their releases, the
 //! pointer) stays in its place, and a change of the modifiers goes with the
 //! key that follows it.
 
@@ -39,14 +39,31 @@ enum Press {
     Typing,
     /// Any other key, pressed or repeated.
     Key(egui::Key),
-    /// Ctrl+C, Ctrl+X or Ctrl+V, which egui-winit turns into these events.
-    Clipboard,
+    /// Copy, cut or paste (Ctrl+C, Ctrl+X, Ctrl+V and the others egui-winit
+    /// turns into these events), pressed or repeated.
+    Clipboard(Clip),
+}
+
+/// Which of the clipboard's events.
+#[derive(Clone, Copy, PartialEq)]
+enum Clip {
+    Copy,
+    Cut,
+    Paste,
+}
+
+fn clip(event: &Event) -> Option<Clip> {
+    match event {
+        Event::Copy => Some(Clip::Copy),
+        Event::Cut => Some(Clip::Cut),
+        Event::Paste(_) | Event::PasteImage(_) => Some(Clip::Paste),
+        _ => None,
+    }
 }
 
 fn press(events: &[Event], at: usize) -> Option<Press> {
     match &events[at] {
         Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) => Some(Press::Typing),
-        Event::Copy | Event::Cut | Event::Paste(_) => Some(Press::Clipboard),
         Event::Key {
             key,
             pressed: true,
@@ -55,14 +72,15 @@ fn press(events: &[Event], at: usize) -> Option<Press> {
         } => {
             // the next press is the text this key typed; a key the list acts
             // on, or a chord, types nothing (a text after it came from
-            // another source: an input method)
+            // another source: an input method). Alt (Option on macOS) types
+            // with the key, and egui-winit sends that text.
             let types = !acts(*key)
                 && !function_key(*key)
-                && !(modifiers.ctrl || modifiers.command || modifiers.alt)
+                && !(modifiers.ctrl || modifiers.command)
                 && events[at + 1..].iter().find_map(press_kind_only) == Some(Press::Typing);
             Some(if types { Press::Typing } else { Press::Key(*key) })
         }
-        _ => None,
+        event => clip(event).map(Press::Clipboard),
     }
 }
 
@@ -88,9 +106,8 @@ fn function_key(key: egui::Key) -> bool {
 fn press_kind_only(event: &Event) -> Option<Press> {
     match event {
         Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) => Some(Press::Typing),
-        Event::Copy | Event::Cut | Event::Paste(_) => Some(Press::Clipboard),
         Event::Key { key, pressed: true, .. } => Some(Press::Key(*key)),
-        _ => None,
+        event => clip(event).map(Press::Clipboard),
     }
 }
 
@@ -103,6 +120,13 @@ fn repeats(events: &[Event], since: usize, at: usize, key: egui::Key) -> bool {
         || !events[since + 1..at]
             .iter()
             .any(|e| matches!(e, Event::Key { key: k, pressed: false, .. } if *k == key))
+}
+
+/// The clipboard event at `at` repeats the one at `since`, its chord held
+/// down: egui-winit sends each repeat as the event again, and only the
+/// release of the key as a key.
+fn clip_repeats(events: &[Event], since: usize, at: usize) -> bool {
+    !events[since + 1..at].iter().any(|e| matches!(e, Event::Key { pressed: false, .. }))
 }
 
 /// Cuts `events` before the second key: returns the events from there on,
@@ -124,6 +148,8 @@ pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
             (Press::Typing, Press::Typing) => true,
             // the repeats of a key held down: `navigate` walks them all
             (Press::Key(held), Press::Key(key)) => held == key && repeats(events, last, at, key),
+            // and of a copy, cut or paste, which the list takes once a pass
+            (Press::Clipboard(held), Press::Clipboard(clip)) => held == clip && clip_repeats(events, last, at),
             _ => false,
         };
         if !joins {
@@ -209,6 +235,12 @@ mod tests {
             passes(vec![key(Key::Enter), Event::Paste("x".into()), Event::Copy]),
             vec![vec![key(Key::Enter)], vec![Event::Paste("x".into())], vec![Event::Copy]]
         );
+        // Ctrl+V held down: its repeats stay in one pass, where the list
+        // takes the first; let go and pressed again, two
+        let paste = Event::Paste("x".into());
+        assert_eq!(passes(vec![paste.clone(), paste.clone(), paste.clone()]).len(), 1);
+        assert_eq!(passes(vec![paste.clone(), release(Key::V), paste.clone()]).len(), 2);
+        assert_eq!(passes(vec![paste, Event::Copy]).len(), 2);
     }
 
     #[test]
@@ -231,6 +263,18 @@ mod tests {
         assert_eq!(
             passes([typed.clone(), vec![key(Key::Enter)]].concat()),
             vec![typed.clone(), vec![key(Key::Enter)]]
+        );
+        // Alt (Option on macOS) types with its key
+        let alt = Event::Key {
+            key: Key::E,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        };
+        assert_eq!(
+            passes(vec![alt.clone(), Event::Text("é".into()), alt, Event::Text("é".into())]).len(),
+            1
         );
         // a text after Enter or F2 (an input method's) is not theirs
         assert_eq!(passes(vec![key(Key::Enter), Event::Text("a".into())]).len(), 2);

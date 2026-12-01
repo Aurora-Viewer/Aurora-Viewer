@@ -3019,10 +3019,12 @@ thread.
 `ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
 time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):
 when keys come in one frame, the events after the first key (its repeats,
-presses with no release between, and a run of typed text stay with it) wait
-for the next pass of the window the list is in, the viewer's or one outside
-(before a dialog over it takes them), so a key after Enter acts in the folder Enter
-went into and Tab moves the keyboard before or after Enter as it came.
+presses with no release between, a held copy, cut or paste's, and a run of
+typed text stay with it) wait for the next pass of the window the list is
+in, the viewer's or one outside, so a key after Enter acts in the folder Enter
+went into and Tab moves the keyboard before or after Enter as it came. Under
+a dialog over a window outside (`outside.rs`), what was held goes to the
+dialog's next pass whole, nothing cut.
 
 `ui/inventory/keyboard.rs` handles Up/Down and Shift+Up/Down on the focused
 inventory list, following `LLFolderView::handleKeyHere`. It uses the current

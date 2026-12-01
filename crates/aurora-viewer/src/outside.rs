@@ -721,10 +721,10 @@ struct Native {
 }
 
 impl Native {
-    /// What the system sent the window since its last pass, cut to one key
-    /// while an inventory list in it has the keyboard (the rest kept in
-    /// `keys_held`): before a dialog over it takes them, so what a key held
-    /// back goes where the keys of its frame go.
+    /// What the system sent the window since its events were last taken,
+    /// cut to one key while an inventory list in it has the keyboard (the
+    /// rest kept in `keys_held`). Under a dialog nothing is cut, and what was
+    /// held goes to the dialog whole ([`under_dialog`]).
     fn taken(&mut self, ctx: &egui::Context, id: egui::ViewportId) -> egui::RawInput {
         let mut raw = self.input.take_egui_input(&self.window);
         let list = (!self.overlaid).then_some(id);
@@ -850,7 +850,10 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let mut text_menu = None;
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
-            native.held.take().unwrap_or_else(|| native.taken(ctx, target))
+            // the dialog opened in this frame, after the window's pass: what
+            // the window held back waits for the next frame, the dialog then
+            // the top one and its Enter not the one that opened it
+            native.held.take().unwrap_or_else(|| native.input.take_egui_input(&native.window))
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
