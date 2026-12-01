@@ -710,6 +710,9 @@ struct Native {
     /// (`held` for its pass), and the window under it gets none.
     overlaid: bool,
     held: Option<egui::RawInput>,
+    /// The keys an inventory list in it takes at its next pass, one at a
+    /// time (`inventory::keys_in_order`).
+    keys_held: Vec<egui::Event>,
     /// A field or a menu of the dialog over it read the keyboard at the
     /// dialog's last pass: kept apart from `reads_keys`, the dialog's pass
     /// running before or after the window's own in a frame, as the
@@ -862,7 +865,10 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     });
     // (egui wants the window's code run whatever happens: `Outside::show`
     // only asks for a window that is open, so this is never the case)
-    let input = input.unwrap_or_else(|| pass_input(egui::RawInput::default(), ids, (640, 480), 1.0, zoom, false, clock));
+    let mut input = input.unwrap_or_else(|| pass_input(egui::RawInput::default(), ids, (640, 480), 1.0, zoom, false, clock));
+    if let Some(native) = shared.borrow_mut().windows.get_mut(&target) {
+        crate::ui::inventory::keys_in_order(ctx, &mut native.keys_held, &mut input.events);
+    }
     shared.borrow_mut().heard.extend(heard(&input.events));
     let mut keys = false;
     // One pass, where egui may run two to lay a new content out: the
@@ -1318,6 +1324,7 @@ impl Outside {
                 overlay: None,
                 overlaid: false,
                 held: None,
+                keys_held: Vec::new(),
                 dialog_keys: false,
             },
         );

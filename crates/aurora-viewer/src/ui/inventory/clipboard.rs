@@ -660,7 +660,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-type-ahead-ime")
                 || matches!(mode.as_str(), "ime" | "aurora-ime")
                 || mode.starts_with("enter")
-                || mode == "aurora-explorer-enter"
+                || mode.starts_with("aurora-explorer-enter")
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
         })
@@ -863,9 +863,11 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
         }
         return Vec::new();
     }
-    if mode == "explorer-enter" {
+    if mode.starts_with("explorer-enter") {
         // #5376: select the subfolder listed in the Medium explorer, keep the
         // list's keyboard, then Enter goes into it, as a double-click does.
+        // `-down` presses Down in the same frame: it moves in the folder
+        // Enter went into, the keys taken in turn (`key_order`).
         let folder = Uuid::from_u128(8001);
         if (640..680).contains(&frame) {
             st.selected = Some(folder);
@@ -873,16 +875,25 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
             ctx.memory_mut(|memory| memory.request_focus(focus_id(st)));
         }
         if matches!(frame, 660 | 690) {
-            log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
+            log::info!(
+                "demo inventory explorer enter: frame={frame}, browse={}, selected={:?}",
+                st.browse.as_u128(),
+                st.selected.map(|id| id.as_u128())
+            );
         }
         if frame == 680 {
-            return vec![egui::Event::Key {
-                key: egui::Key::Enter,
+            let key = |key| egui::Event::Key {
+                key,
                 physical_key: None,
                 pressed: true,
                 repeat: false,
                 modifiers: egui::Modifiers::NONE,
-            }];
+            };
+            let mut keys = vec![key(egui::Key::Enter)];
+            if mode.ends_with("-down") {
+                keys.push(key(egui::Key::ArrowDown));
+            }
+            return keys;
         }
         return Vec::new();
     }
@@ -1617,6 +1628,126 @@ mod tests {
         h.frame(vec![enter_key()]);
         assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
         assert!(h.st.type_ahead.text().is_empty(), "and starts a new prefix");
+    }
+
+    /// Keys pressed in one frame act as when pressed one per frame, each
+    /// after the one before it, as Firestorm handles each key in turn
+    /// (`key_order`): what follows Enter acts in the folder Enter went
+    /// into, Enter after Delete answers its confirmation, and Tab after
+    /// Enter gives the other pane the keyboard once Enter has acted.
+    #[test]
+    fn keys_in_one_frame_act_in_turn() {
+        fn explorer(h: &mut Harness) {
+            h.classic = false;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+            let mut item = h.world.inventory.items[&id(8104)].clone();
+            item.parent = id(8001);
+            h.world.inventory.server_updated(Vec::new(), vec![item]);
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+        }
+        // both panes of the split view in the right-click tests folder, its
+        // subfolder selected in each, the left one with the keyboard
+        fn split(h: &mut Harness) {
+            h.classic = false;
+            h.prefs.dual_panel = true;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 900.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            h.dual.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            let row = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", h.dual.ui_id, id(8001)))))
+                .expect("right pane row");
+            h.click(row.left_center() + egui::vec2(80.0, 0.0), Default::default());
+            h.select(id(8001), false);
+        }
+        fn state(h: &Harness, actions: &[InvAction]) -> String {
+            let mut selection: Vec<_> = h.st.selection.iter().collect();
+            selection.sort();
+            format!(
+                "{:?}",
+                (
+                    (h.st.browse, h.st.selected, selection, h.st.plain.is_open(id(8000))),
+                    (h.dual.browse, h.dual.selected, h.dual.plain.is_open(id(8000))),
+                    (
+                        h.st.dialog.is_some(),
+                        h.ctx.memory(|m| (m.has_focus(focus_id(&h.st)), m.has_focus(focus_id(&h.dual))))
+                    ),
+                    actions.len(),
+                )
+            )
+        }
+        let enter_into = |h: &mut Harness| {
+            explorer(h);
+            h.select(id(8001), false);
+        };
+        let tree_folder = |h: &mut Harness| h.select(id(8000), false);
+        let tree_item = |h: &mut Harness| {
+            h.add_trash();
+            h.frame(Vec::new());
+            h.select(id(8100), false);
+        };
+        // the first letter of the row in the folder Enter goes into
+        let letter = {
+            let h = Harness::new();
+            rules::name(&h.world.inventory, id(8104)).chars().next().expect("named").to_string()
+        };
+        let cases: [(&str, &dyn Fn(&mut Harness), Vec<Event>, &dyn Fn(&Harness, &[InvAction]) -> bool); 4] = [
+            (
+                "explorer: Enter, a letter",
+                &enter_into,
+                vec![enter_key(), Event::Text(letter.clone())],
+                &|h, _| h.st.browse == id(8001) && h.st.selected == Some(id(8104)),
+            ),
+            ("tree: Enter, Down", &tree_folder, vec![enter_key(), arrow(true, false)], &|h, _| {
+                !h.st.plain.is_open(id(8000)) && h.st.selected.is_some_and(|row| row != id(8000) && row != id(8001))
+            }),
+            (
+                "tree: Delete, Enter",
+                &tree_item,
+                vec![delete_key(Default::default()), enter_key()],
+                &|h, actions| h.st.dialog.is_none() && actions.len() == 1,
+            ),
+            ("split: Enter, Tab", &split, vec![enter_key(), key(egui::Key::Tab)], &|h, _| {
+                h.st.browse == id(8001) && h.dual.browse == id(8000) && h.ctx.memory(|m| m.has_focus(focus_id(&h.dual)))
+            }),
+        ];
+        for (name, setup, keys, acted) in cases {
+            // (a frame drawn after the click that gave the list its keyboard,
+            // as the viewer draws between a click and the next keys)
+            let mut apart = Harness::new();
+            setup(&mut apart);
+            apart.frame(Vec::new());
+            let mut actions = Vec::new();
+            for key in keys.clone() {
+                actions.extend(apart.frame(vec![key]));
+            }
+            // (a modal's default button answers Enter at the next pass)
+            actions.extend(apart.frame(Vec::new()));
+            assert!(acted(&apart, &actions), "{name}: one key per frame: {}", state(&apart, &actions));
+            let expected = state(&apart, &actions);
+
+            let mut together = Harness::new();
+            setup(&mut together);
+            together.frame(Vec::new());
+            let mut held = keys;
+            let mut actions = Vec::new();
+            loop {
+                let mut pass = Vec::new();
+                super::super::key_order::in_order(&together.ctx, &mut held, &mut pass);
+                actions.extend(together.frame(pass));
+                if held.is_empty() {
+                    break;
+                }
+            }
+            actions.extend(together.frame(Vec::new()));
+            assert_eq!(state(&together, &actions), expected, "{name}: in one frame");
+        }
     }
 
     #[test]

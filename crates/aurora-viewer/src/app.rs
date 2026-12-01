@@ -786,6 +786,9 @@ pub struct App {
     /// What the viewer's own window reads of a drag held in another window
     /// over it, at the next pass (`carry_pointer`).
     carry_own: Vec<egui::Event>,
+    /// The keys an inventory list takes at the next pass, one at a time
+    /// (`inventory::keys_in_order`).
+    inventory_keys_held: Vec<egui::Event>,
     /// The window such a drag is or was last over, and the keys held it
     /// was given (`carry_keys`).
     carry_keyed: Option<(WindowId, egui::Modifiers)>,
@@ -2320,6 +2323,7 @@ impl App {
             outside,
             carry: Default::default(),
             carry_own: Vec::new(),
+            inventory_keys_held: Vec::new(),
             carry_keyed: None,
             outside_demo: None,
             egui_shadow: Default::default(),
@@ -14241,6 +14245,7 @@ impl App {
                             | "aurora-keyboard-wide"
                             | "enter-key"
                             | "aurora-explorer-enter"
+                            | "aurora-explorer-enter-down"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -14489,6 +14494,9 @@ impl App {
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
         crate::keybinds::keep_select_all_exact(&mut raw.events);
+        // a list takes its keys in turn, like Firestorm: what follows the
+        // first key waits for the next pass
+        crate::ui::inventory::keys_in_order(&ctx, &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
@@ -25760,6 +25768,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
                         | "aurora-explorer-enter"
+                        | "aurora-explorer-enter-down"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"

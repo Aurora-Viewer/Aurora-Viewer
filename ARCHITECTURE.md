@@ -3016,6 +3016,13 @@ Aurora toolbar, and `ui/inventory/smart_store.rs` keeps the account's saved
 smart searches, shared by every inventory window and written off the frame
 thread.
 
+`ui/inventory/key_order.rs` gives a focused inventory list its keys one at a
+time, as Firestorm handles each key in turn (`LLViewerWindow::handleKey`):
+when keys come in one frame, the events after the first key (its repeats and
+a run of typed text stay with it) wait for the next pass, in the viewer's
+window and in a window outside, so a key after Enter acts in the folder Enter
+went into and Tab moves the keyboard before or after Enter as it came.
+
 `ui/inventory/keyboard.rs` handles Up/Down and Shift+Up/Down on the focused
 inventory list, following `LLFolderView::handleKeyHere`. It uses the current
 cached displayed order in both layouts, searches and folder windows; Shift
