@@ -2263,7 +2263,6 @@ world-mod-voice-moderation-failed = Die Stummschaltung dieses Einwohners im Voic
 world-mod-voice-moderation-all-failed = Das Voice in der Nähe aller Einwohner kann nicht geändert werden.
 world-mod-voice-muted-by-moderator = Der Moderator hat Ihren Voice-Chat stummgeschaltet. Die Leute an diesem Ort werden Sie nicht hören, wenn Sie sprechen.
 world-mod-voice-unmuted-by-moderator = Ihr Voice-Chat kann jetzt von Personen an diesem Standort gehört werden.
-build-ui-texture-aligns-the-available-texture-layers = Richtet die verfügbaren Texturebenen aus
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchronisiert Frames mit der Bildwiederholfrequenz des Monitors (kein Tearing, etwas höhere Latenz). Standardmäßig deaktiviert
 common-align = Ausrichten
 build-ui-texture-align-planar-faces = Planare Flächen ausrichten

@@ -2226,7 +2226,6 @@ world-mod-voice-moderation-failed = 無法更改該居民的附近語音靜音�
 world-mod-voice-moderation-all-failed = 無法更改所有居民的附近語音。
 world-mod-voice-muted-by-moderator = 管理員已靜音您的語音聊天。此位置的人將聽不到您說話。
 world-mod-voice-unmuted-by-moderator = 此位置的人現在能聽到您的語音聊天。
-build-ui-texture-aligns-the-available-texture-layers = 對齊可用的紋理圖層
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = 讓影格與顯示器重新整理率同步（無撕裂，延遲略高）。預設停用
 common-align = 對齊
 build-ui-texture-align-planar-faces = 對齊共面的面

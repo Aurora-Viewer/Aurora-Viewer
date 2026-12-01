@@ -2238,7 +2238,6 @@ world-mod-voice-moderation-failed = Bu sakinin yakındaki sesli sohbette susturu
 world-mod-voice-moderation-all-failed = Tüm sakinlerin yakındaki sesli sohbeti değiştirilemedi.
 world-mod-voice-muted-by-moderator = Moderatör sesli sohbetinizi kapattı. Konuşursanız bu konumdaki kişiler sizi duymaz.
 world-mod-voice-unmuted-by-moderator = Sesli sohbetiniz artık bu konumdaki kişiler tarafından duyulabilir.
-build-ui-texture-aligns-the-available-texture-layers = Mevcut doku katmanlarını hizalar
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Kareleri monitörün yenileme hızıyla eşitler (yırtılma olmaz, gecikme biraz artar). Varsayılan olarak devre dışı
 common-align = Hizala
 build-ui-texture-align-planar-faces = Düzlemsel yüzleri hizala

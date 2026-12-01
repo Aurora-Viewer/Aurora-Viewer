@@ -2237,7 +2237,6 @@ world-mod-voice-moderation-failed = Kan ikke endre dempingen av talen til denne 
 world-mod-voice-moderation-all-failed = Kan ikke endre talen i nærheten for alle beboere.
 world-mod-voice-muted-by-moderator = Moderatoren har dempet talechatten din. Personer på dette stedet hører deg ikke hvis du snakker.
 world-mod-voice-unmuted-by-moderator = Talechatten din kan nå høres av personer på dette stedet.
-build-ui-texture-aligns-the-available-texture-layers = Justerer de tilgjengelige teksturlagene
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synkroniserer bildene med oppdateringsfrekvensen til skjermen (ingen riving, litt høyere forsinkelse). Deaktivert som standard
 common-align = Juster
 build-ui-texture-align-planar-faces = Juster plane flater

@@ -1802,6 +1802,30 @@ fn material_inspector() -> Inspector {
 }
 
 #[test]
+fn pbr_tab_clears_and_disables_planar_alignment_in_both_editors() {
+    let label = aurora_i18n::tr!("build-ui-texture-align-planar-faces");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        for face in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
+            face.media_flags = 0x02; // planar texture generation
+        }
+        for tab in [0, 1] {
+            inspector.tool.ui.tex_tab = tab;
+            let (_, texts) = resize_inspector(&mut inspector, vec2(430.0, 1500.0));
+            let check = texts.iter().find(|(text, _)| text == label).unwrap().1.center();
+            assert!(!inspector.tool.ui.planar_align);
+            click_at(&mut inspector, check);
+            assert_eq!(inspector.tool.ui.planar_align, tab == 0, "legacy={legacy}, tab={tab}");
+        }
+    }
+}
+
+#[test]
 fn material_tab_clicks_switch_the_selected_objects_local_render_mode() {
     let mut inspector = material_inspector();
     inspector.tool.tab = 3;

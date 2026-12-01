@@ -1,23 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llface.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Align planar faces" of the texture tab: the repeats, rotation and
 //! offsets that make a planar-mapped face continue the texture of a
 //! reference face, so that their edges meet without a seam.
 //!
 //! Follows LLFace::calcAlignedPlanarTE and getPlanarProjectedParams
-//! (indra/newview/llface.cpp, originally LGPL 2.1) for what the user sees.
+//! (indra/newview/llface.cpp, originally LGPL 2.1 only) for what the user sees.
 //! The computation is Aurora's own: each face's world-to-texture mapping is
 //! built from the same planar projection the renderer draws
 //! (`scene::picking::planar_st`, `planar_st` in object.wgsl) and the
 //! texture-entry transform (`media::pick::te_transform`), and the target's
 //! transform is solved so that both mappings agree on the target's plane.
 //!
-//! Deviation, better for the user: the Legacy Viewer measures the offset
-//! between the objects' centres and reads the face orientation from the
-//! first vertex's tangent, which only lines up coplanar faces of identical
-//! prims and leaves a face of a prim without normal map unaligned (no
-//! tangents). Here any two planar faces line up: coplanar ones continue the
-//! texture across their shared plane, faces at an angle continue it across
-//! their shared edge (the target's plane is turned about that edge onto the
-//! reference's), whatever the prims' sizes and rotations.
+//! Firestorm also aligns coplanar faces of different-sized prims, with or
+//! without a normal map. For faces at an angle, Aurora unfolds the target
+//! about the line where the planes meet, so the texture stays continuous
+//! across their shared edge.
 
 use glam::{Mat2, Mat4, Quat, Vec2, Vec3};
 
@@ -48,9 +55,12 @@ pub struct PlanarFace {
 /// Below this, a direction or a determinant is taken as degenerate.
 const EPS: f32 = 1e-6;
 
-/// Two face normals closer than this (sine of their angle) are parallel: no
-/// shared edge to turn about.
+/// Treat a shallow fold between like-facing planes as flat (sine of the angle).
 const PARALLEL: f32 = 1e-4;
+
+/// At the opposite end the fold turns the texture nearly 180°. Preserve its
+/// axis until its direction is indistinguishable from unit-vector roundoff.
+const ANTIPARALLEL: f32 = 8.0 * f32::EPSILON;
 
 impl PlanarFace {
     /// A face from its triangles in unit-volume space (`PickFace`'s
@@ -134,16 +144,22 @@ pub fn aligned(reference: &PlanarFace, reference_xform: &Xform, target: &PlanarF
     // shared edge when they meet at an angle, as it is when they are
     // parallel (the reference's projection then reads it directly).
     let axis = target.normal.cross(reference.normal);
-    let (turn, pivot) = if axis.length() > PARALLEL {
-        let c = target.normal.dot(reference.normal);
-        let (dt, dr) = (target.normal.dot(target.center), reference.normal.dot(reference.center));
-        // the point of the shared edge nearest the world origin
-        let pivot = ((dt - dr * c) * target.normal + (dr - dt * c) * reference.normal) / (1.0 - c * c);
-        (Quat::from_rotation_arc(target.normal, reference.normal), pivot)
+    let sine = axis.length();
+    let cosine = target.normal.dot(reference.normal);
+    let threshold = if cosine < 0.0 { ANTIPARALLEL } else { PARALLEL };
+    let (turn, carried_center) = if sine > threshold {
+        let hinge = axis / sine;
+        let angle = sine.atan2(cosine);
+        // The centre's signed distance from the reference plane gives its span
+        // from the hinge in the target plane. Rotating that span changes its
+        // direction from hinge × target.normal to hinge × reference.normal.
+        // Use the cross product's sine directly even when the dot rounds to ±1.
+        let height = (target.center - reference.center).dot(reference.normal);
+        let shift = hinge.cross(reference.normal - target.normal) * (height / sine);
+        (Quat::from_axis_angle(hinge, angle), target.center + shift)
     } else {
-        (Quat::IDENTITY, Vec3::ZERO)
+        (Quat::IDENTITY, target.center)
     };
-    let carried = |w: Vec3| pivot + turn * (w - pivot);
 
     // Linear part on the target's plane: D·R·G = L_r·P_r·turn, in the basis
     // (e1, e2) of the plane.
@@ -176,7 +192,7 @@ pub fn aligned(reference: &PlanarFace, reference_xform: &Xform, target: &PlanarF
         rotation,
     };
     // Offset: both mappings agree at the target's centre.
-    let want = reference.st(reference_xform, carried(target.center));
+    let want = reference.st(reference_xform, carried_center);
     let offset = want - target.st(&x, target.center);
     if !offset.is_finite() {
         return None;
@@ -331,6 +347,34 @@ mod tests {
     }
 
     #[test]
+    fn nearly_parallel_faces_unfold_about_their_shared_edge() {
+        let face: Vec<_> = box_face(Vec3::Z)
+            .into_iter()
+            .map(|triangle| triangle.map(|p| p - Vec3::Z * 0.5))
+            .collect();
+        let reference = PlanarFace::new(face.clone(), Mat4::IDENTITY).expect("reference");
+        let x = Xform {
+            scale: Vec2::new(1.25, 0.75),
+            offset: Vec2::new(0.1, 0.35),
+            rotation: 0.4,
+        };
+        // Anchor the target's left edge to the reference's right edge. The
+        // known hinge gives the expected texture everywhere on the target.
+        let edge = Vec3::X * 0.5;
+        for degrees in [0.003_f32, -0.01, 0.01, -179.99, 179.99, -179.997, 179.997] {
+            let tilt = Quat::from_rotation_y(degrees.to_radians());
+            let m = model(edge + tilt * edge, tilt, Vec3::ONE);
+            let target = PlanarFace::new(face.clone(), m).expect("target");
+            let transform = aligned(&reference, &x, &target).expect("finite alignment");
+            for w in sample_points(&face, m) {
+                let unfolded = edge + tilt.inverse() * (w - edge);
+                let expected = drawn(Mat4::IDENTITY, Vec3::Z, &x, unfolded);
+                assert!(same_texel(drawn(m, Vec3::Z, &transform, w), expected), "{degrees}° at {w}");
+            }
+        }
+    }
+
+    #[test]
     fn a_face_aligned_to_itself_keeps_its_transform_modulo_repeats() {
         let face = box_face(Vec3::NEG_X);
         let m = model(Vec3::new(5.0, 5.0, 5.0), Quat::from_rotation_y(0.2), Vec3::new(1.0, 3.0, 2.0));
@@ -372,14 +416,11 @@ mod tests {
             let n = Vec3::from_array(f.normals[0]);
             let flat = triangles(f);
             for w in sample_points(&flat, mt) {
-                // the reference's texture, carried onto this face's plane
-                // the way `aligned` turns it (identity for the top)
-                let axis = t.normal.cross(r.normal);
-                let carried = if axis.length() > PARALLEL {
-                    let c = t.normal.dot(r.normal);
-                    let (dt, dr) = (t.normal.dot(t.center), r.normal.dot(r.center));
-                    let pivot = ((dt - dr * c) * t.normal + (dr - dt * c) * r.normal) / (1.0 - c * c);
-                    pivot + Quat::from_rotation_arc(t.normal, r.normal) * (w - pivot)
+                // This box is upright. Unfolding a side turns a vertical
+                // step above the shared edge into a step opposite its normal.
+                let carried = if t.normal.z.abs() < 0.5 {
+                    let above_edge = w.z - r.center.z;
+                    w - (Vec3::Z + t.normal) * above_edge
                 } else {
                     w
                 };

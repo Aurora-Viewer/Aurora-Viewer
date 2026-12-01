@@ -578,15 +578,14 @@ fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Worl
     ) {
         s.sync_materials = value;
     }
-    let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
-    clear_planar_align(tool, planar);
+    let align_enabled = update_planar_align(tool, sel);
     if let Some(value) = check(
         &mut left,
         p,
         tool.ui.planar_align,
         false,
         aurora_i18n::tr!("build-ui-texture-align-planar-faces"),
-        planar,
+        align_enabled,
     ) {
         set_planar_align(tool, world, env, sel, value);
     }
@@ -626,10 +625,10 @@ fn footer(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Worl
     }
     if right
         .add_enabled(
-            align_button_enabled(planar, sel),
+            align_button_enabled(align_enabled, sel),
             egui::Button::new(aurora_i18n::tr!("common-align")),
         )
-        .on_hover_text(aurora_i18n::tr!("build-ui-texture-aligns-the-available-texture-layers"))
+        .on_hover_text(aurora_i18n::tr!("build-ui-texture-align-current-layer"))
         .clicked()
     {
         tool.align_planar_faces(world, env, sel, AlignLayer::of_tab(tool));

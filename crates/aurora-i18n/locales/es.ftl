@@ -2243,7 +2243,6 @@ world-mod-voice-moderation-failed = No se puede cambiar el silenciamiento de la 
 world-mod-voice-moderation-all-failed = No se puede cambiar la voz local de todos los residentes.
 world-mod-voice-muted-by-moderator = El moderador ha silenciado su chat de voz. Las personas de este lugar no le oirán si habla.
 world-mod-voice-unmuted-by-moderator = Ahora las personas de este lugar pueden oír su chat de voz.
-build-ui-texture-aligns-the-available-texture-layers = Alinea las capas de textura disponibles
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Sincroniza los fotogramas con la frecuencia del monitor para evitar que la imagen se corte. Añade algo de latencia. Desactivado de forma predeterminada.
 common-align = Alinear
 build-ui-texture-align-planar-faces = Alinear caras planas
