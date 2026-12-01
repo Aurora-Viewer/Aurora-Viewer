@@ -23,8 +23,8 @@ thread_local! {
 }
 
 /// True while [`poll_guarded`] waits on this thread: a panic now whose
-/// message is the loss ([`is_loss_panic`]) is wgpu's answer to a device
-/// lost during the wait, caught there.
+/// message is the loss ([`is_poll_loss_panic`]) is wgpu's answer to a
+/// device lost during the wait, caught there.
 pub fn in_guarded_poll() -> bool {
     GUARDED.with(Cell::get)
 }
@@ -35,6 +35,16 @@ pub fn in_guarded_poll() -> bool {
 pub fn is_loss_panic(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("device is lost") || message.contains("device lost")
+}
+
+/// wgpu's panic for a wait that found the device lost: the loss itself
+/// ([`is_loss_panic`]), or the wait running out of memory, which wgpu-core
+/// reports after losing the device (`Device::maintain` takes every error of
+/// the fence through `handle_hal_error`, which loses the device on out of
+/// memory too) and `Device::poll` then panics on ("Not enough memory
+/// left."). Any other panic during a guarded wait is a bug.
+pub fn is_poll_loss_panic(message: &str) -> bool {
+    is_loss_panic(message) || (message.starts_with("Error in Device::poll:") && message.contains("Not enough memory left."))
 }
 
 /// `device.poll`, `None` when wgpu found the device lost during it
@@ -67,7 +77,7 @@ fn guarded<T>(wait: impl FnOnce() -> T) -> Option<T> {
                 .downcast_ref::<String>()
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied());
-            if message.is_some_and(is_loss_panic) {
+            if message.is_some_and(is_poll_loss_panic) {
                 None
             } else {
                 std::panic::resume_unwind(payload)
@@ -824,6 +834,26 @@ mod tests {
             || std::panic::catch_unwind(|| guarded(|| -> u32 { panic!("index out of bounds") })),
         );
         assert!(bug.is_err());
+        assert!(!in_guarded_poll());
+    }
+
+    /// A wait that ran out of memory lost the device in wgpu-core before
+    /// `Device::poll` panicked on it: the guard takes it as the loss, and
+    /// takes no other out-of-memory panic.
+    #[test]
+    fn an_out_of_memory_wait_is_the_loss() {
+        let oom = "Error in Device::poll: Validation Error\n\nCaused by:\n  Not enough memory left.\n";
+        assert!(is_poll_loss_panic(oom));
+        assert!(is_poll_loss_panic(
+            "Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost\n"
+        ));
+        assert!(!is_poll_loss_panic(
+            "Error in Queue::submit: Validation Error\n\nCaused by:\n  Not enough memory left.\n"
+        ));
+        assert!(!is_poll_loss_panic("index out of bounds"));
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        let lost: Option<u32> = watching_panics(|_| {}, || guarded(|| panic!("{oom}")));
+        assert_eq!(lost, None);
         assert!(!in_guarded_poll());
     }
 
