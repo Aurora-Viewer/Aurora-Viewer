@@ -13857,13 +13857,10 @@ impl App {
         }
         // Aurora Weather: the feet set down in the lying snow this frame, kept
         // with the region's other footprints; only while snow falls or lies
-        // (as the renderer's footprint map: in clear weather no avatar
-        // skeleton, prim scan or ground ray)
-        if self.weather_now.snow_footprints
-            && self.weather_now.snow_settles
-            && self.in_world()
-            && (self.weather_now.snowing() || gfx.renderer.snow_lying())
-        {
+        // (as the renderer's footprint map: in clear weather or with the
+        // Weather window's main switch off, no avatar skeleton, prim scan or
+        // ground ray)
+        if self.in_world() && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
