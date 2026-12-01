@@ -610,9 +610,22 @@ fn own_record(dir: &Path) -> bool {
 }
 
 /// A viewer stopped by Windows ending the session (shutdown, restart, sign
-/// out) did not crash: nothing to report.
+/// out) did not crash: nothing to report. A session marked `normal` with a
+/// fatal trace crashed after its end was marked, in the exit that follows
+/// (a graphics driver's own exit handlers on Linux): no watcher reads its
+/// exit code there, and the next start would delete it unseen.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
-    !dir.join("system-ending").exists() && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists())
+    !dir.join("system-ending").exists()
+        && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists() || fatal_trace(dir))
+}
+
+/// A trace only a fatal end writes: the native crash handler's, or the
+/// allocator's failure. Not `panic.txt`: a panic the session survives (a
+/// background thread's) writes it too.
+fn fatal_trace(dir: &Path) -> bool {
+    ["native.txt", "oom.txt"]
+        .iter()
+        .any(|name| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() > 0))
 }
 
 fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
@@ -1047,6 +1060,37 @@ mod tests {
         shown.clear();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A crash in the exit that follows the `normal` marker (a graphics
+    /// driver's own exit handlers, on Linux): the next launch reports it
+    /// instead of deleting it. The traces every session opens empty, and a
+    /// panic the session survived, still make a clean close.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_after_the_normal_marker_is_reported_by_the_next_launch() {
+        let root = scratch_root();
+        let session = |trace: &str, text: &str| {
+            let dir = test_session(&root, std::process::id(), 1, &["normal"]);
+            for name in ["panic.txt", "native.txt", "oom.txt"] {
+                std::fs::write(dir.join(name), if name == trace { text } else { "" }).unwrap();
+            }
+            dir
+        };
+        let closed = session("", "");
+        let survived = session("panic.txt", "Rust panic: on a background thread\n");
+        let crashed = session("native.txt", "Native signal 11 (SIGSEGV)\n");
+        let out_of_memory = session("oom.txt", "Out of memory: 64 bytes\n");
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        shown.sort();
+        let mut reported = vec![crashed.clone(), out_of_memory.clone()];
+        reported.sort();
+        assert_eq!(shown, reported);
+        assert!(!closed.exists());
+        assert!(!survived.exists());
+        assert!(crashed.exists() && out_of_memory.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

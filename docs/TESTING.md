@@ -9850,7 +9850,9 @@ failure. Grid validation and any paid upload are performed by the human.
   recovery at the next launch (relaunch with `normal`). Linux has no
   watcher: every mode's window opens at the next launch, as with
   `recovery`, and a session closed normally is removed then, as is one
-  ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window). No
+  ended by SIGTERM, SIGHUP or SIGINT (`kill -TERM` gives no window); one
+  that crashed after its normal close (a native or out-of-memory trace
+  written in the exit that follows) is reported instead. No
   connection and no GPU initialisation, except for `freeze` and
   `freeze-answered`: the viewer
   starts and its main thread stops answering once the window shows. With
