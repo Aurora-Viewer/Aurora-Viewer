@@ -31,9 +31,12 @@
 //!   is painted as in a text field.
 //! - The pieces recorded this frame find the character under the pointer
 //!   (`hit`).
-//! - The copy takes, for a line selected from its start, its time and its
-//!   sender ("[12:34] Name: text", Firestorm's transcript lines), then the
-//!   selected text; the lines out of sight give the text they would show.
+//! - The copy takes the selected text; the lines out of sight give the text
+//!   they would show. A drag, a double or a triple click never takes a
+//!   line's time and sender, which are not painted selected (human's
+//!   choice, #5416); Ctrl+A copies the whole conversation as a transcript,
+//!   each line with them ("[12:34] Name: text", Firestorm's transcript
+//!   lines).
 
 use crate::ui::bidi::{self, Visual};
 use egui::{Pos2, Rect};
@@ -73,9 +76,9 @@ pub struct Selection {
     /// The text of the lines its ends are in, as laid out when they were
     /// set (a partly selected line is copied from it).
     texts: HashMap<u64, String>,
-    /// Set by a double click: the copy is the word alone, never the line's
-    /// "[time] Name: " prefix, even for a word at the start of its line.
-    word: bool,
+    /// Set by Ctrl+A: the copy is a transcript, each line with its
+    /// "[time] Name: " prefix.
+    all: bool,
 }
 
 impl Selection {
@@ -97,7 +100,7 @@ impl Selection {
 
     /// Start a selection at a point (a press on the lines).
     pub fn start_at(&mut self, p: Point, row_text: &str) {
-        self.word = false;
+        self.all = false;
         self.texts.clear();
         self.texts.insert(p.seq, row_text.to_owned());
         self.anchor = Some(p);
@@ -114,7 +117,7 @@ impl Selection {
 
     /// Characters `range` of one line (a double click on a word).
     pub fn select_in_row(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
-        self.word = true;
+        self.all = false;
         self.texts.clear();
         self.texts.insert(seq, row_text.to_owned());
         self.anchor = Some(Point { seq, at: range.start });
@@ -122,9 +125,7 @@ impl Selection {
     }
 
     /// Characters `range` of one line (a triple click on a paragraph),
-    /// copied as a drag over them is: the paragraph that starts the message
-    /// takes the line's "[time] Name: " prefix, which begins that line in the
-    /// Legacy Viewer's transcript; one after a line break does not.
+    /// copied as a drag over them is: the text alone.
     pub fn select_paragraph(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
         self.start_at(Point { seq, at: range.start }, row_text);
         self.head = Some(Point { seq, at: range.end });
@@ -132,7 +133,7 @@ impl Selection {
 
     /// Every line, from the first to the last one shown.
     pub fn select_all(&mut self, first: u64, last: u64) {
-        self.word = false;
+        self.all = true;
         self.texts.clear();
         self.anchor = Some(Point::start(first));
         self.head = Some(Point::end(last));
@@ -164,7 +165,7 @@ impl Selection {
             let chars = text.chars().count();
             let (from, to) = (range.start.min(chars), range.end.min(chars));
             let part: String = text.chars().skip(from).take(to - from).collect();
-            if from == 0 && !self.word {
+            if from == 0 && self.all {
                 out.push(format!("{prefix}{part}"));
             } else if !part.is_empty() {
                 out.push(part);
@@ -780,12 +781,15 @@ mod tests {
         assert_eq!(sel.of_row(9), None);
     }
 
+    /// A drag copies the text alone, never a line's time and sender, even
+    /// for the lines it crosses from their start (#5416); Ctrl+A copies a
+    /// transcript, each line with them.
     #[test]
-    fn a_copy_names_the_lines_taken_from_their_start() {
+    fn only_select_all_copies_the_times_and_names() {
         let mut sel = Selection::default();
         sel.start_at(Point { seq: 10, at: 6 }, "hello there");
         sel.extend_to(Point { seq: 12, at: 4 }, "Jane waves");
-        assert_eq!(copy(&sel, &LINES), "there\n[12:01] Bob: hi Jane\n[12:02] Jane");
+        assert_eq!(copy(&sel, &LINES), "there\nhi Jane\nJane");
         // within one line
         sel.start_at(Point { seq: 11, at: 3 }, "hi Jane");
         sel.extend_to(Point { seq: 11, at: 7 }, "hi Jane");
@@ -809,7 +813,7 @@ mod tests {
         let mut sel = Selection::default();
         sel.start_at(Point { seq: 10, at: 0 }, "hello there");
         sel.extend_to(Point { seq: 11, at: 7 }, "hi @Jane Doe");
-        assert_eq!(copy(&sel, &LINES), "[12:00] Jane: hello there\n[12:01] Bob: hi @Jan");
+        assert_eq!(copy(&sel, &LINES), "hello there\nhi @Jan");
     }
 
     /// LLTextEditor::handleDoubleClick: the word under the caret (letters,
@@ -847,9 +851,9 @@ mod tests {
         assert_eq!(paragraph_range("", 0), None);
     }
 
-    /// A triple-clicked paragraph is copied as a drag over it: the first one
-    /// with the line's prefix, one after a line break without; a double
-    /// click still copies the word alone.
+    /// A triple-clicked paragraph is copied as a drag over it: its text
+    /// alone, never the line's prefix (#5416); a double click copies the
+    /// word alone.
     #[test]
     fn a_triple_clicked_paragraph_is_copied_as_a_drag_over_it() {
         let text = "first paragraph\nsecond one";
@@ -857,7 +861,7 @@ mod tests {
         let mut sel = Selection::default();
         let first = paragraph_range(text, 3).expect("the first paragraph");
         sel.select_paragraph(10, first, text);
-        assert_eq!(copy(&sel, &lines), "[12:00] Jane: first paragraph");
+        assert_eq!(copy(&sel, &lines), "first paragraph");
         let second = paragraph_range(text, 20).expect("the second paragraph");
         sel.select_paragraph(10, second, text);
         assert_eq!(copy(&sel, &lines), "second one");
