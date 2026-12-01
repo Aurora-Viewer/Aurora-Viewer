@@ -425,7 +425,7 @@ fn collection_menu(
         for entry in groups {
             let text = format!(
                 "{}{} ({})",
-                "   ".repeat(entry.depth),
+                folders::menu_indent(entry.depth),
                 filter_label(world, Filter::Folder(entry.id)),
                 entry.outfits
             );

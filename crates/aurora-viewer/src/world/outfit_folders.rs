@@ -39,6 +39,13 @@ use uuid::Uuid;
 /// LLOutfitListBase::refreshList lists the outfits at every depth (#5488).
 pub const GROUP_LEVELS: usize = 4;
 
+/// The levels of groups Appearance walks below My Outfits, as many as the
+/// Inventory window lists (`ui::inventory::rows::MAX_DEPTH`): far past any
+/// wardrobe, it bounds the recursion of `tree` on the frame's thread. A
+/// group deeper still is neither listed nor a place to move to, where
+/// Firestorm walks without a bound.
+pub const MAX_LEVELS: usize = 24;
+
 /// LLFolderType::FT_NONE, the type of a plain folder.
 const FT_NONE: i32 = -1;
 
@@ -73,14 +80,14 @@ fn plain_group(inv: &Inventory, id: Uuid) -> bool {
 
 /// How many groups lead from My Outfits to `id`, `id` included: 0 for My
 /// Outfits itself, `None` when `id` is neither My Outfits nor a group in it.
-/// Any depth counts; a cycle of parents (a malformed inventory) ends the
-/// walk once it has gone through more levels than there are folders.
+/// Any depth counts up to `MAX_LEVELS`, which also ends the walk of a cycle
+/// of parents (a malformed inventory).
 pub fn depth(inv: &Inventory, id: Uuid) -> Option<usize> {
     let my = my_outfits(inv)?;
     let mut depth = 0;
     let mut at = id;
     while at != my {
-        if !plain_group(inv, at) || depth > inv.folders.len() {
+        if !plain_group(inv, at) || depth >= MAX_LEVELS {
             return None;
         }
         depth += 1;
@@ -298,8 +305,9 @@ impl Walk<'_> {
     fn groups(&self, groups: &[(String, Uuid)], depth: usize, matched: bool, out: &mut Vec<Entry>) -> usize {
         let mut count = 0;
         for (name, group) in groups {
-            // a cycle of parents ends here (`depth`)
-            if depth > self.inv.folders.len() {
+            // (`children` keeps a folder only under its own parent, so a
+            // cycle of parents is never entered again)
+            if depth >= MAX_LEVELS {
                 break;
             }
             let at = out.len();
@@ -351,14 +359,14 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
         return out;
     };
     let mut seen = std::collections::HashSet::from([my]);
-    let mut stack = vec![my];
-    while let Some(id) = stack.pop() {
+    let mut stack = vec![(my, 0)];
+    while let Some((id, depth)) = stack.pop() {
         for child in inv.folders.get(&id).into_iter().flat_map(|f| &f.children) {
             if outfit(inv, *child) {
                 out.push(*child);
-            } else if plain_group(inv, *child) && seen.insert(*child) {
+            } else if plain_group(inv, *child) && depth < MAX_LEVELS && seen.insert(*child) {
                 out.push(*child);
-                stack.push(*child);
+                stack.push((*child, depth + 1));
             }
         }
     }
@@ -925,7 +933,7 @@ mod tests {
     /// at any depth and lists the outfits there; only a group moved in is
     /// limited, to three levels of plain folders below it (#5488).
     #[test]
-    fn groups_and_outfits_sit_at_any_depth_like_the_legacy_viewer() {
+    fn groups_and_outfits_sit_at_any_depth_like_firestorm() {
         let mut inv = demo();
         let my = my_outfits(&inv).expect("My Outfits");
         // Beach › Night (742) is two levels down; six more below it
@@ -967,18 +975,42 @@ mod tests {
         assert!(create(&inv, super::super::appearance::cof(&inv).expect("cof"), "x").is_err());
     }
 
-    /// A malformed inventory whose parents loop ends the walks instead of
-    /// hanging them.
+    /// The walks stop at `MAX_LEVELS`, the Inventory window's own bound: a
+    /// chain of groups deeper than that lists and takes nothing past it.
+    #[test]
+    fn the_walks_stop_past_the_inventory_windows_depth() {
+        let mut inv = demo();
+        let mut parent = my_outfits(&inv).expect("My Outfits");
+        for n in 0..MAX_LEVELS as u128 + 3 {
+            add_group(&mut inv, 2_000 + n, parent);
+            parent = id(2_000 + n);
+        }
+        let last = id(2_000 + MAX_LEVELS as u128 - 1);
+        assert_eq!(depth(&inv, last), Some(MAX_LEVELS));
+        assert!(can_move(&inv, id(744), last));
+        assert_eq!(depth(&inv, id(2_000 + MAX_LEVELS as u128)), None);
+        assert!(!can_move(&inv, id(744), id(2_000 + MAX_LEVELS as u128)));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        assert!(entries.iter().any(|e| e.id == last && e.depth == MAX_LEVELS - 1));
+        assert!(entries.iter().all(|e| e.depth < MAX_LEVELS));
+        let kept = folders(&inv);
+        assert!(kept.contains(&last) && !kept.contains(&id(2_000 + MAX_LEVELS as u128)));
+    }
+
+    /// A malformed inventory whose parents and children loop ends the walks
+    /// instead of hanging them.
     #[test]
     fn a_cycle_of_parents_ends_the_walk() {
         let mut inv = demo();
         add_group(&mut inv, 760, id(743));
         inv.folders.get_mut(&id(743)).expect("Spring").info.parent = id(760);
+        inv.folders.get_mut(&id(760)).expect("group").children.push(id(743));
         assert_eq!(depth(&inv, id(760)), None);
         assert!(!container(&inv, id(743)));
         assert!(!can_move(&inv, id(744), id(760)));
         let _ = tree(&inv, "", Sort::default(), Order::List);
-        let _ = folders(&inv);
+        let kept = folders(&inv);
+        assert_eq!(kept.iter().filter(|f| **f == id(743)).count(), 1, "listed once");
     }
 
     /// The deep demo wardrobe (`AURORA_DEMO_APPEARANCE=folders-deep`).

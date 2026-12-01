@@ -210,26 +210,23 @@ fn as_outfit(inv: &Inventory, id: Uuid) -> Option<Vec<OutfitLink>> {
     Some(links)
 }
 
-/// can_move_to_my_outfits_as_subfolder: the levels of groups a plain folder
-/// of folders brings (1 when it holds outfits only), or `None` when it
-/// cannot be a group. It may go into a container at any depth (#5488).
-fn as_group(inv: &Inventory, id: Uuid, level: usize) -> Option<usize> {
-    let f = inv.folders.get(&id)?;
-    if f.state != super::inventory::FetchState::Fetched
-        || !f.items.is_empty()
-        || f.info.type_default != -1
-        || f.children.len() > GROUP_CONTENT_LIMIT
-        || level >= outfit_folders::GROUP_LEVELS
-    {
-        return None;
-    }
-    let mut height = 1;
-    for child in &f.children {
-        if !outfit_folder(inv, *child) {
-            height = height.max(1 + as_group(inv, *child, level + 1)?);
-        }
-    }
-    Some(height)
+/// can_move_to_my_outfits_as_subfolder: whether a plain folder of folders
+/// can be a group, `level` levels below the one moved: no items, at most
+/// `GROUP_CONTENT_LIMIT` folders, and no more than `GROUP_LEVELS` levels of
+/// plain folders, itself included. It may go into a container at any depth
+/// (#5488).
+fn as_group(inv: &Inventory, id: Uuid, level: usize) -> bool {
+    let Some(f) = inv.folders.get(&id) else {
+        return false;
+    };
+    f.state == super::inventory::FetchState::Fetched
+        && f.items.is_empty()
+        && f.info.type_default == -1
+        && f.children.len() <= GROUP_CONTENT_LIMIT
+        && level < outfit_folders::GROUP_LEVELS
+        && f.children
+            .iter()
+            .all(|child| outfit_folder(inv, *child) || as_group(inv, *child, level + 1))
 }
 
 fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
@@ -249,7 +246,7 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
         }
         let group = as_group(inv, id, 0);
         let movable = cut && actions::relocatable(inv, id, protected);
-        if movable && (outfit_folder(inv, id) || group.is_some()) {
+        if movable && (outfit_folder(inv, id) || group) {
             if f.info.parent != to {
                 change.operations.push(Operation::Patch {
                     id,
@@ -272,7 +269,7 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
                 change.operations.push(Operation::Links { parent: new, links });
             }
             change.refresh.extend([to, new]);
-        } else if group.is_some() {
+        } else if group {
             // copy_inventory_category: its outfits stay outfits.
             let copy = actions::copy_tree(inv, id, to)?;
             change.operations.extend(copy.operations);
@@ -448,6 +445,31 @@ mod tests {
         );
         // A group cannot go into itself.
         assert!(plan(&inv, &[741], 742, true).is_err());
+    }
+
+    /// A paste goes into a group at any depth; a group pasted brings no
+    /// more than four levels of folders (can_move_to_my_outfits_as_subfolder,
+    /// #5488).
+    #[test]
+    fn a_paste_goes_into_a_group_at_any_depth() {
+        let mut inv = demo();
+        // Beach › Night (742) › 900 › 901 › … › 905: eight levels down
+        let mut parent = id(742);
+        for n in 900..906 {
+            let mut f = inv.folders[&id(743)].clone();
+            f.info.id = id(n);
+            f.info.parent = parent;
+            inv.folders.insert(id(n), f);
+            inv.folders.get_mut(&parent).expect("group").children.push(id(n));
+            parent = id(n);
+        }
+        assert_eq!(moves(&edit(plan(&inv, &[744], 905, true))), vec![id(744)]);
+        let copied = edit(plan(&inv, &[COP], 905, false));
+        assert!(matches!(copied.operations.first(), Some(Operation::Folder { parent, .. }) if *parent == id(905)));
+        // 902 › 903 › 904 › 905: four levels move; 901 holds five
+        assert_eq!(moves(&edit(plan(&inv, &[902], 740, true))), vec![id(902)]);
+        assert!(plan(&inv, &[901], 740, true).is_err());
+        assert!(plan(&inv, &[901], 740, false).is_err());
     }
 
     #[test]
