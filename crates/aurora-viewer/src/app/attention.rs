@@ -1,7 +1,37 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/desktopnotifierlinux.cpp
+//     Copyright (c) 2010 Discrete Dreamscape All rights reserved
+//     3-clause BSD
+//   newview/fskeywords.cpp, newview/fskeywords.h
+//     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/growlmanager.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     3-clause BSD
+//   newview/growlnotifierwin.cpp
+//     Copyright (c) 2009, Greg Hendrickson (LordGregGreg Back)
+//     3-clause BSD
+//   newview/llchiclet.cpp, newview/llchicletbar.cpp, newview/llchicletbar.h,
+//   newview/llimprocessing.cpp, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, llwindow/llwindow.cpp, llwindow/llwindow.h,
+//   llwindow/llwindowmacosx.cpp, llwindow/llwindowmacosx.h,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h,
+//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What `world/attention.rs` records, decided and done: the taskbar flash
 //! (LLWindowWin32::flashIcon, indra/llwindow/llwindowwin32.cpp) and the
 //! system notification (GrowlManager::performNotification / shouldNotify,
-//! indra/newview/growlmanager.cpp, originally LGPL 2.1), and the click on a
+//! indra/newview/growlmanager.cpp, originally BSD-3-Clause, Copyright (c)
+//! 2010 Katharine Berry: its notice is at the top of `world/attention.rs`
+//! and in NOTICE.md), and the click on a
 //! notification, which brings the window back to what it told.
 
 use super::App;

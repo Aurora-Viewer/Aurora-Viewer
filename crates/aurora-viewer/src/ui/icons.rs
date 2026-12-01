@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryicon.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI icons: Tabler SVGs (MIT, see assets/icons/tabler/LICENSE), rasterized
 //! at startup as white alpha masks so they can be tinted with the skin
 //! palette. Names follow Tabler: `eye-off` is the outline icon, `eye-filled`
@@ -38,6 +49,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "arrows-maximize",
     "arrows-minimize",
     "arrows-move",
+    "arrows-shuffle",
     "arrows-sort",
     "arrows-split",
     "arrows-vertical",
@@ -55,6 +67,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "cake",
     "camera-cog",
     "camera-off",
+    "capture-off",
     "chart-line",
     "check",
     "chevron-down",
@@ -64,6 +77,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "chevrons-down",
     "chevrons-right",
     "chevrons-up",
+    "circle-dashed",
     "circle-minus",
     "cloud-rain",
     "cloud-storm",
@@ -88,6 +102,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "diaper",
     "door-enter",
     "door-exit",
+    "dots",
     "eraser",
     "external-link",
     "eye-closed",
@@ -101,6 +116,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "gavel",
     "gif",
     "grid-3x3",
+    "grip-horizontal",
     "grip-vertical",
     "hammer-off",
     "hand-grab",
@@ -130,6 +146,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "loader-2",
     "lock-open",
     "lock-cog",
+    "mist",
     "pencil-off",
     "login-2",
     "logout",
@@ -158,6 +175,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "plus",
     "power",
     "question-mark",
+    "radar-2",
     "radio",
     "refresh",
     "refresh-dot",
@@ -168,6 +186,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "rotate-2",
     "resize",
     "ripple",
+    "rotate",
     "rotate-3d",
     "rotate-360",
     "rotate-clockwise",
@@ -175,7 +194,10 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "route",
     "rss",
     "run",
+    "scan-eye",
     "select-all",
+    "separator-horizontal",
+    "separator-vertical",
     "scissors",
     "shape",
     "share",
@@ -231,6 +253,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "walk",
     "wand",
     "wave-sine",
+    "wifi",
     "wifi-off",
     "wind",
     "world-search",
@@ -265,6 +288,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "bookmark",
     "bookmarks",
     "bounce-right",
+    "bounce-right",
     "box-align-bottom",
     "brand-discord",
     "brand-github",
@@ -278,6 +302,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "calendar",
     "calendar-event",
     "camera",
+    "capture",
     "car",
     "caret-down",
     "caret-left",
@@ -342,6 +367,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "forbid",
     "gauge",
     "ghost",
+    "ghost-2",
     "gift",
     "grid-pattern",
     "hanger-2",
@@ -372,6 +398,8 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "layout-sidebar-left-collapse",
     "layout-sidebar-left-expand",
     "layout-sidebar-right",
+    "layout-sidebar-right-collapse",
+    "layout-sidebar-right-expand",
     "layout-grid",
     "layout-navbar-collapse",
     "layout-navbar-expand",
@@ -806,7 +834,13 @@ pub(crate) fn inventory_link_name(base: &str) -> &'static str {
 
 /// Whether `name` is an embedded icon or one of the skin's aliases.
 pub(crate) fn embedded(name: &str) -> bool {
-    OUTLINE.iter().chain(FILLED).chain(INVENTORY_LINKS).any(|(n, _)| *n == name)
+    OUTLINE
+        .iter()
+        .chain(FILLED)
+        .chain(INVENTORY_LINKS)
+        .chain(BRAND_SVGS)
+        .chain(PNGS)
+        .any(|(n, _)| *n == name)
         || alias_target(name).is_some()
         || generated_folder(name).is_some()
 }
@@ -856,6 +890,17 @@ static GLOBAL: std::sync::RwLock<Option<HashMap<String, egui::TextureHandle>>> =
 /// Icon from the current skin, by name.
 pub fn global(name: &str) -> Option<egui::TextureHandle> {
     GLOBAL.read().ok()?.as_ref()?.get(name).cloned()
+}
+
+/// Available bundled and skin icons for the button appearance picker.
+pub fn names() -> Vec<String> {
+    let mut names: Vec<_> = GLOBAL
+        .read()
+        .ok()
+        .and_then(|icons| icons.as_ref().map(|icons| icons.keys().cloned().collect()))
+        .unwrap_or_default();
+    names.sort_unstable();
+    names
 }
 
 #[derive(Default)]
@@ -976,6 +1021,12 @@ impl Icons {
         for (name, bytes) in BRAND_SVGS {
             if let Some(ci) = rasterize_svg(bytes, BRAND_RASTER_PX).map(center_on_content) {
                 map.insert((*name).to_owned(), ctx.load_texture(*name, ci, opts));
+            }
+            // the same silhouette for where it is drawn large (the card of
+            // the Pay window): `<name>-large`
+            if let Some(ci) = rasterize_svg(bytes, LARGE_RASTER_PX).map(center_on_content) {
+                let large = format!("{name}-large");
+                map.insert(large.clone(), ctx.load_texture(large, ci, opts));
             }
         }
         for (name, bytes) in PNGS {

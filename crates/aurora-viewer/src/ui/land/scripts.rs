@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloatermyscripts.cpp,
+//   newview/llfloatermyscripts.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterscriptlimits.cpp, newview/llfloaterscriptlimits.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Script info" of About Land: the script memory and URLs of the parcels
 //! of the selected parcel's owner in the region, object by object
 //! (LLFloaterScriptLimits, llfloaterscriptlimits.cpp: LandResources, then

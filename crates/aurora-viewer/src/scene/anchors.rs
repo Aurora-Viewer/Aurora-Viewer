@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h, llmath/m3math.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What avatars wear, placed by the GPU.
 //!
 //! What an avatar wears follows it: a prim follows its animated attachment
@@ -196,7 +213,7 @@ pub fn skeleton_model(world: &World, meshes: &MeshStreamer, owner_idx: usize, po
 /// originally LGPL 2.1): the bind shape's 3x3 with each axis normalised, then
 /// inverted (left as it is when singular, like LLMatrix3::invert), as a
 /// rotation. glam's columns are LL's rows: the same matrix, not transposed.
-fn unscaled_bind_rotation(bind_shape: Mat4) -> Option<Quat> {
+pub fn unscaled_bind_rotation(bind_shape: Mat4) -> Option<Quat> {
     let m = glam::Mat3::from_mat4(bind_shape);
     let unit = |axis: Vec3| {
         let len = axis.length();

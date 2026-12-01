@@ -1,9 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llterrainpaintmap.cpp, newview/llterrainpaintmap.h
+//     Copyright (C) 2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Local terrain paintmaps, following LLTerrainPaintMap::bakeHeightNoiseIntoPBRPaintMapRGB
 //! and LLAdvancedTerrainCreateLocalPaintMap (LGPL 2.1). The region protocol still
 //! uses height/noise composition. A local bake freezes its four blend weights;
 //! changing heights later does not repaint it. Workers build and stage the map.
 
 use super::{Composition, Heightmap, SurfaceState};
+use crate::scene::jobs::Jobs;
 use aurora_render::{StagedTexture, StagingPool};
 use rayon::prelude::*;
 use std::sync::{Arc, Mutex, mpsc};
@@ -21,7 +33,10 @@ pub struct PaintMap {
 pub(super) type PaintJob = Mutex<mpsc::Receiver<Option<PaintMap>>>;
 
 impl PaintMap {
-    pub fn prepare(&mut self, pool: Arc<StagingPool>) -> Option<&StagedTexture> {
+    /// The staging runs as a job of `jobs`, which the quit waits for
+    /// before it drops the renderer (`Jobs::finish_for_exit`): the job holds
+    /// the staging memory.
+    pub fn prepare(&mut self, pool: Arc<StagingPool>, jobs: &Jobs) -> Option<&StagedTexture> {
         if let Some(job) = &mut self.restage {
             match job.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv() {
                 Ok(staged) => {
@@ -36,7 +51,7 @@ impl PaintMap {
             let mips = self.mips.clone();
             let (tx, rx) = mpsc::channel();
             self.restage = Some(Mutex::new(rx));
-            rayon::spawn(move || {
+            jobs.run(move || {
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
                 let _ = tx.send(StagedTexture::new(&pool, &levels));
             });
@@ -87,7 +102,8 @@ impl SurfaceState {
         self.paint_job = None;
     }
 
-    pub fn poll_paint(&mut self, hm: &Heightmap, comp: Composition, pool: Arc<StagingPool>, max_dimension: u32) {
+    /// The bake runs as a job of `jobs`, as [`PaintMap::prepare`]'s staging.
+    pub fn poll_paint(&mut self, hm: &Heightmap, comp: Composition, pool: Arc<StagingPool>, max_dimension: u32, jobs: &Jobs) {
         if std::mem::take(&mut self.paint_requested) {
             let hm = hm.clone();
             let (tx, rx) = mpsc::channel();
@@ -95,7 +111,7 @@ impl SurfaceState {
             // TerrainPaintResolution defaults to 2048. Keep the work and its
             // mapped staging writes off the frame thread; no GPU readback.
             let resolution = resolution(max_dimension, pool.max_region_bytes());
-            rayon::spawn(move || {
+            jobs.run(move || {
                 let pixels = bake(&hm, comp, resolution);
                 let mips = Arc::new(aurora_render::build_mips(resolution, resolution, pixels, u32::MAX));
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();

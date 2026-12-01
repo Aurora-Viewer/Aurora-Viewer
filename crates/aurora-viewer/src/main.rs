@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, llrender/llgl.cpp,
+//   newview/llstartup.cpp, newview/llstartup.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer — a Second Life client in Rust (wgpu / Vulkan).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -13,6 +25,8 @@ mod autoreplace;
 mod avatar_align;
 mod avatar_studio;
 mod blender_live;
+#[cfg(any(windows, target_os = "linux"))]
+mod dlss_install;
 // Bug report form, disabled for now: "Report a bug" (login screen, top bar,
 // crash window) opens GitHub's issue chooser in the browser instead
 // (`links::NEW_ISSUE`). Its code stays in the tree, out of the build
@@ -91,12 +105,15 @@ mod mac_quit;
 mod mac_window_menu;
 mod machine_id;
 mod media;
+mod motion_blur;
 mod movement;
 mod natural_order;
 mod net_adapters;
 mod net_profile;
+mod object_stage;
 mod oiia;
 mod omnifilter;
+mod open_files;
 mod open_path;
 mod outside;
 mod overlay_hooks;
@@ -137,6 +154,7 @@ mod wearable_editor;
 mod weather;
 #[cfg(any(windows, test))]
 mod wide_chars;
+mod window_display;
 mod window_hold;
 mod window_show;
 mod world;
@@ -211,6 +229,8 @@ fn main() -> anyhow::Result<()> {
     aurora_i18n::select("default", cli::get().language.as_deref());
     crash::start();
     logging::init();
+    // #2970: a desktop's 1024 open files run out in a busy region
+    open_files::raise();
     // Preferences › Network › Proxy: before the first connection of the
     // viewer (LLStartUp::startLLProxy, at startup)
     proxy::install(&settings::Settings::load().proxy);
@@ -383,12 +403,16 @@ fn run_viewer() -> anyhow::Result<()> {
     // the browsers stop with the app; their private profiles are removed
     // while the plugins let go of their files
     let restart_vr = app.requested_vr_restart();
+    let restart = app.requested_restart();
+    app.leak_session_at_exit();
     drop(app);
     media::private_profile::finish(std::time::Duration::from_secs(8));
     world::tphistory::finish_writes();
     result?;
     if let Some(mode) = restart_vr {
         app::restart_with_vr(mode);
+    } else if restart {
+        app::restart_plain();
     }
     Ok(())
 }

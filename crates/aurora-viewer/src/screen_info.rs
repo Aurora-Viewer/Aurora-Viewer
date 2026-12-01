@@ -5,8 +5,9 @@
 //! for a screen Windows no longer describes: a handle kept from before the
 //! screen was turned off, unplugged or put to sleep, or a remote session
 //! changing its displays. The viewer panicked there in `ScreenRate::poll`
-//! (#4851); the start's window placement, the windows drawn outside the
-//! viewer, the splash and the crash window read the size the same way, and
+//! (#4851); the window placement and its recovery across screens
+//! (window_display.rs), the windows drawn outside the viewer, the splash
+//! and the crash window read the name or the size the same way, and
 //! winit sizes a borderless fullscreen window with it. On
 //! Windows both are read here from `GetMonitorInfoW`, and a screen that
 //! answers nothing has no name and no size; elsewhere winit's own calls do
