@@ -3183,6 +3183,23 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     if (hi - lo < 0.2 && surface - world.z < 0.3) {
         return depth * snow_gate(world.z - surface) * open;
     }
+    // Across a jump (a roof's, a ramp's or a ledge's edge), on the nearest
+    // texel's surface carried on along its slope (`rain_shelter_plane`):
+    // the snow there, fading over the four nearest texels by how many lie
+    // on that surface. Weighed by their flat heights, a sloped edge
+    // (a pitched roof's gable, a ramp's side) came out in notches, one a
+    // texel: on a 35° slope a texel's flat height is up to 16 cm off.
+    let plane = rain_shelter_plane(st.xy);
+    let on_plane = snow_gate(world.z - plane);
+    if (plane > -1e8 && on_plane > 0.0) {
+        let corner = array<f32, 4>(h00, h10, h01, h11);
+        let weight = array<f32, 4>((1.0 - sf.x) * (1.0 - sf.y), sf.x * (1.0 - sf.y), (1.0 - sf.x) * sf.y, sf.x * sf.y);
+        var same = 0.0;
+        for (var k = 0; k < 4; k++) {
+            same += weight[k] * (1.0 - smoothstep(0.25, 0.4, abs(corner[k] - plane)));
+        }
+        return depth * on_plane * same * open;
+    }
     if (counted < 1e-3) { return 0.0; }
     return depth * clamp(taken / counted, 0.0, 1.0) * open;
 }
@@ -4071,6 +4088,7 @@ fn snow_mesh_morph(g: vec2<f32>, s: f32, half: f32, me: vec2<f32>, last: bool) -
 fn snow_mesh_surface(xy: vec2<f32>, near_z: f32) -> f32 {
     let st = rain_shelter_texel(xy, near_z);
     if (st.z < 0.5) { return -1e9; }
+    // (across a jump: the nearest texel's plane, `rain_shelter_plane`)
     let sp = st.xy - vec2<f32>(0.5);
     let s0 = vec2<i32>(floor(sp));
     let f = fract(sp);
@@ -4080,8 +4098,41 @@ fn snow_mesh_surface(xy: vec2<f32>, near_z: f32) -> f32 {
     let d = rain_shelter_height_at(s0 + vec2<i32>(1, 1));
     let lo = min(min(a, b), min(c, d));
     let hi = max(max(a, b), max(c, d));
-    if (lo < -1e8 || hi - lo > 0.2) { return rain_surface_height(xy, near_z); }
+    if (lo < -1e8 || hi - lo > 0.2) { return rain_shelter_plane(st.xy); }
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// The shelter map's surface at the texel position `st` across a jump (a
+// roof's or a ledge's edge): the nearest texel's height carried on along
+// its slope, from its neighbours on the same surface (within 25 cm a texel:
+// slopes up to about 58°), one-sided where the other side is the jump. Its
+// flat height alone made a stair of 15.6 cm treads along the sloped edge of
+// a pitched roof or a ramp, deep snow overhanging each one (the roof's edge
+// showing under them) and the flat snow's edge in notches.
+fn rain_shelter_plane(st: vec2<f32>) -> f32 {
+    let sp = st - vec2<f32>(0.5);
+    let c = vec2<i32>(floor(sp + vec2<f32>(0.5)));
+    let f = sp - vec2<f32>(c);
+    let h = rain_shelter_height_at(c);
+    if (h < -1e8) { return -1e9; }
+    var g = vec2<f32>(0.0);
+    for (var axis = 0; axis < 2; axis++) {
+        let d = select(vec2<i32>(0, 1), vec2<i32>(1, 0), axis == 0);
+        let up = rain_shelter_height_at(c + d);
+        let down = rain_shelter_height_at(c - d);
+        let up_ok = up > -1e8 && abs(up - h) < 0.25;
+        let down_ok = down > -1e8 && abs(down - h) < 0.25;
+        var slope = 0.0;
+        if (up_ok && down_ok) {
+            slope = 0.5 * (up - down);
+        } else if (up_ok) {
+            slope = up - h;
+        } else if (down_ok) {
+            slope = h - down;
+        }
+        g[axis] = slope;
+    }
+    return h + dot(g, f);
 }
 
 // The facing of the ground deep snow stands on at `xy` (level where it is
