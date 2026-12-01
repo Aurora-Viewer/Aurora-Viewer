@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelradar.cpp, newview/fsradar.cpp, newview/fsradar.h,
+//   newview/fsradarentry.cpp, newview/fsradarentry.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llviewerchat.cpp, newview/llviewerchat.h, newview/llworld.cpp,
+//   newview/llworld.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Radar of the People window: the avatars around us, swept once a second
 //! even while the window is closed, with what an entry gathers over time
 //! (first sighting, previous range) and the crossings it reports. Port of

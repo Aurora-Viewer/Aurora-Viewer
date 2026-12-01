@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerchat.cpp, newview/llviewerchat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! AURORA_DEMO_CHAT_RANGE=aurora|compact|bubbles|legacy|lines: residents
 //! and objects talk from near and from beyond the say range, so that the
 //! far lines show dimmed (Preferences › Chat › Brightness beyond chat

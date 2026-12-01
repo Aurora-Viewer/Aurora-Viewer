@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvoicewebrtc.cpp, llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Voice transmission: microphone frames -> gain ramp -> level -> Opus.
 //!
 //! The gain / mute handling follows `LLCustomProcessor::Process` and
@@ -10,7 +21,7 @@
 //! 0.30, and 0 while the microphone is muted. Opus is encoded as llwebrtc
 //! sends it: 48 kHz mono, 20 ms frames, VoIP application, in-band FEC.
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project.
-//! Licensed under the GNU Lesser General Public License, version 2.1.
+//! Originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};

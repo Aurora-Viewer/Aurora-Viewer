@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lggbeammaps.cpp, newview/lggbeammaps.h
+//     Copyright (c) 2011 LordGregGreg Back
+//     WTFPL, Version 2
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llhudeffecttrail.cpp, newview/llhudmanager.cpp,
+//   newview/llhudmanager.h, newview/llhudobject.cpp, newview/llhudobject.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerpartsource.cpp, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2002-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selection and give beams: the line from an avatar's hand to what it
 //! edits, grabs or gives (LLHUDEffectSpiral of type LL_HUD_EFFECT_BEAM,
 //! indra/newview/llhudeffecttrail.cpp; LLVOAvatarSelf::idleUpdateTractorBeam,

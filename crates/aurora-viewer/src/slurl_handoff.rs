@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llappviewerlinux.cpp, newview/llappviewerlinux.h,
+//   newview/llappviewerwin32.cpp, newview/llappviewerwin32.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A SLURL opened while Aurora already runs goes to that viewer instead of
 //! starting a second one, as LLAppViewer::initConfiguration hands the
 //! startup SLURL to the other instance and quits
