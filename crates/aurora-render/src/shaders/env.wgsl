@@ -4370,14 +4370,44 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
         if (mid < -1e8 || abs(mid - 0.5 * (hb[k] + hb[j])) > 0.1) { return false; }
     }
     // the snow whole at each corner, as the flat snow lies there (by the
-    // facing of the ground; the first corner's is the vertex's own)
+    // facing of the ground; the first corner's is the vertex's own), on
+    // something wide enough to hold it (`snow_mesh_supported`)
     for (var k = 0u; k < 3u; k++) {
+        if (!snow_mesh_supported(at[k])) { return false; }
         var facing = first_ground;
         if (k > 0u) { facing = snow_mesh_ground(at[k]); }
         let lies = snow_memory_depth(at[k]) * snow_mesh_edge(at[k], me, reach) * smoothstep(0.55, 0.85, facing.z);
         if (lies <= SNOW_MESH_SOLID) { return false; }
     }
     return true;
+}
+
+// Whether what deep snow would stand on at `xy` is wide enough to hold it:
+// the shelter map's texel there (about 31 cm) and at least three of the
+// four around it at its height (within 10 cm, and the rise of a 35° slope
+// across a texel), so it does not drop away on two sides. The map sees a
+// railing, a narrow beam or a table's edge as a whole texel at its height:
+// deep snow stood there as a slab past the thing itself, and the corner
+// checks left a few triangles of it floating. A ridge, a rail or a
+// corner keeps the flat dusting; any island of deep snow under two
+// texels across (about 60 cm) goes with it. Real snow does not stack deep
+// on a rail either: it slides off.
+fn snow_mesh_supported(xy: vec2<f32>) -> bool {
+    let st = rain_shelter_texel(xy, frame.camera_pos.z);
+    if (st.z < 0.5) { return false; }
+    let c = vec2<i32>(floor(st.xy));
+    let h = rain_shelter_height_at(c);
+    if (h < -1e8) { return false; }
+    // a texel's side (m): the map's projection is orthographic, seen down
+    let texel = 2.0 / max(abs(rain_shelter_vp()[0].x) * rain_shelter_tile().z, 1e-6);
+    let allow = 0.1 + 0.7 * texel;
+    let dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+    var held = 0;
+    for (var k = 0; k < 4; k++) {
+        let n = rain_shelter_height_at(c + dirs[k]);
+        if (n > -1e8 && abs(n - h) <= allow) { held += 1; }
+    }
+    return held >= 3;
 }
 
 // How deep the snow lies (0..1) before deep snow's surface stands: where
