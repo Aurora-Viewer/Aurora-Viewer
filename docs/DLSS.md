@@ -479,6 +479,14 @@ Windows.
   behind, or DLSS goes. The frame rate limit stays in effect and counts
   the frames shown: the viewer draws half of it, a third or a quarter with
   `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+- **Vsync off presents under `Immediate`** whenever Streamline is loaded
+  (the window, the windows outside, the VR mirror), not under `Mailbox` as
+  without it: its frame generation plugin makes every swapchain itself once
+  it is loaded and paced a `Mailbox` one at the screen's rate, frame
+  generation on or off (60 FPS at most on a 60 Hz screen under SMAA, the
+  frame rate limit off), and its interposer alone held each `Mailbox`
+  acquire (about 120 FPS). `Immediate` may tear, as vsync off does in
+  Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
