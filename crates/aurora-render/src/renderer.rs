@@ -1564,7 +1564,21 @@ struct Ssao {
 }
 
 struct GpuTimer {
+    /// The frame's timestamps; on Metal its slot's own set (`slot_sets`).
     query_set: wgpu::QuerySet,
+    /// Metal: one set per readback slot, resolved only once the GPU has
+    /// finished that slot's frame. A blit right after the last pass, in the
+    /// same command buffer, read the end-of-fragment sample before the GPU
+    /// wrote it: the frame's end was the frame before's, earlier than its
+    /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
+    /// elsewhere: Vulkan orders the copy after the passes.
+    slot_sets: Vec<wgpu::QuerySet>,
+    /// Metal: the slots whose frame is submitted, with the GPU's word that
+    /// it is done (`Queue::on_submitted_work_done`).
+    awaiting: Vec<(usize, Arc<AtomicBool>)>,
+    /// Metal: the slots resolved into their readback by this frame's
+    /// commands, mapped once it is submitted.
+    resolved: Vec<usize>,
     resolve: wgpu::Buffer,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
@@ -1913,12 +1927,19 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
 ];
 
 impl GpuTimer {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> GpuTimer {
-        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("frame timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count: GPU_TIMESTAMPS,
-        });
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, metal: bool) -> GpuTimer {
+        let new_set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("frame timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: GPU_TIMESTAMPS,
+            })
+        };
+        let slot_sets: Vec<wgpu::QuerySet> = if metal { (0..3).map(|_| new_set()).collect() } else { Vec::new() };
+        let query_set = slot_sets.first().cloned().unwrap_or_else(new_set);
+        let marks = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("timestamp resolve"),
             size: GPU_TIMESTAMPS as u64 * 8,
@@ -1962,9 +1983,10 @@ impl GpuTimer {
             last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
-            marks: device
-                .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
+            marks,
+            slot_sets,
+            awaiting: Vec::new(),
+            resolved: Vec::new(),
             last_elements: None,
             last_shadow_parts: None,
             last_depth: None,
@@ -1996,6 +2018,7 @@ impl GpuTimer {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
                     self.last_fg = self.slot_fg[slot].get().then(|| {
@@ -2082,6 +2105,9 @@ impl GpuTimer {
             let idx = (self.next + i) % self.readback.len();
             if !self.readback[idx].2 {
                 self.next = (idx + 1) % self.readback.len();
+                if let Some(set) = self.slot_sets.get(idx) {
+                    self.query_set = set.clone();
+                }
                 return Some(idx);
             }
         }
@@ -6788,7 +6814,8 @@ impl Backend {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let timer = timestamps.then(|| GpuTimer::new(&device, &queue));
+        let metal = adapter.get_info().backend == wgpu::Backend::Metal;
+        let timer = timestamps.then(|| GpuTimer::new(&device, &queue, metal));
 
         let mut r = Backend {
             device,
@@ -20285,8 +20312,21 @@ impl Backend {
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
-            encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            // Metal: read later, once the GPU has finished this frame
+            if t.slot_sets.is_empty() {
+                encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            }
+        }
+        // Metal: the frames the GPU has finished since, read now
+        if let Some(t) = self.timer.as_mut().filter(|t| !t.slot_sets.is_empty()) {
+            let (done, waiting): (Vec<_>, Vec<_>) = t.awaiting.drain(..).partition(|(_, done)| done.load(Ordering::Acquire));
+            t.awaiting = waiting;
+            for (slot, _) in done {
+                encoder.resolve_query_set(&t.slot_sets[slot], 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+                t.resolved.push(slot);
+            }
         }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
@@ -20571,14 +20611,35 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        if let (Some(t), Some(slot)) = (&mut self.timer, timer_slot) {
-            let ready = t.readback[slot].1.clone();
-            t.readback[slot].2 = true;
-            t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                if r.is_ok() {
-                    ready.store(true, Ordering::Release);
-                }
+        // Metal: this frame's slot waits for the GPU to finish it; on
+        // Vulkan its copy is in this submission
+        let frame_done = self
+            .timer
+            .as_ref()
+            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
+            .map(|_| {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                done
             });
+        if let Some(t) = &mut self.timer {
+            let mut to_map = std::mem::take(&mut t.resolved);
+            if let Some(slot) = timer_slot {
+                t.readback[slot].2 = true;
+                match frame_done {
+                    Some(done) => t.awaiting.push((slot, done)),
+                    None => to_map.push(slot),
+                }
+            }
+            for slot in to_map {
+                let ready = t.readback[slot].1.clone();
+                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                    if r.is_ok() {
+                        ready.store(true, Ordering::Release);
+                    }
+                });
+            }
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
