@@ -104,28 +104,29 @@ impl App {
             }
         }
         if let Some((model, mut rx)) = self.translation.license_fetch.take() {
-            match rx.try_recv() {
-                Ok(Ok(text)) => {
-                    self.options_ui.translate_download.license_modal =
-                        crate::ui::options::translate_download::LicenseModal::Text { model, text };
-                }
-                Ok(Err(failure)) => {
-                    self.options_ui.translate_download.license_modal =
-                        crate::ui::options::translate_download::LicenseModal::Failed { model, failure };
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
-                    if !matches!(
-                        self.options_ui.translate_download.license_modal,
-                        crate::ui::options::translate_download::LicenseModal::Idle
-                    ) {
+            let expecting = matches!(
+                self.options_ui.translate_download.license_modal,
+                crate::ui::options::translate_download::LicenseModal::Fetching(m) if m.id == model.id
+            );
+            if expecting {
+                match rx.try_recv() {
+                    Ok(Ok(text)) => {
+                        self.options_ui.translate_download.license_modal =
+                            crate::ui::options::translate_download::LicenseModal::Text { model, text };
+                    }
+                    Ok(Err(failure)) => {
+                        self.options_ui.translate_download.license_modal =
+                            crate::ui::options::translate_download::LicenseModal::Failed { model, failure };
+                    }
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
                         self.translation.license_fetch = Some((model, rx));
                     }
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    self.options_ui.translate_download.license_modal = crate::ui::options::translate_download::LicenseModal::Failed {
-                        model,
-                        failure: crate::translate::download::Failure::Network,
-                    };
+                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                        self.options_ui.translate_download.license_modal = crate::ui::options::translate_download::LicenseModal::Failed {
+                            model,
+                            failure: crate::translate::download::Failure::Network,
+                        };
+                    }
                 }
             }
         }

@@ -184,17 +184,24 @@ fn network(e: reqwest::Error) -> Failure {
 /// Fetches a small UTF-8 licence text file (capped at 256 KiB) for the
 /// pre-download licence modal.
 pub async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, Failure> {
-    let response = client.get(url).send().await.map_err(network)?;
+    const MAX_BYTES: usize = 256 * 1024;
+    let mut response = client.get(url).send().await.map_err(network)?;
     let status = response.status().as_u16();
     if status != 200 {
         log::warn!("translation: licence fetch: HTTP {status} from {}", host(url));
         return Err(Failure::Http(status));
     }
-    let bytes = response.bytes().await.map_err(network)?;
-    if bytes.len() > 256 * 1024 {
+    if response.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
         return Err(Failure::Integrity);
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    let mut buf = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network)? {
+        if buf.len().saturating_add(chunk.len()) > MAX_BYTES {
+            return Err(Failure::Integrity);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn size_of(path: &Path) -> Option<u64> {

@@ -451,11 +451,22 @@ pub(super) fn button(ui: &egui::Ui, resp: &egui::Response, p: &Palette, st: &mut
         }
         crate::ui::menu::separator(ui, p);
         crate::ui::menu::submenu(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-into"), true, |ui| {
+            let active = t.outgoing_for(conversation);
+            let has_peer = conversation
+                .and_then(|id| t.conversations.get(&id))
+                .is_some_and(|c| c.peer_language.is_some());
             for language in Language::ALL {
                 let label = format!("{} ({})", language.native_name(), language.code());
-                if crate::ui::menu::check(ui, p, "", &label, t.outgoing == language, true) {
-                    t.outgoing = language;
-                    t.chosen = Some(language);
+                if crate::ui::menu::check(ui, p, "", &label, active == language, true) {
+                    if has_peer && let Some(id) = conversation {
+                        let mut rule = t.conversations.get(&id).copied().unwrap_or_default();
+                        rule.peer_language = Some(language);
+                        t.conversations.insert(id, rule);
+                        t.chosen_conversation = Some((id, rule));
+                    } else {
+                        t.outgoing = language;
+                        t.chosen = Some(language);
+                    }
                 }
             }
         });
