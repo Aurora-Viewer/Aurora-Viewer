@@ -941,13 +941,37 @@ fn water_clip_level(world_pos: vec3<f32>) -> f32 {
     return water_surface_z(world_pos.xy, h);
 }
 
+// Whether the camera is under the water for the blended faces' split: by
+// the waves at the camera (`cam_up.w`, the renderer's camera_water_level,
+// as the lists are split: scene/mod.rs build_lists), the still water in a
+// reflection.
+fn water_clip_camera_under() -> bool {
+    return frame.camera_pos.z < select(frame.cam_up.w, frame.params.y, in_reflection_pass());
+}
+
+// Whether `world_pos` is on the camera's side (above) of the water for the
+// split.
+fn water_clip_above(world_pos: vec3<f32>) -> bool {
+    var above = world_pos.z >= water_clip_level(world_pos);
+    // and where the water is drawn at its pixel, by that surface itself
+    // (water_drawn_over): the waves worked out again here leave out the
+    // chop's sway, and far off the water's mesh is straight across cells
+    // metres wide, so a face just under the waves by them could stand in
+    // front of the water as drawn, drawn before it with no fog and kept by
+    // its depth: underwater plants with see-through leaves showed dark over
+    // the waves at a grazing view (the human, 2026-12-01)
+    let drawn = water_drawn_over(world_pos);
+    if (drawn >= 0) {
+        above = drawn == 0;
+    }
+    return above;
+}
+
 fn water_clip(world_pos: vec3<f32>) {
-    let h = frame.params.y;
-    if (WATER_CLIP == 0u || frame.camera_pos.z < h) {
+    if (WATER_CLIP == 0u || water_clip_camera_under()) {
         return;
     }
-    let above = world_pos.z >= water_clip_level(world_pos);
-    if ((WATER_CLIP == 1u) != above) {
+    if ((WATER_CLIP == 1u) != water_clip_above(world_pos)) {
         discard;
     }
 }
@@ -1213,7 +1237,7 @@ fn avatar_wet_layers(cells: vec2<f32>, t: f32) -> f32 {
 
 // The grain at texture point `uv` of a point `w` wet: moving while its
 // film is fresh, still from half wet down (rad_wet_shimmer). Where its
-// cells (2000 across the texture) get smaller than a pixel it is read on
+// cells (1500 across the texture) get smaller than a pixel it is read on
 // coarser ones, two octaves blended, never under a pixel and a third:
 // faded out there instead (they would flicker), it was gone from a few
 // metres off, and the wet look lost its grain (Radiance's author's review,
@@ -1226,7 +1250,9 @@ fn avatar_wet_shimmer_at(cells: vec2<f32>, motion: f32) -> f32 {
     return mix(still, moving, motion) / sqrt((1.0 - motion) * (1.0 - motion) + motion * motion);
 }
 fn avatar_wet_shimmer(uv: vec2<f32>, w: f32) -> f32 {
-    let cells = uv * 2000.0;
+    // (a little coarser than Radiance's 2000, its author's pick on seeing
+    // ours, 2026-12-01)
+    let cells = uv * 1500.0;
     let fine = max(length(dpdx(cells)), length(dpdy(cells)));
     let lod = log2(max(fine / 0.75, 1.0));
     let k = floor(lod);
@@ -1519,7 +1545,8 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     // (half the relief at most: a weave or a skin's pores still show; all
     // of it under the fresh film, on everything, as Radiance's)
     m.n = normalize(mix(m.n, m.geo_n, max(0.5 * cover * (1.0 - 0.7 * fabric), smoothstep(0.9, 1.0, w) * air * fresh)));
-    let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * filmed * (1.0 - cover);
+    // (in full on cloth, where it reads best: water caught in the weave)
+    let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * max(filmed, cloth) * (1.0 - cover);
     // beads on what is sealed and solid here, fewer as it dries, none under
     // a full film; faded out where they would be smaller than a few pixels
     var bead = 0.0;
@@ -2693,11 +2720,10 @@ fn st_mask(px: vec2<u32>, tie: u32, prim: u32, a: f32) -> u32 {
 // water_clip's decision without the discard (the stochastic passes'
 // alpha-only shading, blend_alpha).
 fn water_clipped(world_pos: vec3<f32>) -> bool {
-    let h = frame.params.y;
-    if (WATER_CLIP == 0u || frame.camera_pos.z < h) {
+    if (WATER_CLIP == 0u || water_clip_camera_under()) {
         return false;
     }
-    return (WATER_CLIP == 1u) != (world_pos.z >= water_clip_level(world_pos));
+    return (WATER_CLIP == 1u) != water_clip_above(world_pos);
 }
 
 // A fragment's alpha as the alpha-only passes take it: -1 (fs_blend's

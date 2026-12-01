@@ -363,7 +363,7 @@ pub fn quantize_shelter(calm: f32, clearance: f32) -> [f32; 2] {
 impl WaterGround {
     /// Camera-local macro waterline, sharing the displayed swell and shore
     /// damping with visual contacts. Never replace the region's physical plane.
-    pub(crate) fn camera_level(&self, xy: Vec2, time: f32, settings: WaterEffects, sea: &Sea, fallback: f32) -> f32 {
+    pub fn camera_level(&self, xy: Vec2, time: f32, settings: WaterEffects, sea: &Sea, fallback: f32) -> f32 {
         if self.heights.len() != 4096 || !self.extent.is_finite() || self.extent <= 0.0 {
             return fallback;
         }

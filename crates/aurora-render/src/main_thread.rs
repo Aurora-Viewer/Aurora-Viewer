@@ -1421,6 +1421,12 @@ impl Renderer {
         self.last_stats.settings == Some(self.settings)
     }
 
+    /// Enhanced water's settings last applied (the scene's camera waterline,
+    /// as the frame's: `WaterGround::camera_level`).
+    pub fn water_effects(&self) -> crate::water_effects::WaterEffects {
+        self.settings.water_effects
+    }
+
     // ------------------------------------------------------------ resources
 
     pub fn upload_mesh(&mut self, vertices: &[Vertex], indices: &[u16]) -> Option<MeshAlloc> {

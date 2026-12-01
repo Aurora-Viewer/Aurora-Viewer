@@ -2124,7 +2124,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
         fb=max(fb-source_fog.color,vec3<f32>(0.0))/max(source_fog.transmission,vec3<f32>(0.05));
-        let volume=water_fog_segment(ref_pos-in.world_pos,frame.water_normal.w,0.0,max(in.level-ref_pos.z,0.0));
+        // (the depth its light comes from: where nothing is drawn behind
+        // (the sky over a crest, the void past the regions), the water's
+        // some 60 m along the view, not the far end's: that is none just
+        // over the horizon and kilometres just under it, and a wave's face
+        // drew the horizon through it as a hard line, pale over it, dark
+        // under it, the human, 2026-12-01)
+        var end_depth=max(in.level-ref_pos.z,0.0);
+        if(d1<=0.0){end_depth=max(in.level-(in.world_pos.z+view_vec.z*60.0),0.0);}
+        let volume=water_fog_segment(ref_pos-in.world_pos,frame.water_normal.w,0.0,end_depth);
         fb=fb*volume.transmission+volume.color;
     } else if (d1 <= 0.0) {
         // Legacy fog: what lies under the water holds its own already, each
@@ -5339,6 +5347,10 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     let depth = scene_depth_at(uv);
     var scene = 1e9;
     if (depth > 0.0) { scene = distance(world_from_depth(uv, depth), cam); }
+    // and no further than the water drawn there: the scene's depth holds
+    // what is under it, and the layers and the veil drew over the sea, the
+    // waves' faces risen over the still water too (the human, 2026-12-01)
+    scene = min(scene, water_drawn_distance(uv, d));
     let behind = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     // only where the air along the view is open to the sky: under a roof
     // (a big hall, a glass roof) there is none, through its windows there is.

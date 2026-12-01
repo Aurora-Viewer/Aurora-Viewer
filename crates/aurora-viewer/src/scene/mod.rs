@@ -1000,6 +1000,9 @@ pub struct Scene {
     parcel_visibility_version: u64,
     photo_isolation_version: u64,
     studio_visible: bool,
+    /// The frame's water clock (FrameParams::time), for the camera's
+    /// waterline the blended faces are split at (`build_lists`).
+    pub water_clock: f32,
     studio_roots: Vec<Uuid>,
     pub studio_stage: avatar_studio::Stage,
     pub studio_pose: crate::avatar_studio::Pose,
@@ -1911,6 +1914,7 @@ impl Scene {
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
             studio_visible: false,
+            water_clock: 0.0,
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
             studio_pose: Default::default(),
@@ -5597,7 +5601,23 @@ impl Scene {
         let give_marks = &self.give_marks.1;
         // the water's plane while the camera is above it: the blended
         // faces under it are drawn before the water (blend_order::water_sides)
-        let under_water_plane = self.water.height.filter(|h| !self.studio_visible && view.eye.z >= *h);
+        // (above the waves at the camera, as the frame takes it, the
+        // renderer's `camera_water_level` and object.wgsl water_clip: by the
+        // still water, a camera in a trough under it drew them as from under
+        // the water, and see-through plants on the sea floor showed over
+        // the waves, the human, 2026-12-01)
+        let water_settings = renderer.water_effects();
+        let under_water_plane = self.water.height.filter(|h| {
+            !self.studio_visible
+                && view.eye.z
+                    >= self.lists.water_ground.camera_level(
+                        view.eye.truncate(),
+                        self.water_clock,
+                        water_settings,
+                        &self.lists.water_sea,
+                        *h,
+                    )
+        });
         // how far enhanced water's waves move its surface off the plane
         // (the highest crest the sea stacks), when they are drawn
         let wave_band = if self.water_effects.geometry.is_some() {

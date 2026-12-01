@@ -13260,6 +13260,12 @@ impl App {
                 (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
             );
             self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
+            // (the frame's water clock, as FrameParams::time below)
+            self.scene.water_clock = if self.demo {
+                crate::demo::water::inspection_time(world_clock())
+            } else {
+                world_clock()
+            };
             self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
             // the poser's subject drawn as meshes or not (an impostor, a
             // jelly doll, first person): its part falls back to the bones

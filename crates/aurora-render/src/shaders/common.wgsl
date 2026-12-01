@@ -3777,6 +3777,23 @@ fn water_drawn_over(world_pos: vec3<f32>) -> i32 {
     return select(0, 1, clip.w > water + 0.02);
 }
 
+// How far from the camera along the view `d` the frame's own water
+// surface lies at screen point `uv` (m), as drawn there (the nearest
+// water's depth, env.wgsl `fs_water_mask`); far away where none is drawn,
+// it is kept out, or in a reflection. For what is drawn over the whole
+// screen and must stop at the water (the distant rain, fs_rain_far).
+fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
+    if (in_reflection_pass()) { return 1e9; }
+    let size = vec2<i32>(textureDimensions(water_interface));
+    let pixel = clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - vec2<i32>(1));
+    let first = textureLoad(water_interface, pixel, 0);
+    if (first <= 0.0 || textureLoad(water_exclusion_mask, pixel, 0).r < 0.5) { return 1e9; }
+    // (its distance along the view: water_interface_depth's 1/(1+w), w the
+    // view depth, a metre along `d` some `per` of it)
+    let per = world_clip(frame.camera_pos.xyz + d).w;
+    return (1.0 / first - 1.0) / max(per, 1e-4);
+}
+
 // Whether `world_pos` is under the wind's waves as they are drawn there
 // (water_fogs_source), not under the camera's water level: that is the
 // waves' height where the camera is, so as it rode a swell up and down,
