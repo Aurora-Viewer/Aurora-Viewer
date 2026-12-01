@@ -218,11 +218,14 @@ pub fn license_modal(ctx: &egui::Context, p: &Palette, st: &mut DownloadUi) {
                     .size(16.0),
                 );
                 ui.add_space(6.0);
-                ui.label(tr!(
-                    "ui-options-translate-license-intro",
-                    name = model.name,
-                    license = model.license
-                ));
+                ui.add(
+                    egui::Label::new(tr!(
+                        "ui-options-translate-license-intro",
+                        name = model.name,
+                        license = model.license
+                    ))
+                    .wrap(),
+                );
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
@@ -233,7 +236,7 @@ pub fn license_modal(ctx: &egui::Context, p: &Palette, st: &mut DownloadUi) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let label = tr!("ui-options-translate-license-accept");
-                    if widgets::primary_button_sized(ui, p, label, Vec2::new(170.0, 26.0)).clicked() {
+                    if action_button(ui, p, "download-filled", label, ActionKind::Primary, Vec2::new(0.0, 26.0)).clicked() {
                         accept_id = Some(model.id);
                     }
                     close = ui.button(tr!("common-cancel")).clicked();

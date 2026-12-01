@@ -9150,9 +9150,9 @@ failure. Grid validation and any paid upload are performed by the human.
   660 the card that offers a model once (its title, the recommended
   model's name and size, "Not now" and "Download a model…", which opens
   the choice below); `download` opens Preferences › Chat › Translation at
-  frame 700 on the choice of a model (the two Qwen2.5 models with their
-  size, description and source, the recommended one first with its tag,
-  "Download (1,066 MB)" and Close); `downloading` shows it with a download
+  frame 700 on the choice of a model (the three Apache-2.0 Hy-MT3 models
+  with their size, description and source, the recommended one first with
+  its tag, "Download (1,286 MB)" which opens the licence modal, and Close); `downloading` shows it with a download
   under way (45 %, its MB and Cancel) and `failed` with the failure of a
   wrong file in the status line, both without the network; `fetch`
   downloads the recommended model at frame 760 as if chosen, only from

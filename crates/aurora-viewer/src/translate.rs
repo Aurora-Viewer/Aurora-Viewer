@@ -439,8 +439,8 @@ fn memory() -> String {
 pub struct Service {
     translator: Option<Translator>,
     scan: Scan,
-    /// Incoming requests under way: their line's key and text.
-    incoming: HashMap<u64, (LineKey, String)>,
+    /// Incoming requests under way: their conversation, line key, and text.
+    incoming: HashMap<u64, (Option<uuid::Uuid>, LineKey, String)>,
     /// Every line asked (answered or not), oldest first.
     known: HashMap<LineKey, bool>,
     order: VecDeque<LineKey>,
@@ -537,6 +537,25 @@ impl Service {
 
         // the lines come in
         if eff.incoming && wanted.is_some() {
+            if !self.incoming.is_empty() {
+                let cancelled: Vec<u64> = self
+                    .incoming
+                    .iter()
+                    .filter(|(_, (conv, _, _))| {
+                        conv.and_then(|id| eff.conversations.get(&id))
+                            .is_some_and(|c| c.mode == ConversationMode::Never)
+                    })
+                    .map(|(&id, _)| id)
+                    .collect();
+                for id in cancelled {
+                    if let Some(t) = &self.translator {
+                        t.cancel(id);
+                    }
+                    if let Some((_, key, _)) = self.incoming.remove(&id) {
+                        self.known.remove(&key);
+                    }
+                }
+            }
             self.scan.start(SystemTime::now());
             self.read_lines(world, ui, eff.target, &eff.skip_languages, &eff.conversations);
         } else {
@@ -547,7 +566,7 @@ impl Service {
                         t.cancel(id);
                     }
                 }
-                for (_, (key, _)) in self.incoming.drain() {
+                for (_, (_, key, _)) in self.incoming.drain() {
                     self.known.remove(&key);
                 }
             }
@@ -584,7 +603,7 @@ impl Service {
         // the answers
         if let Some(t) = &self.translator {
             for event in t.poll() {
-                self.answer(event, ui, eff.incoming);
+                self.answer(event, ui, eff.incoming, &eff.conversations);
             }
         }
         // the memory of the pool's threads that ended with the model
@@ -633,7 +652,7 @@ impl Service {
                         continue;
                     }
                     match skip_with_mode(line, target, skip_languages, mode) {
-                        None => ask.push((key, line.text.clone(), mode == ConversationMode::Always)),
+                        None => ask.push((conversation, key, line.text.clone(), mode == ConversationMode::Always)),
                         Some(Skip::InTarget | Skip::IgnoredLanguage) => {
                             self.known.insert(key, true);
                             self.order.push_back(key);
@@ -655,14 +674,14 @@ impl Service {
         let Some(t) = &self.translator else {
             return;
         };
-        for (key, text, always) in ask {
+        for (conversation, key, text, always) in ask {
             if self.known.contains_key(&key) {
                 continue;
             }
             let id = next_id();
             self.known.insert(key, false);
             self.order.push_back(key);
-            self.incoming.insert(id, (key, text.clone()));
+            self.incoming.insert(id, (conversation, key, text.clone()));
             t.submit(Request {
                 id,
                 kind: Kind::Incoming,
@@ -678,7 +697,13 @@ impl Service {
         }
     }
 
-    fn answer(&mut self, event: Event, ui: &mut Translations, incoming_enabled: bool) {
+    fn answer(
+        &mut self,
+        event: Event,
+        ui: &mut Translations,
+        incoming_enabled: bool,
+        conversations: &HashMap<uuid::Uuid, EffectiveConversation>,
+    ) {
         match event {
             Event::Loaded { elapsed, tokenizer } => {
                 log::info!(
@@ -728,10 +753,13 @@ impl Service {
                 }
                 match kind {
                     Kind::Incoming => {
-                        let Some((key, original)) = self.incoming.remove(&id) else {
+                        let Some((conv, key, original)) = self.incoming.remove(&id) else {
                             return;
                         };
-                        if !incoming_enabled {
+                        let blocked = conv
+                            .and_then(|cid| conversations.get(&cid))
+                            .is_some_and(|c| c.mode == ConversationMode::Never);
+                        if !incoming_enabled || blocked {
                             self.known.remove(&key);
                             return;
                         }
