@@ -13494,6 +13494,13 @@ separate searches enabled and disabled; that preference controls only the text.
   demo session. Closing with changes offers Save,
   Discard changes or Cancel; Save only closes after
   the save is confirmed.
+- `note-long`: a notecard of 300 numbered lines, in Classic (#4913). Press
+  in the text and hold the mouse below the window's text, then above it: the
+  note scrolls, faster the longer the button is held, and the selection
+  follows; the scroll stops on release or when the pointer comes back inside.
+  The same in the Edit view's two panes and in the Markdown view. The other
+  multi-line fields (profile, group charter, chat input…) behave the same
+  once their text is longer than their view.
 - Notes open by default at 760 × 600 pixels (adapted to the viewport);
   the text must fill the available height, with Save (Ctrl+S),
   the counter and the message, if any, just below. Also check after

@@ -115,6 +115,8 @@ pub fn field(
     show(ui, editable, text, policy, make).response.response
 }
 
+/// The field as [`super::text_field`] makes it, a selection held past the
+/// scroll area around it scrolling it the same way.
 pub fn show(
     ui: &mut egui::Ui,
     editable: bool,
@@ -125,6 +127,7 @@ pub fn show(
     if !editable {
         let mut shown: &str = text;
         let mut output = make(&mut shown, ui).text_color(ui.visuals().weak_text_color()).show(ui);
+        super::text_drag_autoscroll(ui, &output.response);
         output.response.flags.remove(egui::response::Flags::CHANGED);
         return output;
     }
@@ -165,6 +168,7 @@ pub fn show(
         rejected: None,
     };
     let mut output = make(&mut buffer, ui).show(ui);
+    super::text_drag_autoscroll(ui, &output.response);
     ui.ctx().data_mut(|d| d.insert_temp(id_key, output.response.id));
     // The OS may compose ASCII romaji before offering a Japanese candidate.
     // Provisional text must never become the model's fallback on rejection.
