@@ -2818,7 +2818,8 @@ part A2, without passing over B or C. The `demo build cycle` lines of the
 log give the selections and check that the camera and the HUD zoom do not
 change during the gesture. Capture around frame 690 (start 600 by default).
 
-`AURORA_DEMO_BUILD=create-preview,640,430,0` opens Create directly and aims
+`AURORA_DEMO_BUILD=create-preview,640,430,0` opens Create directly (with the
+main build window beside it while "Open Build too" is on) and aims
 at nearby terrain without creating an object. The final index selects one
 of the 13 primitives (0 cube, 8 sphere, 10 torus); its size is 2 m for a
 readable capture around frame 700. Compare `AURORA_REZ_EFFECT=0` and `1`:
