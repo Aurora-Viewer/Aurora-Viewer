@@ -4159,8 +4159,6 @@ enum Evictable {
     No,
 }
 
-/// What became of the texture `id`, queued as unused when it was released
-/// at `since`.
 /// Most missing textures remembered across their eviction: past it, the
 /// ones whose wait is over are dropped first.
 const EVICTED_GONE_MAX: usize = 4096;
@@ -4188,11 +4186,17 @@ fn restore_gone(unavailable: &mut Vec<Uuid>, id: Uuid, e: &mut Entry, retry_at: 
     }
     e.gone = true;
     e.retry_at = Some(retry_at);
+    log::debug!(
+        "texture {id} used again after its eviction, still missing: asked again in {} s",
+        retry_at.saturating_duration_since(now).as_secs()
+    );
     if e.unavailable() {
         unavailable.push(id);
     }
 }
 
+/// What became of the texture `id`, queued as unused when it was released
+/// at `since`.
 fn evictable(entries: &HashMap<Uuid, Entry>, id: &Uuid, since: Instant) -> Evictable {
     match entries.get(id) {
         Some(e) if e.refs == 0 && e.unused_since == Some(since) => {
