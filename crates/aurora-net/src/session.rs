@@ -7026,6 +7026,7 @@ mod event_queue_tests {
             assert!(received.is_empty());
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &original));
         }
+        let handle = session.handle_of(main);
         for (sequence, local_id) in [(8, 43), (0, 42)] {
             session.on_eq_event(parcel_event(main, sequence, local_id, crate::parcel_flags::ALLOW_VOICE_CHAT));
             // the parcel first, then LLAgent::changeParcels
@@ -7035,7 +7036,7 @@ mod event_queue_tests {
                 .position(|e| matches!(e, NetEvent::AgentParcel(p) if p.local_id == local_id));
             let changed = events
                 .iter()
-                .position(|e| matches!(e, NetEvent::AgentParcelChanged { local_id: id, .. } if *id == local_id));
+                .position(|e| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: id } if (*h, *id) == (handle, local_id)));
             assert!(parcel.is_some() && parcel < changed, "{parcel:?} {changed:?}");
         }
         // the same parcel sent again is a change too (its settings may differ)
@@ -7043,7 +7044,7 @@ mod event_queue_tests {
         assert!(
             received
                 .try_iter()
-                .any(|(_, e)| matches!(e, NetEvent::AgentParcelChanged { local_id: 42, .. }))
+                .any(|(_, e)| matches!(e, NetEvent::AgentParcelChanged { handle: h, local_id: 42 } if h == handle))
         );
     }
 
