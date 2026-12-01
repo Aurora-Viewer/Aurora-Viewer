@@ -277,7 +277,8 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
     // the only folder the selection reaches. Only the rows listed count: the
     // sidebar changes the folder without clearing the selection. A link that
     // wins shows its folder, as a double-click on it does (`context::open`);
-    // the other folders and links stay shut.
+    // the other folders and links stay shut. The selected items it lists
+    // open; one it no longer lists stays shut.
     let flat = st.lists_flat();
     let listed: HashSet<Uuid> = if flat {
         shown_order(st).iter().copied().collect()
@@ -315,13 +316,16 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
         });
     let mut opened = HashSet::new();
     for &id in &ids {
-        // a single folder list opens one folder or link to one, below
-        if flat && rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original)) {
+        // a single folder list opens one folder or link to one, below, and
+        // only the rows it lists
+        if flat && (!listed.contains(&id) || rules::original(inv, id).is_some_and(|original| inv.folders.contains_key(&original))) {
             continue;
         }
         if let Some(original) = rules::original(inv, id) {
-            // A selected item and its links all describe the same action. Prefer its own row.
-            if (id != original && ids.binary_search(&original).is_ok()) || !opened.insert(original) {
+            // A selected item and its links all describe the same action. Prefer its own row,
+            // when the list shows it.
+            let own_row = ids.binary_search(&original).is_ok() && (!flat || listed.contains(&original));
+            if (id != original && own_row) || !opened.insert(original) {
                 continue;
             }
         }

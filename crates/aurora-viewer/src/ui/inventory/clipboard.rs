@@ -656,6 +656,12 @@ pub(super) fn shortcuts(
         // (`explorer_open`).
         super::keyboard::take_enter(ui);
     } else {
+        // a copy, cut or paste pressed before Enter acts on the folder and the
+        // selection Enter is about to leave (the Legacy single folder window
+        // goes into a folder), in key order, as in the explorer
+        for event in clipboard_before_enter(ui) {
+            clipboard_event(ui, inv, root, st, prefs, facts, actions, event);
+        }
         super::keyboard::open_shortcut(ui, inv, st, prefs, facts, actions);
     }
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
@@ -1729,6 +1735,25 @@ mod tests {
         assert!(window.selection.is_empty(), "nothing is selected inside it");
     }
 
+    /// Ctrl+C then Enter in one frame in the Legacy single folder window: the
+    /// copy takes the folder Enter leaves, then Enter goes into it, as in the
+    /// explorer.
+    #[test]
+    fn copy_then_enter_in_the_legacy_single_folder_window() {
+        let mut h = Harness::new();
+        h.classic = true;
+        h.st.open_single_folder_window(id(8000));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
+        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
+        h.frame(vec![Event::Copy, enter_key()]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
+        assert_eq!(window.clipboard, vec![id(8001)], "the copy took the folder first");
+    }
+
     /// The Aurora explorer at `width`, listing the right-click tests folder
     /// with a second subfolder (8030) beside `Subfolder` (8001).
     fn explorer_with_two_folders(width: f32) -> Harness {
@@ -1914,7 +1939,9 @@ mod tests {
 
     /// The sidebar changes the explorer's folder and keeps the selection: a
     /// folder selected in the folder left is not listed, and Enter does not
-    /// go into it.
+    /// go into it. The sidebar click also takes the keyboard from the list; a
+    /// Ctrl+click on the list, which keeps the selection, gives it back, as
+    /// `select` does here after `browse` is set.
     #[test]
     fn enter_in_the_explorer_leaves_a_folder_no_longer_listed() {
         let mut h = explorer_with_two_folders(800.0);
@@ -1931,6 +1958,77 @@ mod tests {
         h.frame(vec![enter_key()]);
         h.frame(Vec::new());
         assert_eq!(h.st.browse, id(8001), "Enter stays in the folder listed");
+    }
+
+    /// An item selected in the folder the explorer left (the sidebar keeps
+    /// the selection) is not listed, and Enter leaves it shut. The keyboard
+    /// is handed back by hand: with real input, after the sidebar click took
+    /// it, a Ctrl+click on the list's blank space does that.
+    #[test]
+    fn enter_in_the_explorer_leaves_an_item_no_longer_listed() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.select(id(8100), false);
+        let listed = h.frame(vec![enter_key()]).len();
+        assert!(listed > 0, "Enter on the listed object opens it");
+        h.frame(vec![enter_release()]);
+        h.st.browse = id(8030);
+        h.frame(Vec::new());
+        h.frame(Vec::new());
+        assert_eq!(h.st.selection, HashSet::from([id(8100)]), "the selection is kept");
+        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+        h.frame(Vec::new());
+        let actions = h.frame(vec![enter_key()]);
+        assert!(
+            actions.is_empty(),
+            "an item the explorer does not list stays shut: {} actions",
+            actions.len()
+        );
+    }
+
+    #[test]
+    fn enter_in_the_combination_view_goes_into_a_folder() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.prefs.explorer.view = super::super::view::ExplorerView::Combination;
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.st.selection = HashSet::from([id(8001)]);
+        h.st.selected = Some(id(8001));
+        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+        h.frame(Vec::new());
+        h.frame(vec![enter_key()]);
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder in the Combination view");
+    }
+
+    /// Delete and Enter in one frame in the Legacy tree, Delete going ahead
+    /// without a confirmation: only the Delete runs, the item does not open.
+    #[test]
+    fn delete_and_enter_in_the_legacy_tree() {
+        let mut h = Harness::new();
+        h.classic = true;
+        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(680.0, 950.0));
+        h.prefs.confirm_delete = false;
+        let mut trash = h.world.inventory.folders[&id(8001)].clone();
+        trash.info.id = id(8040);
+        trash.info.parent = id(1);
+        trash.info.type_default = 14;
+        trash.info.name = "Trash".into();
+        trash.children.clear();
+        trash.items.clear();
+        h.world.inventory.folders.insert(id(8040), trash);
+        h.world.inventory.folders.get_mut(&id(1)).expect("root").children.push(id(8040));
+        h.world.inventory.generation += 1;
+        h.st.show_original(&h.world.inventory, id(8100));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.select(id(8100), false);
+        let actions = h.frame(vec![delete_key(Default::default()), enter_key()]);
+        assert!(
+            matches!(&actions[..], [InvAction::Delete(_)]),
+            "only the Delete: {} actions",
+            actions.len()
+        );
     }
 
     #[test]
