@@ -4643,6 +4643,21 @@ impl World {
                 self.eep.push_experience(experience, &message);
                 None
             }
+            NetEvent::ExperiencesRefused {
+                handle,
+                parcel,
+                experiences,
+            } => {
+                // testExperiencesOnParcelCoro: "Agent no longer on queried
+                // parcel"; local ids repeat from one region to the next
+                if self.main_region == Some(handle) && self.parcel.as_ref().is_some_and(|p| p.local_id == parcel) {
+                    for experience in experiences {
+                        log::info!("experience {experience} is not allowed on parcel {parcel}: its environment goes");
+                        self.eep.clear_experience(experience, eep_env::TRANSITION_FAST);
+                    }
+                }
+                None
+            }
             NetEvent::ExperienceList { kind, ids } => {
                 self.experiences.list_arrived(kind, ids);
                 None
@@ -5065,6 +5080,13 @@ impl World {
                 }
                 self.parcel = Some(info);
                 self.record_arrival();
+                None
+            }
+            NetEvent::AgentParcelChanged { handle, local_id } => {
+                if self.main_region == Some(handle) {
+                    let pushing = self.eep.pushing_experiences();
+                    self.experiences.check_parcel(handle, local_id, pushing);
+                }
                 None
             }
             NetEvent::ParcelVoiceInfo {
@@ -9620,6 +9642,67 @@ mod motion_tests {
             experience,
             region: 77,
         }
+    }
+
+    /// DayInjection::onParcelChange: entering a parcel asks about the
+    /// experiences that pushed an environment, and those it refuses lose it.
+    #[test]
+    fn a_parcel_that_refuses_an_experience_ends_its_environment() {
+        let (mut world, _, handle) = fixture();
+        let (kept, refused) = (Uuid::from_u128(0xE1), Uuid::from_u128(0xE2));
+        let enter = |world: &mut World, handle, local_id| {
+            world.apply(NetEvent::AgentParcel(Arc::new(aurora_net::ParcelInfo {
+                local_id,
+                ..Default::default()
+            })));
+            world.apply(NetEvent::AgentParcelChanged { handle, local_id });
+            world.experiences.take_commands()
+        };
+        world.experiences.take_commands();
+        assert!(enter(&mut world, handle, 1).is_empty(), "nothing pushed, nothing to ask");
+        let push = |world: &mut World, experience, key: &str| {
+            let mut sky = aurora_llsd::Llsd::new_map();
+            sky.insert(key, 2.0);
+            world.apply(NetEvent::ExperienceEnvironment {
+                experience,
+                message: aurora_llsd::llsd_map! {
+                    "action" => "PushPartialEnvironment",
+                    "action_data" => aurora_llsd::llsd_map! { "settings" => aurora_llsd::llsd_map! { "sky" => sky } },
+                },
+            });
+        };
+        push(&mut world, kept, "gamma");
+        push(&mut world, refused, "star_brightness");
+        // a full environment still waiting for its asset is asked about too
+        let waiting = Uuid::from_u128(0xE3);
+        world.apply(NetEvent::ExperienceEnvironment {
+            experience: waiting,
+            message: aurora_llsd::llsd_map! {
+                "action" => "PushFullEnvironment",
+                "action_data" => aurora_llsd::llsd_map! { "asset_id" => Uuid::from_u128(0xA5) },
+            },
+        });
+        assert!(enter(&mut world, handle + 1, 2).is_empty(), "another region's parcel");
+        assert!(matches!(
+            &enter(&mut world, handle, 2)[..],
+            [aurora_net::NetCommand::ExperienceQuery { handle: h, parcel: 2, experiences }]
+                if *h == handle && experiences == &[kept, refused, waiting]
+        ));
+        // the same parcel sent again (its settings changed) asks again
+        assert_eq!(enter(&mut world, handle, 2).len(), 1);
+        let answer = |world: &mut World, handle, parcel| {
+            world.apply(NetEvent::ExperiencesRefused {
+                handle,
+                parcel,
+                experiences: vec![refused, waiting],
+            });
+        };
+        // late answers: the parcel left, or the same local id elsewhere
+        answer(&mut world, handle, 1);
+        answer(&mut world, handle + 1, 2);
+        assert_eq!(world.eep.pushing_experiences(), vec![kept, refused, waiting]);
+        answer(&mut world, handle, 2);
+        assert_eq!(world.eep.pushing_experiences(), vec![kept]);
     }
 
     #[test]
