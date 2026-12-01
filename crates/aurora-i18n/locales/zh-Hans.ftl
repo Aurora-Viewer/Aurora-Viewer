@@ -14716,7 +14716,6 @@ ui-appearance-folders-empty = 空文件夹
 ui-appearance-folders-save-in = 保存于
 world-outfit-folders-cannot-move-here = 无法将其移入此文件夹。
 world-outfit-folders-already-there = 它已在此文件夹中。
-world-outfit-folders-too-deep = 装扮文件夹最多四级。
 world-outfit-paste-cannot-be-used-in-outfits = 有一个或多个项目无法用于装扮中。
 world-outfit-paste-already-in-outfit = 已在此装扮中。
 world-outfit-paste-already-worn = 已穿戴。

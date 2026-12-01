@@ -14907,7 +14907,6 @@ ui-appearance-folders-empty = Leerer Ordner
 ui-appearance-folders-save-in = Speichern in
 world-outfit-folders-cannot-move-here = Es kann nicht in diesen Ordner verschoben werden.
 world-outfit-folders-already-there = Es befindet sich bereits in diesem Ordner.
-world-outfit-folders-too-deep = Outfit-Ordner reichen nicht tiefer als vier Ebenen.
 world-outfit-paste-cannot-be-used-in-outfits = Ein oder mehrere Objekte können nicht in Outfits verwendet werden.
 world-outfit-paste-already-in-outfit = Schon in diesem Outfit.
 world-outfit-paste-already-worn = Bereits getragen.

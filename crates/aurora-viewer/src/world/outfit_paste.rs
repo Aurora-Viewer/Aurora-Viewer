@@ -212,14 +212,14 @@ fn as_outfit(inv: &Inventory, id: Uuid) -> Option<Vec<OutfitLink>> {
 
 /// can_move_to_my_outfits_as_subfolder: the levels of groups a plain folder
 /// of folders brings (1 when it holds outfits only), or `None` when it
-/// cannot be a group.
+/// cannot be a group. It may go into a container at any depth (#5488).
 fn as_group(inv: &Inventory, id: Uuid, level: usize) -> Option<usize> {
     let f = inv.folders.get(&id)?;
     if f.state != super::inventory::FetchState::Fetched
         || !f.items.is_empty()
         || f.info.type_default != -1
         || f.children.len() > GROUP_CONTENT_LIMIT
-        || level >= outfit_folders::MAX_DEPTH
+        || level >= outfit_folders::GROUP_LEVELS
     {
         return None;
     }
@@ -233,7 +233,9 @@ fn as_group(inv: &Inventory, id: Uuid, level: usize) -> Option<usize> {
 }
 
 fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
-    let depth = outfit_folders::depth(inv, to).ok_or(aurora_i18n::tr!("world-outfit-folders-cannot-move-here"))?;
+    if !outfit_folders::container(inv, to) {
+        return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
+    }
     let mut change = Mutation {
         defer_folder_contents: true,
         ..Default::default()
@@ -246,9 +248,8 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
         let group = as_group(inv, id, 0);
-        let fits = |height: usize| depth + height <= outfit_folders::MAX_DEPTH;
         let movable = cut && actions::relocatable(inv, id, protected);
-        if movable && (outfit_folder(inv, id) || group.is_some_and(fits)) {
+        if movable && (outfit_folder(inv, id) || group.is_some()) {
             if f.info.parent != to {
                 change.operations.push(Operation::Patch {
                     id,
@@ -271,10 +272,7 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
                 change.operations.push(Operation::Links { parent: new, links });
             }
             change.refresh.extend([to, new]);
-        } else if let Some(height) = group {
-            if !fits(height) {
-                return Err(aurora_i18n::tr!("world-outfit-folders-too-deep").into());
-            }
+        } else if group.is_some() {
             // copy_inventory_category: its outfits stay outfits.
             let copy = actions::copy_tree(inv, id, to)?;
             change.operations.extend(copy.operations);

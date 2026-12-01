@@ -14809,7 +14809,6 @@ ui-appearance-folders-empty = Pasta vazia
 ui-appearance-folders-save-in = Guardar em
 world-outfit-folders-cannot-move-here = Não pode ser movido para esta pasta.
 world-outfit-folders-already-there = Já está nesta pasta.
-world-outfit-folders-too-deep = As pastas de visuais não vão além de quatro níveis.
 world-outfit-paste-cannot-be-used-in-outfits = Um ou mais itens não podem ser usados em visuais.
 world-outfit-paste-already-in-outfit = Já está neste visual.
 world-outfit-paste-already-worn = Já está vestido.

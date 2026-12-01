@@ -15632,7 +15632,6 @@ ui-appearance-folders-empty = 空のフォルダ
 ui-appearance-folders-save-in = 保存先
 world-outfit-folders-cannot-move-here = このフォルダには移動できません。
 world-outfit-folders-already-there = すでにこのフォルダにあります。
-world-outfit-folders-too-deep = アウトフィットのフォルダは4階層までです。
 world-outfit-paste-cannot-be-used-in-outfits = アウトフィットに入れられないアイテムがあります。
 world-outfit-paste-already-in-outfit = すでにこのアウトフィットにあります。
 world-outfit-paste-already-worn = すでに着用しています。

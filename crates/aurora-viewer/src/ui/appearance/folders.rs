@@ -142,8 +142,13 @@ pub(super) fn group_menu(
     menu::context_menu(response, p, |ui| {
         let inv = &world.inventory;
         let Some(folder) = inv.folders.get(&id) else { return };
-        let too_deep = folders::depth(inv, id).is_none_or(|d| d >= folders::MAX_DEPTH);
-        if menu::item_if(ui, p, "folder-filled", aurora_i18n::tr!("ui-appearance-folders-new"), !too_deep) {
+        if menu::item_if(
+            ui,
+            p,
+            "folder-filled",
+            aurora_i18n::tr!("ui-appearance-folders-new"),
+            folders::container(inv, id),
+        ) {
             st.begin_new_folder(id, Vec::new());
         }
         if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("ui-appearance-folders-rename")) {

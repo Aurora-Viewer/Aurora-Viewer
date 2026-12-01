@@ -14826,7 +14826,6 @@ ui-appearance-folders-empty = Carpeta vacía
 ui-appearance-folders-save-in = Guardar en
 world-outfit-folders-cannot-move-here = No se puede mover a esta carpeta.
 world-outfit-folders-already-there = Ya está en esta carpeta.
-world-outfit-folders-too-deep = Las carpetas de vestuarios no tienen más de cuatro niveles.
 world-outfit-paste-cannot-be-used-in-outfits = Uno o varios ítems no se pueden usar dentro de los vestuarios.
 world-outfit-paste-already-in-outfit = Ya está en este vestuario.
 world-outfit-paste-already-worn = Ya está puesto.

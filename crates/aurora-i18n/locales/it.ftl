@@ -14750,7 +14750,6 @@ ui-appearance-folders-empty = Cartella vuota
 ui-appearance-folders-save-in = Salva in
 world-outfit-folders-cannot-move-here = Non può essere spostato in questa cartella.
 world-outfit-folders-already-there = È già in questa cartella.
-world-outfit-folders-too-deep = Le cartelle degli abiti non vanno oltre i quattro livelli.
 world-outfit-paste-cannot-be-used-in-outfits = Uno o più oggetti non possono essere usati negli abiti.
 world-outfit-paste-already-in-outfit = Già in questo abito.
 world-outfit-paste-already-worn = Già indossato.
