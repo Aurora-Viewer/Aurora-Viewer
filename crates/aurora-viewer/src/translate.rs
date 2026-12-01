@@ -59,6 +59,37 @@ use std::time::{Duration, Instant, SystemTime};
 /// The `TranslateLanguage` value that follows the interface language.
 pub const DEFAULT_LANGUAGE: &str = "default";
 
+/// Per-conversation override for incoming chat translation (only active while
+/// global `Settings::incoming` is enabled).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationMode {
+    #[default]
+    Default,
+    Always,
+    Never,
+}
+
+fn is_default_mode(mode: &ConversationMode) -> bool {
+    *mode == ConversationMode::Default
+}
+
+/// Per-conversation translation override (`None` / absent = global defaults).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ConversationRule {
+    #[serde(default, skip_serializing_if = "is_default_mode")]
+    pub mode: ConversationMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_language: Option<String>,
+}
+
+impl ConversationRule {
+    pub fn is_empty(&self) -> bool {
+        self.mode == ConversationMode::Default && self.peer_language.is_none()
+    }
+}
+
 /// Preferences › Chat › Translation.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -85,6 +116,9 @@ pub struct Settings {
     /// The card that offers to download a model was shown and answered:
     /// it never comes again (Preferences keeps its Download button).
     pub download_offered: bool,
+    /// Per-conversation overrides (IM / group / conference UUID -> rule).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub conversations: HashMap<uuid::Uuid, ConversationRule>,
 }
 
 impl Default for Settings {
@@ -97,6 +131,7 @@ impl Default for Settings {
             outgoing_language: Language::English.code().to_owned(),
             model: String::new(),
             download_offered: false,
+            conversations: HashMap::new(),
         }
     }
 }
@@ -121,6 +156,14 @@ impl Settings {
         if Language::from_code(&self.outgoing_language).is_none() {
             self.outgoing_language = Language::English.code().to_owned();
         }
+        self.conversations.retain(|_, rule| {
+            rule.peer_language = rule
+                .peer_language
+                .as_deref()
+                .and_then(Language::from_code)
+                .map(|l| l.code().to_owned());
+            !rule.is_empty()
+        });
         self
     }
 }
@@ -179,6 +222,13 @@ pub fn models_dir(env: &Env) -> PathBuf {
     env.models_dir.clone().unwrap_or_else(crate::settings::translate_models_dir)
 }
 
+/// Effective per-conversation override.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EffectiveConversation {
+    pub mode: ConversationMode,
+    pub peer_language: Option<Language>,
+}
+
 /// What a run uses: the settings, with the variables of this launch over
 /// them (never written to the settings).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +238,7 @@ pub struct Effective {
     pub skip_languages: Vec<Language>,
     pub outgoing: bool,
     pub outgoing_language: Language,
+    pub conversations: HashMap<uuid::Uuid, EffectiveConversation>,
     pub model: Option<PathBuf>,
     pub tokenizer: Option<PathBuf>,
     /// The model comes from `AURORA_TRANSLATE_MODEL`.
@@ -207,6 +258,17 @@ pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effect
             skip_languages.push(lang);
         }
     }
+    let conversations = s
+        .conversations
+        .iter()
+        .filter_map(|(&id, rule)| {
+            let eff = EffectiveConversation {
+                mode: rule.mode,
+                peer_language: rule.peer_language.as_deref().and_then(Language::from_code),
+            };
+            (eff.mode != ConversationMode::Default || eff.peer_language.is_some()).then_some((id, eff))
+        })
+        .collect();
     Effective {
         // AURORA_DEMO_TRANSLATE turns incoming and outgoing on for the demo's
         // run alone
@@ -215,6 +277,7 @@ pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effect
         skip_languages,
         outgoing: s.outgoing || (demo && env.demo.is_some()),
         outgoing_language: Language::from_code(&s.outgoing_language).unwrap_or(Language::English),
+        conversations,
         model,
         tokenizer: env.tokenizer.clone(),
         model_from_env: env.model.is_some(),
@@ -243,7 +306,15 @@ pub enum Skip {
 }
 
 /// Whether a line is translated into `target`, and why not.
+#[cfg(test)]
 pub fn skip(line: &ChatLine, target: Language, ignored: &[Language]) -> Option<Skip> {
+    skip_with_mode(line, target, ignored, ConversationMode::Default)
+}
+
+/// [`skip`] with a per-conversation override (`ConversationMode::Never` skips
+/// every line; `ConversationMode::Always` skips only non-chat / empty lines,
+/// never by detected language).
+pub fn skip_with_mode(line: &ChatLine, target: Language, ignored: &[Language], mode: ConversationMode) -> Option<Skip> {
     if line.origin != Origin::Live {
         return Some(Skip::History);
     }
@@ -257,14 +328,17 @@ pub fn skip(line: &ChatLine, target: Language, ignored: &[Language]) -> Option<S
         ChatKind::Object(ChatType::Debug) => return Some(Skip::ScriptError),
         ChatKind::Local(_) | ChatKind::Object(_) | ChatKind::Im => {}
     }
-    let (_, body) = aurora_translate::prompt::split_emote(line.text.trim_start());
-    if !body.chars().any(char::is_alphabetic) {
+    if !aurora_translate::lang::has_translatable_text(&line.text) {
         return Some(Skip::Empty);
     }
-    match aurora_translate::lang::confident(&line.text) {
-        Some(lang) if lang == target => Some(Skip::InTarget),
-        Some(lang) if ignored.contains(&lang) => Some(Skip::IgnoredLanguage),
-        _ => None,
+    match mode {
+        ConversationMode::Never => Some(Skip::IgnoredLanguage),
+        ConversationMode::Always => None,
+        ConversationMode::Default => match aurora_translate::lang::confident(&line.text) {
+            Some(lang) if lang == target => Some(Skip::InTarget),
+            Some(lang) if ignored.contains(&lang) => Some(Skip::IgnoredLanguage),
+            _ => None,
+        },
     }
 }
 
@@ -379,6 +453,8 @@ pub struct Service {
     /// The outgoing language chosen in the button's menu in the demo, for
     /// the session alone (`app/translate.rs`).
     pub session_outgoing: Option<Language>,
+    /// Per-conversation overrides chosen in the demo, for the session alone.
+    pub session_conversations: HashMap<uuid::Uuid, EffectiveConversation>,
     /// `AURORA_DEMO_TRANSLATE=…:off`: "Translate incoming chat" off from a
     /// frame of the scenario, for the run (the model is dropped).
     pub demo_off: bool,
@@ -402,6 +478,11 @@ pub struct Service {
     /// `AURORA_DEMO_TRANSLATE=…:offer`: the card shown for the run,
     /// whatever was answered before.
     pub demo_offer: bool,
+    /// In-flight licence text fetch for the DLSS-style licence modal.
+    pub license_fetch: Option<(
+        &'static catalog::Model,
+        tokio::sync::oneshot::Receiver<Result<String, download::Failure>>,
+    )>,
 }
 
 impl Service {
@@ -457,9 +538,19 @@ impl Service {
         // the lines come in
         if eff.incoming && wanted.is_some() {
             self.scan.start(SystemTime::now());
-            self.read_lines(world, ui, eff.target, &eff.skip_languages);
+            self.read_lines(world, ui, eff.target, &eff.skip_languages, &eff.conversations);
         } else {
             self.scan.stop();
+            if !self.incoming.is_empty() {
+                if let Some(t) = &self.translator {
+                    for &id in self.incoming.keys() {
+                        t.cancel(id);
+                    }
+                }
+                for (_, (key, _)) in self.incoming.drain() {
+                    self.known.remove(&key);
+                }
+            }
         }
 
         // the fields' requests
@@ -493,7 +584,7 @@ impl Service {
         // the answers
         if let Some(t) = &self.translator {
             for event in t.poll() {
-                self.answer(event, ui);
+                self.answer(event, ui, eff.incoming);
             }
         }
         // the memory of the pool's threads that ended with the model
@@ -503,9 +594,11 @@ impl Service {
             log::info!("translation: memory given back, {}", memory());
         }
 
-        ui.target = Some(eff.target);
+        ui.target = eff.incoming.then_some(eff.target);
+        ui.incoming_enabled = eff.incoming;
         ui.button = eff.outgoing && eff.model.is_some();
         ui.outgoing = eff.outgoing_language;
+        ui.conversations.clone_from(&eff.conversations);
     }
 
     /// The memory before the model's load, when it loads now.
@@ -520,17 +613,27 @@ impl Service {
         }
     }
 
-    fn read_lines(&mut self, world: &World, ui: &mut Translations, target: Language, skip_languages: &[Language]) {
+    fn read_lines(
+        &mut self,
+        world: &World,
+        ui: &mut Translations,
+        target: Language,
+        skip_languages: &[Language],
+        conversations: &HashMap<uuid::Uuid, EffectiveConversation>,
+    ) {
         let mut ask = Vec::new();
         {
-            let mut read = |conversation, lines, clock| {
+            let mut read = |conversation: Option<uuid::Uuid>, lines, clock| {
+                let mode = conversation
+                    .and_then(|id| conversations.get(&id))
+                    .map_or(ConversationMode::Default, |r| r.mode);
                 for line in self.scan.take(conversation, lines, clock) {
                     let key = LineKey::of(line, target);
                     if ui.has(&key) || self.known.contains_key(&key) {
                         continue;
                     }
-                    match skip(line, target, skip_languages) {
-                        None => ask.push((key, line.text.clone())),
+                    match skip_with_mode(line, target, skip_languages, mode) {
+                        None => ask.push((key, line.text.clone(), mode == ConversationMode::Always)),
                         Some(Skip::InTarget | Skip::IgnoredLanguage) => {
                             self.known.insert(key, true);
                             self.order.push_back(key);
@@ -552,7 +655,7 @@ impl Service {
         let Some(t) = &self.translator else {
             return;
         };
-        for (key, text) in ask {
+        for (key, text, always) in ask {
             if self.known.contains_key(&key) {
                 continue;
             }
@@ -565,7 +668,7 @@ impl Service {
                 kind: Kind::Incoming,
                 text,
                 target,
-                skip: skip_languages.to_vec(),
+                skip: if always { Vec::new() } else { skip_languages.to_vec() },
             });
         }
         while self.order.len() > MAX_KNOWN {
@@ -575,7 +678,7 @@ impl Service {
         }
     }
 
-    fn answer(&mut self, event: Event, ui: &mut Translations) {
+    fn answer(&mut self, event: Event, ui: &mut Translations, incoming_enabled: bool) {
         match event {
             Event::Loaded { elapsed, tokenizer } => {
                 log::info!(
@@ -628,6 +731,10 @@ impl Service {
                         let Some((key, original)) = self.incoming.remove(&id) else {
                             return;
                         };
+                        if !incoming_enabled {
+                            self.known.remove(&key);
+                            return;
+                        }
                         match outcome {
                             Outcome::Translated(text) => ui.show(key, original, text),
                             // asked again if it comes again
@@ -804,6 +911,9 @@ mod tests {
     fn lines_without_words_or_in_the_target_are_left() {
         let im = |t| line(ChatKind::Im, t);
         assert_eq!(skip(&im("😀 :) 123"), Language::English, &[]), Some(Skip::Empty));
+        assert_eq!(skip(&im(":-P"), Language::English, &[]), Some(Skip::Empty));
+        assert_eq!(skip(&im("hahaha"), Language::English, &[]), Some(Skip::Empty));
+        assert_eq!(skip(&im("lol :D"), Language::English, &[]), Some(Skip::Empty));
         assert_eq!(skip(&im("/me "), Language::English, &[]), Some(Skip::Empty));
         let german = "Also ich hab heute den ganzen Nachmittag damit verbracht, mein neues Haus auf der Parzelle aufzubauen.";
         assert_eq!(skip(&im(german), Language::German, &[]), Some(Skip::InTarget));
@@ -813,6 +923,45 @@ mod tests {
             Some(Skip::IgnoredLanguage)
         );
         assert_eq!(skip(&im(german), Language::English, &[Language::French]), None);
+        assert_eq!(
+            skip_with_mode(&im(german), Language::German, &[Language::German], ConversationMode::Always),
+            None
+        );
+        assert_eq!(
+            skip_with_mode(&im("Hola"), Language::English, &[], ConversationMode::Never),
+            Some(Skip::IgnoredLanguage)
+        );
+    }
+
+    #[test]
+    fn conversation_rules_sanitize_and_apply_peer_language() {
+        let id_keep = uuid::Uuid::from_u128(1);
+        let id_drop = uuid::Uuid::from_u128(2);
+        let s = Settings {
+            conversations: HashMap::from([
+                (
+                    id_keep,
+                    ConversationRule {
+                        mode: ConversationMode::Always,
+                        peer_language: Some("ES_es".into()),
+                    },
+                ),
+                (
+                    id_drop,
+                    ConversationRule {
+                        mode: ConversationMode::Default,
+                        peer_language: Some("xx".into()),
+                    },
+                ),
+            ]),
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.conversations.len(), 1);
+        assert_eq!(s.conversations[&id_keep].peer_language.as_deref(), Some("es"));
+        let eff = effective(&s, false, &Env::default(), "en");
+        assert_eq!(eff.conversations[&id_keep].mode, ConversationMode::Always);
+        assert_eq!(eff.conversations[&id_keep].peer_language, Some(Language::Spanish));
     }
 
     #[test]

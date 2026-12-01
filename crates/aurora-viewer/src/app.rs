@@ -22215,6 +22215,24 @@ impl App {
                         self.settings.save();
                     }
                 }
+                if let Some((id, rule)) = self.chat_ui.translations.chosen_conversation.take() {
+                    if self.demo {
+                        self.translation.session_conversations.insert(id, rule);
+                    } else {
+                        let stored = crate::translate::ConversationRule {
+                            mode: rule.mode,
+                            peer_language: rule.peer_language.map(|l| l.code().to_owned()),
+                        };
+                        if stored.is_empty() {
+                            if self.settings.translate.conversations.remove(&id).is_some() {
+                                self.settings.save();
+                            }
+                        } else if self.settings.translate.conversations.get(&id) != Some(&stored) {
+                            self.settings.translate.conversations.insert(id, stored);
+                            self.settings.save();
+                        }
+                    }
+                }
                 if std::mem::take(&mut self.chat_ui.translations.open_settings) {
                     ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
                     self.options_ui.open_translation();

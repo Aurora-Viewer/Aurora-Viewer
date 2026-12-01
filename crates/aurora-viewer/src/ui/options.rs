@@ -1801,6 +1801,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     saved_graphics::confirm(ctx, p, s, st, &mut r, *open);
     #[cfg(any(windows, target_os = "linux"))]
     pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
+    translate_download::license_modal(ctx, p, &mut st.translate_download);
     st.defaults = Some(d);
     r
 }

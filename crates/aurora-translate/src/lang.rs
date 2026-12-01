@@ -223,6 +223,78 @@ fn detection(info: whatlang::Info) -> Detection {
     }
 }
 
+/// Whether `text` contains at least one real word to translate (not only
+/// punctuation, numbers, URLs, `/me`, ASCII emoticons like `:-P` / `xD`,
+/// laughter like `hahaha`, or standalone chat abbreviations like `lol` / `ok`).
+pub fn has_translatable_text(text: &str) -> bool {
+    let cleaned = detection_text(text);
+    cleaned.split_whitespace().any(is_translatable_token)
+}
+
+fn is_translatable_token(tok: &str) -> bool {
+    if !tok.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    if is_emoticon_token(tok) {
+        return false;
+    }
+    let core = tok.trim_matches(|c: char| !c.is_alphanumeric());
+    if core.is_empty() || !core.chars().any(char::is_alphabetic) {
+        return false;
+    }
+    let lower = core.to_lowercase();
+    !is_laughter(&lower) && !NON_TRANSLATABLE_CHAT_TOKENS.contains(&lower.as_str())
+}
+
+fn is_emoticon_token(tok: &str) -> bool {
+    let letters = tok.chars().filter(|c| c.is_alphabetic()).count();
+    let has_emoticon_punct = tok
+        .chars()
+        .any(|c| matches!(c, ':' | ';' | '=' | '_' | '^' | '<' | '>' | '*' | '/' | '\\' | '~' | '.'));
+    if has_emoticon_punct && letters <= 2 {
+        return true;
+    }
+    let core = tok.trim_matches(|c: char| !c.is_alphanumeric());
+    let lower = core.to_ascii_lowercase();
+    lower.starts_with('x') && lower.len() >= 2 && lower[1..].bytes().all(|b| b == b'd')
+}
+
+fn is_laughter(lower: &str) -> bool {
+    const SYLLABLES: &[&str] = &["ha", "he", "hi", "ho", "hu", "ja", "je", "ah", "eh", "oh", "ха", "хе", "хи", "ах"];
+    // Trim a trailing 'h' (e.g. "hah", "heh", "hahahah") and check if what remains
+    // is one or more laughter syllables of at least 2 characters total.
+    let stripped = lower.strip_suffix('h').filter(|s| !s.is_empty()).unwrap_or(lower);
+    if stripped.chars().count() >= 2 {
+        let mut rest = stripped;
+        let mut matched = false;
+        while !rest.is_empty() {
+            let Some(next) = SYLLABLES.iter().find_map(|s| rest.strip_prefix(s)) else {
+                matched = false;
+                break;
+            };
+            matched = true;
+            rest = next;
+        }
+        if matched {
+            return true;
+        }
+    }
+    let chars: Vec<char> = lower.chars().collect();
+    if chars.len() >= 2 && chars.iter().all(|&c| c == chars[0]) && matches!(chars[0], 'h' | 'k' | 'z') {
+        return true;
+    }
+    lower.starts_with("hm") && lower[2..].bytes().all(|b| b == b'm')
+        || lower.starts_with("uh") && lower[2..].bytes().all(|b| b == b'h')
+        || lower == "mhm"
+        || lower == "uhuh"
+}
+
+const NON_TRANSLATABLE_CHAT_TOKENS: &[&str] = &[
+    "afk", "bbl", "brb", "fyi", "gg", "gm", "gn", "gratz", "gtg", "gz", "idk", "imho", "imo", "jk", "k", "kek", "kekw", "kk", "lmao",
+    "lmfao", "lol", "lulz", "meh", "np", "nvm", "ok", "okay", "okey", "omg", "omfg", "omw", "oof", "owo", "pls", "plz", "rofl", "smh",
+    "tbh", "thx", "ttyl", "ty", "tysm", "uwu", "wb", "woot", "wp", "wtf", "wth", "yay", "yw",
+];
+
 /// Any of whatlang's languages.
 pub fn detect(text: &str) -> Option<Detection> {
     whatlang::detect(&detection_text(text)).map(detection)
@@ -407,5 +479,39 @@ mod tests {
         assert_eq!(confident(casual_de), None);
         assert!(leans_to_any(casual_de, Language::English, &[Language::German]));
         assert!(!leans_to_any(casual_de, Language::English, &[Language::French]));
+    }
+
+    #[test]
+    fn emoticons_laughter_and_bare_chat_tokens_are_not_translatable() {
+        for skip in [
+            ":-P",
+            ":P",
+            ":-D",
+            "xD",
+            "XD",
+            "o_O",
+            "hahaha",
+            "Hahaha!! :P",
+            "/me hahaha",
+            "hehehe",
+            "jajaja",
+            "lol",
+            "lol ok :-P",
+            "hmm...",
+            "https://example.com",
+            "😀 :) 123",
+        ] {
+            assert!(!has_translatable_text(skip), "expected non-translatable: {skip}");
+        }
+        for keep in [
+            "Haha, that was funny!",
+            "Danke",
+            "Ciao!",
+            "ok let's go",
+            "こんばんは",
+            "/me laughs at the joke",
+        ] {
+            assert!(has_translatable_text(keep), "expected translatable: {keep}");
+        }
     }
 }

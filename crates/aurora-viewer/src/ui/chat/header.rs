@@ -478,6 +478,13 @@ pub(super) fn more_items(
         if world.chat_log.dir().is_some() && menu::item(ui, p, "history", aurora_i18n::tr!("common-view-conversation-history")) {
             crate::ui::context::request(ui.ctx(), CtxAction::ShowHistory(selected));
         }
+        // Per-conversation translation override (only offered while the global
+        // incoming translation switch is enabled).
+        if st.translations.incoming_enabled
+            && let Some(other) = selected
+        {
+            conversation_translation_menu(ui, p, st, other, group);
+        }
         // the nearby chat cannot be closed, as in Firestorm
         if let Some(other) = selected {
             menu::separator(ui, p);
@@ -485,5 +492,57 @@ pub(super) fn more_items(
                 actions.push(ConvAction::Close(other));
             }
         }
+    }
+}
+
+fn conversation_translation_menu(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi, id: uuid::Uuid, group: bool) {
+    use crate::translate::ConversationMode;
+    use aurora_translate::Language;
+
+    let mut rule = st.translations.conversations.get(&id).copied().unwrap_or_default();
+    let mut changed = false;
+    menu::submenu(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-chat-menu"), true, |ui| {
+        for (mode, label) in [
+            (ConversationMode::Default, aurora_i18n::tr!("ui-chat-translate-mode-default")),
+            (ConversationMode::Always, aurora_i18n::tr!("ui-chat-translate-mode-always")),
+            (ConversationMode::Never, aurora_i18n::tr!("ui-chat-translate-mode-never")),
+        ] {
+            if menu::check(ui, p, "", label, rule.mode == mode, true) && rule.mode != mode {
+                rule.mode = mode;
+                changed = true;
+            }
+        }
+        if !group && rule.mode != ConversationMode::Never {
+            menu::separator(ui, p);
+            menu::submenu(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-peer-language"), true, |ui| {
+                if menu::check(
+                    ui,
+                    p,
+                    "",
+                    aurora_i18n::tr!("ui-chat-translate-peer-auto"),
+                    rule.peer_language.is_none(),
+                    true,
+                ) && rule.peer_language.is_some()
+                {
+                    rule.peer_language = None;
+                    changed = true;
+                }
+                for language in Language::ALL {
+                    let label = format!("{} ({})", language.native_name(), language.code());
+                    if menu::check(ui, p, "", &label, rule.peer_language == Some(language), true) && rule.peer_language != Some(language) {
+                        rule.peer_language = Some(language);
+                        changed = true;
+                    }
+                }
+            });
+        }
+    });
+    if changed {
+        if rule.mode == ConversationMode::Default && rule.peer_language.is_none() {
+            st.translations.conversations.remove(&id);
+        } else {
+            st.translations.conversations.insert(id, rule);
+        }
+        st.translations.chosen_conversation = Some((id, rule));
     }
 }
