@@ -3896,6 +3896,43 @@ fn water_fx_fine(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>,chop:f32,open:f32)->Water
 // and the swell's travel with their gradients two cells either side, the
 // shelter, and the main swell's phase, wave vector and shadow there. What
 // every sampler of the sea reads.
+// How much of the swash reaches `p` (0..1), by the real ground round the
+// camera (water_fx_bed), `wave` the way the waves come in
+// (WaterGround::runup):
+// - none on a face steeper than about 45° (a wall, a cliff, a rock: the
+//   waves crash on it; a swash climbed a sheer wall as a white line, the
+//   human, 2026-11-30);
+// - none higher than any swash runs (1.6 m), nor behind a ridge that high
+//   between `p` and the water;
+// - else by its distance to the real water, stepping 2 m at a time toward
+//   the waves for 16 m: whole within 8 m, gone at 16 m. (The grid's smoothed
+//   slope led some low ground up an island to the sea, and the swash rose
+//   there in pools of its own; a cut at 12 m stopped a long beach's swash
+//   at a line, and on flat ground the swash ran over all of it, the human,
+//   2026-11-30.)
+fn water_fx_runup(p: vec2<f32>, wave: vec2<f32>) -> f32 {
+    let own=water_fx_bed(p);
+    if(own.x-own.y>1.6){return 0.0;}
+    let r=1.5;
+    let gx=water_fx_bed(p+vec2<f32>(r,0.0)).x-water_fx_bed(p-vec2<f32>(r,0.0)).x;
+    let gy=water_fx_bed(p+vec2<f32>(0.0,r)).x-water_fx_bed(p-vec2<f32>(0.0,r)).x;
+    let face=1.0-smoothstep(0.8,1.5,length(vec2<f32>(gx,gy))/(2.0*r));
+    var last=own.y-own.x;
+    if(face<=0.0 || last>0.05){return face;}
+    let seaward=-wave/max(length(wave),1e-4);
+    for(var i=1;i<=8;i++){
+        let g=water_fx_bed(p+seaward*(2.0*f32(i)));
+        let depth=g.y-g.x;
+        if(depth< -1.6){return 0.0;}
+        if(depth>0.05){
+            // (where between the last two steps the water begins)
+            let t=clamp((0.05-last)/max(depth-last,1e-4),0.0,1.0);
+            return face*(1.0-smoothstep(8.0,16.0,2.0*(f32(i)-1.0+t)));
+        }
+        last=depth;
+    }
+    return 0.0;
+}
 fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
     let c=water_fx_sea_cell(p);
     // (two cells either side: a smoother way for the swell)
@@ -3931,6 +3968,22 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
     let uv=water_fx_uv(p);
     let inside=smoothstep(0.0,0.12,min(min(uv.x,uv.y),min(1.0-uv.x,1.0-uv.y)));
     at.bed=mix(c.depth,bed.y-bed.x,inside);
+    // the swash runs up a slope only from the sea at its foot: on dry
+    // ground a metre over the water with no sea downhill (a bowl in an
+    // island, its floor above the water) it ran up from nowhere, the sand
+    // wet in waves (the human, 2026-11-30). Downhill past the shoreline,
+    // the grid must find water; else the slope is taken as flat (no beach,
+    // `water_swash_beach`). Same as WaterGround::sea_point.
+    let fall=length(at.slope);
+    if(at.bed<0.3 && fall>1e-4){
+        let to=clamp(-at.bed/max(fall,0.01),0.0,60.0)+8.0;
+        if(water_fx_sea_cell(p+at.slope/fall*to).depth<0.02){at.slope=vec2<f32>(0.0);}
+    }
+    // and how far up the land: by the grid's slope, no further than a
+    // swash runs (8 to 16 m); round the camera by the real ground
+    // (water_fx_runup)
+    at.runup=1.0-smoothstep(8.0,16.0,max(-at.bed,0.0)/max(fall,1e-4));
+    if(inside>0.0 && at.bed<0.9){at.runup=mix(at.runup,water_fx_runup(p,at.wave),inside);}
     return at;
 }
 // Coarse height/velocity/foam above, fine slope/height/foam below. The
@@ -4128,20 +4181,48 @@ fn water_fx_noise(p: vec2<f32>) -> f32 {
 // at the same place, so as the water sinks under the sand its foam goes on
 // pulling back and fades there. `at` the sea read here, `theta` the swash's
 // phase (water_swash_shift added), `reach` how high it runs.
+// How high up the sand the swash's front stands now at `p` (m over the
+// still water), for its foam and its lip: in lobes along the shore, some
+// a third further or shorter, slowly changing, as a real swash's edge runs
+// (a front the same all along the beach drew a ruled line).
+fn water_swash_run(p: vec2<f32>, theta: f32, reach: f32) -> f32 {
+    let lobes=water_fx_noise(p*0.09+vec2<f32>(frame.camera_pos.w*0.015,1.7))*0.65
+        +water_fx_noise(p*0.23+vec2<f32>(4.1,frame.camera_pos.w*0.03))*0.35;
+    return water_swash_rise(theta).x*reach*(0.65+0.7*lobes);
+}
 fn water_swash_foam(p: vec2<f32>, at: WaterSeaAt, theta: f32, reach: f32) -> f32 {
     let fall=length(at.slope);
     let beach=water_swash_beach(at);
     if(beach<0.01 || reach<0.02){return 0.0;}
-    let down=at.slope/fall;
     let rise=water_swash_rise(theta).x;
     let s=fract(-theta/6.2831853);
-    // how much: building as it runs up, thinning to a lace as it drains
-    let u=clamp((s-0.3)/0.7,0.0,1.0);
-    let amount=select(0.15+0.85*smoothstep(0.0,0.3,s),1.0-0.85*u*u,s>0.3)*smoothstep(0.03,0.2,reach);
+    // how much: the broken wave's own white as it runs up (it carries the
+    // foam that came in on the crest: building from nothing, that foam
+    // sank at the shoreline, the human, 2026-11-30), thinning to a lace as
+    // it drains back out
+    let u=clamp((s-0.35)/0.65,0.0,1.0);
+    // and where: densest at the front, a messy lace behind it, as a real
+    // swash (its white the same over the whole sheet read as a pattern
+    // sliding, the human's reference photos, 2026-11-30); the front where
+    // the sand stands as high as the water has run (the sand's height
+    // here: the real bed's, -bed), past it dry sand
+    let below=water_swash_run(p,theta,reach)+at.bed;
+    if(below< -0.005){return 0.0;}
+    let at_front=exp(-max(below,0.0)/(0.06+0.12*reach));
+    // (kept as the water drains, only where it still is, under the falling
+    // front: drawn back down the sand with it; fading where it lay, it
+    // bubbled away up the beach, the human, 2026-11-30)
+    let phase=select(1.0,1.0-0.3*u*u,s>0.35);
+    let amount=phase*(0.55+0.45*at_front)*smoothstep(0.03,0.2,reach)*(1.0-smoothstep(-0.005,0.0,-below));
     // where the water carried it: the lace slides seaward as the front
     // falls back, landward as it runs up
-    let slid=min(reach*(1.0-rise)/max(fall,0.03),20.0);
-    let q=p-down*slid;
+    // (along the way the waves come in, the same over a whole beach, at most
+    // 6 m: each point slid its own way downhill by its own slope, and on
+    // flat or uneven ground the lace tore and warped as it went, the human,
+    // 2026-11-30)
+    let toward=at.wave/max(length(at.wave),1e-4);
+    let slid=min(reach*(1.0-rise)/max(fall,0.08),6.0);
+    let q=p+toward*slid;
     // the foam texture's lace, when there is one (water_foam_lace; the
     // footprint from the distance, at about a 1080p view's)
     if(water_foam_textured()){
@@ -4156,6 +4237,37 @@ fn water_swash_foam(p: vec2<f32>, at: WaterSeaAt, theta: f32, reach: f32) -> f32
     // much foam fills the cells (a sheet with holes), little leaves lines
     let edge=1.0-amount*0.85;
     return smoothstep(edge,edge+0.15,ridge)*clamp(amount*1.3,0.0,1.0)*beach;
+}
+// The swash's front on the sand (the terrain's): a rim of froth a few
+// centimetres high just under where the water's edge meets the sand, `e`
+// the sand's height over the still water (m), as the broken wave's own
+// white at its leading edge: bright as it runs up, a faint thin line of
+// bubbles as it drains back out. Placed by the sand's own height, not the
+// sea grid's (on the grid's coarse depth an edge line drew a band along
+// every beach, and was left out of the water's foam); torn by the lace.
+fn water_swash_rim(p: vec2<f32>, at: WaterSeaAt, theta: f32, reach: f32, e: f32) -> f32 {
+    let beach=water_swash_beach(at);
+    if(beach<0.01 || reach<0.05){return 0.0;}
+    let s=fract(-theta/6.2831853);
+    // (the front in its lobes, as the foam's: water_swash_run)
+    let run=water_swash_run(p,theta,reach);
+    let u=clamp((s-0.35)/0.65,0.0,1.0);
+    // (dimming over the top of the uprush, then fading as it drains)
+    let turn=smoothstep(0.3,0.4,s);
+    // (only once the front is well up the sand: near the still water's
+    // line, as each run began and ended, it ruled a line along the beach)
+    let strength=(1.0-0.4*turn)*(1.0-0.5*u)*smoothstep(0.15,0.45,run/max(reach,1e-3));
+    // (a solid white lip under the front, wider for a bigger swash, thinner
+    // draining, its inner side frayed a little: the swash's own foam goes
+    // on behind it as a lace, water_swash_foam)
+    // (its width across the sand, some 1 to 2 m, thinner draining: by its
+    // height alone it was a pixel or two across from a little way off)
+    let width=length(at.slope)*(0.8+1.0*reach)*mix(1.0,0.5,turn);
+    let fray=water_fx_noise(p*0.9+vec2<f32>(frame.camera_pos.w*0.08,3.1))*0.6+water_fx_noise(p*2.7+vec2<f32>(1.9,frame.camera_pos.w*0.13))*0.4;
+    let band=smoothstep(run-width*(0.3+1.4*fray),run-0.15*width,e)*(1.0-smoothstep(run-0.004,run+0.012,e));
+    let amount=band*strength*beach;
+    if(amount<0.02){return 0.0;}
+    return clamp(amount*1.2,0.0,1.0);
 }
 // Continuous torn coverage and filtered fine grain, without a lattice of holes.
 // The pattern at a point (x the torn structure, y the grain) does not depend

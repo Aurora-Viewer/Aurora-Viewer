@@ -82,7 +82,9 @@ pub struct Sea {
     /// dense core shows, y the faint veil's, z the share of the open sea they
     /// cover between them (Monahan's: `whitecap_coverage`; the Sea panel's
     /// foam still sets how white they are); 0: the shaders' own thresholds
-    /// by the roughness (no spectrum).
+    /// by the roughness (no spectrum); w the main swell's phase at
+    /// `frame[2]` as `phase[0]`, but wrapped every `SET_CYCLE` (its sets,
+    /// `wave_set`, follow it over many waves).
     pub foam: [f32; 4],
 }
 
@@ -174,7 +176,12 @@ pub fn train_whitecap_folds(trains: &[[f32; 4]], coverage: f32, samples: usize) 
 /// at once from none; z the `coverage`.
 fn ease_foam(foam: &mut [f32; 4], aim: [f32; 2], coverage: f32, dt: f32) {
     let k = if foam[0] > 0.0 { 1.0 - (-dt / WHITECAP_EASE).exp() } else { 1.0 };
-    *foam = [foam[0] + (aim[0] - foam[0]) * k, foam[1] + (aim[1] - foam[1]) * k, coverage, 0.0];
+    *foam = [
+        foam[0] + (aim[0] - foam[0]) * k,
+        foam[1] + (aim[1] - foam[1]) * k,
+        coverage,
+        foam[3],
+    ];
 }
 
 /// How much of the open sea's two cascades (x) and of the lakes' (y) the
@@ -419,16 +426,30 @@ impl Sea {
     /// capped by the depth too, and dims less behind islands (the wind
     /// raises it again).
     pub fn local(&self, at: &SeaPoint, shadow: f32, reach_chop: f32) -> Local {
+        self.local_in_set(at, shadow, reach_chop, [1.0, 1.0])
+    }
+
+    /// `local` for the main wave in its set (`wave_set`): `set[0]` the
+    /// wave's here, `set[1]` the one reaching the shore (its swash). Same as
+    /// `water_sea`.
+    pub fn local_in_set(&self, at: &SeaPoint, shadow: f32, reach_chop: f32, set: [f32; 2]) -> Local {
         let d = at.depth;
         let slope = at.slope.length();
         // the open sea's chop, or the lakes' over a short fetch
         let weights = ocean_weights(reach_chop);
         let rest = self.chop_height(weights);
         // the swell, or the wind sea's own wave where it does not reach
-        let wave_now = self.main(at, shadow, rest, reach_chop);
+        let mut wave_now = self.main(at, shadow, rest, reach_chop);
+        let mean = wave_now.amp;
+        wave_now.amp *= set[0];
         let surf = surf_similarity(slope, wave_now.height, wave_now.length);
         let plunge = smoothstep(0.4, 1.2, surf);
         let crash = smoothstep(2.5, 4.0, surf);
+        // the depth the wave meets: the sea grid's, or the real bed's where
+        // it is shallower (round the camera): the grid's cells, smoothed,
+        // spill a few metres of water onto a steep shore, and a big swell
+        // stood and broke white up the land there (the human, 2026-11-30)
+        let d = d.min(at.bed);
         let dry = smoothstep(0.08, 0.3, d);
         let grown = wave_now.amp * (OPEN_DEPTH / d.max(0.05)).powf(0.25).clamp(1.0, 2.0);
         // the crest's height held by the depth, as a real sea's; whether it
@@ -445,8 +466,11 @@ impl Sea {
         // ruffles a harbour, so its chop keeps more of itself. Under a deck
         // or a floor the clearance caps all of it.
         let shelter = at.shelter.clamp(0.0, 1.0);
-        let held = at.cap.clamp(0.0, 1.0);
-        let reach = (wave_now.amp * (0.6 + 0.6 * plunge) * (1.0 - 0.7 * crash)).min(SWASH_REACH) * shelter * held;
+        // a long swell goes round what stands in it: a moored boat calmed a
+        // disc of a big swell, which stood up out of each trough as a table
+        // (the human, 2026-11-30); the short waves it still calms
+        let calm = shelter + (1.0 - shelter) * smoothstep(40.0, 160.0, wave_now.length);
+        let reach = (mean * set[1] * (0.6 + 0.6 * plunge) * (1.0 - 0.7 * crash)).min(SWASH_REACH) * shelter;
         // the swash runs up a beach that faces the swell (none over the
         // back of a sandbar or a land bridge), its whole height up to the
         // highest it reaches, then no further: the water seen at the top
@@ -461,7 +485,8 @@ impl Sea {
         } else {
             0.0
         };
-        let beach = smoothstep(0.004, 0.02, slope) * (1.0 - smoothstep(0.3, 0.7, slope)) * facing;
+        // (and only as far as the real water sends it: `runup`)
+        let beach = smoothstep(0.004, 0.02, slope) * (1.0 - smoothstep(0.3, 0.7, slope)) * facing * at.runup.clamp(0.0, 1.0);
         // (and a little way into the shallows: the swash rushes up from the
         // water, never lowering it under the swell's own crest there)
         // (by the real bed: on the smoothed depth the swash stopped short of
@@ -473,14 +498,18 @@ impl Sea {
         // whose crests and sway climbed the land beside it)
         // (and gives way to the wind sea's own wave as it lines up in the
         // shallows, `Main::take`)
-        let left = (cap / rest.max(0.01)).min(1.0) * dry * shelter.sqrt() * held * smoothstep(0.1, 2.0, at.bed) * (1.0 - wave_now.take);
+        let left = (cap / rest.max(0.01)).min(1.0) * dry * shelter.sqrt() * smoothstep(0.1, 2.0, at.bed) * (1.0 - wave_now.take);
         Local {
             phase: wave_now.phase,
             omega: wave_now.omega,
             // against what stands steep (rocks, a cliff, a wall) the swell is
             // thrown back on itself and stands up the face instead of
             // shoaling out: higher, and less held down by the depth
-            main: (grown * (1.0 + 0.7 * wall)).min(cap * (1.0 + 1.5 * wall)) * dry * shelter * held,
+            main: (grown * (1.0 + 0.7 * wall)).min(cap * (1.0 + 1.5 * wall)) * dry * calm,
+            // under a deck or a floor the crests kept under it (the
+            // clearance), the troughs going on under it: holding the whole
+            // wave there held the sea flat, a table out of a big trough
+            ceiling: at.cap.clamp(0.0, 1.0) * self.wind[3],
             chop: reach_chop * left,
             weights: [weights[0], weights[0], weights[1]],
             spectrum: left,
@@ -495,11 +524,7 @@ impl Sea {
             // its own phase (refraction shortens the swell to a dozen
             // metres there, which drew bands sliding up the sand)
             slide: smoothstep(-0.2, 1.5, at.bed),
-            shore_shift: if slope > 0.0 {
-                wave.dot(at.slope / slope.max(1e-4)) * (-b / slope.max(0.01)).clamp(-60.0, 60.0)
-            } else {
-                0.0
-            },
+            shore_shift: shore_shift(at, wave),
         }
     }
 
@@ -515,6 +540,20 @@ impl Sea {
             (self.phase[0], self.omega[0])
         };
         swell.phase - (phase + omega * (time - self.frame[2]))
+    }
+
+    /// The main wave's set at `xy` at `time` (`wave_set`), for itself and
+    /// for the one reaching the shore (`Sea::local_in_set`).
+    /// (Not on the wind sea's own wave where the swell does not reach.)
+    fn sets(&self, xy: Vec2, time: f32, at: &SeaPoint, swell: &SwellPoint) -> [f32; 2] {
+        if swell.lake > 0.5 {
+            return [1.0, 1.0];
+        }
+        let theta = swell.phase - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
+        [
+            wave_set(swell.wave, xy, theta),
+            wave_set(swell.wave, xy, theta + shore_shift(at, swell.wave)),
+        ]
     }
 
     /// The trains' Gerstner offset (xyz) at `p` near `xy`, where the sea is
@@ -549,7 +588,8 @@ impl Sea {
             };
             let scale = local.spectrum * self.look[1];
             let sway = chop_sway(at.jacobian * scale);
-            return offset + (at.offset.truncate() * scale * sway).extend(at.offset.z * scale);
+            let offset = offset + (at.offset.truncate() * scale * sway).extend(at.offset.z * scale);
+            return offset.truncate().extend(ceiling(offset.z, local.ceiling));
         }
         for i in 1..trains.min(SEA_TRAINS) {
             let [dx, dy, k, a] = self.trains[i];
@@ -558,7 +598,7 @@ impl Sea {
             let phase = (p - anchor).dot(d) * k - (self.phase[i] + self.omega[i] * since) + i as f32 * 1.73;
             offset += (d * phase.cos() * a * 0.85).extend(phase.sin() * a);
         }
-        offset
+        offset.truncate().extend(ceiling(offset.z, local.ceiling))
     }
 
     /// The surf similarity (Iribarren number) of a beach sloping by
@@ -576,7 +616,7 @@ impl Sea {
     /// (`WaterGround::sea_point`).
     pub fn surface(&self, xy: Vec2, time: f32, trains: usize, level: f32, at: &SeaPoint) -> f32 {
         let swell = self.swell_at(xy, at);
-        let local = self.local(at, swell.shadow, swell.chop);
+        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
         let mut source = xy;
         for _ in 0..3 {
             source = xy - self.open(source, xy, time, trains, &swell, &local, at.ocean.as_deref()).truncate();
@@ -592,7 +632,7 @@ impl Sea {
     /// alone: its chop gives none.)
     pub fn flow(&self, xy: Vec2, time: f32, trains: usize, at: &SeaPoint) -> Vec2 {
         let swell = self.swell_at(xy, at);
-        let local = self.local(at, swell.shadow, swell.chop);
+        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
         let ocean = at.ocean.as_deref();
         let mut source = xy;
         for _ in 0..3 {
@@ -617,6 +657,48 @@ pub fn chop_sway(j: glam::Vec3) -> f32 {
     let (a, c) = (1.0 + j.x, 1.0 + j.z);
     let low = 0.5 * (a + c) - (0.25 * (a - c) * (a - c) + j.y * j.y).sqrt();
     (0.8 / (1.0 - low).max(1e-3)).min(1.0)
+}
+
+/// How many of the swell's waves its sets' phase runs over before it wraps
+/// (`Sea::foam`'s w): both its groups (`wave_set`, every 7 and 11 waves)
+/// come round whole in it.
+pub const SET_CYCLE: f32 = TAU * 77.0;
+
+/// The main swell's sets (same as `water_sets`): how much higher or lower
+/// than its mean (0.65 to 1.35) the wave whose phase is `theta` (its sets'
+/// phase, `Sea::foam`'s w: over many waves) stands at `p`, its local wave
+/// vector `wave`. A swell comes in groups, a few big waves then a lull,
+/// every seven waves, never quite the same twice (a slower group of eleven
+/// across it); the groups ride with the
+/// crests and vary slowly along them, so a set wave breaks first somewhere
+/// and peels along the beach. (One swell of one height broke on the same
+/// line every period, as a metronome.)
+pub fn wave_set(wave: Vec2, p: Vec2, theta: f32) -> f32 {
+    let dir = wave / wave.length().max(1e-4);
+    let along = p.dot(Vec2::new(-dir.y, dir.x)) * (TAU / 190.0);
+    1.0 + 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
+}
+
+/// A height `z` (m over the still water) kept under `top`, softly over its
+/// last 20 cm (same as `water_ceiling`).
+fn ceiling(z: f32, top: f32) -> f32 {
+    const K: f32 = 0.2;
+    let h = (K - (z - top).abs()).max(0.0) / K;
+    z.min(top) - h * h * K * 0.25
+}
+
+/// The swash's phase shift where the sea is read as `at`, the main wave's
+/// local wave vector `wave` (`Local::shore_shift`, `water_swash_shift`).
+/// (A quarter of a period less: the uprush begins as the crest reaches the
+/// shoreline.)
+fn shore_shift(at: &SeaPoint, wave: Vec2) -> f32 {
+    let slope = at.slope.length();
+    let to_shore = if slope > 0.0 {
+        wave.dot(at.slope / slope.max(1e-4)) * (-at.bed / slope.max(0.01)).clamp(-60.0, 60.0)
+    } else {
+        0.0
+    };
+    to_shore - std::f32::consts::FRAC_PI_2
 }
 
 /// The surf similarity (Iribarren number, `Sea::surf`) of a beach sloping by
@@ -645,10 +727,14 @@ struct Main {
 /// rest (same as `water_swash_rise`).
 pub fn swash_rise(theta: f32) -> f32 {
     let s = (-theta / TAU).rem_euclid(1.0);
-    if s < 0.3 {
-        smoothstep(0.0, 0.3, s)
+    // up slowing as it climbs, back gathering speed (same as
+    // `water_swash_rise`)
+    if s < 0.35 {
+        let t = s / 0.35;
+        1.0 - (1.0 - t) * (1.0 - t)
     } else {
-        1.0 - smoothstep(0.3, 1.0, s)
+        let u = (s - 0.35) / 0.65;
+        1.0 - u * u
     }
 }
 
@@ -682,6 +768,10 @@ pub struct Local {
     /// What the swash's phase adds to the swell's here (rad): the swell's
     /// phase where it meets the shoreline.
     pub shore_shift: f32,
+    /// The highest the surface stands over the still water here (m): under
+    /// a deck or a floor, its clearance's share (`water_sea_cap`) of the
+    /// highest crest; the highest crest itself in open water (`ceiling`).
+    pub ceiling: f32,
     /// How much of the swell's sway across the water is left (0..1): none
     /// in the last metre or so of real depth, so the surface does not slide
     /// over the land beside it.
@@ -720,6 +810,9 @@ pub struct SeaPoint {
     /// The depth of the real bed under the still water (the bathymetry's,
     /// not smoothed; below 0 on land), where the swash runs (`WaterSeaAt`).
     pub bed: f32,
+    /// How much of the swash reaches here (0..1): as far up the land as it
+    /// runs, never up a wall nor over a ridge (`WaterGround::runup`).
+    pub runup: f32,
 }
 
 impl SeaPoint {
@@ -733,11 +826,12 @@ impl SeaPoint {
             swell: None,
             ocean: None,
             bed: depth,
+            runup: 1.0,
         }
     }
 }
 
-fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
@@ -936,6 +1030,8 @@ impl SeaDriver {
         for i in 0..SEA_TRAINS {
             sea.phase[i] = (sea.phase[i] + sea.omega[i] * (time - sea.frame[2])).rem_euclid(TAU);
         }
+        // (and the swell's sets, over many of its waves)
+        sea.foam[3] = (sea.foam[3] + sea.omega[0] * (time - sea.frame[2])).rem_euclid(SET_CYCLE);
         // (and the lakes' wave, `Sea::lake_wave`)
         let (lake_dir, lake_k, lake_omega) = sea.lake_wave();
         sea.lake[3] = (sea.lake[3] + lake_omega * (time - sea.frame[2])).rem_euclid(TAU);
@@ -947,6 +1043,8 @@ impl SeaDriver {
             let [dx, dy, k, _] = sea.trains[i];
             sea.phase[i] = (sea.phase[i] - k * moved.dot(Vec2::new(dx, dy))).rem_euclid(TAU);
         }
+        let [dx, dy, k, _] = sea.trains[0];
+        sea.foam[3] = (sea.foam[3] - k * moved.dot(Vec2::new(dx, dy))).rem_euclid(SET_CYCLE);
         sea.lake[3] = (sea.lake[3] - lake_k * moved.dot(lake_dir)).rem_euclid(TAU);
         sea.frame[0] = anchor.x;
         sea.frame[1] = anchor.y;
@@ -1335,6 +1433,23 @@ mod tests {
         // back in time: a new clock
         driver.advance(0.5, Vec2::new(15.0, 0.0), Vec2::ZERO);
         assert_eq!(driver.sea().wind[2], 15.0);
+    }
+
+    #[test]
+    fn the_swell_comes_in_sets_that_peel_along_the_crest() {
+        let wave = Vec2::X * 0.1;
+        // over many waves at one point: as high as the swell on average,
+        // a few big waves then a lull
+        let at = |theta: f32, y: f32| wave_set(wave, Vec2::new(0.0, y), theta);
+        let sets: Vec<f32> = (0..2000).map(|i| at(i as f32 * 0.5, 0.0)).collect();
+        let mean = sets.iter().sum::<f32>() / sets.len() as f32;
+        assert!((mean - 1.0).abs() < 0.05, "{mean}");
+        let (low, high) = sets.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+        assert!(low > 0.6 && low < 0.8 && high > 1.2 && high < 1.4, "{low} {high}");
+        // the next crest is much like this one (a group, not a jumble)
+        assert!((at(TAU, 0.0) - at(0.0, 0.0)).abs() < 0.3);
+        // along the same crest, a set's peak comes at another place
+        assert!((at(0.0, 0.0) - at(0.0, 95.0)).abs() > 0.15, "{} {}", at(0.0, 0.0), at(0.0, 95.0));
     }
 
     #[test]

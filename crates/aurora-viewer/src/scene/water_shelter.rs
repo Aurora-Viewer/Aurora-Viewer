@@ -368,8 +368,10 @@ pub fn bake_grid(
     let calm: Vec<f32> = shelter.iter().map(|c| c[0]).collect();
     let clearance: Vec<f32> = shelter.iter().map(|c| c[1]).collect();
     // (the clearance spreads a cell before it is smoothed: averaged with
-    // open neighbours, a small floor's would no longer hold the crests)
-    let (calm, clearance) = (smooth(&calm, SEA_GRID, 1), smooth(&lowest(&clearance, SEA_GRID), SEA_GRID, 1));
+    // open neighbours, a small floor's would no longer hold the crests;
+    // then it rises gently away from what holds it, `ramp`)
+    let clearance = ramp(&lowest(&clearance, SEA_GRID), SEA_GRID, CLEARANCE_RISE);
+    let (calm, clearance) = (smooth(&calm, SEA_GRID, 1), smooth(&clearance, SEA_GRID, 1));
     (0..SEA_GRID * SEA_GRID)
         .map(|i| {
             let [c, h] = aurora_render::water_effects::quantize_shelter(calm[i], clearance[i]);
@@ -588,6 +590,46 @@ fn from_water(values: &[f32], depth: &[f32], n: usize) -> Vec<f32> {
 }
 
 /// Each cell's lowest value among its own and its 8 neighbours'.
+/// How much the clearance rises per cell away from what holds the crests
+/// (m): beside a deck the crests come back over a few cells instead of
+/// standing up at its edge (a marina's decks drew a hard line round the
+/// sea they held, the human, 2026-11-30).
+const CLEARANCE_RISE: f32 = 1.0;
+
+/// `values` over a `size`-square grid, each no higher than a neighbour's
+/// plus `rise` per cell between them (a two-pass chamfer distance; the
+/// diagonals 1.4 cells).
+fn ramp(values: &[f32], size: usize, rise: f32) -> Vec<f32> {
+    let mut out = values.to_vec();
+    if values.len() != size * size {
+        return out;
+    }
+    let n = size as i32;
+    let diagonal = rise * std::f32::consts::SQRT_2;
+    let step = |out: &mut Vec<f32>, x: i32, y: i32, neighbours: &[(i32, i32, f32)]| {
+        let i = (y * n + x) as usize;
+        for &(dx, dy, r) in neighbours {
+            let (nx, ny) = (x + dx, y + dy);
+            if nx >= 0 && ny >= 0 && nx < n && ny < n {
+                out[i] = out[i].min(out[(ny * n + nx) as usize] + r);
+            }
+        }
+    };
+    let before = [(-1, 0, rise), (0, -1, rise), (-1, -1, diagonal), (1, -1, diagonal)];
+    let after = [(1, 0, rise), (0, 1, rise), (1, 1, diagonal), (-1, 1, diagonal)];
+    for y in 0..n {
+        for x in 0..n {
+            step(&mut out, x, y, &before);
+        }
+    }
+    for y in (0..n).rev() {
+        for x in (0..n).rev() {
+            step(&mut out, x, y, &after);
+        }
+    }
+    out
+}
+
 fn lowest(values: &[f32], size: usize) -> Vec<f32> {
     if values.len() != size * size {
         return values.to_vec();
@@ -924,5 +966,17 @@ mod tests {
         let grid = bake_one(ramp, Vec2::ZERO);
         assert!(at(&grid, 59.0, 64.5)[1] > 0.2, "raised end: {:?}", at(&grid, 59.0, 64.5));
         assert!(at(&grid, 69.0, 64.5)[0] < 0.5, "dipped end crosses: {:?}", at(&grid, 69.0, 64.5));
+    }
+
+    #[test]
+    fn the_clearance_rises_gently_away_from_a_deck() {
+        let size = 9;
+        let mut values = vec![OPEN_CLEARANCE; size * size];
+        values[4 * size + 4] = 0.5;
+        let out = ramp(&values, size, CLEARANCE_RISE);
+        assert_eq!(out[4 * size + 4], 0.5, "the deck itself");
+        assert!((out[4 * size + 5] - 1.5).abs() < 1e-5, "a cell beside it");
+        assert!((out[4 * size + 7] - 3.5).abs() < 1e-5, "three cells away");
+        assert_eq!(out[0], OPEN_CLEARANCE, "open water further off");
     }
 }

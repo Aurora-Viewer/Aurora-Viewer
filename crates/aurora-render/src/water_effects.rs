@@ -411,6 +411,26 @@ impl WaterGround {
         } else {
             (k0 * (travel + (Vec2::from_array(self.sea_origin) - anchor).dot(d0)), wave)
         };
+        // the swash runs up a slope only from the sea at its foot: with no
+        // water downhill past the shoreline (a bowl in an island, its floor
+        // above the water), the slope is taken as flat (same as
+        // `water_fx_sea_at`)
+        let fall = slope.length();
+        let mut runup = 1.0 - crate::water_sea::smoothstep(8.0, 16.0, (-depth).max(0.0) / fall.max(1e-4));
+        let slope = if depth < 0.3 && fall > 1e-4 {
+            let to = (-depth / fall.max(0.01)).clamp(0.0, 60.0) + 8.0;
+            let below = self.sea_cell(xy + slope / fall * to, d0, sea.shore[0]).map_or(1.0, |c| c[0]);
+            if below < 0.02 { Vec2::ZERO } else { slope }
+        } else {
+            slope
+        };
+        // and how far up the land: round the camera by the real ground
+        // (faded in over the fine ground's last 12 %, as the shader's bed)
+        let uv = (xy - Vec2::from_array(self.origin)) / self.extent.max(1.0);
+        let inside = crate::water_sea::smoothstep(0.0, 0.12, uv.x.min(uv.y).min(1.0 - uv.x).min(1.0 - uv.y));
+        if inside > 0.0 && depth < 0.9 {
+            runup += (self.runup(xy, wave) - runup) * inside;
+        }
         SeaPoint {
             depth: d,
             slope,
@@ -425,6 +445,7 @@ impl WaterGround {
             }),
             ocean,
             bed: depth,
+            runup,
         }
     }
 
@@ -455,6 +476,43 @@ impl WaterGround {
         // short waves round the grid)
         cell[3] = (xy - lo).dot(d0) + v[3];
         Some(cell)
+    }
+
+    /// How much of the swash reaches `xy` (0..1) by the real ground, `wave`
+    /// the way the waves come in (`water_fx_runup`): none up a face steeper
+    /// than about 45°, none higher than any swash runs (1.6 m) nor behind a
+    /// ridge that high, else by the distance to the real water stepping 2 m
+    /// at a time toward the waves for 16 m, whole within 8 m.
+    fn runup(&self, xy: Vec2, wave: Vec2) -> f32 {
+        use crate::water_sea::smoothstep;
+        // (open water past the fine ground, as water_fx_bed)
+        let bed = |q: Vec2| self.sample(q).unwrap_or([-20.0, 0.0]);
+        let [g, w] = bed(xy);
+        if g - w > 1.6 {
+            return 0.0;
+        }
+        let r = 1.5;
+        let gx = bed(xy + Vec2::X * r)[0] - bed(xy - Vec2::X * r)[0];
+        let gy = bed(xy + Vec2::Y * r)[0] - bed(xy - Vec2::Y * r)[0];
+        let face = 1.0 - smoothstep(0.8, 1.5, Vec2::new(gx, gy).length() / (2.0 * r));
+        let mut last = w - g;
+        if face <= 0.0 || last > 0.05 {
+            return face;
+        }
+        let seaward = -wave / wave.length().max(1e-4);
+        for i in 1..=8 {
+            let [g, w] = bed(xy + seaward * (2.0 * i as f32));
+            let depth = w - g;
+            if depth < -1.6 {
+                return 0.0;
+            }
+            if depth > 0.05 {
+                let t = ((0.05 - last) / (depth - last).max(1e-4)).clamp(0.0, 1.0);
+                return face * (1.0 - smoothstep(8.0, 16.0, 2.0 * (i as f32 - 1.0 + t)));
+            }
+            last = depth;
+        }
+        0.0
     }
 
     /// Same bilinear bathymetry reconstruction as water_fx_bed. Contacts must
@@ -1238,6 +1296,41 @@ mod tests {
     }
 
     #[test]
+    fn the_swash_runs_up_a_beach_but_not_a_wall_nor_far_inland_nor_over_a_ridge() {
+        // 64 cells of 2 m, the water at 20 m, the sea toward -x, the waves
+        // running +x
+        let ground = |height: fn(f32) -> f32| WaterGround {
+            origin: [0.0; 2],
+            extent: 128.0,
+            heights: (0..4096)
+                .map(|i| [20.0 + height(((i % 64) as f32 + 0.5) * 2.0), 20.0])
+                .collect::<Vec<_>>()
+                .into(),
+            ..Default::default()
+        };
+        let wave = Vec2::X * 0.1;
+        let at = |g: &WaterGround, x: f32| g.runup(Vec2::new(x, 64.0), wave);
+        // a beach rising 1 in 20 from x = 40
+        let beach = ground(|x| (x - 40.0) * 0.05);
+        assert!(at(&beach, 46.0) > 0.99, "near the water: {}", at(&beach, 46.0));
+        assert!(at(&beach, 38.0) > 0.99, "in the water: {}", at(&beach, 38.0));
+        let mid = at(&beach, 52.0);
+        assert!(mid > 0.0 && mid < 1.0, "fading 12 m up: {mid}");
+        assert_eq!(at(&beach, 60.0), 0.0, "20 m up the beach");
+        // flat ground a little over the water, past the swash's run
+        assert_eq!(at(&ground(|x| if x < 40.0 { -1.0 } else { 0.2 }), 70.0), 0.0);
+        // a sheer wall from the water
+        assert_eq!(at(&ground(|x| (x - 40.0).max(-1.0) * 2.0), 40.5), 0.0, "up a wall");
+        // low ground behind a ridge 2 m high
+        let ridge = ground(|x| match x {
+            x if x < 40.0 => -1.0,
+            x if x < 46.0 => 2.0,
+            _ => 0.2,
+        });
+        assert_eq!(at(&ridge, 50.0), 0.0, "behind a ridge");
+    }
+
+    #[test]
     fn camera_waterline_follows_crests_and_troughs_and_respects_flat_modes() {
         let ground = WaterGround {
             origin: [0.0; 2],
@@ -1464,7 +1557,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     // (the swash, its backwash's sheet) and the foot of a rock face
     let slope=array<vec2<f32>,5>(vec2<f32>(0.08,0.0),vec2<f32>(0.0),vec2<f32>(0.02,-0.015),vec2<f32>(0.06,0.02),vec2<f32>(-0.7,0.2))[query%5u];
     var at:WaterSeaAt;
-    at.depth=depth;at.slope=slope;at.bed=depth;
+    at.depth=depth;at.slope=slope;at.bed=depth;at.runup=1.0;
     at.shelter=array<f32,2>(1.0,0.4)[query%2u];
     at.cap=array<f32,3>(1.0,0.7,0.2)[query%3u];
     // a refracted swell: its phase at xy, wave vector and shadow
@@ -1551,6 +1644,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
                 }),
                 ocean: None,
                 bed: 20.0 - ground,
+                runup: 1.0,
             };
             let cpu = surface_level(xy, time, settings, &sea, 20.0, &at);
             assert!(

@@ -1016,6 +1016,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     var wet=0.0;
     // the backwash's draining sheet over the sand (0..1)
     var sheet=0.0;
+    var rim=0.0;
     if(water_fx_on(1024u)) {
         let level=water_fx_bed(in.world_pos.xy).y;
         let e=in.world_pos.z-level;
@@ -1025,9 +1026,9 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // its backwash, so each wave leaves its line on the beach
         if(water_fx_on(1u) && e>0.0 && e<1.1) {
             let at=water_fx_sea_at(in.world_pos.xy);
-            let reach=water_swash_reach(water_fx.sea,at);
+            let theta=water_main_theta(water_fx.sea,at,frame.camera_pos.w)+water_swash_shift(at);
+            let reach=water_swash_reach(water_fx.sea,at,water_sets(water_fx.sea,at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(at)));
             if(reach>0.03) {
-                let theta=water_main_theta(water_fx.sea,at,frame.camera_pos.w)+water_swash_shift(at);
                 wet=max(wet,water_swash_wet(theta,reach,e)*water_swash_beach(at));
                 let back=water_sand_backwash(in.world_pos.xy,at,theta,reach,e);
                 sheet=back.x;
@@ -1035,9 +1036,12 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
                 // shallows, under the foam it carries
                 albedo=mix(albedo,albedo*vec3<f32>(0.55,0.57,0.58),sheet);
                 albedo=mix(albedo,vec3<f32>(0.66,0.68,0.7),back.y);
+                // the swash's frothy leading edge (water_swash_rim)
+                if(water_fx_on(2u)){rim=water_swash_rim(in.world_pos.xy,at,theta,reach,e)*water_fx.sea.look.x;}
             }
         }
         albedo*=1.0-wet*0.32*(1.0-sheet);
+        albedo=mix(albedo,vec3<f32>(0.86,0.88,0.9),clamp(rim,0.0,1.0));
     }
     g_albedo = albedo;
     let n = normalize(in.normal);
@@ -1849,9 +1853,15 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             // every island ("only should really start to foam up when
             // breaking on the beach", the human, 2026-11-29). Broken into
             // patches that drift with the water, its edge ragged.
-            let blots=water_fx_noise(p*0.17+vec2<f32>(frame.camera_pos.w*0.04,0.0))*0.6+water_fx_noise(p*0.53+vec2<f32>(7.0,frame.camera_pos.w*0.07))*0.4;
-            let earnest=smoothstep(0.55,0.95,swell.breaking+(blots-0.5)*0.3);
-            foam=max(foam,earnest*mix(spilling,plunging,plunge)*(0.55+0.4*rough));
+            // (crisper: a finer octave and a narrow cut, and thinner behind
+            // the white front, so the foam texture tears it into a lace, as
+            // a real surf's; two soft octaves cut wide drew blurred blotches,
+            // the human, 2026-11-30)
+            let blots=water_fx_noise(p*0.17+vec2<f32>(frame.camera_pos.w*0.04,0.0))*0.5
+                +water_fx_noise(p*0.53+vec2<f32>(7.0,frame.camera_pos.w*0.07))*0.3
+                +water_fx_noise(p*1.7+vec2<f32>(2.3,frame.camera_pos.w*0.12))*0.2;
+            let earnest=smoothstep(0.6,0.78,swell.breaking+(blots-0.5)*0.4);
+            foam=max(foam,earnest*mix(spilling,plunging,plunge)*(0.45+0.4*rough)*(0.6+0.4*blots));
             // the water over the bed now, the swash's sheet included
             let wet=in.world_pos.z-bed.x;
             foam=max(foam,crash*swell.breaking*exp(-max(wet,0.0)*2.5)*(0.6+0.4*rough));
@@ -1861,7 +1871,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // white line at its edge followed the coarse bathymetry, not the
         // real waterline, and drew a line along every beach: left out.)
         if(water_fx_on(2u) && swell.swash>0.01) {
-            let reach=water_swash_reach(water_fx.sea,swash_at);
+            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(swash_at)));
             foam=max(foam,swell.swash*water_swash_foam(p,swash_at,swash_theta,reach)*(0.7+0.25*rough)*water_fx.sea.look.x);
         }
         // Whitecaps: where the crests fold over (the displacement's Jacobian
@@ -2004,7 +2014,16 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 // the pixel, its mean or its longest side, it either
                 // stepped from pixel to pixel along the view, or gave way
                 // to its smooth average close in)
-                let lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
+                // (where the waves break and the swash runs, read where the
+                // water is drawn, not where it rests: short steep waves
+                // leaning forward moved it far, and the lace squeezed on
+                // their fronts and stretched on their backs as it came in
+                // to the shore, the human, 2026-11-30. Faded from one to
+                // the other, not read between them: a place between the two
+                // folded the lace into itself on each crest.)
+                let drawn=clamp(max(swell.breaking,swell.swash),0.0,1.0);
+                var lace=water_foam_lace_grad(rest,fine_dx,fine_dy);
+                if(drawn>0.0){lace=mix(lace,water_foam_lace_grad(in.world_pos.xy,fine_dx,fine_dy),drawn);}
                 foam_thick=lace.y;
                 // Old foam, what a crest left as it thins, keeps fewer of
                 // its strands as it goes, each still drawn, rather than a

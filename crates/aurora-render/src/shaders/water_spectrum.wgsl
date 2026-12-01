@@ -48,7 +48,7 @@ fn water_ocean_weights(chop: f32) -> vec2<f32> {
 // `lake`: how much of the main wave is the wind sea's own where the swell
 // does not reach (water_lake_share); past a half, `phase` and `wave` are
 // that wave's (water_lake_wave), not the swell's.
-struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32 };
+struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32 };
 // `breaking` and `crest`: the main swell's as it breaks; `surf`: the
 // beach's surf similarity (water_surf_similarity: spilling, plunging, crashing).
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
@@ -143,22 +143,43 @@ fn water_main_theta(sea: WaterSea, at: WaterSeaAt, time: f32) -> f32 {
     return at.phase-(m.phase+m.omega*(time-sea.frame.z));
 }
 // The swash's rise (x, 0..1) at the swell's phase and its rate along the
-// phase (y): up the beach in a third of the period, back over the rest
-// (water_sea.rs `swash_rise`).
+// phase (y): up the beach in a third of the period, slowing as it climbs,
+// then back down gathering speed, as a sheet thrown up a slope runs (eased
+// in and out both ways it hung at the top and crept back, and the water
+// never seemed to go back out, the human, 2026-11-30; water_sea.rs
+// `swash_rise`).
 fn water_swash_rise(theta: f32) -> vec2<f32> {
     let s=fract(-theta/6.2831853);
-    if(s<0.3){let t=s/0.3;return vec2<f32>(t*t*(3.0-2.0*t),-6.0*t*(1.0-t)/0.3/6.2831853);}
-    let t=(s-0.3)/0.7;
-    return vec2<f32>(1.0-t*t*(3.0-2.0*t),6.0*t*(1.0-t)/0.7/6.2831853);
+    if(s<0.35){let t=s/0.35;return vec2<f32>(1.0-(1.0-t)*(1.0-t),-2.0*(1.0-t)/0.35/6.2831853);}
+    let u=(s-0.35)/0.65;
+    return vec2<f32>(1.0-u*u,2.0*u/0.65/6.2831853);
+}
+// The main swell's sets (water_sea.rs `wave_set`): how much higher or
+// lower than its mean (0.65 to 1.35) its wave stands at `p` at `time`,
+// where the sea is read as `at`, `shift` added to its phase (the swash's,
+// to the shore). A swell comes in groups, a few big waves then a lull,
+// every seven waves, never quite the same twice (a slower group of eleven
+// across it); the groups ride with the crests, and vary slowly along
+// them, so a set wave breaks first somewhere and peels along the beach.
+// (One swell of one height broke on the same line every period, as a
+// metronome.) Their phase is the swell's over many waves (`sea.foam.w`);
+// none on the wind sea's own wave where the swell does not reach.
+fn water_sets(sea: WaterSea, at: WaterSeaAt, p: vec2<f32>, time: f32, shift: f32) -> f32 {
+    if(clamp(at.lake,0.0,1.0)>0.5){return 1.0;}
+    let theta=at.phase-(sea.foam.w+sea.omega.x*(time-sea.frame.z))+shift;
+    let dir=at.wave/max(length(at.wave),1e-4);
+    let along=dot(p,vec2<f32>(-dir.y,dir.x))*(6.2831853/190.0);
+    return 1.0+0.35*(0.62*sin(theta/7.0+along)+0.38*sin(theta/11.0+0.6*along+2.1));
 }
 // How far up the beach the swash runs above the still water (m), where the
 // sea is read as `at` (Sea::local's `reach`): higher for the bigger swell,
-// for plunging waves, lower where they crash on what stands steep.
-fn water_swash_reach(sea: WaterSea, at: WaterSeaAt) -> f32 {
+// for plunging waves, lower where they crash on what stands steep; `wave_set`
+// the wave's in its set as it reaches the shore (water_sets).
+fn water_swash_reach(sea: WaterSea, at: WaterSeaAt, wave_set: f32) -> f32 {
     let m=water_sea_main(sea,at);
     let surf=water_surf_similarity(length(at.slope),m.height,m.wavelength);
     let plunge=smoothstep(0.4,1.2,surf);let crash=smoothstep(2.5,4.0,surf);
-    return min(m.amp*(0.6+0.6*plunge)*(1.0-0.7*crash),1.0)*clamp(at.shelter,0.0,1.0)*clamp(at.cap,0.0,1.0);
+    return min(m.amp*wave_set*(0.6+0.6*plunge)*(1.0-0.7*crash),1.0)*clamp(at.shelter,0.0,1.0);
 }
 // How much of a beach the swash runs up where the sea is read as `at`
 // (Sea::local's `beach`): a slope gentle enough to run up (a cliff or a
@@ -168,17 +189,22 @@ fn water_swash_beach(at: WaterSeaAt) -> f32 {
     let slope=length(at.slope);
     if(slope<1e-4){return 0.0;}
     let facing=smoothstep(0.0,0.35,-dot(at.wave,at.slope)/max(length(at.wave)*slope,1e-6));
-    return smoothstep(0.004,0.02,slope)*(1.0-smoothstep(0.3,0.7,slope))*facing;
+    // (and only as far as the real water sends it: `runup`, water_fx_sea_at)
+    return smoothstep(0.004,0.02,slope)*(1.0-smoothstep(0.3,0.7,slope))*facing*clamp(at.runup,0.0,1.0);
 }
 // The swash's phase where the sea is read as `at` (Sea::local's
 // `shore_shift`): the swell's where it meets the shoreline (depth 0) just
 // down the beach, so the whole swash runs up and drains back as one sheet.
 // (Each point's own phase, refraction shortening the swell to a dozen
 // metres there, drew bands of water sliding up the sand instead.)
+// (a quarter of a period less: the uprush begins as the crest, its foam
+// on it, reaches the shoreline, and goes on up the sand; a quarter after it,
+// the foam reached the shore and sank, then a sheet of water of its own
+// ran up, the human, 2026-11-30)
 fn water_swash_shift(at: WaterSeaAt) -> f32 {
     let fall=length(at.slope);
     let down=at.slope/max(fall,1e-4);
-    return dot(at.wave,down)*clamp(-at.bed/max(fall,0.01),-60.0,60.0);
+    return dot(at.wave,down)*clamp(-at.bed/max(fall,0.01),-60.0,60.0)-1.5707963;
 }
 // The backwash, drawn on the sand (the terrain's `water_sand_backwash`):
 // as the swash slides back down the beach, a thin sheet of water stays on
@@ -193,11 +219,11 @@ fn water_swash_shift(at: WaterSeaAt) -> f32 {
 // shards on the real sand.)
 fn water_backwash(theta: f32, run: f32, reach: f32, e: f32) -> vec3<f32> {
     let s=fract(-theta/6.2831853);
-    let back=smoothstep(0.3,0.34,s)*(1.0-smoothstep(0.9,1.0,s));
+    let back=smoothstep(0.35,0.39,s)*(1.0-smoothstep(0.9,1.0,s));
     // the edge: from the swash's highest down to the water as it falls
-    // back, lagging the front (1 - u² against its 1 - u²(3 - 2u))
-    let u=clamp((s-0.3)/0.7,0.0,1.0);
-    let top=reach*(1.0-u*u);
+    // back, lagging the front (1 - u³ against its 1 - u²)
+    let u=clamp((s-0.35)/0.65,0.0,1.0);
+    let top=reach*(1.0-u*u*u);
     let inside=1.0-smoothstep(top-0.03-0.03*reach,top+0.005,e);
     // thicker behind the front, thinning to the edge
     let thick=mix(1.0,0.35,clamp((e-run)/max(top-run,0.01),0.0,1.0));
@@ -210,8 +236,8 @@ fn water_backwash(theta: f32, run: f32, reach: f32, e: f32) -> vec3<f32> {
 fn water_swash_wet(theta: f32, reach: f32, e: f32) -> f32 {
     // (the backwash's sheet keeps what it covers soaked)
     let s=fract(-theta/6.2831853);
-    let u=clamp((s-0.3)/0.7,0.0,1.0);
-    let run=max(water_swash_rise(theta).x,select(0.0,1.0-u*u,s>0.3))*reach;
+    let u=clamp((s-0.35)/0.65,0.0,1.0);
+    let run=max(water_swash_rise(theta).x,select(0.0,1.0-u*u*u,s>0.35))*reach;
     let below=1.0-smoothstep(0.85*reach,1.05*reach+0.01,e);
     return select(below*mix(0.55,1.0,exp(-max(e-run,0.0)/max(0.35*reach,0.02))),1.0,e<=run);
 }
@@ -223,6 +249,13 @@ fn water_swash_wet(theta: f32, reach: f32, e: f32) -> f32 {
 fn water_depth_cap(sea: WaterSea, d: f32) -> f32 {
     let room=max(sea.trains[0].w/(0.25*0.28*10.0),1.0);
     return 0.28*max(d,0.0)*(1.0+(room-1.0)*smoothstep(3.0,10.0,d));
+}
+// A height `z` (m over the still water) kept under `ceiling`, softly over
+// its last 20 cm (water_sea.rs `ceiling`).
+fn water_ceiling(z: f32, ceiling: f32) -> f32 {
+    let k=0.2;
+    let h=max(k-abs(z-ceiling),0.0)/k;
+    return min(z,ceiling)-h*h*k*0.25;
 }
 // (open water, OPEN_CLEARANCE's 6 m, caps nothing, the last metre under it
 // fading to that)
@@ -242,22 +275,32 @@ fn water_sea_cap(sea: WaterSea, clearance: f32) -> f32 {
 // aliased into stripes).
 fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaAt, ocean: WaterOceanAt, footprint: f32) -> WaterSwell {
     let d=at.depth;let slope=length(at.slope);
-    // the swell, or the wind sea's own wave where it does not reach
-    let m=water_sea_main(sea,at);
+    // the swell, or the wind sea's own wave where it does not reach, in its
+    // set (water_sets)
+    var m=water_sea_main(sea,at);
+    let since=time-sea.frame.z;
+    let theta=at.phase-(m.phase+m.omega*since);
+    m.amp*=water_sets(sea,at,p,time,0.0);
     let surf=water_surf_similarity(slope,m.height,m.wavelength);
     let plunge=smoothstep(0.4,1.2,surf);let crash=smoothstep(2.5,4.0,surf);
-    let dry=smoothstep(0.08,0.3,d);
-    let grown=m.amp*clamp(pow(20.0/max(d,0.05),0.25),1.0,2.0);
+    // (the depth the wave meets: the sea grid's, or the real bed's where it
+    // is shallower round the camera: the grid's cells, smoothed, spill a
+    // few metres of water onto a steep shore, and a big swell stood and
+    // broke white up the land there, Sea::local)
+    let b=at.bed;
+    let shallow=min(d,b);
+    let dry=smoothstep(0.08,0.3,shallow);
+    let grown=m.amp*clamp(pow(20.0/max(shallow,0.05),0.25),1.0,2.0);
     // (the crest held by the depth; whether it breaks, by the open water's
     // room: water_depth_cap)
-    let cap=0.28*max(d,0.0);
+    let cap=0.28*max(shallow,0.0);
     // (a wave a few centimetres high laps, it does not break white)
-    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,d),1e-3))*dry*smoothstep(0.03,0.15,grown);
+    let breaking=smoothstep(0.35+0.25*plunge,1.0,grown/max(water_depth_cap(sea,shallow),1e-3))*dry*smoothstep(0.03,0.15,grown);
     // (the spectrum's: the open sea's or a lake's chop, by the fetch here;
     // `ocean` is read with the same shares, water_fx_ocean)
     let weights=water_ocean_weights(at.chop);
     let rest=select(sea.trains[1].w+sea.trains[2].w+sea.trains[3].w,0.5*(sea.shore.w*weights.x+sea.lake.y*weights.y),sea.shore.w>0.0);
-    let reach=water_swash_reach(sea,at);
+    let reach=water_swash_reach(sea,at,water_sets(sea,at,p,time,water_swash_shift(at)));
     // the swash runs up a beach that faces the swell (none over the back
     // of a sandbar or a land bridge), its whole height up to the highest it
     // reaches, then no further (Sea::local)
@@ -266,18 +309,23 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // water, never lowering it under the swell's own crest there)
     // (by the real bed: on the smoothed depth the swash stopped short of
     // the sand, or ran over it, by tens of centimetres)
-    let b=at.bed;
     let t=smoothstep(0.3,0.9,b);let land=smoothstep(-reach-0.25,-reach,b);
     let swash=beach*land*(1.0-t);
-    // shelter holds the swell back; the wind still ruffles a harbour, so
-    // its chop keeps more of itself (Sea::local)
-    // (under a deck or a floor the clearance caps all of it)
-    let shelter=clamp(at.shelter,0.0,1.0);let held=clamp(at.cap,0.0,1.0);
+    // shelter holds the waves back; the wind still ruffles a harbour, so
+    // its chop keeps more of itself; a long swell goes round what stands
+    // in it (a moored boat calmed a disc of a big swell, which stood up
+    // out of each trough as a table, Sea::local)
+    // (under a deck or a floor the clearance keeps the crests under it:
+    // `ceiling` below)
+    let shelter=clamp(at.shelter,0.0,1.0);
+    let calm=mix(shelter,1.0,smoothstep(40.0,160.0,m.wavelength));
+    // (no surf nor swash under a deck)
+    let held=clamp(at.cap,0.0,1.0);
     // against what stands steep (rocks, a cliff, a wall) the swell is
     // thrown back on itself and stands up the face instead of shoaling out:
     // higher, and less held down by the depth (Sea::local)
-    let wall=crash*(1.0-smoothstep(0.5,6.0,d));
-    let main=min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*shelter*held;
+    let wall=crash*(1.0-smoothstep(0.5,6.0,shallow));
+    let main=min(grown*(1.0+0.7*wall),cap*(1.0+1.5*wall))*dry*calm;
     // (and the chop dies out over the last two metres of the real bed, and
     // the swell's sway over the last metre and a half: Sea::local's `chop`
     // and `slide`)
@@ -285,14 +333,12 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // in its cascades' shares)
     // (and gives way to the wind sea's own wave as it lines up in the
     // shallows, `take`)
-    let left=min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*held*smoothstep(0.1,2.0,b)*(1.0-m.take);
+    let left=min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*smoothstep(0.1,2.0,b)*(1.0-m.take);
     let chop=at.chop*left;
     let slide=smoothstep(-0.2,1.5,b);
     let lean=0.75*breaking*(0.4+0.6*plunge);
-    let since=time-sea.frame.z;
     // the main wave
     let k=max(length(at.wave),1e-4);let dir=at.wave/k;
-    let theta=at.phase-(m.phase+m.omega*since);
     let x=theta-lean*sin(theta);
     let hz=main*sin(x);
     let rise=water_swash_rise(theta+water_swash_shift(at));
@@ -340,6 +386,11 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     }
     let determinant=max(jacobian.x*jacobian.z-jacobian.y*jacobian.y,0.25);
     var out:WaterSwell;
+    // under a deck or a floor, the crests kept under it (the clearance,
+    // water_sea_cap), softly; the troughs go on under it (holding the whole
+    // wave held the sea flat there, and in a big swell's trough the flat
+    // stood up as a table: Sea::ceiling)
+    offset.z=water_ceiling(offset.z,clamp(at.cap,0.0,1.0)*sea.wind.w);
     out.offset=offset;
     out.gradient=vec2<f32>(jacobian.z*gradient.x-jacobian.y*gradient.y,jacobian.x*gradient.y-jacobian.y*gradient.x)/determinant;
     out.compression=1.0-determinant;
