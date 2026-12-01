@@ -13015,13 +13015,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::new(
+            self.build.cam = crate::build::geom::Cam::for_world(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
-                vp,
+                view,
+                proj,
                 render_fov,
-                w as f32,
-                h as f32,
+                [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
@@ -13040,13 +13040,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    self.camera.proj(aspect) * self.camera.view(),
+                    self.camera.view(),
+                    self.camera.proj(aspect),
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -13208,13 +13208,13 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    vp,
+                    view,
+                    proj,
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }

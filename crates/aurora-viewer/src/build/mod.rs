@@ -1640,20 +1640,24 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
 /// Rotating region coordinates loses the small corner offsets of an
 /// attachment high above the ground (#2137).
 pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<Bounds> {
+    selection_bounds(world, selection, linked, now).map(|(bounds, _)| bounds)
+}
+
+fn selection_bounds(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<(Bounds, glam::DVec3)> {
     let prims = highlighted_of(world, selection, linked);
     if prims.is_empty() {
         return None;
     }
     let primary = world.objects.index_of(selection.first()?)?;
 
-    let (origin, rot, _) = crate::scene::Scene::object_transform(world, primary, now, 0)?;
+    let (origin, rot, _) = crate::scene::anchors::edit_transform(world, primary, now)?;
     let inv = rot.inverse();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (idx, _) in prims {
-        let Some((p, r, _)) = crate::scene::Scene::object_transform(world, idx, now, 0) else {
+        let Some((p, r, _)) = crate::scene::anchors::edit_transform(world, idx, now) else {
             continue;
         };
-        let offset = p - origin;
+        let offset = (p - origin).as_vec3();
         let h = world.visual_scale(idx) * 0.5;
         for c in 0..8 {
             let s = Vec3::new(
@@ -1669,11 +1673,15 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
     if lo.x > hi.x {
         return None;
     }
-    Some(Bounds {
-        center: origin + rot * ((lo + hi) * 0.5),
-        rotation: rot,
-        half: (hi - lo) * 0.5,
-    })
+    let center = origin + (rot * ((lo + hi) * 0.5)).as_dvec3();
+    Some((
+        Bounds {
+            center: center.as_vec3(),
+            rotation: rot,
+            half: (hi - lo) * 0.5,
+        },
+        center,
+    ))
 }
 
 /// LLSelectMgr::getGrid: world grid, the selection's own frame ("local"),
