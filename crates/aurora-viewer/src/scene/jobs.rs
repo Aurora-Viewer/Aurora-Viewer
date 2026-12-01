@@ -326,10 +326,12 @@ pub struct Jobs {
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
-    /// Set once no frame will be drawn again: once a confirmed quit has
+    /// Set once no frame is expected again: once a confirmed quit has
     /// drawn its last frame, or at the latest at the start of the shutdown
     /// (before its saves), and with `closing` in any case. A
     /// `run_skipped_at_quit` job not started yet goes without running.
+    /// Never cleared: a frame still drawn after it (a teleport that ends
+    /// during the logout wait asks for another capture) goes without them.
     frames_over: Arc<AtomicBool>,
 }
 
@@ -542,7 +544,7 @@ impl Jobs {
 
     /// Once a confirmed quit has drawn its last frame (while it waits for
     /// the logout reply), and at the start of the shutdown, before its
-    /// saves: no frame will be drawn again, so the `run_skipped_at_quit`
+    /// saves: no frame is expected again, so the `run_skipped_at_quit`
     /// jobs not started yet go without running. The result jobs still run
     /// until the quit's wait (`finish_for_exit`): the saves may need them.
     pub fn no_more_frames(&self) {

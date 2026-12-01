@@ -26891,7 +26891,8 @@ impl ApplicationHandler for App {
         // yet are dropped, apart from the disk cache writes; the others run
         // and are waited for. The frame jobs (`Jobs::run_skipped_at_quit`)
         // were skipped once the quit drew its last frame (`about_to_wait`),
-        // or at the latest from the start of `App::shutdown`. The decodes
+        // or from the start of `App::shutdown`, and from this wait in any
+        // case (an `AURORA_CAPTURE` exit skips `shutdown`). The decodes
         // running take milliseconds.
         let jobs_done = self.scene.jobs.finish_for_exit(Duration::from_secs(5));
         // before the renderer: LiveMesh's listener thread shares its staging
@@ -27727,6 +27728,12 @@ impl ApplicationHandler for App {
             if self.exit_prompt.quitting() {
                 if self.want_scene_capture || self.scene_capture_pending {
                     self.frame(event_loop);
+                    // the last capture taken: from here on no frame is
+                    // expected, and no frame job need start in the 16 ms
+                    // before the next call
+                    if !self.want_scene_capture && !self.scene_capture_pending {
+                        self.scene.jobs.no_more_frames();
+                    }
                 } else {
                     // no frame is drawn while the logout reply is awaited
                     // (Jobs::run_skipped_at_quit; `shutdown` sets it too)
