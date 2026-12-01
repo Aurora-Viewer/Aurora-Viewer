@@ -850,10 +850,20 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let mut text_menu = None;
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
-            // the dialog opened in this frame, after the window's pass: what
-            // the window held back waits for the next frame, the dialog then
-            // the top one and its Enter not the one that opened it
-            native.held.take().unwrap_or_else(|| native.input.take_egui_input(&native.window))
+            // nothing handed on by the window's pass in this frame. Over it
+            // since the last frame, the dialog runs before the window (asked
+            // earlier in the viewer's pass) and takes what the window held
+            // back whole. Opened in this frame, after the window's pass,
+            // what the window held back waits for the next frame, the
+            // dialog then the top one and its Enter not the one that opened
+            // it
+            native.held.take().unwrap_or_else(|| {
+                if native.overlaid {
+                    native.taken(ctx, target)
+                } else {
+                    native.input.take_egui_input(&native.window)
+                }
+            })
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
@@ -864,7 +874,15 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }
-            let (raw, held) = under_dialog(native.taken(ctx, target), native.overlaid);
+            let (raw, held) = if native.overlay.is_some() {
+                // a dialog's pass over it ran earlier in this frame (the
+                // viewer's second pass, `request_discard`, or a dialog asked
+                // before the window): what the window held back waits for
+                // the dialog's pass at the next frame
+                under_dialog(native.input.take_egui_input(&native.window), true)
+            } else {
+                under_dialog(native.taken(ctx, target), native.overlaid)
+            };
             native.held = held;
             raw
         };

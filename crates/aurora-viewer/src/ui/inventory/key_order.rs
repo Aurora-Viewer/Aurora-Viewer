@@ -25,9 +25,10 @@
 //! one key: the events up to the next key are cut off and handed to its
 //! next pass, in their order.
 //! A key held down (its repeats, a held copy, cut or paste's too) and a run
-//! of typed text (the type-ahead) stay in one pass; what comes between the keys (their releases, the
-//! pointer) stays in its place, and a change of the modifiers goes with the
-//! key that follows it.
+//! of typed text (the type-ahead) stay in one pass, and an Alt key keeps
+//! the text it types. What comes between the keys (their releases, the
+//! pointer) stays in its place, except after a change of the modifiers: it
+//! goes with the key that follows it, and what comes after it too.
 
 use egui::Event;
 
@@ -63,6 +64,8 @@ fn clip(event: &Event) -> Option<Clip> {
 
 fn press(events: &[Event], at: usize) -> Option<Press> {
     match &events[at] {
+        // an Alt key's text is that key's
+        Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) if after_alt(events, at) => None,
         Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) => Some(Press::Typing),
         Event::Key {
             key,
@@ -72,11 +75,11 @@ fn press(events: &[Event], at: usize) -> Option<Press> {
         } => {
             // the next press is the text this key typed; a key the list acts
             // on, or a chord, types nothing (a text after it came from
-            // another source: an input method). Alt (Option on macOS) types
-            // with the key, and egui-winit sends that text.
+            // another source: an input method). Alt is a chord too (Alt+D,
+            // Alt+P), its text staying with it ([`after_alt`]).
             let types = !acts(*key)
                 && !function_key(*key)
-                && !(modifiers.ctrl || modifiers.command)
+                && !(modifiers.ctrl || modifiers.command || modifiers.alt)
                 && events[at + 1..].iter().find_map(press_kind_only) == Some(Press::Typing);
             Some(if types { Press::Typing } else { Press::Key(*key) })
         }
@@ -100,6 +103,16 @@ fn function_key(key: egui::Key) -> bool {
     key.name()
         .strip_prefix('F')
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The text at `at` is the one an Alt key (Option on macOS) typed:
+/// egui-winit sends the key, then its text. It goes with the key, which the
+/// list reads as a chord: a run of typed text before or after it is apart.
+fn after_alt(events: &[Event], at: usize) -> bool {
+    events[..at].iter().rev().find(|e| press_kind_only(e).is_some()).is_some_and(|e| {
+        matches!(e, Event::Key { key, modifiers, .. }
+            if modifiers.alt && !modifiers.ctrl && !modifiers.command && !acts(*key) && !function_key(*key))
+    })
 }
 
 /// [`press`] without the look-ahead: a key counts as a key.
@@ -264,18 +277,30 @@ mod tests {
             passes([typed.clone(), vec![key(Key::Enter)]].concat()),
             vec![typed.clone(), vec![key(Key::Enter)]]
         );
-        // Alt (Option on macOS) types with its key
-        let alt = Event::Key {
-            key: Key::E,
+        // Alt (Option on macOS) keeps the text it types; held down, one pass
+        let alt = |key| Event::Key {
+            key,
             physical_key: None,
             pressed: true,
             repeat: false,
             modifiers: Modifiers::ALT,
         };
+        let e = alt(Key::E);
         assert_eq!(
-            passes(vec![alt.clone(), Event::Text("é".into()), alt, Event::Text("é".into())]).len(),
+            passes(vec![e.clone(), Event::Text("é".into()), e, Event::Text("é".into())]).len(),
             1
         );
+        // but it is a chord (Alt+D, Alt+P): the text typed before it and
+        // after it is apart, where `i.modifiers` has no Alt
+        let a = vec![key(Key::A), Event::Text("a".into()), release(Key::A)];
+        let alt_d = vec![
+            Event::ModifiersChanged(Modifiers::ALT),
+            alt(Key::D),
+            Event::Text("d".into()),
+            release(Key::D),
+        ];
+        let o = vec![Event::ModifiersChanged(Modifiers::NONE), key(Key::O), Event::Text("o".into())];
+        assert_eq!(passes([a.clone(), alt_d.clone(), o.clone()].concat()), vec![a, alt_d, o]);
         // a text after Enter or F2 (an input method's) is not theirs
         assert_eq!(passes(vec![key(Key::Enter), Event::Text("a".into())]).len(), 2);
         assert_eq!(passes(vec![key(Key::F2), Event::Text("a".into())]).len(), 2);
