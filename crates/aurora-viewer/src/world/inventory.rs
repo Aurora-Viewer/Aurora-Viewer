@@ -943,8 +943,9 @@ impl Inventory {
         // save thread (saves.rs): a large inventory on a slow disk held the
         // frame for over a minute at exit (#3466). The exit waits for it
         // with a bound, and the next login's read waits for it. It is
-        // sealed as it is written: a sealed copy in memory was the
-        // allocation that failed at logout on a PC out of memory (#5389).
+        // sealed as it is written, without a sealed copy in memory: on a
+        // PC out of memory, the save of before failed at logout while its
+        // encoding grew by doubling (#5389).
         let path = path.to_path_buf();
         crate::saves::replace(path.clone(), move || {
             if let Some(dir) = path.parent() {
@@ -964,8 +965,10 @@ impl Inventory {
     /// size of its encoding (555 MB for 200,000 items, 105 MB encoded), all
     /// of it allocated on the frame thread at logout, where #4806 stood
     /// still in its copies of the names. A first pass counts the bytes, so
-    /// the buffer is allocated once at its size; when that memory cannot be
-    /// had, the save is skipped instead of ending the viewer (#5389).
+    /// the buffer is allocated once at its size; when the allocator refuses
+    /// that memory, the save is skipped instead of ending the viewer. In
+    /// #5389 mimalloc faulted inside the allocation instead of refusing it:
+    /// what helps there is the smaller peak, not the skip.
     fn cache_bytes(&self) -> Option<Vec<u8>> {
         use aurora_llsd::binary::{Count, Writer};
         let excluded = self.outgoing.uncached_folders(&self.items);

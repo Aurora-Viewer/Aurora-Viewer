@@ -152,8 +152,8 @@ impl Key {
 
     /// [`Key::seal`] written to `out` one chunk at a time: the same file,
     /// without its sealed copy in memory, only one chunk's. For the large
-    /// files (the inventory cache: a sealed copy of over 100 MB, the
-    /// allocation that failed on a PC out of memory in #5389).
+    /// files (the inventory cache: a sealed copy of over 100 MB, on top of
+    /// the encoding whose growth failed on a PC out of memory in #5389).
     pub fn seal_to(&self, plain: &[u8], out: &mut impl io::Write) -> io::Result<()> {
         let (header, key) = self.new_file(plain.len())?;
         out.write_all(&header)?;
