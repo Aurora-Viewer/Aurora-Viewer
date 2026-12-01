@@ -857,4 +857,133 @@ mod tests {
         assert_eq!(world.response_to(&member).as_deref(), Some("Auto, close"));
         assert_eq!(world.response_to(&other), Some(world.status.cfg.autorespond_text.clone()));
     }
+
+    /// The grants that reach the wire: what `App::send_from` lets through
+    /// the friend rights gate (friend_rights.rs) out of the queued commands.
+    fn on_the_wire(world: &mut World, now: Instant) -> Vec<(Uuid, i32)> {
+        let mut wire = Vec::new();
+        for cmd in world.take_social_commands() {
+            if let NetCommand::GrantUserRights { friend, rights } = cmd
+                && world.social.rights_sync.send(friend, rights, now)
+            {
+                wire.push((friend, rights));
+            }
+        }
+        wire
+    }
+
+    /// The server's ChangeUserRights about the rights we give `friend`.
+    fn answer(world: &mut World, friend: Uuid, rights: i32) {
+        world.apply(aurora_net::NetEvent::UserRights {
+            agent: world.agent_id,
+            rights: vec![(friend, rights)],
+        });
+    }
+
+    fn given(world: &World, friend: Uuid) -> i32 {
+        world.social.friends.iter().find(|f| f.id == friend).map_or(-1, |f| f.rights_given)
+    }
+
+    fn invisible_world(friends: Vec<Friend>) -> (World, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("aurora-invisible-{}", Uuid::new_v4()));
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.social.friends = friends;
+        world.status.invisible = Invisible::load(dir.join(INVISIBLE_FILE));
+        (world, dir)
+    }
+
+    #[test]
+    fn leaving_invisible_before_the_server_answers_gives_every_right_back() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7), friend(2, 1), friend(3, 0)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 6), (id(2), 0)]);
+        // back to available at once, both grants still in flight: nothing
+        // new leaves yet, and the list already shows the rights as they were
+        world.set_invisible(false);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        assert_eq!((given(&world, id(1)), given(&world, id(2))), (7, 1));
+        // each answer to the hide frees the grant that gives the right back
+        answer(&mut world, id(1), 6);
+        answer(&mut world, id(2), 0);
+        assert_eq!(
+            (given(&world, id(1)), given(&world, id(2))),
+            (7, 1),
+            "an old answer never hides them again"
+        );
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 7), (id(2), 1)]);
+        answer(&mut world, id(1), 7);
+        answer(&mut world, id(2), 1);
+        assert_eq!((given(&world, id(1)), given(&world, id(2)), given(&world, id(3))), (7, 1, 0));
+        assert!(on_the_wire(&mut world, t).is_empty());
+        assert!(!world.status.invisible.on);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_online_right_the_server_gives_a_new_friend_stays_hidden_while_invisible() {
+        let (mut world, dir) = invisible_world(Vec::new());
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        // a friendship made meanwhile: the server shows us online to the
+        // new friend, and the viewer takes the right back at once
+        world.social.form_friendship(id(5));
+        world.status.hide_from_new_friend(&mut world.social, &mut world.groups.out, id(5));
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(5), 0)]);
+        // the server's own ChangeUserRights (the right it just gave) reaches
+        // us before the answer to our hide: the list must not show us online
+        answer(&mut world, id(5), 1);
+        assert_eq!(given(&world, id(5)), 0);
+        answer(&mut world, id(5), 0);
+        assert_eq!(given(&world, id(5)), 0);
+        // leaving the status gives the right back to the new friend
+        world.set_invisible(false);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(5), 1)]);
+        answer(&mut world, id(5), 1);
+        assert_eq!(given(&world, id(5)), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_right_given_back_by_hand_while_the_hide_is_in_flight_is_kept() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 6)]);
+        // Contacts: the online box ticked again before the answer
+        let cmd = NetCommand::GrantUserRights { friend: id(1), rights: 7 };
+        world.profile_command(&cmd);
+        world.groups.out.push(cmd);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        answer(&mut world, id(1), 6);
+        assert_eq!(given(&world, id(1)), 7);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 7)]);
+        answer(&mut world, id(1), 7);
+        // the user's choice for that friend: the status no longer touches it
+        world.set_invisible(false);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        assert_eq!(given(&world, id(1)), 7);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hide_that_is_never_answered_still_reaches_the_server_after_the_timeout() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 6)]);
+        world.set_invisible(false);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        // no answer at all: after the timeout the newest choice leaves
+        world.expire_rights_grants(t + super::super::friend_rights::ANSWER_TIMEOUT);
+        assert_eq!(
+            on_the_wire(&mut world, t + super::super::friend_rights::ANSWER_TIMEOUT),
+            vec![(id(1), 7)]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
