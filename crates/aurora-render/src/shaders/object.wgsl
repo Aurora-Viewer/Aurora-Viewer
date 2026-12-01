@@ -1212,22 +1212,31 @@ fn avatar_wet_layers(cells: vec2<f32>, t: f32) -> f32 {
 }
 
 // The grain at texture point `uv` of a point `w` wet: moving while its
-// film is fresh, still from half wet down (rad_wet_shimmer), faded out
-// where its cells get smaller than a pixel (they would flicker).
+// film is fresh, still from half wet down (rad_wet_shimmer). Where its
+// cells (2000 across the texture) get smaller than a pixel it is read on
+// coarser ones, two octaves blended, never under a pixel and a third:
+// faded out there instead (they would flicker), it was gone from a few
+// metres off, and the wet look lost its grain (Radiance's author's review,
+// 2026-12-01).
+fn avatar_wet_shimmer_at(cells: vec2<f32>, motion: f32) -> f32 {
+    let still = avatar_wet_layers(cells, 0.0);
+    if (motion <= 0.0) { return still; }
+    let moving = avatar_wet_layers(cells, (frame.camera_pos.w % 1000.0));
+    // toward the still pattern as it slows, never running backwards
+    return mix(still, moving, motion) / sqrt((1.0 - motion) * (1.0 - motion) + motion * motion);
+}
 fn avatar_wet_shimmer(uv: vec2<f32>, w: f32) -> f32 {
     let cells = uv * 2000.0;
     let fine = max(length(dpdx(cells)), length(dpdy(cells)));
-    let seen = 1.0 - smoothstep(0.5, 1.5, fine);
-    if (seen <= 0.0) { return 0.0; }
+    let lod = log2(max(fine / 0.75, 1.0));
+    let k = floor(lod);
+    let t = lod - k;
     let motion = smoothstep(0.5, 1.0, w);
-    let still = avatar_wet_layers(cells, 0.0);
-    var n = still;
-    if (motion > 0.0) {
-        let moving = avatar_wet_layers(cells, (frame.camera_pos.w % 1000.0));
-        // toward the still pattern as it slows, never running backwards
-        n = mix(still, moving, motion) / sqrt((1.0 - motion) * (1.0 - motion) + motion * motion);
-    }
-    return clamp(n, -1.0, 1.0) * seen;
+    let a = avatar_wet_shimmer_at(cells * exp2(-k), motion);
+    let b = avatar_wet_shimmer_at(cells * exp2(-k - 1.0) + vec2<f32>(31.7, 12.9), motion);
+    // (two independent noises blended lose contrast half way: restored)
+    let n = mix(a, b, t) / sqrt((1.0 - t) * (1.0 - t) + t * t);
+    return clamp(n, -1.0, 1.0);
 }
 
 // How much it shines by its wetness (rad_wet_shine): 0 dry, 1 soaked, 2
@@ -1484,19 +1493,32 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     let strength = water_fx.wet.y;
     let his = clamp(strength - 1.0, 0.0, 1.0);
     let ours = mix(0.6, 0.08, smoothstep(0.1, 0.5, absorb)) * select(1.0, 0.6, strand) * min(strength, 1.0);
-    let shine = min(avatar_wet_shine(w) * air * mix(ours, 1.0, his), 2.0);
+    // Radiance's four steps as it dries, kept whatever the strength: out of
+    // the water a fresh film, almost a mirror over the relief, gone in a
+    // fraction of a second (1 to 0.9 wet); then soaked, darker and a little
+    // shiny (the strength's share, `soaked`); the shine fading out by a
+    // third wet; only then the darkening easing off. (The strength scaled
+    // the whole stage, the fresh film's too: at 100 % it never came, on
+    // cloth hardly a sheen, and the look read as one even fade, Radiance's
+    // author's review, 2026-12-01.)
+    let stage = avatar_wet_shine(w) * air;
+    let soaked = mix(ours, 1.0, his);
+    let fresh = clamp(stage - 1.0, 0.0, 1.0) * min(strength, 1.0);
+    let shine = min(select(stage * soaked, soaked + (stage - 1.0) * (2.0 - soaked) * min(strength, 1.0), stage > 1.0), 2.0);
     if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return m; }
     let sealed = 1.0 - absorb;
     // what soaks even a little is a fabric: its wet sheen soft and dim, its
-    // weave still showing (a wet shirt read as satin); none toward Radiance's
-    let fabric = smoothstep(0.05, 0.4, max(absorb, cloth)) * (1.0 - his);
+    // weave still showing (a wet shirt read as satin); none toward
+    // Radiance's, nor under the fresh film (water over it, not in it)
+    let fabric = smoothstep(0.05, 0.4, max(absorb, cloth)) * (1.0 - his) * (1.0 - fresh);
     let film = smoothstep(0.5, 1.0, w);
     // a full film hides the relief and the grain (on what is sealed; on all
     // toward Radiance's)
     let filmed = mix(sealed, 1.0, his);
     let cover = smoothstep(0.9, 1.0, w) * air * filmed;
-    // (half the relief at most: a weave or a skin's pores still show)
-    m.n = normalize(mix(m.n, m.geo_n, 0.5 * cover * (1.0 - 0.7 * fabric)));
+    // (half the relief at most: a weave or a skin's pores still show; all
+    // of it under the fresh film, on everything, as Radiance's)
+    m.n = normalize(mix(m.n, m.geo_n, max(0.5 * cover * (1.0 - 0.7 * fabric), smoothstep(0.9, 1.0, w) * air * fresh)));
     let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * filmed * (1.0 - cover);
     // beads on what is sealed and solid here, fewer as it dries, none under
     // a full film; faded out where they would be smaller than a few pixels

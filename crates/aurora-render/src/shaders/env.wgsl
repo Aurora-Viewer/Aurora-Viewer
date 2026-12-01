@@ -3100,6 +3100,18 @@ fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
 // the whole warped, so that cut at a threshold it leaves round lumps and
 // torn wisps. (One layer of the value noise cut so read as a muddy blotch
 // with square bites out of it.)
+// Light on the water's white water out of it (spray, splashes, a crash's
+// sheets, the drops round them), held as the foam on the water is under a
+// classic sky (water_pixel's foam_light): there the frame is in Second
+// Life's own units and not tone mapped, and what the sun lit over white
+// burnt out. A splash's thin wisps lit by a low sun behind them, some six
+// times the foam's light, drew as flashes of white light (reported by a
+// tester on the grid, 2026-12-01).
+fn water_spray_held(c: vec3<f32>) -> vec3<f32> {
+    if(!is_classic_sky()){return c;}
+    let peak=max(c.r,max(c.g,c.b));
+    return c/max(1.0,peak/1.15);
+}
 fn water_spray_billows(p: vec2<f32>, seed: f32) -> f32 {
     let o=vec2<f32>(seed*17.0,seed*29.0);
     let warp=vec2<f32>(water_fx_noise(p*1.7+o),water_fx_noise(p*1.7+o.yx+vec2<f32>(5.2,1.3)))-0.5;
@@ -3259,10 +3271,10 @@ fn water_crash_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
     if(alpha<0.004 && bead_l<0.004){discard;}
     // lit as the foam on the water is (water_pixel's foam_light), in the
     // sun's shadow: brighter, it stood out as if fullbright
-    let color=(frame.sky_horizon.rgb*(0.25+0.15*up)+frame.sun_color.rgb*(0.04+lit/PI)*forward*shade*day)*0.8;
+    let color=water_spray_held((frame.sky_horizon.rgb*(0.25+0.15*up)+frame.sun_color.rgb*(0.04+lit/PI)*forward*shade*day)*0.8);
     // (the beads behind the white of the core where it covers them)
     let out_a=alpha+bead_a*(1.0-alpha);
-    return vec4<f32>(apply_fog(color,in.world)*alpha+apply_fog(bead,in.world)*bead_l*(1.0-alpha),out_a);
+    return vec4<f32>(apply_fog(color,in.world)*alpha+apply_fog(water_spray_held(bead),in.world)*bead_l*(1.0-alpha),out_a);
 }
 // A sheet of a crash (water_crash_particle): water first, see-through and
 // mirroring the sky, going white as it is torn and aerated toward its rim
@@ -3305,7 +3317,7 @@ fn water_crash_sheet_color(in: WaterParticleOut) -> vec4<f32> {
     // (lit as the foam on the water, in the sun's shadow)
     let shade=sun_shadow(in.world,normal,distance(in.world,frame.camera_pos.xyz),in.clip.xy);
     let foam=(frame.sky_horizon.rgb*0.32+frame.sun_color.rgb*(0.04+lit/PI)*shade*day)*0.8;
-    let color=mix(water,foam,max(white,rim));
+    let color=water_spray_held(mix(water,foam,max(white,rim)));
     // (fading out as it turns edge on: never a line across the view)
     let edge_on=smoothstep(0.06,0.32,abs(dot(normalize(in.normal),view)));
     var alpha=(0.3+0.6*max(white,rim)+fresnel*0.25)*holes*sides*foot*in.life*edge_on;
@@ -3348,7 +3360,7 @@ fn water_drip_color(in: WaterParticleOut) -> vec4<f32> {
     // a body of its own: the sky it reflects across it (brightest at its
     // edges) and a soft fill, over what is behind (only added light was
     // too faint to see)
-    let color=reflected*(0.3+0.7*fresnel)+frame.sky_horizon.rgb*0.12+(glint+ambient)*(0.35+fresnel)+lamps*(0.3+fresnel*0.5);
+    let color=water_spray_held(reflected*(0.3+0.7*fresnel)+frame.sky_horizon.rgb*0.12+(glint+ambient)*(0.35+fresnel)+lamps*(0.3+fresnel*0.5));
     var alpha=taper*sqrt(r)*(0.45+fresnel*0.55)*in.life;
     let depth=scene_depth_at(suv);
     if(depth>0.0){
