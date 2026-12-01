@@ -1939,11 +1939,69 @@ fn profile_frames() -> bool {
     *ON.get_or_init(|| std::env::var_os("AURORA_PROFILE_FRAMES").is_some())
 }
 
-/// AURORA_MASK_DEPTH_WRITE=1: the masked faces of scene pass A write depth
-/// without MSAA too, as before (the A/B of the scene's mask pipelines).
-fn mask_depth_write_forced() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_MASK_DEPTH_WRITE").is_ok_and(|v| v.trim() == "1"))
+/// How the masked faces of scene pass A meet the single-sample prepass's
+/// depth, without MSAA (`AURORA_MASK_DEPTH`, the A/B of the mask pipelines).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum MaskDepth {
+    /// `write`: tested with `GreaterEqual` and written again, as before.
+    Write,
+    /// `test`: tested with `GreaterEqual`, not written.
+    Test,
+    /// The default: only the surface the prepass kept passes (`Equal`).
+    Equal,
+}
+
+impl MaskDepth {
+    fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("write") => Self::Write,
+            Some("test") => Self::Test,
+            _ => Self::Equal,
+        }
+    }
+
+    /// The depth write and test of the `mask` and `mask 2s` pipelines with
+    /// `samples` per pixel: with MSAA their faces are not in the depth the
+    /// pass starts from (alpha to coverage), so they write it as before.
+    fn state(self, samples: u32) -> (bool, wgpu::CompareFunction) {
+        match self {
+            _ if samples > 1 => (true, wgpu::CompareFunction::GreaterEqual),
+            Self::Write => (true, wgpu::CompareFunction::GreaterEqual),
+            Self::Test => (false, wgpu::CompareFunction::GreaterEqual),
+            Self::Equal => (false, wgpu::CompareFunction::Equal),
+        }
+    }
+}
+
+fn mask_depth() -> MaskDepth {
+    static MODE: std::sync::OnceLock<MaskDepth> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| MaskDepth::parse(std::env::var("AURORA_MASK_DEPTH").ok().as_deref()))
+}
+
+#[cfg(test)]
+mod mask_depth_tests {
+    use super::MaskDepth;
+    use wgpu::CompareFunction::{Equal, GreaterEqual};
+
+    #[test]
+    fn masked_faces_pass_only_the_prepass_surface_without_msaa() {
+        assert_eq!(MaskDepth::parse(None), MaskDepth::Equal);
+        assert_eq!(MaskDepth::parse(Some("anything")), MaskDepth::Equal);
+        assert_eq!(MaskDepth::parse(Some(" write ")), MaskDepth::Write);
+        assert_eq!(MaskDepth::parse(Some("test")), MaskDepth::Test);
+        assert_eq!(MaskDepth::Equal.state(1), (false, Equal));
+        assert_eq!(MaskDepth::Test.state(1), (false, GreaterEqual));
+        assert_eq!(MaskDepth::Write.state(1), (true, GreaterEqual));
+    }
+
+    #[test]
+    fn masked_faces_write_their_depth_with_msaa_in_every_mode() {
+        for mode in [MaskDepth::Equal, MaskDepth::Test, MaskDepth::Write] {
+            for samples in [2, 4, 8] {
+                assert_eq!(mode.state(samples), (true, GreaterEqual), "{mode:?} x{samples}");
+            }
+        }
+    }
 }
 
 /// AURORA_REFLECT_LATE_MASK=1: the planar reflections light their faces
@@ -6260,18 +6318,22 @@ impl Backend {
         });
         // Without MSAA, scene pass A starts from the single-sample prepass,
         // which already holds the masked faces' depth (fs_depth_mask, the
-        // same alpha test): writing it again only turns the early depth test
-        // off, a fragment shader that can discard and writes depth being
-        // tested after it runs. Without the write, the layers hidden behind
-        // a nearer leaf or strand are rejected before eval_material and the
-        // lights, instead of each one being shaded in turn (#1696, #3442).
-        // With MSAA the masked faces are not in that depth (alpha to
-        // coverage) and write it as before. AURORA_MASK_DEPTH_WRITE=1 keeps
-        // the write, for A/B.
-        let mask_depth_write = samples > 1 || mask_depth_write_forced();
+        // same alpha test, the same vs_main): only the surface it kept
+        // passes an `Equal` test, before the shader runs. A layer of grass,
+        // hair or lace behind a nearer one, and every empty texel of a layer
+        // in front of what shows through it, is then rejected before
+        // eval_material and the lights, so each pixel is shaded once, as
+        // Firestorm's deferred pass lights it once (#1696, #3442).
+        // Written again, the depth turned that early test off (a shader that
+        // can discard and writes depth is tested after it runs), and each
+        // layer was lit in turn. With MSAA the masked faces are not in that
+        // depth (alpha to coverage) and write it as before.
+        // AURORA_MASK_DEPTH=write|test restores the old states for A/B.
+        let (mask_depth_write, mask_depth_compare) = mask_depth().state(samples);
         let mask = pipe(PipeDesc {
             a2c: samples > 1,
             depth_write: mask_depth_write,
+            depth_compare: mask_depth_compare,
             gbuf,
             albedo,
             constants: &a2c,
@@ -6280,6 +6342,7 @@ impl Backend {
         let mask_2s = pipe(PipeDesc {
             a2c: samples > 1,
             depth_write: mask_depth_write,
+            depth_compare: mask_depth_compare,
             cull: None,
             gbuf,
             albedo,

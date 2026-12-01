@@ -14003,7 +14003,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
-| `AURORA_MASK_DEPTH_WRITE=1` | Without MSAA, the masked faces of the scene pass write depth again, as before (A/B of their early depth test) |
+| `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
@@ -15751,15 +15751,21 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
-- **`AURORA_MASK_DEPTH_WRITE=1`**: without MSAA (SMAA, FXAA, TAA, none),
+- **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
   scene pass A starts from the single-sample prepass, which already holds the
   depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
-  `fs_mask`), so their pipelines test that depth without writing it: a shader
-  that can discard and writes depth is depth-tested after it runs, and every
-  layer of grass or hair behind the nearest one was shaded in full. This
-  variable puts the write back, to compare the two on the same scene
-  (`AURORA_DEMO_ALPHA_MASK_AB=planes:64:mask`, `AURORA_PROFILE=1`, the
-  `g_objects` time). With MSAA the masked faces write depth as before.
+  `fs_mask`, the same `vs_main` and `@invariant` position). By default their
+  pipelines pass only that surface (`Equal`, no write): a layer of grass or
+  hair behind the nearest one, and the empty texels of a layer in front of
+  what shows through it, are rejected before the shader, so each pixel is
+  lit once. `write` restores the old state (`GreaterEqual`, written again:
+  a shader that can discard and writes depth is tested after it runs, so
+  every layer was lit in turn); `test` keeps `GreaterEqual` without the
+  write (the hidden layers are rejected, not the empty texels in front).
+  Compare them on the same scene with `AURORA_PROFILE=1` and the
+  `g_objects` time (`AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at
+  `AURORA_DEMO_POS=70,128`). With MSAA the masked faces write depth in
+  every mode.
 - **`AURORA_REFLECT_LATE_MASK=1`**: `fs_reflect` (the water reflection, the
   mirror and the probe faces) tests the reflection's clip plane and a masked
   face's alpha before it lights the fragment, as `fs_mask` does in the main
