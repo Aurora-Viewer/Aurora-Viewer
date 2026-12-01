@@ -5272,6 +5272,7 @@ impl App {
                 camera_eye,
                 camera_at,
                 force_mouselook,
+                ..
             } => {
                 self.camera.on_sit_response(object, camera_eye, camera_at, force_mouselook);
                 // VR ignores creator poses, but the saved desktop view must

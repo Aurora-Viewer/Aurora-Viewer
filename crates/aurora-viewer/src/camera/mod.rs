@@ -4875,6 +4875,7 @@ mod tests {
                     camera_eye,
                     camera_at,
                     force_mouselook,
+                    ..
                 }) = w.apply(event)
                 {
                     cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
@@ -5843,6 +5844,86 @@ mod tests {
         // without the head offset of a standing avatar
         assert!((cam.position.distance(seated) - 3.09).abs() < 0.05, "{:?}", cam.position);
         assert!((cam.target.distance(seated) - 1.41).abs() < 0.05, "{:?}", cam.target);
+    }
+
+    /// process_avatar_sit_response: a sit the simulator answers with the
+    /// autopilot walk leaves the agent facing SitRotation (stopAutoPilot's
+    /// resetAxes) before the seat takes the heading, so the rear view, and
+    /// Escape, are behind the avatar as it sits rather than behind where it
+    /// faced when it asked to sit (a car entered from its side). Without the
+    /// walk the heading of before stays, as there.
+    #[test]
+    fn a_sit_answered_with_the_autopilot_puts_the_rear_view_behind_the_seat() {
+        let s = CameraSettings::default();
+        for auto_pilot in [false, true] {
+            let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+            w.agent_id = crate::demo::DEMO_AGENT;
+            // facing +X, the side of the `sit-side` seat, which faces +Y; a
+            // little pitch, which the walk's end levels
+            w.agent.yaw = 0.0;
+            w.agent.pitch = 0.2;
+            for frame in [250, 300] {
+                for mut event in crate::camera::demo::sit_events("sit-side", frame) {
+                    match &mut event {
+                        aurora_net::NetEvent::ObjectUpdates { handle, .. } => w.main_region = Some(*handle),
+                        aurora_net::NetEvent::SitResponse { auto_pilot: a, .. } => *a = auto_pilot,
+                        _ => {}
+                    }
+                    w.apply(event);
+                }
+            }
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let behind = |cam: &Camera, w: &World| {
+                let seated = Scene::seated_agent_position(w, Instant::now()).expect("seated");
+                (seated - cam.position).truncate().normalize()
+            };
+            let expected = if auto_pilot { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            let facing = glam::Vec2::new(expected.cos(), expected.sin());
+            assert!(
+                behind(&cam, &w).dot(facing) > 0.99,
+                "autopilot {auto_pilot}: {:?}",
+                behind(&cam, &w)
+            );
+            assert!((w.agent.yaw - expected).abs() < 0.01, "autopilot {auto_pilot}: yaw {}", w.agent.yaw);
+            assert_eq!(w.agent.pitch == 0.0, auto_pilot, "autopilot {auto_pilot}: pitch {}", w.agent.pitch);
+            // Escape (LLAgentCamera::resetView) keeps the heading
+            cam.reset_view(&mut w.agent, &s, true, false, false, false);
+            settle(&mut cam, &mut w, &s);
+            assert!(behind(&cam, &w).dot(facing) > 0.99, "autopilot {auto_pilot} after Escape");
+        }
+    }
+
+    /// process_avatar_sit_response walks to a known seat only, and not when
+    /// we already sit on that linkset: the heading stays.
+    #[test]
+    fn the_sit_facing_needs_a_known_seat_and_another_linkset() {
+        let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+        w.agent_id = crate::demo::DEMO_AGENT;
+        w.agent.yaw = 0.0;
+        let answer = |object| aurora_net::NetEvent::SitResponse {
+            object,
+            camera_eye: Vec3::ZERO,
+            camera_at: Vec3::ZERO,
+            force_mouselook: false,
+            auto_pilot: true,
+            sit_rotation: Quat::from_rotation_z(2.0),
+        };
+        w.apply(answer(Uuid::from_u128(0xdead)));
+        assert_eq!(w.agent.yaw, 0.0, "an unknown seat");
+        for frame in [250, 300] {
+            for event in crate::camera::demo::sit_events("sit-side", frame) {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                    w.main_region = Some(*handle);
+                }
+                w.apply(event);
+            }
+        }
+        let seated = w.agent.yaw;
+        assert!((seated - std::f32::consts::FRAC_PI_2).abs() < 0.01, "{seated}");
+        // the linked child of the same seat
+        w.apply(answer(Uuid::from_u128(951)));
+        assert_eq!(w.agent.yaw, seated, "already sitting on that linkset");
     }
 
     /// LLAgentCamera::updateCamera: seated in mouselook the view's up is the
