@@ -1251,6 +1251,25 @@ fn blend_runs(sided: &[bool], range: std::ops::Range<u32>) -> impl Iterator<Item
     })
 }
 
+/// `range` of the blended faces in runs of one material class
+/// (`DrawLists::blend_material`; class 0 past its end), in order.
+fn material_runs(classes: &[u8], range: std::ops::Range<u32>) -> impl Iterator<Item = (std::ops::Range<u32>, u8)> + '_ {
+    let class = |i: u32| classes.get(i as usize).copied().unwrap_or(0);
+    let mut start = range.start;
+    std::iter::from_fn(move || {
+        if start >= range.end {
+            return None;
+        }
+        let c = class(start);
+        let from = start;
+        start += 1;
+        while start < range.end && class(start) == c {
+            start += 1;
+        }
+        Some((from..start, c))
+    })
+}
+
 struct Pipelines {
     hud_opaque: wgpu::RenderPipeline,
     hud_blend: wgpu::RenderPipeline,
@@ -1269,6 +1288,22 @@ struct Pipelines {
     opaque_2s: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
     mask_2s: wgpu::RenderPipeline,
+    /// The four above in their lean variants (`SCENE_VARIANT` 1 to 4,
+    /// scene_variant.rs): opaque, opaque 2s, mask, mask 2s in each. This and
+    /// the other `lean_*` are made on Metal only (`scene_variant::
+    /// specialised`), all or none.
+    lean: Option<[[wgpu::RenderPipeline; 4]; 4]>,
+    /// `blend`, `blend_depth` and `blend_depth_color` in the same lean
+    /// variants.
+    lean_blend: Option<[[SidedPipelines; 3]; 4]>,
+    /// `blend` lean, specialised to a material class
+    /// (`scene_variant::material_class`): [legacy material, PBR, neither] in
+    /// each variant.
+    lean_blend_material: Option<[[SidedPipelines; 3]; 4]>,
+    /// `lean` specialised to the material classes 1 to 3 (as
+    /// `lean_blend_material`): [variant][class - 1][opaque, opaque 2s, mask,
+    /// mask 2s].
+    lean_material: Option<[[[wgpu::RenderPipeline; 4]; 3]; 4]>,
     water: wgpu::RenderPipeline,
     water_unclipped: Option<wgpu::RenderPipeline>,
     water_mask: wgpu::RenderPipeline,
@@ -2284,6 +2319,10 @@ pub(crate) struct Backend {
     /// What the renderer was made from, kept until its start is over: made,
     /// then the user's settings applied by a frame, with nothing refused.
     seed: Option<Box<BackendInit>>,
+    /// The scene pipelines are specialised (Metal: `scene_variant::
+    /// specialised`): their lean variants are compiled after the start
+    /// (`start_lean_build`) and with every later set.
+    specialise: bool,
     /// Video memory refused part of what the start makes outside the render
     /// targets (the placeholders, probes, shadow atlases, culling and
     /// particle buffers…, or the atlases the settings make again): the
@@ -2560,6 +2599,13 @@ pub(crate) struct Backend {
     /// The pipelines being compiled for other samples, SSR, another
     /// G-buffer format or Ray Reconstruction, if any.
     pipeline_build: Option<PipelineBuild>,
+    /// The lean scene pipelines being compiled after the start (Metal,
+    /// `start_lean_build`), if any.
+    lean_build: Option<LeanBuild>,
+    /// What a lean build failed for (its worker not started, stopped
+    /// without the pipelines, or a pipeline refused): not tried again until
+    /// it changes, so a build that always fails is not started every frame.
+    lean_failed: Option<LeanKey>,
     /// This frame draws a photo or film frame, or belongs to a photo drawn
     /// in parts (its whole drawn small, its tiles, the frames between
     /// them: `FrameParams::photo_job`) or a 360° capture: a
@@ -3083,7 +3129,7 @@ fn part_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mask: wgpu::
 
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
-use pipeline_batch::Resolve as _;
+use pipeline_batch::{Resolve as _, ResolveOr as _};
 #[cfg(test)]
 #[path = "part_tests.rs"]
 mod part_tests;
@@ -4188,6 +4234,36 @@ struct PipelineBuild {
     done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
 }
 
+/// What the lean pipelines are made for, as the pipelines in use: the MSAA
+/// samples, the G-buffer's format (`gbuf_pipelines`, none without it), Ray
+/// Reconstruction's base colour (`rr_compiled`) and the soft shadows' path.
+type LeanKey = (u32, Option<wgpu::TextureFormat>, bool, bool);
+
+/// The lean scene pipelines (Metal, `scene_variant::specialised`) compiled
+/// on a worker thread of their own once the renderer has started, never
+/// with another set: made with the others, the 112 of them took the first
+/// start after an update (an empty Metal shader cache) from 6.7 to 27.7 s on
+/// an M2 Pro, and on M3 and later Apple GPUs a shader the driver's compiler
+/// crashes on failed every pipeline compiling beside it, the full ones
+/// included: a black window (#4945's crash, reported on this PR on an M4
+/// Max). The frames draw with the full shader meanwhile, the same image. A
+/// lean pipeline refused (`pipeline_batch::checked`) draws with the full
+/// shader's in its place, the others as made; when one of the full set is
+/// refused too, none is taken.
+/// Taken only if the pipelines in use are still those it was made for.
+struct LeanBuild {
+    key: LeanKey,
+    started: std::time::Instant,
+    /// The pipelines, or none when one of the full set was refused too.
+    done: std::sync::mpsc::Receiver<Option<Pipelines>>,
+}
+
+/// Whether `label` names a lean scene pipeline (`make_pipelines`: "… lean
+/// v<variant>", "… lean v<variant> c<class>").
+fn lean_label(label: &str) -> bool {
+    label.contains(" lean v")
+}
+
 /// What a worker thread made for ray tracing: the ray tracer, or the parts
 /// of it an effect turned on later needs.
 enum RtMade {
@@ -4748,6 +4824,7 @@ impl Backend {
     }
 
     fn make(init: BackendInit, egui_later: bool) -> Result<Backend, RenderError> {
+        let specialise = crate::scene_variant::specialised(init.adapter.get_info().backend);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         let xr_seed = init.xr.as_ref().map(|_| Self::seed_of(&init));
         let second_seed = (!init.external).then(|| Self::seed_of(&init));
@@ -5422,6 +5499,7 @@ impl Backend {
             gbuf_drawn(gbuf_pipelines, rr),
             rr,
             soft_path(&settings),
+            false,
         );
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
@@ -5595,6 +5673,7 @@ impl Backend {
             ui_blur: None,
             oom,
             seed: None,
+            specialise,
             remake: false,
             targets_shrunk: false,
             ui_targets_backoff: crate::gpu_alloc::Backoff::default(),
@@ -5727,6 +5806,8 @@ impl Backend {
             finishers: Helpers::new(2, "aurora-render-finish", finish_encoder),
             msaa_samples,
             pipeline_build: None,
+            lean_build: None,
+            lean_failed: None,
             capturing: false,
             rr_latched: false,
             settings_applied: false,
@@ -6113,6 +6194,7 @@ impl Backend {
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         soft: bool,
+        lean: bool,
     ) -> Pipelines {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
@@ -6259,6 +6341,83 @@ impl Backend {
             constants: &a2c,
             ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
         });
+        // their lean variants (SCENE_VARIANT 1 to 4, scene_variant.rs)
+        let lean_opaque = [1.0, 2.0, 3.0, 4.0].map(|v| [("SCENE_VARIANT", v)]);
+        let lean_mask = [1.0, 2.0, 3.0, 4.0].map(|v| [a2c[0], ("SCENE_VARIANT", v)]);
+        let lean_scene = lean.then(|| {
+            [0, 1, 2, 3].map(|v| {
+                [
+                    pipe(PipeDesc {
+                        gbuf,
+                        constants: &lean_opaque[v],
+                        label: &format!("opaque lean v{}", v + 1),
+                        ..base("opaque lean", "vs_main", g("fs_opaque", "fs_opaque_g"))
+                    }),
+                    pipe(PipeDesc {
+                        cull: None,
+                        gbuf,
+                        constants: &lean_opaque[v],
+                        label: &format!("opaque 2s lean v{}", v + 1),
+                        ..base("opaque 2s lean", "vs_main", g("fs_opaque", "fs_opaque_g"))
+                    }),
+                    pipe(PipeDesc {
+                        a2c: samples > 1,
+                        gbuf,
+                        constants: &lean_mask[v],
+                        label: &format!("mask lean v{}", v + 1),
+                        ..base("mask lean", "vs_main", g("fs_mask", "fs_mask_g"))
+                    }),
+                    pipe(PipeDesc {
+                        a2c: samples > 1,
+                        cull: None,
+                        gbuf,
+                        constants: &lean_mask[v],
+                        label: &format!("mask 2s lean v{}", v + 1),
+                        ..base("mask 2s lean", "vs_main", g("fs_mask", "fs_mask_g"))
+                    }),
+                ]
+            })
+        });
+        // and specialised to the material classes 1 to 3
+        let lean_opaque_material = [1.0, 2.0, 3.0, 4.0].map(|v| [1.0, 2.0, 3.0].map(|c| [("SCENE_VARIANT", v), ("MATERIAL_CLASS", c)]));
+        let lean_mask_material =
+            [1.0, 2.0, 3.0, 4.0].map(|v| [1.0, 2.0, 3.0].map(|c| [a2c[0], ("SCENE_VARIANT", v), ("MATERIAL_CLASS", c)]));
+        let lean_material = lean.then(|| {
+            [0, 1, 2, 3].map(|v| {
+                [0, 1, 2].map(|c| {
+                    [
+                        pipe(PipeDesc {
+                            gbuf,
+                            constants: &lean_opaque_material[v][c],
+                            label: &format!("opaque lean v{} c{}", v + 1, c + 1),
+                            ..base("opaque lean material", "vs_main", g("fs_opaque", "fs_opaque_g"))
+                        }),
+                        pipe(PipeDesc {
+                            cull: None,
+                            gbuf,
+                            constants: &lean_opaque_material[v][c],
+                            label: &format!("opaque 2s lean v{} c{}", v + 1, c + 1),
+                            ..base("opaque 2s lean material", "vs_main", g("fs_opaque", "fs_opaque_g"))
+                        }),
+                        pipe(PipeDesc {
+                            a2c: samples > 1,
+                            gbuf,
+                            constants: &lean_mask_material[v][c],
+                            label: &format!("mask lean v{} c{}", v + 1, c + 1),
+                            ..base("mask lean material", "vs_main", g("fs_mask", "fs_mask_g"))
+                        }),
+                        pipe(PipeDesc {
+                            a2c: samples > 1,
+                            cull: None,
+                            gbuf,
+                            constants: &lean_mask_material[v][c],
+                            label: &format!("mask 2s lean v{} c{}", v + 1, c + 1),
+                            ..base("mask 2s lean material", "vs_main", g("fs_mask", "fs_mask_g"))
+                        }),
+                    ]
+                })
+            })
+        });
         // pass B
         let hardware_water_depth = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         log::info!(
@@ -6384,6 +6543,77 @@ impl Backend {
             depth_compare: wgpu::CompareFunction::GreaterEqual,
             constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
             ..base("blend rigged colour", "vs_main", "fs_blend")
+        });
+        // their lean variants (SCENE_VARIANT 1 to 4, scene_variant.rs)
+        let lean_blend_constants = [1.0, 2.0, 3.0, 4.0].map(|v| {
+            [
+                [
+                    ("BLEND_EARLY_DISCARD", if blend_discard != BlendDiscard::Late { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", 1.0),
+                    ("SCENE_VARIANT", v),
+                ],
+                [("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0), ("SCENE_VARIANT", v)],
+            ]
+        });
+        let lean_blend = lean.then(|| {
+            [0, 1, 2, 3].map(|v| {
+                let [plain, early] = &lean_blend_constants[v];
+                [
+                    sided_pipe(PipeDesc {
+                        blend: Some(suppress),
+                        write_mask: wgpu::ColorWrites::ALL,
+                        depth_write: false,
+                        depth_compare: static_compare,
+                        constants: plain,
+                        label: &format!("blend lean v{}", v + 1),
+                        ..base("blend lean", "vs_main", "fs_blend")
+                    }),
+                    sided_pipe(PipeDesc {
+                        blend: Some(suppress),
+                        write_mask: wgpu::ColorWrites::ALL,
+                        depth_write: true,
+                        depth_compare: wgpu::CompareFunction::Greater,
+                        constants: early,
+                        label: &format!("blend rigged lean v{}", v + 1),
+                        ..base("blend rigged lean", "vs_main", "fs_blend")
+                    }),
+                    sided_pipe(PipeDesc {
+                        blend: Some(suppress),
+                        write_mask: wgpu::ColorWrites::ALL,
+                        depth_write: false,
+                        depth_compare: wgpu::CompareFunction::GreaterEqual,
+                        constants: early,
+                        label: &format!("blend rigged colour lean v{}", v + 1),
+                        ..base("blend rigged colour lean", "vs_main", "fs_blend")
+                    }),
+                ]
+            })
+        });
+        // and the plain one specialised to the material classes 1 to 3
+        let lean_blend_material_constants = [1.0, 2.0, 3.0, 4.0].map(|v| {
+            [1.0, 2.0, 3.0].map(|class| {
+                [
+                    ("BLEND_EARLY_DISCARD", if blend_discard != BlendDiscard::Late { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", 1.0),
+                    ("SCENE_VARIANT", v),
+                    ("MATERIAL_CLASS", class),
+                ]
+            })
+        });
+        let lean_blend_material = lean.then(|| {
+            [0, 1, 2, 3].map(|v| {
+                [0, 1, 2].map(|class| {
+                    sided_pipe(PipeDesc {
+                        blend: Some(suppress),
+                        write_mask: wgpu::ColorWrites::ALL,
+                        depth_write: false,
+                        depth_compare: static_compare,
+                        constants: &lean_blend_material_constants[v][class],
+                        label: &format!("blend lean v{} c{}", v + 1, class + 1),
+                        ..base("blend lean material", "vs_main", "fs_blend")
+                    })
+                })
+            })
         });
         // `RiggedBlendDepth::Split` (#935): first the texels at least half
         // covered, each writing its depth as it is drawn, as the Legacy
@@ -7310,6 +7540,22 @@ impl Backend {
             },
         );
         let mut done = batch.run(device);
+        let opaque = opaque.resolve(&mut done);
+        let opaque_2s = opaque_2s.resolve(&mut done);
+        let mask = mask.resolve(&mut done);
+        let mask_2s = mask_2s.resolve(&mut done);
+        let blend = blend.resolve(&mut done);
+        let blend_depth = blend_depth.resolve(&mut done);
+        let blend_depth_color = blend_depth_color.resolve(&mut done);
+        // A lean pipeline refused in a checked run (`start_lean_build`):
+        // the full shader's in its place, made with the same state but for
+        // the override constants (`ResolveOr`)
+        let scene_full = [opaque.clone(), opaque_2s.clone(), mask.clone(), mask_2s.clone()];
+        let blend_full = [blend.clone(), blend_depth.clone(), blend_depth_color.clone()];
+        let lean_made = lean_scene.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| scene_full.clone())));
+        let lean_material = lean_material.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| [(); 3].map(|_| scene_full.clone()))));
+        let lean_blend = lean_blend.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| blend_full.clone())));
+        let lean_blend_material = lean_blend_material.map(|l| l.resolve_or(&mut done, &[(); 4].map(|_| [(); 3].map(|_| blend.clone()))));
         Pipelines {
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
@@ -7325,19 +7571,23 @@ impl Backend {
             pre_terrain: pre_terrain.resolve(&mut done),
             pre_terrain_normal: pre_terrain_normal.resolve(&mut done),
             pre_terrain_msaa: pre_terrain_msaa.resolve(&mut done),
-            opaque: opaque.resolve(&mut done),
-            opaque_2s: opaque_2s.resolve(&mut done),
-            mask: mask.resolve(&mut done),
-            mask_2s: mask_2s.resolve(&mut done),
+            opaque,
+            opaque_2s,
+            mask,
+            mask_2s,
+            lean: lean_made,
+            lean_blend,
+            lean_blend_material,
+            lean_material,
             water: water.resolve(&mut done),
             water_unclipped: water_unclipped.resolve(&mut done),
             water_mask: water_mask.resolve(&mut done),
             water_exclusion: water_exclusion.resolve(&mut done),
-            blend: blend.resolve(&mut done),
+            blend,
             blend_late: blend_late.resolve(&mut done),
-            blend_depth: blend_depth.resolve(&mut done),
+            blend_depth,
             blend_depth_mask: blend_depth_mask.resolve(&mut done),
-            blend_depth_color: blend_depth_color.resolve(&mut done),
+            blend_depth_color,
             blend_depth_opaque: blend_depth_opaque.resolve(&mut done),
             blend_depth_solid: blend_depth_solid.resolve(&mut done),
             blend_depth_fringe: blend_depth_fringe.resolve(&mut done),
@@ -8490,6 +8740,7 @@ impl Backend {
             gbuf,
             false,
             soft,
+            false,
         );
         let impostors = Impostors::make_pipelines(
             &self.device,
@@ -8886,10 +9137,13 @@ impl Backend {
             self.apply_settings_with(s, None);
             return;
         }
-        if self
-            .pipeline_build
-            .as_ref()
-            .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.soft) != (samples, gbuf, albedo, soft))
+        // (not while the lean pipelines compile: a compiler crash there
+        // would fail this set too, `LeanBuild`; the settings wait for them)
+        if self.lean_build.is_none()
+            && self
+                .pipeline_build
+                .as_ref()
+                .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.soft) != (samples, gbuf, albedo, soft))
         {
             log::info!(
                 "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}",
@@ -8969,6 +9223,7 @@ impl Backend {
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     soft,
+                    false,
                 );
                 let impostors = Impostors::make_pipelines(
                     &self.device,
@@ -8985,6 +9240,159 @@ impl Backend {
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
         }
+    }
+
+    /// The pipelines in use, as a lean build is made for them (`LeanKey`).
+    fn lean_key(&self) -> LeanKey {
+        (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.soft_pipelines)
+    }
+
+    /// Start compiling the lean scene pipelines for the pipelines in use on
+    /// a worker thread (`LeanBuild`), where they are wanted and missing.
+    fn start_lean_build(&mut self) {
+        if !self.specialise || self.pipelines.lean.is_some() {
+            return;
+        }
+        let key = self.lean_key();
+        if self.lean_failed == Some(key) || self.lean_build.as_ref().is_some_and(|b| b.key == key) {
+            return;
+        }
+        let (samples, gbuf, albedo, soft) = key;
+        let (tx, done) = std::sync::mpsc::sync_channel(1);
+        let device = self.device.clone();
+        let layouts = [
+            self.frame_layout.clone(),
+            self.records_layout.clone(),
+            self.tex_layout.clone(),
+            self.shadow_layout.clone(),
+            self.post_layout.clone(),
+            self.bloom.post_layout.clone(),
+            self.gbuf_layout.clone(),
+        ];
+        let format = self.config.format;
+        let spawned = std::thread::Builder::new().name("aurora-pipelines-lean".into()).spawn(move || {
+            let [frame, records, tex, shadow, post, bloom, gbuf_layout] = &layouts;
+            // (the whole set is described again: the pipelines the frames
+            // already draw with come from the driver's cache)
+            let make = || {
+                Self::make_pipelines(
+                    &device,
+                    frame,
+                    records,
+                    tex,
+                    shadow,
+                    [post, bloom],
+                    gbuf_layout,
+                    samples,
+                    format,
+                    gbuf_drawn(gbuf, albedo),
+                    albedo,
+                    soft,
+                    true,
+                )
+            };
+            let (scene, refused) = pipeline_batch::checked(false, make);
+            let scene = if refused.is_empty() {
+                Some(scene)
+            } else {
+                drop(scene);
+                log::error!(
+                    "lean scene pipelines ({samples} sample(s), G-buffer {}): {} refused; each made alone to name the ones at fault",
+                    if gbuf.is_some() { "on" } else { "off" },
+                    refused.len()
+                );
+                // one after another: a compiler crash then fails only the
+                // pipeline that caused it (the log names it, for a fix in
+                // the shader as #4945's), and the set made so takes the
+                // full shader's pipeline in the place of each one refused
+                // (`ResolveOr`)
+                let (scene, alone) = pipeline_batch::checked(true, make);
+                if alone.is_empty() {
+                    log::error!("lean scene pipelines refused when made alone: none; the lean set is used");
+                    Some(scene)
+                } else if alone.iter().all(|label| lean_label(label)) {
+                    log::error!(
+                        "lean scene pipelines refused when made alone: {}; those draw with the full scene shader, the other lean pipelines are used",
+                        alone.join(", ")
+                    );
+                    Some(scene)
+                } else {
+                    // (a pipeline of the full set refused too: none of this
+                    // set is taken, the frames keep the one in use)
+                    log::error!(
+                        "lean scene pipelines refused when made alone: {}; the full scene shader stays",
+                        alone.join(", ")
+                    );
+                    None
+                }
+            };
+            // (refused once no longer wanted: dropped)
+            let _ = tx.send(scene);
+        });
+        match spawned {
+            Ok(worker) => {
+                self.pipeline_workers.retain(|w| !w.is_finished());
+                self.pipeline_workers.push(worker);
+                self.lean_build = Some(LeanBuild {
+                    key,
+                    started: std::time::Instant::now(),
+                    done,
+                });
+            }
+            // the frames keep the full shader
+            Err(e) => {
+                log::error!("cannot start the lean pipelines' worker: {e}");
+                self.lean_failed = Some(key);
+            }
+        }
+    }
+
+    /// Take the lean scene pipelines once their worker made them, if the
+    /// pipelines in use are still those they were made for.
+    /// Started once the start is over (the user's settings applied, `seed`
+    /// gone) and no other set is compiling, and no other set starts while it
+    /// runs (`apply_settings`): a compiler crash fails what compiles beside
+    /// it. The ray tracer's worker (`RtBuild`) is left the driver's compiler
+    /// to itself too. Every pipeline worker must have ended, not only the
+    /// builds still wanted: a set `apply_settings` dropped (the settings
+    /// back to those in use) still compiles on its worker.
+    fn take_lean_build(&mut self) {
+        let Some(build) = &self.lean_build else {
+            if self.seed.is_none()
+                && self.pipeline_build.is_none()
+                && self.rt_build.is_none()
+                && self.pipeline_workers.iter().all(|w| w.is_finished())
+            {
+                self.start_lean_build();
+            }
+            return;
+        };
+        let scene = match build.done.try_recv() {
+            Ok(Some(scene)) => scene,
+            Ok(None) => {
+                self.lean_failed = Some(build.key);
+                self.lean_build = None;
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                log::error!("the lean pipelines' worker stopped: the full scene shader stays");
+                self.lean_failed = Some(build.key);
+                self.lean_build = None;
+                return;
+            }
+        };
+        if build.key == self.lean_key() && self.pipelines.lean.is_none() {
+            log::info!("lean scene pipelines ready in {} ms", build.started.elapsed().as_millis());
+            let p = &mut self.pipelines;
+            p.lean = scene.lean;
+            p.lean_blend = scene.lean_blend;
+            p.lean_blend_material = scene.lean_blend_material;
+            p.lean_material = scene.lean_material;
+        }
+        // (made for pipelines gone meanwhile: again for the current ones, at
+        // the next frame)
+        self.lean_build = None;
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -9025,6 +9433,9 @@ impl Backend {
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 soft,
+                // (the lean pipelines on a worker of their own, alone:
+                // `start_lean_build`)
+                false,
             );
             let impostors = Impostors::make_pipelines(
                 &device,
@@ -10871,6 +11282,9 @@ impl Backend {
             // (moved above, every renderer once)
             world_shift: [0.0; 2],
             input_at: None,
+            rez_records: packet.rez_records,
+            portal_records: packet.portal_records,
+            textures_loading: packet.textures_loading,
             rt: None,
         };
         let bounded = |value: f32, min: f32, max: f32| if value.is_finite() { value.clamp(min, max) } else { 1.0 };
@@ -11244,6 +11658,7 @@ impl Backend {
     }
 
     fn render_view(&mut self, packet: FramePacket) -> FrameResult {
+        self.take_lean_build();
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         if self.remake && self.oom.targets_due(Instant::now()) {
@@ -11276,6 +11691,9 @@ impl Backend {
             motion_cut,
             world_shift,
             input_at,
+            rez_records,
+            portal_records,
+            textures_loading,
             rt: rt_faces,
         } = packet;
         let external_output = output.is_some();
@@ -12412,6 +12830,8 @@ impl Backend {
             main.features[3] = 1;
         }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
+        // what the scene pass's variant depends on, as the shaders read it
+        let (scene_light_mode, scene_classic) = (main.light_sets.mode[2], main.sky_ll[0] > 0.5);
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
@@ -14592,6 +15012,22 @@ impl Backend {
             clouds.skipped(still.is_some());
         }
         mark(&mut encoder, MARK_CLOUDS_END);
+        // the variant of the scene shader's pipelines this frame, opaque and
+        // blended alike: a lean one when no face can take a path it leaves
+        // out (scene_variant.rs)
+        // (always the full one where they are not specialised: Vulkan)
+        let variant = if self.pipelines.lean.is_some() {
+            crate::scene_variant::choose(crate::scene_variant::FrameState {
+                light_mode: scene_light_mode,
+                classic: scene_classic,
+                water_effects: self.water_effects.shown_flags,
+                rez: rez_records || (f.rez_gradient[1][3] >= 0.5 && textures_loading),
+                portal_records,
+            })
+        } else {
+            0
+        };
+        stats.scene_variant = variant;
         // ---- Aurora Weather's fog volume (fog.rs): after the shadows it
         // reads, before the scene that reads it; then the sky's pipeline
         mark(&mut encoder, MARK_FOG_BEGIN);
@@ -14781,14 +15217,42 @@ impl Backend {
             draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_pbr);
             draw(&mut pass, &self.pipelines.terrain_pbr, rg.terrain_mask);
             pass_mark(&mut pass, MARK_TERRAIN_END);
+            let [opaque, opaque_2s, mask, mask_2s] = match (variant, &self.pipelines.lean) {
+                (v @ 1.., Some(lean)) => {
+                    let l = &lean[v as usize - 1];
+                    [&l[0], &l[1], &l[2], &l[3]]
+                }
+                _ => [
+                    &self.pipelines.opaque,
+                    &self.pipelines.opaque_2s,
+                    &self.pipelines.mask,
+                    &self.pipelines.mask_2s,
+                ],
+            };
             let scene_pipes = [
-                (&self.pipelines.opaque, rg.opaque),
-                (&self.pipelines.opaque_2s, rg.opaque_2s),
-                (&self.pipelines.mask, rg.mask),
-                (&self.pipelines.mask_2s, rg.mask_2s),
+                (opaque, rg.opaque),
+                (opaque_2s, rg.opaque_2s),
+                (mask, rg.mask),
+                (mask_2s, rg.mask_2s),
             ];
+            let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
             for (b, (pipe, r)) in scene_pipes.into_iter().enumerate() {
-                draw(&mut pass, pipe, r);
+                // the CPU lists in runs of one material class, each with its
+                // class's pipeline (`scene_variant::material_class`); the GPU
+                // bins stay generic
+                let lean_material = self.pipelines.lean_material.as_ref().filter(|_| variant != 0 && r.1 != 0);
+                if let Some(lean_material) = lean_material {
+                    let mats = &lean_material[variant as usize - 1];
+                    for (run, class) in material_runs(&lists.scene_material[b], 0..r.1) {
+                        let p = match class {
+                            1..=3 => &mats[usize::from(class - 1)][b],
+                            _ => pipe,
+                        };
+                        draw(&mut pass, p, (r.0 + u64::from(run.start) * stride, run.end - run.start));
+                    }
+                } else {
+                    draw(&mut pass, pipe, r);
+                }
                 draw_bin(&mut pass, Some(pipe), b, b);
             }
             pass_mark(&mut pass, MARK_OBJECTS_END);
@@ -15245,12 +15709,51 @@ impl Backend {
         let split = (n_depth > 0 || exact.is_some()) && !st_on;
         // the first blended face the last part still draws over the others
         let rest_from = if exact.is_some() { bn } else { n_depth };
-        let blend_pipe = self
-            .pipelines
-            .blend_late
-            .as_ref()
-            .filter(|_| f.blend_late_discard)
-            .unwrap_or(&self.pipelines.blend);
+        // the blended faces' pipelines in this frame's variant of the scene
+        // shader (scene_variant.rs; `blend_late` is a comparison, full only)
+        let [blend_lean, blend_depth_pipe, blend_depth_color_pipe] = match (variant, &self.pipelines.lean_blend) {
+            (v @ 1.., Some(lean)) => {
+                let l = &lean[v as usize - 1];
+                [&l[0], &l[1], &l[2]]
+            }
+            _ => [
+                &self.pipelines.blend,
+                &self.pipelines.blend_depth,
+                &self.pipelines.blend_depth_color,
+            ],
+        };
+        let late = self.pipelines.blend_late.as_ref().filter(|_| f.blend_late_discard);
+        let blend_pipe = late.unwrap_or(blend_lean);
+        // the lean pipelines specialised to the faces' material classes
+        // (`scene_variant::material_class`; not the comparison of `late`)
+        let blend_material = match (variant, &self.pipelines.lean_blend_material) {
+            (v @ 1.., Some(lean)) if late.is_none() => Some(&lean[v as usize - 1]),
+            _ => None,
+        };
+        // a range of blended faces in runs of one material class, each with
+        // its class's pipelines (the generic `pipe` for class 0). Only the
+        // plain blended pass (`blend_lean`) is specialised: the rigged
+        // passes' pipelines (`blend_depth_*`) write depth, compare otherwise
+        // or split the texels (BLEND_SPLIT), which the material pipelines
+        // do not, so they keep their own
+        let draw_classes = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, r: (u64, u32), first: u32| {
+            let Some(mats) = blend_material.filter(|_| std::ptr::eq(pipe, blend_lean)) else {
+                draw_sided(pass, pipe, r, first);
+                return;
+            };
+            for (run, class) in material_runs(&lists.blend_material, first..first + r.1) {
+                let pipes = match class {
+                    1..=3 => &mats[usize::from(class - 1)],
+                    _ => pipe,
+                };
+                draw_sided(
+                    pass,
+                    pipes,
+                    (r.0 + u64::from(run.start - first) * stride, run.end - run.start),
+                    run.start,
+                );
+            }
+        };
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32| {
@@ -15259,11 +15762,11 @@ impl Backend {
                 if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
                     continue;
                 }
-                draw_sided(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start);
+                draw_classes(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start);
                 draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
                 start = i + 1;
             }
-            draw_sided(pass, pipe, (b0 + start as u64 * stride, to - start), start);
+            draw_classes(pass, pipe, (b0 + start as u64 * stride, to - start), start);
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -15563,13 +16066,13 @@ impl Backend {
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
-                    blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                    blended(&mut pass, blend_depth_pipe, 0, n_depth);
                 }
                 RiggedBlendDepth::HalfCovered => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
                     bind_mesh(&mut pass, &self.groups.blend);
                     draw_sided(&mut pass, &self.pipelines.blend_depth_mask, (b0, n_depth), 0);
-                    blended(&mut pass, &self.pipelines.blend_depth_color, 0, n_depth);
+                    blended(&mut pass, blend_depth_color_pipe, 0, n_depth);
                 }
                 RiggedBlendDepth::Layered => {
                     // their colour as the Legacy Viewer draws it, each
@@ -15581,7 +16084,7 @@ impl Backend {
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
                         let mut pass = begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, true, layers);
                         bind_mesh(&mut pass, &self.groups.blend);
-                        blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth);
+                        blended(&mut pass, blend_depth_pipe, 0, n_depth);
                     }
                     // ...and in the scene depth only where at least half
                     // covered, for what is drawn after them (#556)
@@ -15637,7 +16140,7 @@ impl Backend {
                                 // the hair drawn after them in straight
                                 // edges (#2121)
                                 draw_sided(&mut pass, &self.pipelines.blend_depth_opaque, run, from);
-                                blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
+                                blended(&mut pass, blend_depth_color_pipe, from, end);
                             } else {
                                 blended(&mut pass, &self.pipelines.blend_depth_solid, from, end);
                                 draw_sided(&mut pass, &self.pipelines.blend_depth_fringe, run, from);
@@ -15663,7 +16166,7 @@ impl Backend {
                         if end <= from {
                             continue;
                         }
-                        blended(&mut pass, &self.pipelines.blend_depth_color, from, end);
+                        blended(&mut pass, blend_depth_color_pipe, from, end);
                         draw_sided(
                             &mut pass,
                             &self.pipelines.blend_depth_mask,
@@ -18046,6 +18549,44 @@ mod tests {
         // the lights of the frame's list, their falloff kept
         assert_eq!(u.lights[0].color_falloff, [0.1, 0.05, 0.025, 0.75]);
         assert_eq!(u.lights[1].color_falloff, [1.0, 1.0, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn the_lean_labels_name_the_lean_pipelines_only() {
+        // as make_pipelines labels them, and as the refusal test names them
+        for label in [
+            "mask lean v1",
+            "mask 2s lean v3",
+            "opaque lean v2 c1",
+            "blend rigged colour lean v4",
+            "blend lean v1 c3",
+        ] {
+            assert!(lean_label(label), "{label}");
+        }
+        for label in [
+            "mask",
+            "mask 2s",
+            "opaque",
+            "blend rigged",
+            "blend lean",
+            "mask lean material",
+            "terrain pbr",
+        ] {
+            assert!(!lean_label(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn material_runs_keep_the_order_of_the_blended_faces() {
+        let classes = [1, 1, 2, 0, 0, 1];
+        assert_eq!(
+            material_runs(&classes, 0..6).collect::<Vec<_>>(),
+            [(0..2, 1), (2..3, 2), (3..5, 0), (5..6, 1)]
+        );
+        assert_eq!(material_runs(&classes, 1..4).collect::<Vec<_>>(), [(1..2, 1), (2..3, 2), (3..4, 0)]);
+        // past the list: the generic pipeline
+        assert_eq!(material_runs(&[], 0..2).collect::<Vec<_>>(), [(0..2, 0)]);
+        assert_eq!(material_runs(&classes, 3..3).count(), 0);
     }
 
     #[test]
