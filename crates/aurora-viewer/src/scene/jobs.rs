@@ -624,7 +624,10 @@ impl Jobs {
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
     pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
         self.no_more_frames();
-        // Release: whoever sees `closing` set (Acquire) sees `frames_over` too
+        // Release, for the quit's test: it lets the workers go once it sees
+        // `closing` (Acquire), and they then see `frames_over` too. The
+        // workers read both Relaxed: one that misses them still runs its
+        // job, which the wait below counts.
         self.closing.store(true, Ordering::Release);
         let busy = self.busy.load(Ordering::Acquire);
         if busy == 0 {
