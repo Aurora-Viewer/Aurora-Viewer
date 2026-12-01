@@ -13008,7 +13008,11 @@ separate searches enabled and disabled; that preference controls only the text.
   `clipboard-copy` selects two items, copies then pastes twice into
   the subfolder; `clipboard-cut` moves two objects, one of them no-copy
   and one no-transfer; `clipboard-folder` copies the subfolder, its two
-  nested levels and their three items into "Test destination".
+  nested levels and their three items into "Test destination";
+  `clipboard-empty-folder` copies the empty "Test destination" into the
+  subfolder, where the copy is selected without its name open for
+  editing (#5375; capture at frame 770, before the scenario clicks the
+  subfolder's arrow at 780).
   `clipboard-cut-folder` moves the same tree, with a no-copy object
   in a subfolder: all the items must stay present with the
   same identifiers. `clipboard-window` copies from a folder
