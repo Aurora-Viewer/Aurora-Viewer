@@ -21,8 +21,9 @@
 //! on Tab before any list code runs, and the rows an arrow, a Delete or a
 //! paste act on are those the list drew last (`keyboard::navigate`).
 //!
-//! So while a list has the keyboard, a pass takes one key: the events up to
-//! the next key are cut off and handed to the next pass, in their order.
+//! So while a list has the keyboard of its window, that window's pass takes
+//! one key: the events up to the next key are cut off and handed to its
+//! next pass, in their order.
 //! A key held down (its repeats) and a run of typed text (the type-ahead)
 //! stay in one pass; what comes between the keys (their releases, the
 //! pointer) stays in its place, and a change of the modifiers goes with the
@@ -56,6 +57,7 @@ fn press(events: &[Event], at: usize) -> Option<Press> {
             // on, or a chord, types nothing (a text after it came from
             // another source: an input method)
             let types = !acts(*key)
+                && !function_key(*key)
                 && !(modifiers.ctrl || modifiers.command || modifiers.alt)
                 && events[at + 1..].iter().find_map(press_kind_only) == Some(Press::Typing);
             Some(if types { Press::Typing } else { Press::Key(*key) })
@@ -74,6 +76,14 @@ fn acts(key: egui::Key) -> bool {
     )
 }
 
+/// F1 to F35, which type nothing either: F2 followed by an input method's
+/// text is two keys.
+fn function_key(key: egui::Key) -> bool {
+    key.name()
+        .strip_prefix('F')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// [`press`] without the look-ahead: a key counts as a key.
 fn press_kind_only(event: &Event) -> Option<Press> {
     match event {
@@ -84,8 +94,15 @@ fn press_kind_only(event: &Event) -> Option<Press> {
     }
 }
 
-fn repeat(event: &Event) -> bool {
-    matches!(event, Event::Key { repeat: true, .. })
+/// The press at `at` repeats `key` held down since its press at `since`:
+/// egui-winit sends a repeat as a plain press (`repeat` is false; egui sets
+/// it later, in its pass), so a press of the same key with no release of it
+/// in between is a repeat.
+fn repeats(events: &[Event], since: usize, at: usize, key: egui::Key) -> bool {
+    matches!(events[at], Event::Key { repeat: true, .. })
+        || !events[since + 1..at]
+            .iter()
+            .any(|e| matches!(e, Event::Key { key: k, pressed: false, .. } if *k == key))
 }
 
 /// Cuts `events` before the second key: returns the events from there on,
@@ -106,7 +123,7 @@ pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
         let joins = match (run, this) {
             (Press::Typing, Press::Typing) => true,
             // the repeats of a key held down: `navigate` walks them all
-            (Press::Key(held), Press::Key(key)) => held == key && repeat(&events[at]),
+            (Press::Key(held), Press::Key(key)) => held == key && repeats(events, last, at, key),
             _ => false,
         };
         if !joins {
@@ -121,13 +138,15 @@ pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
 }
 
 /// The events of this pass, `held` (what the last pass handed on) first:
-/// cut to one key while an inventory list has the keyboard, the rest put
-/// back in `held` and a pass asked for to take it.
-pub(super) fn in_order(ctx: &egui::Context, held: &mut Vec<Event>, events: &mut Vec<Event>) {
+/// cut to one key while an inventory list has the keyboard of `window`, the
+/// rest put back in `held` and a pass asked for to take it. None: the
+/// window's keys go to no list (a dialog is over it), and what was held is
+/// handed on whole.
+pub(super) fn in_order(ctx: &egui::Context, window: Option<egui::ViewportId>, held: &mut Vec<Event>, events: &mut Vec<Event>) {
     if !held.is_empty() {
         events.splice(..0, held.drain(..));
     }
-    if super::clipboard::list_focused_recently(ctx).is_none() {
+    if !window.is_some_and(|window| super::clipboard::list_focused_in(ctx, window)) {
         return;
     }
     *held = cut(events);
@@ -147,16 +166,6 @@ mod tests {
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
-        }
-    }
-
-    fn held(key: Key) -> Event {
-        Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: true,
             modifiers: Modifiers::NONE,
         }
     }
@@ -188,7 +197,7 @@ mod tests {
             vec![vec![key(Key::Enter)], vec![key(Key::ArrowDown)], vec![key(Key::Delete)]]
         );
         // a key pressed twice is two keys
-        assert_eq!(passes(vec![key(Key::Enter), key(Key::Enter)]).len(), 2);
+        assert_eq!(passes(vec![key(Key::Enter), release(Key::Enter), key(Key::Enter)]).len(), 2);
         // Tab is alone in its pass: egui moves the keyboard on it before any
         // list code runs
         assert_eq!(
@@ -204,21 +213,28 @@ mod tests {
 
     #[test]
     fn a_key_held_down_and_typed_text_stay_in_one_pass() {
-        let down = vec![key(Key::ArrowDown), held(Key::ArrowDown), held(Key::ArrowDown)];
+        // egui-winit sends the repeats as plain presses, with no release
+        let down = vec![key(Key::ArrowDown), key(Key::ArrowDown), key(Key::ArrowDown)];
         assert_eq!(
             passes([down.clone(), vec![key(Key::Enter)]].concat()),
             vec![down, vec![key(Key::Enter)]]
         );
+        // let go and pressed again: two keys
+        assert_eq!(
+            passes(vec![key(Key::ArrowDown), release(Key::ArrowDown), key(Key::ArrowDown)]).len(),
+            2
+        );
         // the repeats of another key are another key
-        assert_eq!(passes(vec![key(Key::ArrowDown), held(Key::ArrowUp)]).len(), 2);
+        assert_eq!(passes(vec![key(Key::ArrowDown), key(Key::ArrowUp), key(Key::ArrowUp)]).len(), 2);
         // egui-winit sends a letter's key, then its text
         let typed = vec![key(Key::A), Event::Text("a".into()), key(Key::B), Event::Text("b".into())];
         assert_eq!(
             passes([typed.clone(), vec![key(Key::Enter)]].concat()),
             vec![typed.clone(), vec![key(Key::Enter)]]
         );
-        // a text after Enter (an input method's) is not Enter's
+        // a text after Enter or F2 (an input method's) is not theirs
         assert_eq!(passes(vec![key(Key::Enter), Event::Text("a".into())]).len(), 2);
+        assert_eq!(passes(vec![key(Key::F2), Event::Text("a".into())]).len(), 2);
         // typing after Enter goes to the folder it went into
         assert_eq!(
             passes([vec![key(Key::Enter)], typed.clone()].concat()),

@@ -720,6 +720,19 @@ struct Native {
     dialog_keys: bool,
 }
 
+impl Native {
+    /// What the system sent the window since its last pass, cut to one key
+    /// while an inventory list in it has the keyboard (the rest kept in
+    /// `keys_held`): before a dialog over it takes them, so what a key held
+    /// back goes where the keys of its frame go.
+    fn taken(&mut self, ctx: &egui::Context, id: egui::ViewportId) -> egui::RawInput {
+        let mut raw = self.input.take_egui_input(&self.window);
+        let list = (!self.overlaid).then_some(id);
+        crate::ui::inventory::keys_in_order(ctx, list, &mut self.keys_held, &mut raw.events);
+        raw
+    }
+}
+
 struct Pass {
     shapes: Vec<ClippedShape>,
     pixels_per_point: f32,
@@ -837,7 +850,7 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let mut text_menu = None;
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
-            native.held.take().unwrap_or_else(|| native.input.take_egui_input(&native.window))
+            native.held.take().unwrap_or_else(|| native.taken(ctx, target))
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
@@ -848,7 +861,7 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }
-            let (raw, held) = under_dialog(native.input.take_egui_input(&native.window), native.overlaid);
+            let (raw, held) = under_dialog(native.taken(ctx, target), native.overlaid);
             native.held = held;
             raw
         };
@@ -865,10 +878,7 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     });
     // (egui wants the window's code run whatever happens: `Outside::show`
     // only asks for a window that is open, so this is never the case)
-    let mut input = input.unwrap_or_else(|| pass_input(egui::RawInput::default(), ids, (640, 480), 1.0, zoom, false, clock));
-    if let Some(native) = shared.borrow_mut().windows.get_mut(&target) {
-        crate::ui::inventory::keys_in_order(ctx, &mut native.keys_held, &mut input.events);
-    }
+    let input = input.unwrap_or_else(|| pass_input(egui::RawInput::default(), ids, (640, 480), 1.0, zoom, false, clock));
     shared.borrow_mut().heard.extend(heard(&input.events));
     let mut keys = false;
     // One pass, where egui may run two to lay a new content out: the
@@ -1206,6 +1216,7 @@ impl Outside {
             }
             if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
                 let _ = native.input.take_egui_input(&native.window);
+                native.keys_held.clear();
                 native.reads_keys = false;
             }
         }

@@ -14496,7 +14496,7 @@ impl App {
         crate::keybinds::keep_select_all_exact(&mut raw.events);
         // a list takes its keys in turn, like Firestorm: what follows the
         // first key waits for the next pass
-        crate::ui::inventory::keys_in_order(&ctx, &mut self.inventory_keys_held, &mut raw.events);
+        crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());

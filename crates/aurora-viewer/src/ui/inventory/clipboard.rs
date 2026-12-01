@@ -204,6 +204,19 @@ fn list_focused_id() -> egui::Id {
     egui::Id::unique("inventory_list_focused_frame")
 }
 
+fn list_focused_in_id(window: egui::ViewportId) -> egui::Id {
+    list_focused_id().with(window)
+}
+
+/// An inventory list in `window` had the keyboard in the last frame drawn:
+/// egui keeps a focus in each window, and a list's stays when another
+/// window takes the keys.
+pub(super) fn list_focused_in(ctx: &egui::Context, window: egui::ViewportId) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(list_focused_in_id(window)))
+        .is_some_and(|at| at + 1 >= now)
+}
+
 /// An inventory list had the keyboard in the last frame drawn (keys reach
 /// the viewer before the frame that draws the list): whether it was the
 /// explorer (`aurora::Frame::explorer`), None when no list had it.
@@ -251,7 +264,11 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     if ui.memory(|m| m.has_focus(focus_id(st))) {
         let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let explorer = st.aurora.is_some_and(|frame| frame.explorer);
-        ui.ctx().data_mut(|d| d.insert_temp(list_focused_id(), (now, explorer)));
+        let window = ui.ctx().viewport_id();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(list_focused_id(), (now, explorer));
+            d.insert_temp(list_focused_in_id(window), now);
+        });
     }
     // the explorer's right-click on its empty space: the menu of the folder shown (Windows Explorer's
     // and Dolphin's menu of the empty space)
@@ -1752,7 +1769,7 @@ mod tests {
             let mut actions = Vec::new();
             loop {
                 let mut pass = Vec::new();
-                super::super::key_order::in_order(&together.ctx, &mut held, &mut pass);
+                super::super::key_order::in_order(&together.ctx, Some(egui::ViewportId::ROOT), &mut held, &mut pass);
                 actions.extend(together.frame(pass));
                 if held.is_empty() {
                     break;

@@ -705,11 +705,12 @@ pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctr
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
 }
 
-/// This pass's events, one key at a time while an inventory list has the
-/// keyboard: `held` is what the last pass handed on, and keeps what this
-/// one hands to the next (`key_order`).
-pub fn keys_in_order(ctx: &egui::Context, held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
-    key_order::in_order(ctx, held, events);
+/// The events of `window`, one key at a time while an inventory list there
+/// has the keyboard: `held` is what its last pass handed on, and keeps what
+/// this one hands to the next (`key_order`). None: a dialog is over the
+/// window, and its keys go to no list.
+pub fn keys_in_order(ctx: &egui::Context, window: Option<egui::ViewportId>, held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
+    key_order::in_order(ctx, window, held, events);
 }
 
 /// The user's inventory keys, for this frame's lists (`shortcuts::publish`).
