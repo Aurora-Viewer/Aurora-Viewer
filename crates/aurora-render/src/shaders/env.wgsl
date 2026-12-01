@@ -3386,14 +3386,16 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
 // sole, heel to toe along the foot's heading.
 @group(0) @binding(28) var snow_trail: texture_2d<f32>;
 
-// `oval`: a body part's print, its width over its length (0: a foot's sole).
+// `oval`: a body part's print, its width over its length (0: a foot's sole;
+// below 0, a drag joining two of a foot's prints: an oval -`oval` wide with
+// a sole's walls, scene/snow_trail.rs `drag_join`).
 fn snow_trail_stamp(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
     let along = vec2<f32>(cos(stamp.z), sin(stamp.z));
     let d = xy - stamp.xy;
     let a = dot(d, along) / max(stamp.w, 0.04);
-    let b = dot(d, vec2<f32>(-along.y, along.x)) / max(stamp.w * select(0.42, oval, oval > 0.0), 0.03);
-    // a sole: wider at the ball than the heel; a body part: an oval
-    let width = select(1.0 + 0.18 * a, 1.0, oval > 0.0);
+    let b = dot(d, vec2<f32>(-along.y, along.x)) / max(stamp.w * select(0.42, abs(oval), oval != 0.0), 0.03);
+    // a sole: wider at the ball than the heel; a body part, a drag: an oval
+    let width = select(1.0 + 0.18 * a, 1.0, oval != 0.0);
     let r = sqrt(a * a + (b / width) * (b / width));
     // (a body part's edge softer: a rounded dent, not a cut sole). Walls
     // that sloped over the last quarter only met as a sharp crease where
@@ -3431,6 +3433,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     // (its sole's height from its collision volume) or a body part (its
     // press already fades as it lifts, scene/snow_trail.rs `BODY_DOWN_HELD`)
     let above = select(0.45, 0.28, b.w > 0.0);
+    // (a drag, b.w < 0: a foot's)
     if (surface > -1e8 && (b.x - surface > above || b.x - surface < -0.5)) { out.depth = 0.0; }
     let corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -3439,7 +3442,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     let along = vec2<f32>(cos(a.z), sin(a.z));
     let side = vec2<f32>(-along.y, along.x);
     let half_len = max(a.w, 0.04);
-    let half_wide = half_len * max(0.75, b.w * 1.25);
+    let half_wide = half_len * max(0.75, abs(b.w) * 1.25);
     let xy = a.xy + along * c.x * half_len * 1.25 + side * c.y * half_wide;
     out.world = xy;
     let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;

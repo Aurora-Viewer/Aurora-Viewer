@@ -96,6 +96,9 @@ struct Foot {
     at: Vec3,
     /// Where it pressed its last print, and how hard.
     last_print: Option<(glam::Vec2, f32)>,
+    /// Whether it stayed down since that print (dragged, or turning on
+    /// its sole): its next print is joined to it (`drag_join`).
+    dragging: bool,
 }
 
 /// A foot down presses another print once it has moved this far (m), or
@@ -154,6 +157,40 @@ impl Foot {
         self.low = (self.low + dt * 0.25).min(at.z);
         foot_press(at.z - self.low).map_or(Step::None, Step::Down)
     }
+}
+
+/// A sole's half width over its half length (env.wgsl `snow_trail_stamp`).
+const SOLE_WIDTH: f32 = 0.42;
+/// A foot's prints farther apart than this (m) are steps, not a drag.
+const DRAG_JOIN: f32 = 0.3;
+
+/// The print that joins a foot's last print at `from` to its next at `to`
+/// while it stayed down (a drag, a turn on its sole): an oval along the
+/// way it moved, as wide as the sole at its ball (`half_width`, 1.1 times
+/// it) with a sole's walls (its width over its length negative: env.wgsl
+/// `snow_trail_stamp`), reaching into both.
+/// Each sole is pressed along the way the foot points; turning, it points
+/// off the way it goes, and the trench's edge was a row of teeth, one a
+/// print.
+fn drag_join(from: glam::Vec2, to: glam::Vec2, half_width: f32, weight: f32, z: f32, fallen: f32) -> Option<[f32; 8]> {
+    let d = to - from;
+    let len = d.length();
+    if !(1e-3..=DRAG_JOIN).contains(&len) {
+        return None;
+    }
+    let mid = (from + to) * 0.5;
+    let half_width = half_width * 1.1;
+    let half_length = len * 0.5 + half_width;
+    Some([
+        mid.x,
+        mid.y,
+        d.y.atan2(d.x),
+        half_length,
+        z,
+        fallen,
+        weight,
+        -(half_width / half_length).clamp(0.05, 1.0),
+    ])
 }
 
 /// How hard a foot presses `over` m above its ground: `FOOT_PRESS` down,
@@ -316,15 +353,27 @@ impl SnowTrails {
                     low: at.z,
                     at,
                     last_print: None,
+                    dragging: false,
                 });
-                if let Step::Down(weight) = foot.advance(at, time)
+                let step = foot.advance(at, time);
+                if step == Step::None {
+                    foot.dragging = false;
+                }
+                if let Step::Down(weight) = step
                     && foot
                         .last_print
                         .is_none_or(|(l, w)| l.distance(at.truncate()) > PRINT_EVERY || weight > w + 0.1)
                 {
-                    foot.last_print = Some((at.truncate(), weight));
                     let forward = axes.x_axis.truncate();
                     let half_length = (forward.length() * 1.1).clamp(0.08, 0.2);
+                    if foot.dragging
+                        && let Some((l, w)) = foot.last_print
+                        && let Some(join) = drag_join(l, at.truncate(), half_length * SOLE_WIDTH, weight.min(w), at.z, fallen)
+                    {
+                        pressed.push(join);
+                    }
+                    foot.last_print = Some((at.truncate(), weight));
+                    foot.dragging = true;
                     pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
                 }
             }
@@ -575,6 +624,7 @@ mod tests {
             low: 0.0,
             at: Vec3::ZERO,
             last_print: None,
+            dragging: false,
         };
         let mut t = 0.0;
         // standing: down every frame (the same print)
@@ -608,11 +658,33 @@ mod tests {
             low: 0.0,
             at: Vec3::ZERO,
             last_print: None,
+            dragging: false,
         };
         // teleported 50 m away onto ground 20 m higher, without a pause:
         // down from the next frame (not after a minute of the low rising)
         assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.016), Step::None);
         assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.032), Step::Down(FOOT_PRESS));
+    }
+
+    #[test]
+    fn a_dragged_foot_is_joined_along_its_way_and_a_step_is_not() {
+        let from = glam::Vec2::new(1.0, 1.0);
+        // dragged 5 cm north-east: an oval between both, along the move
+        let j = drag_join(from, from + glam::Vec2::new(0.035, 0.035), 0.05, 0.6, 2.0, 3.0).expect("joined");
+        assert!(
+            (j[0] - 1.0175).abs() < 1e-4 && (j[2] - std::f32::consts::FRAC_PI_4).abs() < 1e-4,
+            "{j:?}"
+        );
+        // reaching the sole's ball's half width past each print, as wide,
+        // with a sole's walls (a negative width over length)
+        let len = 0.035f32.hypot(0.035);
+        assert!(
+            (j[3] - (len * 0.5 + 0.055)).abs() < 1e-4 && (j[3] * j[7] + 0.055).abs() < 1e-4,
+            "{j:?}"
+        );
+        assert!(j[6] == 0.6 && j[4] == 2.0 && j[5] == 3.0);
+        // a step 60 cm on: not a drag
+        assert!(drag_join(from, from + glam::Vec2::new(0.6, 0.0), 0.05, 0.6, 2.0, 3.0).is_none());
     }
 
     #[test]
