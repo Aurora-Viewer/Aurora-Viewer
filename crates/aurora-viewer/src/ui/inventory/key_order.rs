@@ -64,8 +64,9 @@ fn clip(event: &Event) -> Option<Clip> {
 
 fn press(events: &[Event], at: usize) -> Option<Press> {
     match &events[at] {
-        // an Alt key's text is that key's
-        Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) if after_alt(events, at) => None,
+        // an Alt key's text is that key's (egui-winit sends it as a Text,
+        // never as an input method's)
+        Event::Text(_) if after_alt(events, at) => None,
         Event::Text(_) | Event::Ime(egui::ImeEvent::Commit(_)) => Some(Press::Typing),
         Event::Key {
             key,
@@ -321,6 +322,14 @@ mod tests {
         ];
         let o = vec![Event::ModifiersChanged(Modifiers::NONE), key(Key::O), Event::Text("o".into())];
         assert_eq!(passes([a.clone(), alt_d.clone(), o.clone()].concat()), vec![a, alt_d, o]);
+        // an input method's text after Alt+D, which typed none, is not the
+        // key's
+        let ime = vec![
+            Event::ModifiersChanged(Modifiers::NONE),
+            Event::Ime(egui::ImeEvent::Commit("あ".into())),
+        ];
+        let alt_d = vec![Event::ModifiersChanged(Modifiers::ALT), alt(Key::D), release(Key::D)];
+        assert_eq!(passes([alt_d.clone(), ime.clone()].concat()), vec![alt_d, ime]);
         // a text after Enter or F2 (an input method's) is not theirs
         assert_eq!(passes(vec![key(Key::Enter), Event::Text("a".into())]).len(), 2);
         assert_eq!(passes(vec![key(Key::F2), Event::Text("a".into())]).len(), 2);
