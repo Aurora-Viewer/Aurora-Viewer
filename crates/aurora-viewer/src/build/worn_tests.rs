@@ -39,6 +39,42 @@ fn worn(world: &World) -> (usize, usize) {
 }
 
 #[test]
+fn small_rotated_attachment_keeps_its_edit_bounds_at_altitude() {
+    let mut world = world();
+    let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
+    world.agent.position.z = 3000.0;
+    world.objects.get_mut(avatar).unwrap().position.z = 3000.0;
+    let (root, child) = worn(&world);
+    let prim = world.objects.get_mut(root).unwrap();
+    prim.scale = Vec3::new(0.026, 0.014, 0.032);
+    let key = prim.key;
+    let half = prim.scale * 0.5;
+    let linked = world.objects.get_mut(child).unwrap();
+    linked.position = Vec3::Z * 0.024;
+    linked.rotation = Quat::IDENTITY;
+    linked.scale = Vec3::splat(0.014);
+    let child_half = linked.scale * 0.5;
+    let now = Instant::now();
+    for angle in [0.2, 0.7, 1.5, 2.3] {
+        world.objects.get_mut(root).unwrap().rotation = Quat::from_rotation_y(angle);
+        let (position, rotation, _) = Scene::object_transform(&world, root, now, 0).unwrap();
+        assert!(position.z > 2900.0);
+        let bounds = bounds_of(&world, &[key], true, now).unwrap();
+        assert!(bounds.center.abs_diff_eq(position, 1e-5), "{bounds:?}");
+        assert!(bounds.half.abs_diff_eq(half, 1e-6), "{bounds:?}");
+
+        let (child_position, _, _) = Scene::object_transform(&world, child, now, 0).unwrap();
+        let offset = rotation.inverse() * (child_position - position);
+        let lo = (-half).min(offset - child_half);
+        let hi = half.max(offset + child_half);
+        let bounds = bounds_of(&world, &[key], false, now).unwrap();
+        let expected_center = position + rotation * ((hi + lo) * 0.5);
+        assert!(bounds.center.abs_diff_eq(expected_center, 1e-5), "{bounds:?}");
+        assert!(bounds.half.abs_diff_eq((hi - lo) * 0.5, 1e-6), "{bounds:?}");
+    }
+}
+
+#[test]
 fn what_we_wear_is_selectable_as_an_attachment_and_so_are_other_avatars_things_but_not_changeable() {
     let world = world();
     let (root, child) = worn(&world);

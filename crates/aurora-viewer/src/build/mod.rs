@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llmath/llbbox.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
@@ -1633,7 +1636,9 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
     out
 }
 
-/// Bounds of a selection, oriented like its primary (latest) object.
+/// Bounds of a selection in the primary object's frame (LLBBox::addBBoxAgent).
+/// Rotating region coordinates loses the small corner offsets of an
+/// attachment high above the ground (#2137).
 pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<Bounds> {
     let prims = highlighted_of(world, selection, linked);
     if prims.is_empty() {
@@ -1641,13 +1646,14 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
     }
     let primary = world.objects.index_of(selection.first()?)?;
 
-    let (_, rot, _) = crate::scene::Scene::object_transform(world, primary, now, 0)?;
+    let (origin, rot, _) = crate::scene::Scene::object_transform(world, primary, now, 0)?;
     let inv = rot.inverse();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (idx, _) in prims {
         let Some((p, r, _)) = crate::scene::Scene::object_transform(world, idx, now, 0) else {
             continue;
         };
+        let offset = p - origin;
         let h = world.visual_scale(idx) * 0.5;
         for c in 0..8 {
             let s = Vec3::new(
@@ -1655,7 +1661,7 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
                 if c & 2 != 0 { 1.0 } else { -1.0 },
                 if c & 4 != 0 { 1.0 } else { -1.0 },
             );
-            let q = inv * (p + r * (h * s));
+            let q = inv * (offset + r * (h * s));
             lo = lo.min(q);
             hi = hi.max(q);
         }
@@ -1664,7 +1670,7 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
         return None;
     }
     Some(Bounds {
-        center: rot * ((lo + hi) * 0.5),
+        center: origin + rot * ((lo + hi) * 0.5),
         rotation: rot,
         half: (hi - lo) * 0.5,
     })
