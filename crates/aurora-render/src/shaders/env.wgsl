@@ -2695,6 +2695,42 @@ fn rain_depth_normal(uv: vec2<f32>, world: vec3<f32>) -> vec3<f32> {
 // how wet they are (y: rising while it rains, drying for minutes after).
 @group(0) @binding(27) var rain_wetness: texture_2d<f32>;
 
+// How deep the snow may lie at most (a share of a full cover): a drift or
+// a pile under a roof's edge, twice a full cover at most.
+const SNOW_PILE_MAX: f32 = 2.0;
+
+// How much more snow gathers at `xy` than in the open (1: as much; up to
+// SNOW_PILE_MAX), on the surface `surface`, `lee` metres under the slanted
+// snow's path (`fs_rain_wet_update`). Where real snow piles up:
+// - drifts: the wind strips the snow from what it blows over and drops it
+//   where it slows, past cover, at the far edge of the lee, where the
+//   slanted snow comes down again (a few tens of centimetres under its
+//   path); none in calm air;
+// - under a roof's edge: snow slides off a roof steeper than about 30°
+//   and piles along the ground at its foot, in the open within a metre or
+//   so of a cover a metre or more above (the shelter map's topmost
+//   surface rising away from here: the roof slopes down toward it).
+fn snow_pile(xy: vec2<f32>, surface: f32, lee: f32) -> f32 {
+    let wind = clamp(length(frame.rain_wind.zw) / 12.0, 0.0, 1.0);
+    let drift = wind * 0.8 * smoothstep(0.03, 0.25, lee) * (1.0 - smoothstep(0.35, 1.0, lee));
+    var eave = 0.0;
+    let z = frame.camera_pos.z;
+    let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
+    for (var k = 0; k < 4; k++) {
+        var near = rain_surface_height(xy + dirs[k] * 0.4, z);
+        for (var r = 1; r <= 2; r++) {
+            let at = 0.4 * f32(r);
+            let far = rain_surface_height(xy + dirs[k] * (at + 0.4), z);
+            // over a metre up, and 23 cm higher 40 cm on (30°)
+            if (near > surface + 1.0 && far > near + 0.23) {
+                eave = max(eave, 1.0 - (at - 0.4) / 0.8 * 0.6);
+            }
+            near = far;
+        }
+    }
+    return min(1.0 + drift + eave, SNOW_PILE_MAX);
+}
+
 // One frame of the memory: the last one, moved with its square, and the
 // shelter map's topmost surface now.
 @fragment
@@ -2735,7 +2771,9 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     // metre and a half of lee (behind a wall, little; past a kerb, most).
     // Were the lee kept bare as long as it snows, the shelter map's square
     // stayed bare around me while all beyond it took the region's snow.
-    let share = select(1.0, 1.0 - smoothstep(0.05, 1.5, top - surface), seen);
+    var share = select(1.0, 1.0 - smoothstep(0.05, 1.5, top - surface), seen);
+    // and more where it drifts or slides off a roof (`snow_pile`)
+    if (seen) { share *= snow_pile(xy, surface, top - surface); }
     if (!known) {
         // new here (the camera came this way): as wet, and as snowed on, as
         // everywhere else in the open, as if it had been seen all along
@@ -3357,7 +3395,8 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let print = snow_pressed(xy);
     let pressed = print.x * slope;
     if (pressed > 0.001) {
-        sn = normalize(sn + vec3<f32>(print.yz * 10.0 * lying, 0.0));
+        // (a pile, deeper than a full cover, tilts them no more)
+        sn = normalize(sn + vec3<f32>(print.yz * 10.0 * min(lying, 1.0), 0.0));
         height = mix(height, 0.0, pressed * 0.6);
     }
     // a dusting fills the hollows first, then covers the bumps
@@ -4434,9 +4473,12 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         for (var r = 0; r < 4; r++) {
             let a = snow_mesh_top(xy + dirs[axis * 2] * away[r], fade);
             let b = snow_mesh_top(xy + dirs[axis * 2 + 1] * away[r], fade);
-            let bent = abs(a.x + b.x - 2.0 * c.x);
-            let rise = max(abs(a.x - c.x), abs(b.x - c.x));
-            if (a.x < -1e8 || b.x < -1e8 || bent > 0.1 || rise > 0.1 + 0.7 * away[r]) {
+            // (only where it drops away: a ledge's or a roof's edge. Beside
+            // a step up, a wall, or the ground under a roof's eave, the snow
+            // stands whole against it, and piles there: `snow_pile`)
+            let bent = -(a.x + b.x - 2.0 * c.x);
+            let drop = max(c.x - a.x, c.x - b.x);
+            if (a.x < -1e8 || b.x < -1e8 || bent > 0.1 || drop > 0.1 + 0.7 * away[r]) {
                 keep = min(keep, keep_at[r]);
             }
         }
@@ -4555,7 +4597,8 @@ fn on_deep_snow(world: vec3<f32>) -> bool {
     if (surface < -1e8) { return false; }
     // 8 mm at least: the surface's lift over what it lies on
     let up = world.z - surface;
-    return up > 0.005 && up < SNOW_DEEP_TOP + 0.02 && snow_memory_depth(world.xy) * smoothstep(0.55, 0.85, snow_mesh_ground(world.xy).z) > SNOW_MESH_SOLID;
+    // (as high as a pile stands: `SNOW_PILE_MAX` full covers)
+    return up > 0.005 && up < SNOW_DEEP_TOP * SNOW_PILE_MAX + 0.02 && snow_memory_depth(world.xy) * smoothstep(0.55, 0.85, snow_mesh_ground(world.xy).z) > SNOW_MESH_SOLID;
 }
 
 @fragment

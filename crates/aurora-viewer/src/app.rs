@@ -12003,6 +12003,10 @@ impl App {
             if let Some((eye, at)) = crate::demo::snow_roof::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
+            crate::demo::snow_drifts::tick(&mut self.world, self.frame_count);
+            if let Some((eye, at)) = crate::demo::snow_drifts::view(self.frame_count) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::snow_spin::tick(&mut self.world, self.frame_count);
             crate::demo::footprints::tick(&mut self.scene, self.frame_count);
             if let Some((eye, at)) = crate::demo::footprints::view(self.frame_count) {
@@ -12363,6 +12367,7 @@ impl App {
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+            crate::demo::snow_drifts::weather(&mut self.weather_now);
         }
         self.update_audio();
         self.update_wind_sound(dt);

@@ -5039,6 +5039,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
+| `AURORA_DEMO_SNOW_DRIFTS=1\|above` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
@@ -5134,6 +5135,16 @@ both open states and the selection count. Capture at frame 620.
   under it). The rain's shelter map holds what is seen from above: a face
   turned down is left out, unless it is two-sided or has alpha (masked or
   blended).
+  `AURORA_DEMO_SNOW_DRIFTS=1` (with `AURORA_SNOW`, `AURORA_SNOW_LYING` and
+  `AURORA_SNOW_DEEP=1`) sets a pitched roof at 35° north of the arrival
+  (its ridge 4 m up, its eaves 2.6 m, nothing under it) and a 3 m wall west
+  of it, in a steady west wind (the weather drawn, never the settings), and
+  looks at them from the south-east at frame 61: the ground under the roof
+  is bare, and the snow stands as a bank along it, deepest just outside the
+  eaves, where what slides off the roof piles up; the wind drops a drift
+  east of the wall (env.wgsl `snow_pile`). `above` looks straight down on
+  both instead: with `AURORA_RAIN_DEBUG=snow` and `AURORA_SNOW_DEEP=0`, the
+  deeper the snow, the brighter its green, a bright strip along the eaves.
   `AURORA_DEMO_SNOW_SPIN=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets three flat red boxes in a row 6 m north of the arrival from frame
   60: one turning at 0.005 rad/s, one at 0.3 rad/s, and one turned 15°
