@@ -38,6 +38,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
+    drop_selection_after_enter(ui, st);
     let selected_by_key = select_keys::handle(ui, inv, st, explorer);
     let mut keys = Vec::new();
     ui.input_mut(|input| {
@@ -223,7 +224,9 @@ pub(super) fn shown_order(st: &InventoryUi) -> &[Uuid] {
 /// with no modifier opens the selected rows, `LLInventoryAction::doToSelected`
 /// with "open". An item follows its double-click (`LLItemBridge::openItem`:
 /// a wearable is put on or taken off, a texture previews, a landmark
-/// teleports); a folder folds or unfolds, as `LLFolderBridge::performAction`.
+/// teleports); a folder folds or unfolds, as `LLFolderBridge::performAction`,
+/// and a single folder list goes into it (`LLFolderViewFolder::setOpen`,
+/// indra/llui/llfolderviewitem.cpp: `navigateToFolder` in single folder mode).
 pub(super) fn open_shortcut(
     ui: &mut egui::Ui,
     inv: &Inventory,
@@ -259,6 +262,60 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
         });
         pressed
     })
+}
+
+/// Takes out of this frame's input the keys that move the selection and come
+/// after a plain Enter. LLFolderView handles each key in turn, so Enter acts
+/// on the rows selected when it was pressed; here the selection keys run
+/// while the list draws, before Enter (`clipboard::shortcuts`,
+/// `clipboard::explorer_open`), and would move the rows Enter opens. The
+/// folder Enter goes into is listed from the next frame only, so they are
+/// dropped rather than kept for it.
+pub(super) fn drop_selection_after_enter(ui: &egui::Ui, st: &InventoryUi) {
+    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() || st.dialog.is_some() {
+        return;
+    }
+    let keys = shortcuts::get(ui.ctx());
+    // Esc with a cut pending cancels the cut instead (`select_keys::handle`)
+    let cut = st.cut || st.cut_cancelled;
+    ui.input_mut(|input| {
+        let Some(enter) = input.events.iter().position(is_enter) else {
+            return;
+        };
+        let mut at = 0;
+        input.events.retain(|event| {
+            let after = at > enter;
+            at += 1;
+            !after || !moves_selection(&keys, event, cut)
+        });
+    });
+}
+
+/// A press that `navigate`, `select_keys::handle` or the Gallery's arrows
+/// act on: arrows (Ctrl+arrow moves the keyboard's row, which Enter reads
+/// too), Home, End, Page Up and Down, Esc, the selection commands and
+/// typed letters. Alt and Cmd arrows go through the history.
+fn moves_selection(keys: &shortcuts::InventoryKeys, event: &egui::Event, cut: bool) -> bool {
+    use egui::Key;
+    match event {
+        egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            (matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) && !modifiers.alt && !modifiers.mac_cmd)
+                || (matches!(key, Key::Home | Key::End | Key::PageUp | Key::PageDown) && modifiers.is_none())
+                || (*key == Key::Escape && modifiers.is_none() && !cut)
+                || matches!(
+                    keys.command(*key, *physical_key, *modifiers),
+                    Some(shortcuts::Command::SelectAll | shortcuts::Command::InvertSelection | shortcuts::Command::ToggleSelection)
+                )
+        }
+        egui::Event::Text(_) | egui::Event::Ime(egui::ImeEvent::Commit(_)) => true,
+        _ => false,
+    }
 }
 
 fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts, actions: &mut Vec<InvAction>) {

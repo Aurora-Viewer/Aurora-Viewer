@@ -2128,18 +2128,171 @@ mod tests {
 
     #[test]
     fn enter_in_the_gallery_goes_into_a_selected_folder() {
+        use super::super::view::ExplorerView;
+        for view in [ExplorerView::Gallery, ExplorerView::Tiles, ExplorerView::Compact] {
+            for arrow in [None, Some(egui::Key::ArrowRight)] {
+                let mut h = explorer_with_two_folders(800.0);
+                h.prefs.explorer.view = view;
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                }
+                h.st.selection = [id(8030)].into_iter().collect();
+                h.st.selected = Some(id(8030));
+                h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
+                h.frame(Vec::new());
+                assert!(
+                    h.ctx.memory(|m| m.has_focus(focus_id(&h.st))),
+                    "{view:?}: the tiles hold the keyboard"
+                );
+                // an arrow pressed after Enter in the same frame does not move
+                // the tile Enter opens
+                h.frame([Some(enter_key()), arrow.map(key)].into_iter().flatten().collect());
+                h.frame(Vec::new());
+                assert_eq!(h.st.browse, id(8030), "{view:?}, {arrow:?}: Enter goes into the folder selected");
+            }
+        }
+    }
+
+    fn ctrl(key: egui::Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    /// The keys that move the selection run while the list draws, before
+    /// Enter: one pressed after Enter in the same frame is dropped, so Enter
+    /// goes into the folder selected when it was pressed and opens nothing
+    /// else. A paste after it still lands in that folder
+    /// (`enter_in_the_explorer_keeps_delete_and_paste_in_order`).
+    #[test]
+    fn keys_after_enter_leave_its_folder_in_the_explorer() {
+        let keys = [
+            key(egui::Key::ArrowUp),
+            key(egui::Key::ArrowDown),
+            key(egui::Key::Home),
+            key(egui::Key::End),
+            key(egui::Key::PageDown),
+            Event::Text("a".into()),
+            ctrl(egui::Key::A),
+        ];
+        for after in keys {
+            let mut h = explorer_with_two_folders(800.0);
+            h.click(h.row_in(id(8001), "inventory"), egui::Modifiers::NONE);
+            let mut actions = h.frame(vec![enter_key(), after.clone()]);
+            actions.extend(h.frame(Vec::new()));
+            assert_eq!(h.st.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
+            assert!(actions.is_empty(), "{after:?}: nothing else opens: {} actions", actions.len());
+        }
+        // Ctrl+arrow moves the keyboard's row, which Enter reads when it is
+        // selected: with both folders selected, Ctrl+Up after Enter would
+        // move it onto the folder above
         let mut h = explorer_with_two_folders(800.0);
-        h.prefs.explorer.view = super::super::view::ExplorerView::Gallery;
+        h.click(h.row_in(id(8030), "inventory"), egui::Modifiers::NONE);
+        h.click(
+            h.row_in(id(8001), "inventory"),
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(h.st.selection, HashSet::from([id(8001), id(8030)]));
+        h.frame(vec![enter_key(), ctrl(egui::Key::ArrowUp)]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Ctrl+Up: Enter goes into the folder it was pressed on");
+    }
+
+    /// The same in the Legacy single folder window, which handles Enter after
+    /// its list too (`shortcuts`).
+    #[test]
+    fn an_arrow_after_enter_leaves_its_folder_in_the_legacy_single_folder_window() {
+        for after in [key(egui::Key::ArrowUp), key(egui::Key::ArrowDown)] {
+            let mut h = Harness::new();
+            h.classic = true;
+            h.st.open_single_folder_window(id(8000));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
+            h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
+            h.frame(vec![enter_key(), after.clone()]);
+            h.frame(Vec::new());
+            let window = &h.st.windows.last().expect("single folder window").state;
+            assert_eq!(window.browse, id(8001), "{after:?}: Enter goes into the folder it was pressed on");
+        }
+    }
+
+    /// Ctrl+arrow leaves the keyboard on a row of the Legacy single folder
+    /// window's folder; Enter goes into the selected folder and leaves that
+    /// row behind, so the next arrow does not select it (nor a Delete then
+    /// delete it, unseen).
+    #[test]
+    fn enter_leaves_the_keyboard_row_behind_in_the_legacy_single_folder_window() {
+        let mut h = Harness::new();
+        h.classic = true;
+        h.st.open_single_folder_window(id(8000));
         for _ in 0..4 {
             h.frame(Vec::new());
         }
-        h.st.selection = [id(8030)].into_iter().collect();
-        h.st.selected = Some(id(8030));
-        h.ctx.memory_mut(|m| m.request_focus(focus_id(&h.st)));
-        h.frame(Vec::new());
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the tiles hold the keyboard");
+        let name = format!("inventory_{}", h.st.windows.last().expect("single folder window").id);
+        h.click(h.row_in(id(8001), &name), egui::Modifiers::NONE);
+        let mut release = ctrl(egui::Key::ArrowDown);
+        if let Event::Key { pressed, .. } = &mut release {
+            *pressed = false;
+        }
+        h.frame(vec![ctrl(egui::Key::ArrowDown)]);
+        h.frame(vec![release]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        let row = window.focus.expect("Ctrl+arrow moved the keyboard's row");
+        assert_ne!(row, id(8001));
+        assert_eq!(window.selection, HashSet::from([id(8001)]), "the folder stays selected");
         h.frame(vec![enter_key()]);
-        assert_eq!(h.st.browse, id(8030), "Enter goes into the folder selected");
+        h.frame(vec![enter_release()]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert_eq!(window.browse, id(8001), "Enter goes into the folder");
+        h.frame(vec![key(egui::Key::ArrowDown)]);
+        h.frame(Vec::new());
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert!(!window.selection.contains(&row), "the row of the folder left is not selected");
+        h.frame(vec![delete_key(egui::Modifiers::NONE)]);
+        let window = &h.st.windows.last().expect("single folder window").state;
+        assert!(window.dialog.is_none(), "nothing selected, nothing to delete");
+    }
+
+    /// A clicked item with a folder selected too: Enter goes into the only
+    /// folder the selection reaches, and opens the item, as Firestorm's
+    /// `doToSelected` "open" does each row.
+    #[test]
+    fn enter_goes_into_the_only_folder_selected_beside_a_clicked_item() {
+        let mut h = explorer_with_two_folders(800.0);
+        h.select(id(8001), false);
+        h.click(
+            h.row_in(id(8100), "inventory"),
+            egui::Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(h.st.selected, Some(id(8100)), "the item is the clicked row");
+        assert_eq!(h.st.selection, HashSet::from([id(8001), id(8100)]));
+        let actions = h.frame(vec![enter_key()]);
+        h.frame(Vec::new());
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
+        use crate::world::appearance::Action as Wear;
+        assert!(
+            matches!(&actions[..], [InvAction::Appearance(Wear::WearItem { item, .. })] if *item == id(8100)),
+            "and puts the object on: {} actions",
+            actions.len()
+        );
     }
 
     #[test]

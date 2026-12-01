@@ -154,6 +154,9 @@ fn sync(st: &mut InventoryUi) {
 fn entered(st: &mut InventoryUi) {
     st.selection.clear();
     st.selected = None;
+    // the keyboard's row (Ctrl+arrow) is in the folder left, as the
+    // explorer's history drops it (`aurora::history`)
+    st.focus = None;
     st.plain_scroll_restore = Some(0.0);
 }
 
