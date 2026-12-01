@@ -5206,7 +5206,24 @@ impl App {
                     self.vr_rebase_after_travel();
                     let local = self.world.arrived_by_local_teleport;
                     self.keep_look_at_on_arrival();
-                    self.camera.on_teleport_arrival(&self.settings.camera, local);
+                    if self.camera.on_teleport_arrival(&self.settings.camera, local) {
+                        self.director.level_roll_on_close();
+                    }
+                    // the cameras the appearance editor, VR, the outfit
+                    // portrait and Avatar Studio give back when they let go
+                    // arrive too (a flycam or a tilt kept in one would
+                    // otherwise come back with it), like the sit response
+                    // VR's saved camera receives; Avatar Studio's is
+                    // usually given back already, when the teleport starts
+                    let saved = [
+                        self.shape_camera.as_mut(),
+                        self.vr_camera.as_mut(),
+                        self.outfit_portrait.as_mut().map(|s| &mut s.camera),
+                        self.studio_photo_session.as_mut().map(|s| &mut s.camera),
+                    ];
+                    for camera in saved.into_iter().flatten() {
+                        camera.on_teleport_arrival(&self.settings.camera, local);
+                    }
                     log::info!(
                         "camera: teleport arrival (inside the region {local}, return after teleport {}), on the avatar {}",
                         self.settings.camera.reset_on_teleport,
@@ -9693,14 +9710,14 @@ impl App {
     /// Preflight before UI/simulation side effects, including offline demos.
     fn request_user_teleport(&mut self, command: NetCommand, dest: String, show_progress: bool) -> bool {
         if self.user_teleport_allowed(&command) {
-            if matches!(command, NetCommand::TeleportHome) {
-                // LLAgent::teleportViaLandmark with no landmark (home):
-                // resetView before the request, so a home inside the region
-                // brings the camera back even with "Return after teleporting"
-                // off
-                self.camera
-                    .reset_view(&mut self.world.agent, &self.settings.camera, true, false, false, false);
-            }
+            // A visible difference from Firestorm: LLAgent::teleportViaLandmark
+            // calls resetView before a teleport home (a null landmark), and
+            // no other. Aurora's follow camera orbits without turning the
+            // avatar, so that reset turned the avatar to where the camera
+            // looked just before it left; Firestorm's turns it too from a
+            // camera on a point (Alt+click: setFocusOnAvatar's resetAxes,
+            // llagentcamera.cpp). Home is an ordinary teleport here:
+            // the camera and the facing follow the arrival, like any other.
             self.begin_teleport(dest, show_progress);
             self.send(command);
             true
@@ -10486,7 +10503,8 @@ impl App {
                 steering,
             );
             // walking with the photo viewfinder open keeps its tilt: the shot
-            // being framed is the viewfinder's, levelled only when it closes
+            // being framed is the viewfinder's, levelled when it closes or by
+            // a teleport's arrival (Camera::on_teleport_arrival)
             if self.viewfinder_on() {
                 self.camera.roll = roll;
             }
