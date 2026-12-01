@@ -477,6 +477,12 @@ impl<'a> Cx<'a> {
         self.greyed = off;
     }
 
+    /// Greys the rows that follow when `off` too, on top of what greys them
+    /// already (a branch hidden on its page, shown greyed in search).
+    pub fn also_greyed(&mut self, off: bool) {
+        self.greyed |= off;
+    }
+
     /// Hide an inactive branch on its page, while retaining its settings
     /// in search, modified views, reset and declaration passes.
     pub fn conditional(&mut self, visible: bool, body: impl FnOnce(&mut Self)) {

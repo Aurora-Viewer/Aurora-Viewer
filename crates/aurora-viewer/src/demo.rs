@@ -443,6 +443,9 @@ pub mod voice_controls;
 /// of mesh bodies (AURORA_DEMO_WET_LAYER).
 #[path = "demo_wet_layer.rs"]
 pub mod wet_layer;
+/// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window resized at given frames.
+#[path = "demo_window_size.rs"]
+pub mod window_size;
 /// A worn object of ours (AURORA_DEMO_WORN).
 #[path = "demo_worn.rs"]
 pub mod worn;

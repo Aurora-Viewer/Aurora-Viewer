@@ -1929,6 +1929,12 @@ pub struct Settings {
     /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
     /// computer's.
     pub dlss_rr_model: u8,
+    /// Frame generation (aurora-render frame_gen.rs, AMD FidelityFX Frame
+    /// Interpolation): a frame made from each pair of drawn frames, shown
+    /// between them. An Aurora addition (the Legacy Viewer has none),
+    /// experimental and off by default; it follows the motion vectors TAA
+    /// and FSR write, and needs Vulkan.
+    pub fsr_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -3122,6 +3128,7 @@ impl Default for Settings {
             dlss_fg: false,
             dlss_reflex: 0,
             dlss_rr_model: 0,
+            fsr_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
@@ -4551,6 +4558,7 @@ impl Settings {
                 3 => aurora_render::DlssRrModel::F,
                 _ => aurora_render::DlssRrModel::Default,
             },
+            fsr_fg: self.fsr_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {

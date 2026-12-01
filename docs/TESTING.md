@@ -5023,7 +5023,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j` | World › Environment shortcut pressed (Ctrl+Shift + the letter) |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
-| `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing changed at these frames, as Preferences would |
+| `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
+| `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
 | `AURORA_RAIN=<0..1>` | Rain of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW=<0..1>` | Snow of this strength until the Aurora Weather window is used |
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
@@ -5188,8 +5189,17 @@ both open states and the selection count. Capture at frame 620.
   origin changes offline; actual vehicle crossings and teleports still
   require human validation. Water retains its normal rebuild path.
 
+- **`AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<width>x<height>[,…]`**: the
+  window asks for that size (logical pixels) at each frame given, as the
+  end of a drag of its edge; the renderer reconfigures its surface each
+  time. With `AURORA_FSR_FG=1` the log gives `frame gen: presenting
+  <w>x<h>` at each new size: the pacing thread, which presents on the
+  swapchain itself, is made again for it. For example
+  `AURORA_DEMO_WINDOW_SIZE_SWITCH=700:1280x720,710:1400x800,720:1600x900,900:1000x600`.
 - **`AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,<frame>:<mode>…]`**: the
-  anti-aliasing changes at each frame given (modes of `AURORA_AA`). A change
+  anti-aliasing changes at each frame given (modes of `AURORA_AA`; 8 and 9
+  turn frame generation off and on, as its switch in Preferences ›
+  Graphics › Image would). A change
   of MSAA samples, or of SSR, compiles the scene's pipelines on a worker
   thread (#1746, #1722): the log gives `compiling the pipelines for <n>
   sample(s)` then `pipelines for <n> sample(s) ready in … ms`, and with
@@ -14051,6 +14061,14 @@ What the inventory must show with these scenarios:
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
 | `AURORA_FSR_COMPOSITION=0` | FSR without its transparency and composition mask (running texture animations) |
 | `AURORA_FSR_MIP_BIAS=0` | FSR's smaller modes without the textures' mip bias |
+| `AURORA_FSR_FG=0\|1` | FSR Frame Generation (Preferences › Graphics › Image, FSR's group) off or on for this launch |
+| `AURORA_FG_PROTO=mid\|live\|present` | Frame generation's test modes: interpolated frames written to files, or (`present`) shown between the real ones, whatever the settings |
+| `AURORA_FG_PROTO_DIR=<folder>`, `AURORA_FG_PROTO_FRAMES=<first>-<last>` | Where the test modes write their frames, and which |
+| `AURORA_FG_PROTO_FLOW=0` | Frame generation without its optical flow |
+| `AURORA_FG_FLOW_FULL=1` | Frame generation's optical flow also searching its finest level, as AMD's |
+| `AURORA_FG_SWAPCHAIN_LATENCY=<n>` | Swapchain frame latency while frame generation presents on its second queue (4 by default, 2 otherwise) |
+| `AURORA_FG_PRESENT_QUEUE=0` | Frame generation's presents on wgpu's queue instead of a second one |
+| `AURORA_FG_PROTO_DEBUG=1\|2\|3` | The generated frames replaced by the optical flow, game motion or disocclusion |
 | `AURORA_SSIL=1`, `0` or `alt` | GTAO's screen-space indirect light forced on or off for this launch |
 | `AURORA_SSIL_INTENSITY=<0-8>` | Strength of GTAO's indirect light for this launch |
 | `AURORA_CONTACT_SHADOWS=0`, `1`, `alt`, `prepass` or `shell` | Sun contact shadows off, on, by turns, cast by the depth prepass alone, or by thin shells |
@@ -14536,6 +14554,62 @@ What the inventory must show with these scenarios:
     modes; by default they take `log2(render / window) - 1` (quality -1.58,
     performance -2), as AMD's integration guide asks, for the window's
     texture detail. Native AA has no bias.
+- **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
+  Resolution › FSR Frame Generation for this launch. With TAA or FSR
+  (`AURORA_AA=5` or `7`) on Vulkan,
+  the log gives `frame generation: on`, and `frame gen: presents on a
+  second queue` when it was on at the start (the device opens with that
+  queue then; turned on later, it presents on wgpu's queue until the next
+  start). `AURORA_DEMO_AA_SWITCH` with modes 8 and 9 turns it off and on
+  while the viewer runs.
+- **`AURORA_FG_PROTO=mid|live|present`**: frame generation's test modes
+  (`frame_gen.rs`, `shaders/frame_gen.wgsl`, `shaders/frame_gen_flow.wgsl`:
+  AMD's frame interpolation and optical flow of the FidelityFX SDK 1.1.4),
+  whatever the settings. In `mid` and `live` nothing is shown: the scene of each frame, taken after the
+  post effects and before the name tags, HUDs and windows, is interpolated,
+  and the log gives the GPU time every 120 frames (`frame gen GPU:
+  prepare … interpolation …`). Objects' motion needs a mode that writes the
+  motion vectors (`AURORA_AA=5` or `7`, or GTAO): otherwise the log says
+  `objects' motion none` and only the camera's motion is used.
+  - `mid`: every other frame, the frame between the two before is made
+    from them (their motions composed), so the real middle frame is the
+    reference; `live`: each frame, the frame half way to the one before,
+    as frame generation would show it.
+  - `AURORA_FG_PROTO_DIR` and `AURORA_FG_PROTO_FRAMES` write the frames of
+    that range there as PPM files: `real_<n>`, `gen_<n>` (`mid`), `live_<n>`
+    (between `n - 1` and `n`), and `frames.csv`, each frame's animation
+    time (a real middle frame that is not half way, from an uneven frame
+    rate, makes the interpolation look worse than it is). Use
+    `AURORA_FPS_LIMIT` for an even rate; `mid` at 60 fps interpolates as
+    from 30 fps.
+  - `present`: `live`, shown (`frame_gen_present.rs`): each frame is drawn
+    offscreen, then a pacing thread presents the generated frame, with the
+    real frame's interface over it, and the real one. With vertical sync
+    (`AURORA_PRESENT_MODE=fifo`) both go at once and the frame rate settles
+    at half the refresh; without, the real one half a frame interval after
+    the GPU is through the frame. Every 2 s the log gives `frame gen
+    present (…)`: the real and generated frames a second, the gaps between
+    the presents, and how late the real frame's copy was done after its aim
+    (half a frame when the GPU is busy and the copy waits behind the next
+    frame's work on wgpu's one queue).
+  - On Vulkan, `present` opens the device with a second queue and presents
+    on it (`frame gen: presents on a second queue` in the log): the real
+    frame then shows on time with the GPU busy too.
+    `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare. Two
+    images go to the swapchain for each drawn frame, so it is made with a
+    frame latency of 4 instead of 2 (`AURORA_FG_SWAPCHAIN_LATENCY`): with 2
+    the pacing thread waited about 5 ms a frame for the compositor to give
+    an image back, and held the render thread behind it.
+  - The optical flow skips the search of its finest level (8 x 8 blocks at
+    the window's size, three quarters of its work): its vectors there are
+    the half-size level's, upscaled and matched at full size.
+    `AURORA_FG_FLOW_FULL=1` searches it too, as AMD's; in `mid` the scores
+    are the same (35.4 and 35.5 dB) and the frame rate with Preferences
+    open 125 against 101 drawn frames.
+  - `AURORA_FG_PROTO_FLOW=0` leaves the optical flow out (about 60 % of the
+    time); `AURORA_FG_PROTO_DEBUG=1|2|3` writes the optical flow's vector
+    field, the game motion (inpainted) or the disocclusion in the generated
+    frames' place (motion: red right, green down, 16 pixels full).
 - **`AURORA_SSIL=1|0|alt`**: Preferences › Graphics › Indirect light
   (GTAO) for this launch, without changing the saved setting; it needs the
   GTAO method. A pass after GTAO's gathers the light on a visibility

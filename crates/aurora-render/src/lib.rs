@@ -78,6 +78,8 @@ mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
 mod fog;
+mod frame_gen;
+mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
@@ -395,6 +397,20 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
 }
 
 const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
+
+/// Whether FSR frame generation is on at the renderer's start
+/// (`RenderSettings::fsr_fg`): the Vulkan device then takes a second queue
+/// for its presents (frame_gen_present.rs). Set before `Renderer::new`.
+pub fn set_fsr_fg_wanted(on: bool) {
+    frame_gen_present::set_wanted(on);
+}
+
+/// FSR frame generation's frames shown and drawn a second, over the last
+/// second, while it shows frames (frame_gen_present.rs); the counters of
+/// the interface read it as DLSS frame generation's (`dlss_fg_status`).
+pub fn fsr_fg_rates() -> Option<(f32, f32)> {
+    frame_gen_present::rates()
+}
 
 #[cfg(test)]
 mod shader_tests {
