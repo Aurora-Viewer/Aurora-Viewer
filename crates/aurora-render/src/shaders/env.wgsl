@@ -3239,14 +3239,7 @@ const SNOW_DEEP_TOP: f32 = 0.25;
 fn snow_surface(xy: vec2<f32>, lying: f32, slot: u32, lod: f32) -> f32 {
     var lumps = 0.5;
     if (slot > 0u) { lumps = sample_tex_level(slot, xy / 1.6, lod).w; }
-    var pressed = 0.0;
-    let extent = frame.snow_trail.z;
-    if (extent > 0.0) {
-        let uv = (xy - frame.snow_trail.xy) / extent;
-        if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
-            pressed = textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r;
-        }
-    }
+    let pressed = snow_pressed(xy).x;
     return lying * SNOW_DEEP_TOP * (0.55 + 0.45 * lumps) * (1.0 - 0.9 * pressed);
 }
 
@@ -3402,8 +3395,11 @@ fn snow_trail_stamp(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
     // a sole: wider at the ball than the heel; a body part: an oval
     let width = select(1.0 + 0.18 * a, 1.0, oval > 0.0);
     let r = sqrt(a * a + (b / width) * (b / width));
-    // (a body part's edge softer: a rounded dent, not a cut sole)
-    return 1.0 - smoothstep(select(0.75, 0.55, oval > 0.0), 1.0, r);
+    // (a body part's edge softer: a rounded dent, not a cut sole). Walls
+    // that sloped over the last quarter only met as a sharp crease where
+    // two prints overlapped (the deepest of them is kept): a notch at
+    // every step along a trail's edge
+    return 1.0 - smoothstep(select(0.6, 0.35, oval > 0.0), 1.05, r);
 }
 
 // The region's footprints drawn into the map around my avatar, each its
@@ -3458,19 +3454,24 @@ fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
 }
 
 // How deep the snow is pressed at `xy` (0..1), and its slope there (the
-// dent's walls), from the footprints' map; none outside it.
+// dent's walls, a texel's rise), from the footprints' map; none outside
+// it. Read softly: four bilinear taps 0.75 texel off each way, a tent
+// about 7 cm across. The prints meet as the deepest of them (a max, kept
+// so a foot's overlapping prints are no deeper than one): read sharp,
+// where two overlapped their walls met in a crease, and a row of them
+// drew a trail's edge as a saw. The same taps give the slope.
 fn snow_pressed(xy: vec2<f32>) -> vec3<f32> {
     let extent = frame.snow_trail.z;
     if (extent <= 0.0) { return vec3<f32>(0.0); }
     let uv = (xy - frame.snow_trail.xy) / extent;
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return vec3<f32>(0.0); }
-    let texel = 1.0 / f32(textureDimensions(snow_trail).x);
-    let c = textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r;
-    let px = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(texel, 0.0), 0.0).r;
-    let mx = textureSampleLevel(snow_trail, lin_clamp, uv - vec2<f32>(texel, 0.0), 0.0).r;
-    let py = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(0.0, texel), 0.0).r;
-    let my = textureSampleLevel(snow_trail, lin_clamp, uv - vec2<f32>(0.0, texel), 0.0).r;
-    return vec3<f32>(c, (px - mx) * 0.5, (py - my) * 0.5);
+    let o = 0.75 / f32(textureDimensions(snow_trail).x);
+    let ll = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(-o, -o), 0.0).r;
+    let rl = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(o, -o), 0.0).r;
+    let lh = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(-o, o), 0.0).r;
+    let rh = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(o, o), 0.0).r;
+    // (the taps 1.5 texels apart: the slope a texel's rise)
+    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) / 3.0, (lh + rh - ll - rl) / 3.0);
 }
 
 // Snow over what the wet pass drew there (premultiplied, over).
@@ -4143,11 +4144,10 @@ fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
     return vec3<f32>(surface, lying * thick * SNOW_DEEP_TOP * 0.8, lying);
 }
 
-// How deep the footprints' map is pressed at `xy` (0..1, none outside it).
+// How deep the footprints' map is pressed at `xy` (0..1, none outside it),
+// read softly as the shading reads it (`snow_pressed`).
 fn snow_print_at(xy: vec2<f32>) -> f32 {
-    let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return 0.0; }
-    return textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r;
+    return snow_pressed(xy).x;
 }
 
 // The steps of `snow_mesh_carve`'s march, and of its refinement.
