@@ -68,7 +68,7 @@ pub fn dlss_fg_wanted(setting: bool) -> bool {
 }
 pub use device_lost::{
     GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
-    is_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+    is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
 mod dof;
 mod drawn_pick;
@@ -78,6 +78,8 @@ mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
 mod fog;
+mod frame_gen;
+mod frame_gen_present;
 pub mod frame_priority;
 mod fsr;
 pub mod gi;
@@ -392,6 +394,22 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
             .replace("@early_depth_test(force)", "")
             .replace("@early_depth_test(less_equal)", "")
     }
+}
+
+const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
+
+/// Whether FSR frame generation is on at the renderer's start
+/// (`RenderSettings::fsr_fg`): the Vulkan device then takes a second queue
+/// for its presents (frame_gen_present.rs). Set before `Renderer::new`.
+pub fn set_fsr_fg_wanted(on: bool) {
+    frame_gen_present::set_wanted(on);
+}
+
+/// FSR frame generation's frames shown and drawn a second, over the last
+/// second, while it shows frames (frame_gen_present.rs); the counters of
+/// the interface read it as DLSS frame generation's (`dlss_fg_status`).
+pub fn fsr_fg_rates() -> Option<(f32, f32)> {
+    frame_gen_present::rates()
 }
 
 #[cfg(test)]
@@ -1318,7 +1336,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     #[test]
     fn ssao_shader_is_valid() {
-        validate(include_str!("shaders/ssao.wgsl"));
+        validate(crate::SSAO_SHADER);
     }
 
     #[test]

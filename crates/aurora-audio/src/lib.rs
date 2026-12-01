@@ -64,7 +64,7 @@ use crossbeam_channel::{Sender, bounded};
 use parking_lot::Mutex;
 
 pub use capture::{CAPTURE_SAMPLE_RATE, MAX_INPUT_GAIN, MicCapture, MicFeed, OVERDRIVEN_POWER_LEVEL};
-pub use decode::SoundClip;
+pub use decode::{SoundClip, decode_mp3_for_upload};
 pub use devices::{DeviceLister, DeviceLists, input_devices, output_devices};
 pub use mixer::{Channel, ChannelSettings, ENGINE_SAMPLE_RATE, MAX_RATE, MIN_RATE};
 pub use output::OutputInfo;

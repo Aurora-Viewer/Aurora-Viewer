@@ -275,6 +275,11 @@ fn open_selected(inv: &Inventory, st: &mut InventoryUi, prefs: &InventoryPrefere
                 st.browse = id;
                 st.selection.clear();
                 st.selected = None;
+                // the letters typed so far named a row of the folder left:
+                // Firestorm's folder view starts afresh in the folder it goes
+                // into (LLInventorySingleFolderPanel::updateSingleFolderRoot),
+                // and a double-click clears them with its click
+                st.type_ahead.clear();
             } else if st.result_view() {
                 // a folder without a caret stays shut (`rows::branches`)
                 if st.result_tree.folds(id) {

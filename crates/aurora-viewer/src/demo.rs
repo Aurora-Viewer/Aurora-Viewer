@@ -443,6 +443,9 @@ pub mod voice_controls;
 /// of mesh bodies (AURORA_DEMO_WET_LAYER).
 #[path = "demo_wet_layer.rs"]
 pub mod wet_layer;
+/// AURORA_DEMO_WINDOW_SIZE_SWITCH: the window resized at given frames.
+#[path = "demo_window_size.rs"]
+pub mod window_size;
 /// A worn object of ours (AURORA_DEMO_WORN).
 #[path = "demo_worn.rs"]
 pub mod worn;
@@ -4392,6 +4395,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                     camera_eye: Vec3::ZERO,
                     camera_at: Vec3::ZERO,
                     force_mouselook: false,
+                    auto_pilot: false,
+                    sit_rotation: Quat::IDENTITY,
                 },
                 NetEvent::ObjectUpdates {
                     handle: HANDLE,
@@ -4459,6 +4464,8 @@ pub fn sit_on_prim(local_id: u32, full_id: Uuid, size: Vec3) -> Vec<NetEvent> {
             camera_eye: Vec3::ZERO,
             camera_at: Vec3::ZERO,
             force_mouselook: false,
+            auto_pilot: false,
+            sit_rotation: Quat::IDENTITY,
         },
         NetEvent::ObjectUpdates {
             handle: HANDLE,
@@ -10810,6 +10817,8 @@ pub fn sit_events(frame: u64) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-3.0, 1.5, 1.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![me(SEAT, Vec3::new(0.0, 0.0, 0.4))]),
             NetEvent::AvatarAnimations {
@@ -11133,5 +11142,45 @@ pub fn terrain_crossing_step(world: &mut crate::world::World, frame: u64) {
             look_at: Vec3::X,
         });
         log::info!("terrain crossing demo: render origin changed at frame {frame}, viewpoint retained");
+    }
+}
+
+/// `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]`, with `AURORA_DEMO` only: at
+/// that frame a thread of its own, counted with the background jobs, takes
+/// the renderer's staging memory and keeps it until `<seconds>` (8 by
+/// default) after the quit's 5 s wait for the jobs has begun, past that
+/// wait, so that the quit leaves that memory to the process
+/// (`App::exiting`). The frame and the hold.
+pub fn job_hold() -> Option<(u64, std::time::Duration)> {
+    static HOLD: std::sync::OnceLock<Option<(u64, std::time::Duration)>> = std::sync::OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let value = std::env::var_os("AURORA_DEMO_JOB_HOLD")?;
+        let hold = value.to_str().and_then(parse_job_hold);
+        if hold.is_none() {
+            // (a typo would otherwise run as a quit with no hold)
+            log::warn!("AURORA_DEMO_JOB_HOLD={value:?} not understood, no hold: <frame>[:<seconds>]");
+        }
+        hold
+    })
+}
+
+fn parse_job_hold(value: &str) -> Option<(u64, std::time::Duration)> {
+    let (frame, seconds) = match value.split_once(':') {
+        Some((frame, seconds)) => (frame, seconds.trim().parse().ok()?),
+        None => (value, 8.0),
+    };
+    Some((frame.trim().parse().ok()?, std::time::Duration::try_from_secs_f32(seconds).ok()?))
+}
+
+#[cfg(test)]
+mod job_hold_tests {
+    use std::time::Duration;
+
+    #[test]
+    fn the_job_hold_takes_a_frame_and_seconds() {
+        assert_eq!(super::parse_job_hold("300"), Some((300, Duration::from_secs(8))));
+        assert_eq!(super::parse_job_hold("300:5.5"), Some((300, Duration::from_millis(5500))));
+        assert_eq!(super::parse_job_hold("x:5"), None);
+        assert_eq!(super::parse_job_hold("300:-1"), None);
     }
 }

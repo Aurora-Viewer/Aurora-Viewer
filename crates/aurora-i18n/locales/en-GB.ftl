@@ -111,6 +111,8 @@ bug-github-expired = The authorisation code expired. Please connect again.
 
 bug-github-unauthorized = The GitHub authorisation expired or was revoked. Please connect again.
 
+ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronisation, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
+
 ui-options-favorites-access = Favourites access
 
 ui-options-favorites-access-help = Where the islands show your favourites: a button of the place island and its menu, a row under the islands, or a button of the dock and its grid.
