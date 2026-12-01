@@ -352,6 +352,10 @@ impl App {
             "GPU recovery: the scene let go of the lost device in {} ms",
             released.elapsed().as_millis()
         );
+        // a job started before the loss may still hold its staging memory
+        // (App::exiting)
+        self.retired_staging.retain(|pool| pool.strong_count() > 0);
+        self.retired_staging.push(Arc::downgrade(&renderer.staging_pool()));
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);

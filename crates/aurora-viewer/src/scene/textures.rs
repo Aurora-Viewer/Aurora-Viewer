@@ -1572,8 +1572,10 @@ impl TextureStreamer {
     /// At exit: the textures' downloaded bytes (`Entry::data`, up to
     /// thousands of files) are let go without freeing them on the main
     /// thread (`Scene::leak_at_exit`). The entries hold no GPU handle; the
-    /// uploads and the staging pool, which do, drop as usual. The writes the
-    /// 2 s housekeeping had not made yet are lost as before.
+    /// uploads and the staging pool, which do, drop as usual, on the main
+    /// thread: the decode jobs that share the pool were waited for first
+    /// (`Jobs::finish_for_exit`). The writes the 2 s housekeeping had not
+    /// made yet are lost as before.
     pub(crate) fn leak_at_exit(&mut self) {
         std::mem::forget(std::mem::take(&mut self.entries));
         std::mem::forget(std::mem::take(&mut self.by_fetch_key));
@@ -3235,7 +3237,7 @@ impl TextureStreamer {
         if !forgotten.is_empty() {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
             let dir = cache_dir.clone();
-            jobs.spawn_many(std::mem::take(forgotten), move |id| {
+            jobs.kept().spawn_many(std::mem::take(forgotten), move |id| {
                 remove_cached(&dir, &id);
                 JobResult::Done
             });
@@ -3928,7 +3930,7 @@ impl TextureStreamer {
         }
         self.dirty = later;
         let dir = self.cache_dir.clone();
-        jobs.spawn_many(writes, move |(id, complete, data)| {
+        jobs.kept().spawn_many(writes, move |(id, complete, data)| {
             let path = Self::cache_path(&dir, &id, complete);
             let tmp = path.with_extension("tmp");
             if crate::cache::write(&tmp, &data).is_ok() {
