@@ -200,7 +200,9 @@ fn run(
                 editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, "");
             }
         }
-        Command::Paste => actions.push(Action::Paste(e.target)),
+        // LLTextEditor::paste (indra/llui/lltexteditor.cpp): the same paste
+        // as Ctrl+V, played into the source by the shared text menu
+        Command::Paste => actions.push(Action::Paste(id)),
         Command::SelectAll => editing::select(ctx, id, 0..text(e).chars().count(), true),
         Command::Deselect => {
             let at = editing::cursor(ctx, id).primary.index.0;
@@ -1363,6 +1365,11 @@ mod tests {
         assert!(actions.is_empty());
         e.can_edit = true;
         assert!(enabled(Command::Export, e, &ctx, id), "an editable script saves to a file");
+        // #5040: Paste is played into the editable source by the shared text
+        // menu, as Ctrl+V, never read from the clipboard during the click
+        run(Command::Paste, e, &ctx, id, &settings, &mut prefs, &mut actions);
+        assert!(matches!(actions.as_slice(), [Action::Paste(field)] if *field == id));
+        actions.clear();
         e.tools.processed = true;
         e.tools.processed_source = "generated source with different length".into();
         run(Command::SelectAll, e, &ctx, id, &settings, &mut prefs, &mut actions);

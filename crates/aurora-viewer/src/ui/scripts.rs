@@ -52,7 +52,8 @@ pub enum Action {
         request: Uuid,
         name: String,
     },
-    Paste(ScriptTarget),
+    /// Paste the system clipboard into this source field, as Ctrl+V does.
+    Paste(egui::Id),
     SettingsChanged,
     Save {
         request: Uuid,
@@ -734,21 +735,6 @@ impl Editors {
                 e.baseline_compile = compile;
             }
             e.running = Some(running);
-        }
-    }
-
-    pub fn paste(&mut self, ctx: &egui::Context, target: ScriptTarget, text: &str) {
-        let Some(e) = self
-            .documents
-            .iter_mut()
-            .find(|e| e.target == target && e.can_edit && e.loaded && e.saving.is_none() && !e.tools.processed)
-        else {
-            return;
-        };
-        let id = egui::Id::unique((&format!("script_editor_{}_{}", target.object, target.item), "source_text"));
-        let [a, b] = editing::cursor(ctx, id).sorted_cursors();
-        if !editing::replace(ctx, id, &mut e.source, a.index.0..b.index.0, text) {
-            e.status = aurora_i18n::tr!("script-source-too-large").into();
         }
     }
 
@@ -2079,7 +2065,7 @@ print(\"bye\")"
     }
 
     #[test]
-    fn unknown_association_requires_a_choice_and_disconnect_rejects_metadata() {
+    fn unknown_association_saves_with_none_like_firestorm_and_disconnect_rejects_metadata() {
         use aurora_net::scripts::experiences::ScriptExperiences;
         let mut editors = Editors::default();
         let target = ScriptTarget {
@@ -2102,8 +2088,8 @@ print(\"bye\")"
                 available: Ok(vec![]),
             },
         );
-        assert!(!editors.documents[0].can_save());
-        editors.documents[0].experience.selected = Some(Uuid::nil());
+        // #4993: LLScriptEdCore saves with no experience when the read fails
+        assert_eq!(editors.documents[0].experience.selected, Some(Uuid::nil()));
         assert!(editors.documents[0].can_save());
         let Action::Experiences { request, .. } = editors.load_experiences(target).expect("retry") else {
             panic!("load")
