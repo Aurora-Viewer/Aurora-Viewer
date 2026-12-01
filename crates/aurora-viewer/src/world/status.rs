@@ -986,4 +986,22 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Leaving Invisible saves "nobody to restore" at once, while the give-backs
+    /// wait behind the hides in flight: a logout then must still send them.
+    #[test]
+    fn leaving_invisible_then_logging_out_still_gives_the_rights_back() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7), friend(2, 1)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 6), (id(2), 0)]);
+        world.set_invisible(false);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        // the logout takes what waits (the app sends it before Logout)
+        let mut waiting = world.social.rights_sync.take_waiting();
+        waiting.sort();
+        assert_eq!(waiting, vec![(id(1), 7), (id(2), 1)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

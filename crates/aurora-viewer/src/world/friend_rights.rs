@@ -116,6 +116,16 @@ impl RightsSync {
         out
     }
 
+    /// The viewer is about to log out: every friend's waiting choice, to send
+    /// before the logout (an answer can no longer come to release it). The
+    /// choices saved at that moment, such as the rights Invisible gives back,
+    /// would be lost otherwise.
+    pub fn take_waiting(&mut self) -> Vec<(Uuid, i32)> {
+        let out = self.pending.iter().filter_map(|(id, p)| p.wanted.map(|w| (*id, w))).collect();
+        self.pending.clear();
+        out
+    }
+
     /// The friendship ended: nothing waits for them any more.
     pub fn forget(&mut self, friend: &Uuid) {
         self.pending.remove(friend);
@@ -221,6 +231,18 @@ mod tests {
         assert!(s.send(id(1), 1, t));
         assert!(s.send(id(1), 3, t + ANSWER_TIMEOUT));
         assert_eq!(s.answered(id(1), 3), Answer::Show(3));
+    }
+
+    #[test]
+    fn logout_takes_the_waiting_choices_only() {
+        let mut s = RightsSync::default();
+        let t = Instant::now();
+        assert!(s.send(id(1), 1, t));
+        assert!(!s.send(id(1), 3, t));
+        assert!(s.send(id(2), 1, t));
+        assert_eq!(s.take_waiting(), vec![(id(1), 3)]);
+        assert!(!s.waiting(&id(1)) && !s.waiting(&id(2)));
+        assert!(s.take_waiting().is_empty());
     }
 
     #[test]
