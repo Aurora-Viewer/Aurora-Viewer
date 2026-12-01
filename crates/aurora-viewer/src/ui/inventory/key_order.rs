@@ -137,9 +137,24 @@ fn repeats(events: &[Event], since: usize, at: usize, key: egui::Key) -> bool {
 
 /// The clipboard event at `at` repeats the one at `since`, its chord held
 /// down: egui-winit sends each repeat as the event again, and only the
-/// release of the key as a key.
-fn clip_repeats(events: &[Event], since: usize, at: usize) -> bool {
-    !events[since + 1..at].iter().any(|e| matches!(e, Event::Key { pressed: false, .. }))
+/// release of the key as a key. Another key let go between them (Enter
+/// rolled into a held Ctrl+V) is not this one's.
+fn clip_repeats(events: &[Event], since: usize, at: usize, clip: Clip) -> bool {
+    !events[since + 1..at]
+        .iter()
+        .any(|e| matches!(e, Event::Key { key, pressed: false, .. } if clip_key(clip, *key)))
+}
+
+/// The keys egui-winit turns into `clip` (its `is_cut_command`,
+/// `is_copy_command`, `is_paste_command`): the letter, the key of its own,
+/// and on Windows Shift+Delete, Ctrl+Insert and Shift+Insert.
+fn clip_key(clip: Clip, key: egui::Key) -> bool {
+    use egui::Key;
+    match clip {
+        Clip::Cut => matches!(key, Key::X | Key::Cut | Key::Delete),
+        Clip::Copy => matches!(key, Key::C | Key::Copy | Key::Insert),
+        Clip::Paste => matches!(key, Key::V | Key::Paste | Key::Insert),
+    }
 }
 
 /// Cuts `events` before the second key: returns the events from there on,
@@ -162,7 +177,7 @@ pub(super) fn cut(events: &mut Vec<Event>) -> Vec<Event> {
             // the repeats of a key held down: `navigate` walks them all
             (Press::Key(held), Press::Key(key)) => held == key && repeats(events, last, at, key),
             // and of a copy, cut or paste, which the list takes once a pass
-            (Press::Clipboard(held), Press::Clipboard(clip)) => held == clip && clip_repeats(events, last, at),
+            (Press::Clipboard(held), Press::Clipboard(clip)) => held == clip && clip_repeats(events, last, at, clip),
             _ => false,
         };
         if !joins {
@@ -253,6 +268,11 @@ mod tests {
         let paste = Event::Paste("x".into());
         assert_eq!(passes(vec![paste.clone(), paste.clone(), paste.clone()]).len(), 1);
         assert_eq!(passes(vec![paste.clone(), release(Key::V), paste.clone()]).len(), 2);
+        // Enter rolled into a held Ctrl+V: Enter's release is not V's
+        assert_eq!(
+            passes(vec![key(Key::Enter), paste.clone(), release(Key::Enter), paste.clone()]).len(),
+            2
+        );
         assert_eq!(passes(vec![paste, Event::Copy]).len(), 2);
     }
 
