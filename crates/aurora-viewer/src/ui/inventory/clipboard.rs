@@ -596,18 +596,24 @@ pub(super) fn shortcuts(
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
     // clipboard events instead. Testing key_pressed(C) would miss real input.
+    // each with the modifiers held when it came: the last change of them
+    // before it in the pass, else the pass's (`i.modifiers`, its last)
     let mut events = Vec::new();
     ui.input_mut(|input| {
+        let mut held = None;
         input.events.retain(|event| {
+            if let egui::Event::ModifiersChanged(modifiers) = event {
+                held = Some(*modifiers);
+            }
             if matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)) {
-                events.push(event.clone());
+                events.push((event.clone(), held.unwrap_or(input.modifiers)));
                 false
             } else {
                 true
             }
         });
     });
-    for event in events {
+    for (event, held) in events {
         if st.pending.is_some()
             || actions
                 .iter()
@@ -620,7 +626,8 @@ pub(super) fn shortcuts(
             // Windows meaning); the list's Shift+Delete purges instead
             egui::Event::Cut
                 if cfg!(target_os = "windows")
-                    && ui.input(|i| i.modifiers.shift && !i.modifiers.command)
+                    && held.shift
+                    && !held.command
                     && super::shortcuts::get(ui.ctx()).keeps(
                         &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
                         false,
@@ -1778,6 +1785,39 @@ mod tests {
             actions.extend(together.frame(Vec::new()));
             assert_eq!(state(&together, &actions), expected, "{name}: in one frame");
         }
+    }
+
+    /// A letter typed in the frame Alt goes down is typed: a text's
+    /// modifiers are those of the key that typed it, not the pass's last
+    /// (`select_keys`). Alt+D, Alt+P are the list's own shortcuts.
+    #[test]
+    fn a_letter_typed_as_alt_goes_down_is_typed() {
+        let typed = |frames: Vec<Vec<Event>>| {
+            let mut h = Harness::new();
+            h.classic = false;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.select(id(8001), false);
+            h.frame(Vec::new());
+            for events in frames {
+                h.frame(events);
+            }
+            h.frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+            h.st.selected
+        };
+        // the first letter of a row after the selected one
+        let letter = {
+            let h = Harness::new();
+            rules::name(&h.world.inventory, id(8104)).chars().next().expect("named").to_string()
+        };
+        let letter = vec![key(egui::Key::A), Event::Text(letter)];
+        let alt = vec![Event::ModifiersChanged(egui::Modifiers::ALT)];
+        let apart = typed(vec![letter.clone(), alt.clone()]);
+        assert!(apart.is_some_and(|row| row != id(8001)), "the letter finds a row");
+        assert_eq!(typed(vec![[letter, alt].concat()]), apart, "Alt in the frame of the letter");
     }
 
     #[test]
