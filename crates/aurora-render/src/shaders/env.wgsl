@@ -3412,8 +3412,10 @@ fn snow_trail_stamp(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
 // since it was pressed has not filled it in (frame.snow_trail.w: the snow
 // fallen so far), only where the foot stood on the snow (its sole at most
 // a little above what the snow lies on: not a foot in the air).
-// A body part's print (b.w its width over its length, b.z how far above the
-// surface its underside may be: scene/snow_trail.rs `body_print`): an oval.
+// A body part's print (b.w its width over its length: scene/snow_trail.rs
+// `body_print`): an oval. b.z how hard it presses (0..1, scene/snow_trail.rs
+// `FOOT_PRESS`, `BODY_PRESS`): a foot packs the snow down, a lying body
+// or an arm swept through it presses less.
 struct PrintOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) world: vec2<f32>,
@@ -3427,9 +3429,12 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     var out: PrintOut;
     out.stamp = a;
     out.oval = b.w;
-    out.depth = exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0);
+    out.depth = exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0) * clamp(b.z, 0.0, 1.0);
     let surface = rain_surface_height(a.xy, b.x + 1.0);
-    let above = select(0.45, b.z, b.z > 0.0);
+    // how far above the surface the sole or the underside may be: a foot
+    // (its sole's height from its collision volume) or a body part (its
+    // press already fades as it lifts, scene/snow_trail.rs `BODY_DOWN_HELD`)
+    let above = select(0.45, 0.28, b.w > 0.0);
     if (surface > -1e8 && (b.x - surface > above || b.x - surface < -0.5)) { out.depth = 0.0; }
     let corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
@@ -4119,6 +4124,12 @@ fn snow_memory_depth(xy: vec2<f32>) -> f32 {
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// How deep a print stands in deep snow's coarse cells (a share of it), from
+// cells of SNOW_MESH_PRINT_CELL.x m (as deep as it is pressed) to .y and
+// wider (`snow_mesh_top_soft`).
+const SNOW_MESH_PRINT_FAR: f32 = 0.35;
+const SNOW_MESH_PRINT_CELL: vec2<f32> = vec2<f32>(0.05, 0.2);
+
 // The snow's top at `xy`: z the surface under it (-1e9: none to stand on),
 // w how high the snow stands on it (m), y how deep it lies (0..1).
 fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
@@ -4126,7 +4137,13 @@ fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
 }
 
 // The same with the footprints read as a cell of `blur` m sees them (five
-// taps): a coarse cell takes their mean, not one sharp sample (spikes).
+// taps a cell apart, a tent over two cells): a coarse cell takes their mean,
+// not one sharp sample (spikes). A footprint's wall drops within a few
+// centimetres; across a cell wider than that it was a cliff along the
+// triangles, a saw edge along every trench out from the finest square. So
+// in coarse cells the print stands shallower (`SNOW_MESH_PRINT_FAR`), and
+// the pixels draw its edge (`snow_cover_lit` tilts the facing by the
+// footprints' map at 3 cm).
 fn snow_mesh_top_soft(xy: vec2<f32>, fade: f32, blur: f32) -> vec3<f32> {
     let surface = snow_mesh_surface(xy, frame.camera_pos.z);
     if (surface < -1e8 || surface < frame.params.y) { return vec3<f32>(-1e9, 0.0, 0.0); }
@@ -4136,13 +4153,15 @@ fn snow_mesh_top_soft(xy: vec2<f32>, fade: f32, blur: f32) -> vec3<f32> {
     var pressed = 0.0;
     let extent = frame.snow_trail.z;
     if (extent > 0.0) {
-        let taps = array<vec2<f32>, 5>(vec2<f32>(0.0), vec2<f32>(0.5, 0.0), vec2<f32>(-0.5, 0.0), vec2<f32>(0.0, 0.5), vec2<f32>(0.0, -0.5));
+        let taps = array<vec2<f32>, 5>(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
+        let weights = array<f32, 5>(0.4, 0.15, 0.15, 0.15, 0.15);
         for (var k = 0; k < 5; k++) {
             let uv = (xy + taps[k] * blur - frame.snow_trail.xy) / extent;
             if (all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0))) {
-                pressed += textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r * 0.2;
+                pressed += textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).r * weights[k];
             }
         }
+        pressed *= mix(1.0, SNOW_MESH_PRINT_FAR, smoothstep(SNOW_MESH_PRINT_CELL.x, SNOW_MESH_PRINT_CELL.y, blur));
     }
     // standing up only where it lies deep: as it thins (melting in rain),
     // the surface sinks into what it lies on, its footprints with it, and
@@ -4255,10 +4274,12 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             }
         }
     }
-    // the facing, from the neighbours one cell away
+    // the facing, from the neighbours one cell away, their prints read as
+    // this vertex's are (sharp, a coarse cell's facing tilted as a cliff
+    // where its height did not drop)
     var h: array<f32, 4>;
     for (var k = 0; k < 4; k++) {
-        let t = snow_mesh_top(xy + dirs[k] * cell, fade);
+        let t = snow_mesh_top_soft(xy + dirs[k] * cell, fade, cell);
         h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * cell);
     }
     let top = c.x + c.y * keep;

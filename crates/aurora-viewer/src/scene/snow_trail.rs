@@ -1,12 +1,17 @@
 //! Aurora Weather: footprints in the lying snow. The feet of the avatars
 //! near the camera (their L_FOOT / R_FOOT collision volumes, as the water's
-//! contacts read them) are watched; a foot that lifts and is set down again
-//! presses its print, a rounded sole along its heading, into the renderer's
-//! footprints map (`RainLook::snow_prints`, env.wgsl `vs_snow_print`).
+//! contacts read them) are watched; a foot on the ground presses its print,
+//! a rounded sole along its heading, into the renderer's footprints map
+//! (`RainLook::snow_prints`, env.wgsl `vs_snow_print`), and a foot swinging
+//! low over it (an animation's feet drag) scuffs it lightly.
 //! The rest of the body presses too where it comes down to the ground (a
 //! knee, a seat, hands, a body lying in the snow): each of its collision
 //! volumes whose underside is near the ground the feet found makes an oval
-//! print the shape of the volume seen from above.
+//! print the shape of the volume seen from above. Each print says how hard
+//! it presses (`weight`, 0..1): a foot carries the avatar and packs the snow
+//! down, a lying body spreads its weight and an arm swept through it only
+//! pushes the top aside (a snow angel is a shallow fan, not a pit cut to the
+//! ground), and a part lifting off the snow presses less as it goes.
 
 use super::{Scene, anchors, anim};
 use crate::world::World;
@@ -39,15 +44,41 @@ const BODY: [&str; 17] = [
     "R_HAND",
 ];
 
+/// How hard each of `BODY` presses at most (0..1 of the snow pressed out,
+/// a foot's `FOOT_PRESS` the most): the trunk and the seat carry the
+/// weight of a body lying or sitting, the head and the limbs less, an arm
+/// swept through the snow least (it pushes the top aside).
+const BODY_PRESS: [f32; 17] = [
+    0.6, 0.6, 0.5, 0.5, 0.5, 0.5, 0.4, 0.45, 0.45, 0.45, 0.45, 0.3, 0.3, 0.3, 0.3, 0.35, 0.35,
+];
 /// A body part presses once its underside is within this of the ground
-/// its feet found (m); the renderer judges it again against the surface
-/// the snow lies on (`BODY_ABOVE`).
+/// its feet found (m), less the higher it is; the renderer judges it again
+/// against the surface the snow lies on (env.wgsl `vs_snow_print`).
 const BODY_DOWN: f32 = 0.2;
-/// How far above the surface the snow lies on a body part's underside may
-/// be and still press (m): a kneeling knee, a seat, not a standing shin.
-const BODY_ABOVE: f32 = 0.15;
-/// A body part presses another print once it has moved this far (m).
+/// The same for a part already pressing: it keeps on until it is clearly
+/// lifted (an arm swept through the snow rises and falls a little along
+/// its swing: it left gaps across the fan, ridges between them).
+const BODY_DOWN_HELD: f32 = 0.28;
+/// Under this above the ground (m), a part presses as hard as it can.
+const BODY_RESTING: f32 = 0.03;
+/// A body part presses another print once it has moved this far (m), or
+/// less: no farther than 70 % of its own half width (`print_spacing`), so a
+/// limb swept sideways leaves one fan rather than a row of ovals with
+/// ridges between them.
 const BODY_EVERY: f32 = 0.08;
+/// The closest body prints are pressed (m).
+const BODY_EVERY_MIN: f32 = 0.02;
+/// A part's latest prints, so that a looping animation (a snow angel, a
+/// dance) does not press the same places again each time round: the
+/// region's prints are kept to `MAX_PRINTS`, the oldest dropped.
+const PART_RECENT: usize = 64;
+/// A part that moved farther than this in a frame was carried (a sit, a
+/// teleport): its print is not joined to the last one.
+const PART_JUMP: f32 = 1.0;
+/// The most prints filled in between two frames of a part's move.
+const PART_FILL: usize = 12;
+/// How hard what is physical or moving presses at most.
+const OBJECT_PRESS: f32 = 0.7;
 /// What is physical or moving (a ball, a sled, a vehicle's wheels): each of
 /// its prims is looked at once it has moved this far (m), pressing a print
 /// where its underside is within `OBJECT_DOWN` of the ground below it.
@@ -63,13 +94,18 @@ struct Foot {
     low: f32,
     /// Where it was last frame.
     at: Vec3,
-    /// Where it pressed its last print.
-    last_print: Option<glam::Vec2>,
+    /// Where it pressed its last print, and how hard.
+    last_print: Option<(glam::Vec2, f32)>,
 }
 
-/// A foot down presses another print once it has moved this far (m): a
-/// foot at rest keeps one.
+/// A foot down presses another print once it has moved this far (m), or
+/// presses harder than its last there: a foot at rest keeps one.
 const PRINT_EVERY: f32 = 0.04;
+/// How hard a foot on the ground presses (0..1): it packs the snow down
+/// but leaves some of it under the sole.
+pub(crate) const FOOT_PRESS: f32 = 0.8;
+/// How hard a foot scuffs the snow at `SCUFF` over its ground.
+const FOOT_SCUFF: f32 = 0.3;
 /// The most prints kept in a region, the oldest dropped first.
 const MAX_PRINTS: usize = 16384;
 /// A print is gone once this much snow has fallen on it (`fallen` units:
@@ -81,18 +117,23 @@ const BURIED: f32 = 840.0;
 pub(super) enum Step {
     /// Lifted, or in the air.
     None,
-    /// Down: it presses its print (again: the same print is no deeper).
-    Down,
+    /// Down, or swinging low over the snow: it presses its print this hard
+    /// (again: the same print is no deeper).
+    Down(f32),
 }
 
 /// A foot is down within this of the lowest it has been lately (m).
 const DOWN: f32 = 0.04;
+/// Up to this over it, it scuffs the snow, less the higher it is: an
+/// animation's feet swing low and drag a little (its steps are often
+/// slower than the avatar's move), and in snow that leaves a mark.
+const SCUFF: f32 = 0.09;
 /// A foot that moved more than this in a frame was carried there (m).
 const JUMP: f32 = 4.0;
 
 impl Foot {
     /// The foot at `at` at `time` (s): down while its sole is near the
-    /// lowest it reached lately. Pressing each frame it is down, not once
+    /// lowest it reached lately, scuffing just above. Pressing each frame it is down, not once
     /// per step: a walk cycle slides its planted foot (an SL walk is about
     /// 3 m/s), which a test for a foot at rest misses; a planted foot makes
     /// one print, a sliding one drags it a little, as in real snow. Whether
@@ -111,15 +152,84 @@ impl Foot {
         // the ground's height follows the lowest the foot reaches, rising
         // slowly (a step up a stair is soon the new ground)
         self.low = (self.low + dt * 0.25).min(at.z);
-        if at.z < self.low + DOWN { Step::Down } else { Step::None }
+        foot_press(at.z - self.low).map_or(Step::None, Step::Down)
     }
+}
+
+/// How hard a foot presses `over` m above its ground: `FOOT_PRESS` down,
+/// fading to `FOOT_SCUFF` toward `SCUFF`, nothing higher.
+fn foot_press(over: f32) -> Option<f32> {
+    if over < DOWN {
+        Some(FOOT_PRESS)
+    } else if over < SCUFF {
+        let t = (over - DOWN) / (SCUFF - DOWN);
+        Some(FOOT_PRESS + (FOOT_SCUFF - FOOT_PRESS) * t)
+    } else {
+        None
+    }
+}
+
+/// A body part's prints lately (`SnowTrails::parts`).
+#[derive(Default)]
+struct PartTrail {
+    /// Its last print: where, and how hard.
+    last: Option<(glam::Vec2, f32)>,
+    /// Its latest ones (`PART_RECENT`).
+    recent: std::collections::VecDeque<(glam::Vec2, f32)>,
+}
+
+impl PartTrail {
+    /// The prints `print` (`oval_print`'s) adds now: none where its last ones
+    /// already pressed as hard, more than one along a quick move (filled in
+    /// from the last, `spacing` m apart at most).
+    fn add(&mut self, print: [f32; 8], spacing: f32, out: &mut Vec<[f32; 8]>) {
+        let at = glam::Vec2::new(print[0], print[1]);
+        let weight = print[6];
+        let from = match self.last {
+            Some((l, w)) if l.distance(at) <= spacing => {
+                // still on its last print: again only if it now presses harder
+                if weight <= w + 0.1 {
+                    return;
+                }
+                at
+            }
+            Some((l, _)) if l.distance(at) <= PART_JUMP => l,
+            _ => at,
+        };
+        let n = ((from.distance(at) / spacing).ceil() as usize).clamp(1, PART_FILL);
+        for i in 1..=n {
+            let p = from.lerp(at, i as f32 / n as f32);
+            let covered = self
+                .recent
+                .iter()
+                .any(|(r, w)| r.distance(p) <= spacing * 0.5 && *w + 0.05 >= weight);
+            if covered {
+                continue;
+            }
+            let mut q = print;
+            q[0] = p.x;
+            q[1] = p.y;
+            out.push(q);
+            if self.recent.len() == PART_RECENT {
+                self.recent.pop_front();
+            }
+            self.recent.push_back((p, weight));
+        }
+        self.last = Some((at, weight));
+    }
+}
+
+/// How far apart a body part's prints are pressed (m): 70 % of its half
+/// width (`print`'s half length times its width over length).
+fn print_spacing(print: &[f32; 8]) -> f32 {
+    (print[3] * print[7] * 0.7).clamp(BODY_EVERY_MIN, BODY_EVERY)
 }
 
 #[derive(Default)]
 pub struct SnowTrails {
     feet: HashMap<(Uuid, u8), Foot>,
-    /// Where each body part (`BODY`'s index) pressed its last print.
-    parts: HashMap<(Uuid, u8), glam::Vec2>,
+    /// Each body part's (`BODY`'s index) prints lately, while it presses.
+    parts: HashMap<(Uuid, u8), PartTrail>,
     /// Where each moving prim was last looked at.
     objects: HashMap<Uuid, glam::Vec2>,
     /// The region's footprints (the renderer's `snow_prints`), and their
@@ -207,11 +317,15 @@ impl SnowTrails {
                     at,
                     last_print: None,
                 });
-                if foot.advance(at, time) == Step::Down && foot.last_print.is_none_or(|l| l.distance(at.truncate()) > PRINT_EVERY) {
-                    foot.last_print = Some(at.truncate());
+                if let Step::Down(weight) = foot.advance(at, time)
+                    && foot
+                        .last_print
+                        .is_none_or(|(l, w)| l.distance(at.truncate()) > PRINT_EVERY || weight > w + 0.1)
+                {
+                    foot.last_print = Some((at.truncate(), weight));
                     let forward = axes.x_axis.truncate();
                     let half_length = (forward.length() * 1.1).clamp(0.08, 0.2);
-                    pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, 0.0, 0.0]);
+                    pressed.push([at.x, at.y, forward.y.atan2(forward.x), half_length, at.z, fallen, weight, 0.0]);
                 }
             }
             // the rest of the body, against the ground its feet found; only
@@ -239,15 +353,13 @@ impl SnowTrails {
                 };
                 let m: Mat4 = model * Mat4::from_cols_array_2d(joint);
                 let key = (o.full_id, k as u8);
-                let Some(print) = body_print(m, ground, fallen) else {
+                let held = scene.snow_trails.parts.contains_key(&key);
+                let Some(print) = body_print(m, ground, BODY_PRESS[k], held, fallen) else {
                     continue;
                 };
                 seen_parts.insert(key);
-                let at = glam::Vec2::new(print[0], print[1]);
-                if scene.snow_trails.parts.get(&key).is_none_or(|l| l.distance(at) > BODY_EVERY) {
-                    scene.snow_trails.parts.insert(key, at);
-                    pressed.push(print);
-                }
+                let spacing = print_spacing(&print);
+                scene.snow_trails.parts.entry(key).or_default().add(print, spacing, &mut pressed);
             }
         }
         // what is physical or moving, prim by prim (not worn, not avatars)
@@ -309,20 +421,30 @@ impl SnowTrails {
 
 /// The print of a body part (its collision volume's world matrix `m`, a
 /// unit sphere scaled to the ellipsoid) when its underside is within
-/// `BODY_DOWN` of `ground`: an oval the volume's shape seen from above,
-/// along its longest level axis (x, y, heading, half length, underside z,
-/// `fallen`, `BODY_ABOVE`, width over length).
-fn body_print(m: Mat4, ground: f32, fallen: f32) -> Option<[f32; 8]> {
-    oval_print(m, ground, BODY_DOWN, BODY_ABOVE, 0.5, fallen)
+/// `BODY_DOWN` of `ground` (`BODY_DOWN_HELD` while it is `held`, pressing
+/// already): an oval the volume's shape seen from above, along its longest
+/// level axis (x, y, heading, half length, underside z, `fallen`, how hard
+/// it presses, width over length), pressing up to `press`.
+fn body_print(m: Mat4, ground: f32, press: f32, held: bool, fallen: f32) -> Option<[f32; 8]> {
+    let down = if held { BODY_DOWN_HELD } else { BODY_DOWN };
+    oval_print(m, ground, down, press, 0.5, fallen)
 }
 
 /// The same for a prim that moves (`m`: its half size, rotation and
 /// position), its underside within `OBJECT_DOWN` of the ground below it.
 fn object_print(m: Mat4, ground: f32, fallen: f32) -> Option<[f32; 8]> {
-    oval_print(m, ground, OBJECT_DOWN, BODY_ABOVE, OBJECT_WIDEST, fallen)
+    oval_print(m, ground, OBJECT_DOWN, OBJECT_PRESS, OBJECT_WIDEST, fallen)
 }
 
-fn oval_print(m: Mat4, ground: f32, down: f32, above: f32, widest: f32, fallen: f32) -> Option<[f32; 8]> {
+/// How hard something presses whose underside is `over` m above the
+/// ground, at most `press`, pressing nothing from `down` up: as hard as it
+/// can resting on it (`BODY_RESTING`), less as it lifts.
+fn lifting_press(over: f32, down: f32, press: f32) -> f32 {
+    let t = ((over - BODY_RESTING) / (down - BODY_RESTING).max(1e-3)).clamp(0.0, 1.0);
+    press * (1.0 - t * t * (3.0 - 2.0 * t))
+}
+
+fn oval_print(m: Mat4, ground: f32, down: f32, press: f32, widest: f32, fallen: f32) -> Option<[f32; 8]> {
     if !m.is_finite() {
         return None;
     }
@@ -332,7 +454,8 @@ fn oval_print(m: Mat4, ground: f32, down: f32, above: f32, widest: f32, fallen: 
     let half_height = (axes.transpose() * Vec3::Z).length();
     let centre = m.w_axis.truncate();
     let under = centre.z - half_height;
-    if under > ground + down {
+    let weight = lifting_press(under - ground, down, press);
+    if under > ground + down || weight < 0.02 {
         return None;
     }
     // seen from above: along its longest level axis, and across it, as far
@@ -351,7 +474,16 @@ fn oval_print(m: Mat4, ground: f32, down: f32, above: f32, widest: f32, fallen: 
     }
     let half_length = half_length.max(0.04);
     let width = (reach(across) / half_length).clamp(0.3, 1.0);
-    Some([centre.x, centre.y, along.y.atan2(along.x), half_length, under, fallen, above, width])
+    Some([
+        centre.x,
+        centre.y,
+        along.y.atan2(along.x),
+        half_length,
+        under,
+        fallen,
+        weight,
+        width,
+    ])
 }
 
 #[cfg(test)]
@@ -362,17 +494,64 @@ mod tests {
     fn a_body_part_presses_an_oval_of_its_shape_only_near_the_ground() {
         // a shin lying along x: 25 cm long, 6 cm thick, its centre 7 cm up
         let shin = Mat4::from_scale_rotation_translation(Vec3::new(0.25, 0.06, 0.06), glam::Quat::IDENTITY, Vec3::new(1.0, 2.0, 0.07));
-        let p = body_print(shin, 0.0, 5.0).expect("a kneeling shin presses");
+        let p = body_print(shin, 0.0, 0.45, false, 5.0).expect("a kneeling shin presses");
         assert!((p[3] - 0.25).abs() < 1e-4 && p[2].abs() < 1e-4, "{p:?}");
-        assert!((p[4] - 0.01).abs() < 1e-4 && p[5] == 5.0 && p[6] == BODY_ABOVE);
+        // resting on the ground: as hard as a shin presses
+        assert!((p[4] - 0.01).abs() < 1e-4 && p[5] == 5.0 && (p[6] - 0.45).abs() < 1e-4, "{p:?}");
         assert!((p[7] - 0.3).abs() < 1e-4, "narrow: {}", p[7]);
         // the same shin standing (50 cm up): none
         let standing = Mat4::from_scale_rotation_translation(Vec3::new(0.25, 0.06, 0.06), glam::Quat::IDENTITY, Vec3::new(1.0, 2.0, 0.5));
-        assert!(body_print(standing, 0.0, 5.0).is_none());
+        assert!(body_print(standing, 0.0, 0.45, false, 5.0).is_none());
         // a seat, round from above
         let seat = Mat4::from_scale_rotation_translation(Vec3::splat(0.15), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 0.17));
-        let s = body_print(seat, 0.0, 0.0).expect("a seat presses");
+        let s = body_print(seat, 0.0, 0.6, false, 0.0).expect("a seat presses");
         assert!((s[7] - 1.0).abs() < 1e-4 && (s[3] - 0.15).abs() < 1e-4, "{s:?}");
+    }
+
+    #[test]
+    fn a_part_lifting_off_the_snow_presses_less_and_keeps_on_while_held() {
+        // a forearm along x, 4 cm thick, its underside 12 cm up mid-swing
+        let arm = |z: f32| {
+            Mat4::from_scale_rotation_translation(Vec3::new(0.13, 0.04, 0.04), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, z + 0.04))
+        };
+        let resting = body_print(arm(0.0), 0.0, 0.3, false, 0.0).expect("resting presses")[6];
+        let low = body_print(arm(0.12), 0.0, 0.3, false, 0.0).expect("12 cm up still presses")[6];
+        assert!((resting - 0.3).abs() < 1e-4 && low > 0.0 && low < resting * 0.5, "{resting} {low}");
+        // 24 cm up: lifted, unless it was pressing already (a swing's rise)
+        assert!(body_print(arm(0.24), 0.0, 0.3, false, 0.0).is_none());
+        assert!(body_print(arm(0.24), 0.0, 0.3, true, 0.0).is_some());
+        assert!(body_print(arm(0.3), 0.0, 0.3, true, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_sweeping_limb_leaves_one_fan_and_a_loop_presses_it_once() {
+        // a forearm (9 cm across, presses 0.3) swept 1 m sideways in 4 frames
+        let print = |x: f32, w: f32| [x, 0.0, std::f32::consts::FRAC_PI_2, 0.13, 0.0, 0.0, w, 0.35];
+        let spacing = print_spacing(&print(0.0, 0.3));
+        assert!((BODY_EVERY_MIN..0.04).contains(&spacing), "{spacing}");
+        let mut trail = PartTrail::default();
+        let mut out = Vec::new();
+        for i in 0..=4 {
+            trail.add(print(i as f32 * 0.25, 0.3), spacing, &mut out);
+        }
+        // joined: no gap wider than the spacing between neighbours
+        assert!(out.len() > 20, "{}", out.len());
+        for w in out.windows(2) {
+            assert!((w[1][0] - w[0][0]).abs() <= spacing + 1e-4, "{:?}", (w[0][0], w[1][0]));
+        }
+        // swept back over the same arc: nothing new
+        let before = out.len();
+        for i in (0..=4).rev() {
+            trail.add(print(i as f32 * 0.25, 0.3), spacing, &mut out);
+        }
+        assert_eq!(out.len(), before);
+        // pressed harder where it lies now: one more
+        trail.add(print(0.0, 0.6), spacing, &mut out);
+        assert_eq!(out.len(), before + 1);
+        // carried far (a sit, a teleport): not joined across
+        let n = out.len();
+        trail.add(print(5.0, 0.3), spacing, &mut out);
+        assert_eq!(out.len(), n + 1);
     }
 
     #[test]
@@ -401,16 +580,17 @@ mod tests {
         // standing: down every frame (the same print)
         for _ in 0..10 {
             t += 0.016;
-            assert_eq!(foot.advance(Vec3::ZERO, t), Step::Down);
+            assert_eq!(foot.advance(Vec3::ZERO, t), Step::Down(FOOT_PRESS));
         }
-        // a step: lifted 10 cm mid-swing, sliding as it lands
+        // a step: lifted 15 cm mid-swing (scuffing on its way up and down,
+        // `SCUFF`), sliding as it lands
         let mut down = 0;
         let mut up = 0;
         for i in 0..25 {
             t += 0.016;
-            let lift = (i as f32 / 25.0 * std::f32::consts::PI).sin() * 0.1;
+            let lift = (i as f32 / 25.0 * std::f32::consts::PI).sin() * 0.15;
             match foot.advance(Vec3::new(i as f32 * 0.05, 0.0, lift), t) {
-                Step::Down => down += 1,
+                Step::Down(_) => down += 1,
                 Step::None => up += 1,
             }
         }
@@ -432,6 +612,14 @@ mod tests {
         // teleported 50 m away onto ground 20 m higher, without a pause:
         // down from the next frame (not after a minute of the low rising)
         assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.016), Step::None);
-        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.032), Step::Down);
+        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.032), Step::Down(FOOT_PRESS));
+    }
+
+    #[test]
+    fn a_foot_swinging_low_scuffs_the_snow() {
+        assert_eq!(foot_press(0.0), Some(FOOT_PRESS));
+        let scuff = foot_press(0.07).expect("7 cm up scuffs");
+        assert!(scuff < FOOT_PRESS && scuff > FOOT_SCUFF, "{scuff}");
+        assert_eq!(foot_press(SCUFF + 0.01), None);
     }
 }
