@@ -14750,7 +14750,6 @@ ui-appearance-folders-empty = Tom mappe
 ui-appearance-folders-save-in = Lagre i
 world-outfit-folders-cannot-move-here = Den kan ikke flyttes inn i denne mappen.
 world-outfit-folders-already-there = Den er allerede i denne mappen.
-world-outfit-folders-too-deep = Antrekksmapper kan ikke gå dypere enn fire nivåer.
 world-outfit-paste-cannot-be-used-in-outfits = Én eller flere gjenstander kan ikke brukes i antrekk.
 world-outfit-paste-already-in-outfit = Allerede i dette antrekket.
 world-outfit-paste-already-worn = Er allerede på.

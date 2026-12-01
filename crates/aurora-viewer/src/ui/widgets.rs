@@ -5393,7 +5393,8 @@ pub fn rail_tree_row(
         ui.painter().layout_job(job)
     };
     let num = count.map(|n| one_line(&n.to_string(), 11.5, p.muted, 40.0));
-    let num_w = num.as_ref().map_or(0.0, |g| g.size().x + 10.0);
+    // the count's right margin, and a gap so that an elided name stops short of it
+    let num_w = num.as_ref().map_or(0.0, |g| g.size().x + 18.0);
     let ink = if tint == p.violet_light { tint } else { p.ink };
     let g = one_line(label, 13.0, ink, rect.right() - num_w - x - 25.0);
     if g.elided {

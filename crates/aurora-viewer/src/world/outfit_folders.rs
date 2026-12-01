@@ -30,9 +30,21 @@ use aurora_net::inventory::operations::{Mutation, Operation};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// Levels of groups under My Outfits: a folder moved there may hold three
-/// levels of folders below it (can_move_to_my_outfits_as_subfolder).
-pub const MAX_DEPTH: usize = 4;
+/// The levels of plain folders a group may bring into My Outfits, itself
+/// included: can_move_to_my_outfits_as_subfolder refuses a folder whose
+/// plain subfolders go more than three levels below it. It limits what is
+/// moved, not where it goes: an outfit or a group may sit at any depth, as
+/// LLFolderBridge::dragCategoryIntoFolder accepts any plain folder that
+/// myoutfit_object_subfolder_type finds under My Outfits, and
+/// LLOutfitListBase::refreshList lists the outfits at every depth (#5488).
+pub const GROUP_LEVELS: usize = 4;
+
+/// The levels of groups Appearance walks below My Outfits, as many as the
+/// Inventory window lists (`ui::inventory::rows::MAX_DEPTH`): far past any
+/// wardrobe, it bounds the recursion of `tree` on the frame's thread. A
+/// group deeper still is neither listed nor a place to move to, where
+/// Firestorm walks without a bound.
+pub const MAX_LEVELS: usize = 24;
 
 /// LLFolderType::FT_NONE, the type of a plain folder.
 const FT_NONE: i32 = -1;
@@ -68,12 +80,14 @@ fn plain_group(inv: &Inventory, id: Uuid) -> bool {
 
 /// How many groups lead from My Outfits to `id`, `id` included: 0 for My
 /// Outfits itself, `None` when `id` is neither My Outfits nor a group in it.
+/// Any depth counts up to `MAX_LEVELS`, which also ends the walk of a cycle
+/// of parents (a malformed inventory).
 pub fn depth(inv: &Inventory, id: Uuid) -> Option<usize> {
     let my = my_outfits(inv)?;
     let mut depth = 0;
     let mut at = id;
     while at != my {
-        if !plain_group(inv, at) || depth > MAX_DEPTH {
+        if !plain_group(inv, at) || depth >= MAX_LEVELS {
             return None;
         }
         depth += 1;
@@ -291,7 +305,9 @@ impl Walk<'_> {
     fn groups(&self, groups: &[(String, Uuid)], depth: usize, matched: bool, out: &mut Vec<Entry>) -> usize {
         let mut count = 0;
         for (name, group) in groups {
-            if depth >= MAX_DEPTH {
+            // (`children` keeps a folder only under its own parent, so a
+            // cycle of parents is never entered again)
+            if depth >= MAX_LEVELS {
                 break;
             }
             let at = out.len();
@@ -342,12 +358,13 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
     let Some(my) = my_outfits(inv) else {
         return out;
     };
+    let mut seen = std::collections::HashSet::from([my]);
     let mut stack = vec![(my, 0)];
     while let Some((id, depth)) = stack.pop() {
         for child in inv.folders.get(&id).into_iter().flat_map(|f| &f.children) {
             if outfit(inv, *child) {
                 out.push(*child);
-            } else if plain_group(inv, *child) && depth < MAX_DEPTH {
+            } else if plain_group(inv, *child) && depth < MAX_LEVELS && seen.insert(*child) {
                 out.push(*child);
                 stack.push((*child, depth + 1));
             }
@@ -357,11 +374,11 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
 }
 
 /// The levels of groups `id` holds, itself included (0 for an outfit),
-/// counted no further than one past `MAX_DEPTH`: a group so deep is never
-/// moved, and the walk of a cycle stops there.
+/// counted no further than one past `GROUP_LEVELS`: a group so deep is
+/// never moved, and the walk of a cycle stops there.
 fn height(inv: &Inventory, id: Uuid) -> usize {
     fn below(inv: &Inventory, id: Uuid, level: usize) -> usize {
-        if level > MAX_DEPTH || !plain_group(inv, id) {
+        if level > GROUP_LEVELS || !plain_group(inv, id) {
             return 0;
         }
         let deepest = inv
@@ -378,13 +395,11 @@ fn height(inv: &Inventory, id: Uuid) -> usize {
 }
 
 /// Whether `id` (an outfit or a group) can be moved into the container
-/// `to`: never into itself nor below itself, nor deeper than `MAX_DEPTH`.
+/// `to`, at any depth: never into itself nor below itself, and a group
+/// only with no more than `GROUP_LEVELS` levels of groups.
 pub fn can_move(inv: &Inventory, id: Uuid, to: Uuid) -> bool {
-    let Some(depth) = depth(inv, to) else {
-        return false;
-    };
     let movable = in_my_outfits(inv, id) || is_group(inv, id);
-    movable && id != to && !actions::under(inv, to, id) && depth + height(inv, id) <= MAX_DEPTH
+    movable && container(inv, to) && id != to && !actions::under(inv, to, id) && height(inv, id) <= GROUP_LEVELS
 }
 
 /// Moves outfits and groups into the container `to`; those already there
@@ -417,13 +432,12 @@ pub fn move_into(inv: &Inventory, ids: &[Uuid], to: Uuid) -> Result<Mutation, St
     Ok(change)
 }
 
-/// A new, empty group in the container `parent`.
+/// A new, empty group in the container `parent`, at any depth.
 pub fn create(inv: &Inventory, parent: Uuid, name: &str) -> Result<Mutation, String> {
-    match depth(inv, parent) {
-        Some(depth) if depth < MAX_DEPTH => actions::create_folder(parent, name),
-        Some(_) => Err(aurora_i18n::tr!("world-outfit-folders-too-deep").into()),
-        None => Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into()),
+    if !container(inv, parent) {
+        return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
     }
+    actions::create_folder(parent, name)
 }
 
 /// A new group in `parent` and these outfits or groups moved into it, in
@@ -434,10 +448,9 @@ pub fn create_and_move(inv: &Inventory, parent: Uuid, name: &str, ids: &[Uuid]) 
     let Some(Operation::Folder { id: new, .. }) = change.operations.first().cloned() else {
         return Err(aurora_i18n::tr!("common-item-not-found").into());
     };
-    let level = depth(inv, parent).unwrap_or(MAX_DEPTH) + 1;
     for id in actions::roots(inv, ids) {
         let movable = in_my_outfits(inv, id) || is_group(inv, id);
-        if !movable || id == parent || actions::under(inv, parent, id) || level + height(inv, id) > MAX_DEPTH {
+        if !movable || id == parent || actions::under(inv, parent, id) || height(inv, id) > GROUP_LEVELS {
             return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
         }
         let Some(from) = inv.folders.get(&id).map(|f| f.info.parent) else {
@@ -561,6 +574,51 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
     }
 }
 
+/// Offline fixture for `AURORA_DEMO_APPEARANCE=folders-deep…`, on top of
+/// `seed_demo`: groups six levels deep, as a resident sorts a large wardrobe
+/// (avatar, look, hair, colour, store, season), two outfits at the bottom
+/// and an empty group beside them (#5488).
+pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
+    let Some(my) = my_outfits(inv) else {
+        return;
+    };
+    let Some(template) = inv.folders.get(&Uuid::from_u128(743)).cloned() else {
+        return;
+    };
+    let layout = [
+        (750, my, "Avatar", FT_NONE),
+        (751, Uuid::from_u128(750), "Main look", FT_NONE),
+        (752, Uuid::from_u128(751), "Long hair", FT_NONE),
+        (753, Uuid::from_u128(752), "Silver hair", FT_NONE),
+        (754, Uuid::from_u128(753), "Store, July", FT_NONE),
+        (755, Uuid::from_u128(754), "Summer", FT_NONE),
+        (756, Uuid::from_u128(754), "Store Look 1", FT_OUTFIT),
+        (757, Uuid::from_u128(754), "Store Look 2", FT_OUTFIT),
+    ];
+    for (id, parent, name, kind) in layout {
+        let mut folder = template.clone();
+        folder.info.id = Uuid::from_u128(id);
+        folder.info.parent = parent;
+        folder.info.name = name.into();
+        folder.info.type_default = kind;
+        inv.folders.insert(folder.info.id, folder);
+        if let Some(f) = inv.folders.get_mut(&parent) {
+            f.children.push(Uuid::from_u128(id));
+        }
+    }
+    let items: Vec<_> = (710..717).map(Uuid::from_u128).filter(|id| inv.items.contains_key(id)).collect();
+    for (outfit, take) in [(756, 5), (757, 3)] {
+        let links: Vec<_> = items
+            .iter()
+            .take(take)
+            .filter_map(|id| inv.items.get(id))
+            .map(super::appearance::item_link)
+            .collect();
+        super::appearance::demo_replace(inv, agent, Uuid::from_u128(outfit), &links);
+    }
+    inv.generation = inv.generation.wrapping_add(1);
+}
+
 /// A wardrobe with 320 destination groups for the long Move to folder menu.
 pub fn seed_demo_many(inv: &mut Inventory) {
     let Some(my) = my_outfits(inv) else { return };
@@ -641,7 +699,8 @@ mod tests {
         let trash = system_folder(&inv, 14).expect("Trash");
         assert!(actions::move_selection(&inv, &[current], trash, &empty, &empty).is_err());
         assert!(actions::move_selection(&inv, &[id(744)], trash, &empty, &empty).is_ok());
-        // Four group levels are allowed; an existing subtree cannot make five.
+        // A group goes into a fourth level and deeper, as in Firestorm
+        // (#5488); only what a group brings is limited.
         let mut inv = inv;
         let mut folder = inv.folders[&id(743)].clone();
         folder.info.id = id(748);
@@ -652,7 +711,15 @@ mod tests {
         folder.info.parent = id(748);
         inv.folders.get_mut(&id(748)).expect("third level").children.push(id(749));
         inv.folders.insert(id(749), folder);
-        assert!(actions::move_selection(&inv, &[id(740)], id(749), &empty, &empty).is_err());
+        assert!(actions::move_selection(&inv, &[id(740)], id(749), &empty, &empty).is_ok());
+        let mut deeper = inv.folders[&id(743)].clone();
+        deeper.info.id = id(758);
+        deeper.info.parent = id(749);
+        inv.folders.get_mut(&id(749)).expect("fourth level").children.push(id(758));
+        inv.folders.insert(id(758), deeper);
+        // Beach › Night › 748 › 749 › 758: five levels, more than a group brings
+        assert!(actions::move_selection(&inv, &[id(741)], id(740), &empty, &empty).is_err());
+        assert!(actions::move_selection(&inv, &[id(742)], id(740), &empty, &empty).is_ok());
         assert!(actions::move_selection(&inv, &[id(744)], id(749), &empty, &empty).is_ok());
         let mut current_folder = inv.folders[&current].info.clone();
         current_folder.parent = id(740);
@@ -841,26 +908,123 @@ mod tests {
         assert!(change.move_only());
     }
 
+    /// Adds a plain group `n` to `parent`, as the inventory would list it.
+    fn add_group(inv: &mut Inventory, n: u128, parent: Uuid) {
+        let mut f = inv.folders[&id(743)].clone();
+        f.info.id = id(n);
+        f.info.parent = parent;
+        inv.folders.insert(id(n), f);
+        if let Some(p) = inv.folders.get_mut(&parent) {
+            p.children.push(id(n));
+        }
+    }
+
+    /// Puts the folder `n` in `to`, as the server's move would.
+    fn reparent(inv: &mut Inventory, n: Uuid, to: Uuid) {
+        let from = inv.folders[&n].info.parent;
+        if let Some(f) = inv.folders.get_mut(&from) {
+            f.children.retain(|c| *c != n);
+        }
+        inv.folders.get_mut(&n).expect("folder").info.parent = to;
+        inv.folders.get_mut(&to).expect("folder").children.push(n);
+    }
+
+    /// Firestorm takes an outfit or a group into a plain folder of My Outfits
+    /// at any depth and lists the outfits there; only a group moved in is
+    /// limited, to three levels of plain folders below it (#5488).
     #[test]
-    fn groups_go_no_deeper_than_the_legacy_limit() {
+    fn groups_and_outfits_sit_at_any_depth_like_firestorm() {
         let mut inv = demo();
+        let my = my_outfits(&inv).expect("My Outfits");
+        // Beach › Night (742) is two levels down; six more below it
         let mut parent = id(742);
-        for (n, level) in (760..).zip(3..=MAX_DEPTH) {
-            assert!(create(&inv, parent, "Deeper").is_ok(), "level {level}");
-            let mut f = inv.folders[&id(743)].clone();
-            f.info.id = id(n);
-            f.info.parent = parent;
-            inv.folders.insert(id(n), f);
-            if let Some(p) = inv.folders.get_mut(&parent) {
-                p.children.push(id(n));
-            }
+        for n in 760..766 {
+            assert!(create(&inv, parent, "Deeper").is_ok(), "a new group below {n}");
+            add_group(&mut inv, n, parent);
             parent = id(n);
         }
-        assert_eq!(depth(&inv, parent), Some(MAX_DEPTH));
-        assert!(create(&inv, parent, "Too deep").is_err());
-        // Beach holds three levels now: it cannot go below Club
-        assert!(!can_move(&inv, id(741), id(740)));
+        assert_eq!(depth(&inv, parent), Some(8));
+        assert!(is_group(&inv, parent) && container(&inv, parent));
+        assert!(create(&inv, parent, "Deeper still").is_ok());
+        assert!(folders(&inv).contains(&parent));
+        // an outfit and a small group go there, and show there
+        assert!(can_move(&inv, id(744), parent));
+        assert!(can_move(&inv, id(743), parent));
+        assert!(move_into(&inv, &[id(744), id(743)], parent).is_ok());
+        assert!(create_and_move(&inv, parent, "Store", &[id(744)]).is_ok());
+        reparent(&mut inv, id(744), parent);
+        assert!(in_my_outfits(&inv, id(744)));
+        assert!(folders(&inv).contains(&id(744)));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        assert!(entries.iter().any(|e| e.id == id(744) && e.depth == 8 && !e.group));
+        assert!(entries.iter().any(|e| e.id == parent && e.depth == 7 && e.group));
+        let night = entries.iter().find(|e| e.id == id(742)).expect("Night");
+        assert_eq!(night.outfits, 2, "Beach Night and the outfit eight levels down");
+        // filtered, it is still found
+        let found = tree(&inv, "club red", Sort::default(), Order::Gallery);
+        assert!(found.iter().any(|e| e.id == id(744)));
+        // a group moved brings at most four levels of groups, itself included
+        // (can_move_to_my_outfits_as_subfolder): 762 holds 763 › 764 › 765
+        assert!(can_move(&inv, id(762), id(740)));
+        assert!(can_move(&inv, id(762), my));
+        assert!(!can_move(&inv, id(761), id(740)), "five levels");
+        assert!(!can_move(&inv, id(741), my), "Beach holds eight levels");
+        assert!(create_and_move(&inv, my, "Odd", &[id(761)]).is_err());
+        // never below itself, however deep
+        assert!(!can_move(&inv, id(762), parent));
         assert!(create(&inv, super::super::appearance::cof(&inv).expect("cof"), "x").is_err());
+    }
+
+    /// The walks stop at `MAX_LEVELS`, the Inventory window's own bound: a
+    /// chain of groups deeper than that lists and takes nothing past it.
+    #[test]
+    fn the_walks_stop_past_the_inventory_windows_depth() {
+        let mut inv = demo();
+        let mut parent = my_outfits(&inv).expect("My Outfits");
+        for n in 0..MAX_LEVELS as u128 + 3 {
+            add_group(&mut inv, 2_000 + n, parent);
+            parent = id(2_000 + n);
+        }
+        let last = id(2_000 + MAX_LEVELS as u128 - 1);
+        assert_eq!(depth(&inv, last), Some(MAX_LEVELS));
+        assert!(can_move(&inv, id(744), last));
+        assert_eq!(depth(&inv, id(2_000 + MAX_LEVELS as u128)), None);
+        assert!(!can_move(&inv, id(744), id(2_000 + MAX_LEVELS as u128)));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        assert!(entries.iter().any(|e| e.id == last && e.depth == MAX_LEVELS - 1));
+        assert!(entries.iter().all(|e| e.depth < MAX_LEVELS));
+        let kept = folders(&inv);
+        assert!(kept.contains(&last) && !kept.contains(&id(2_000 + MAX_LEVELS as u128)));
+    }
+
+    /// A malformed inventory whose parents and children loop ends the walks
+    /// instead of hanging them.
+    #[test]
+    fn a_cycle_of_parents_ends_the_walk() {
+        let mut inv = demo();
+        add_group(&mut inv, 760, id(743));
+        inv.folders.get_mut(&id(743)).expect("Spring").info.parent = id(760);
+        inv.folders.get_mut(&id(760)).expect("group").children.push(id(743));
+        assert_eq!(depth(&inv, id(760)), None);
+        assert!(!container(&inv, id(743)));
+        assert!(!can_move(&inv, id(744), id(760)));
+        let _ = tree(&inv, "", Sort::default(), Order::List);
+        let kept = folders(&inv);
+        assert_eq!(kept.iter().filter(|f| **f == id(743)).count(), 1, "listed once");
+    }
+
+    /// The deep demo wardrobe (`AURORA_DEMO_APPEARANCE=folders-deep`).
+    #[test]
+    fn the_deep_demo_wardrobe_lists_its_outfits() {
+        let mut inv = demo();
+        seed_demo_deep(&mut inv, id(1));
+        assert_eq!(depth(&inv, id(755)), Some(6));
+        let entries = tree(&inv, "", Sort::default(), Order::List);
+        for (outfit, level) in [(756, 5), (757, 5)] {
+            assert!(entries.iter().any(|e| e.id == id(outfit) && e.depth == level), "{outfit}");
+        }
+        assert!(can_move(&inv, id(744), id(755)));
+        assert!(can_move(&inv, id(756), id(740)));
     }
 
     #[test]

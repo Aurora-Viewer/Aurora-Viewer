@@ -14766,7 +14766,6 @@ ui-appearance-folders-empty = Boş klasör
 ui-appearance-folders-save-in = Kaydetme yeri
 world-outfit-folders-cannot-move-here = Bu klasöre taşınamaz.
 world-outfit-folders-already-there = Zaten bu klasörde.
-world-outfit-folders-too-deep = Dış görünüm klasörleri en fazla dört seviye derinliğe iner.
 world-outfit-paste-cannot-be-used-in-outfits = Bir veya daha fazla öğe dış görünümlerin içinde kullanılamaz.
 world-outfit-paste-already-in-outfit = Zaten bu dış görünümde.
 world-outfit-paste-already-worn = Zaten giyili.
