@@ -196,9 +196,12 @@ pub(super) fn split_tab(ctx: &egui::Context, a: &mut InventoryUi, b: &mut Invent
     let (current, other) = if in_a { (a, b) } else { (b, a) };
     // Enter acts in the pane it was pressed in: a Tab after it is dropped
     // with the frame's other keys (`keyboard::settle`), one before it gives
-    // the keyboard, and that Enter, to the other pane, settled there. A
-    // Ctrl+W closing a tab of the pane focused after the Tab cancels the
-    // Enter (`inventory.rs`): the Tab then moves as it does with no Enter.
+    // the keyboard, and that Enter, to the other pane, settled there. Ctrl+W
+    // in the frame is a command, which cancels Enter, here, before the Tab
+    // is read: when it closes a tab of this pane (as `close_tab` does in a
+    // single list), or with a Tab, so the Tab moves as it does with no
+    // Enter and Ctrl+W closes what it closes then (a tab of the other pane,
+    // or the window). The other keys then act as they are.
     let (tab, enter) = ctx.input(|i| {
         let tab = i.events.iter().position(|event| {
             matches!(event, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }
@@ -207,16 +210,17 @@ pub(super) fn split_tab(ctx: &egui::Context, a: &mut InventoryUi, b: &mut Invent
         (tab, i.events.iter().position(super::keyboard::is_enter))
     });
     let tab_first = tab.zip(enter).is_some_and(|(tab, enter)| tab < enter);
-    let closing = if tab.is_some() { &*other } else { &*current };
-    let settles = !(closing.tabs.len() > 1 && crate::ui::close_key::asked(ctx, egui::Id::unique("inventory")));
-    if settles && !tab_first {
+    if enter.is_some() && (tab.is_some() || current.tabs.len() > 1) && crate::ui::close_key::asked(ctx, egui::Id::unique("inventory")) {
+        ctx.input_mut(|i| i.events.retain(|event| !super::keyboard::is_enter(event)));
+    }
+    if !tab_first {
         super::keyboard::settle(ctx, current);
     }
     let pressed =
         ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab) | i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
     if pressed {
         request_focus_ctx(ctx, other);
-        if settles && tab_first {
+        if tab_first {
             super::keyboard::settle(ctx, other);
         }
     }
@@ -2614,9 +2618,10 @@ mod tests {
     }
 
     /// Under a modal the keys are the modal's, the list's layer refusing
-    /// them: the split view settles no Enter in the list. egui leaves the
-    /// keyboard where it was when a modal opens; the other pane's Delete
-    /// confirmation, the modal here, takes it, so it is given back.
+    /// them: the split view settles no Enter in the list, as the list itself
+    /// does not. egui leaves the keyboard where it was when a modal opens;
+    /// the other pane's Delete confirmation, the modal here, takes it, so the
+    /// test gives it back to the list.
     #[test]
     fn a_modal_over_the_split_view_keeps_the_keys_after_enter() {
         let mut h = split_view();
@@ -2648,26 +2653,73 @@ mod tests {
         );
     }
 
-    /// Enter, Tab and Ctrl+W in one frame of the split view: the Tab moves
-    /// the keyboard to the other pane, as it does with no Enter, and Ctrl+W
-    /// closes that pane's tab and cancels the Enter.
+    /// Enter, Tab and Ctrl+W in one frame of the split view: Ctrl+W cancels
+    /// the Enter, the Tab moves the keyboard to the other pane, as it does
+    /// with no Enter, and Ctrl+W closes that pane's tab, or the window when
+    /// that pane has one tab; the first pane's tabs stay, two or one.
     #[test]
     fn ctrl_w_after_enter_and_tab_closes_the_other_panes_tab() {
+        for (left_tabs, right_tabs) in [(2, 2), (2, 1), (1, 2)] {
+            let mut h = split_view();
+            // the tab bar shown from a second tab moves the rows: a frame each
+            if left_tabs == 2 {
+                h.frame(vec![ctrl(egui::Key::T)]);
+                h.frame(Vec::new());
+            }
+            if right_tabs == 2 {
+                super::super::aurora::tabs::open(&mut h.dual, &h.prefs, id(8000), true);
+                h.frame(Vec::new());
+            }
+            h.click(split_row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
+            h.frame(Vec::new());
+            assert_eq!((h.st.tabs.len(), h.dual.tabs.len()), (left_tabs, right_tabs), "the panes' tabs");
+            assert!(
+                h.ctx.memory(|m| m.has_focus(focus_id(&h.st))),
+                "{left_tabs}/{right_tabs}: the left pane has the keyboard"
+            );
+            let mut actions = h.frame(vec![enter_key(), key(egui::Key::Tab), ctrl(egui::Key::W)]);
+            actions.extend(h.frame(Vec::new()));
+            assert_eq!(
+                (h.st.tabs.len(), h.dual.tabs.len()),
+                (left_tabs, 1),
+                "{left_tabs}/{right_tabs}: the left pane's tabs stay, Ctrl+W closes a right pane's tab or the window"
+            );
+            // a closed window opens again in the harness, its keyboard reset
+            if right_tabs == 2 {
+                assert!(
+                    h.ctx.memory(|m| m.has_focus(focus_id(&h.dual))),
+                    "the Tab gives the right pane the keyboard"
+                );
+            }
+            assert_eq!(
+                (h.st.browse, h.dual.browse),
+                (id(8000), id(8000)),
+                "{left_tabs}/{right_tabs}: nothing is entered"
+            );
+            assert!(
+                actions.is_empty(),
+                "{left_tabs}/{right_tabs}: nothing opens: {} actions",
+                actions.len()
+            );
+        }
+    }
+
+    /// Ctrl+W closing a tab of the split view's focused pane cancels Enter
+    /// before the window draws, as in a single list: the other keys of the
+    /// frame then act as they are, Ctrl+A on the tab shown next.
+    #[test]
+    fn ctrl_w_after_enter_in_the_split_view_leaves_the_other_keys() {
         let mut h = split_view();
-        // the tab bar shown from a second tab moves the rows: a frame each
         h.frame(vec![ctrl(egui::Key::T)]);
-        h.frame(Vec::new());
-        super::super::aurora::tabs::open(&mut h.dual, &h.prefs, id(8000), true);
         h.frame(Vec::new());
         h.click(split_row(&h, h.st.ui_id, id(8001)), egui::Modifiers::NONE);
         h.frame(Vec::new());
-        assert_eq!((h.st.tabs.len(), h.dual.tabs.len()), (2, 2), "two tabs in each pane");
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.st))), "the left pane has the keyboard");
-        let mut actions = h.frame(vec![enter_key(), key(egui::Key::Tab), ctrl(egui::Key::W)]);
+        assert_eq!(h.st.tabs.len(), 2, "two tabs in the left pane");
+        let mut actions = h.frame(vec![enter_key(), ctrl(egui::Key::A), ctrl(egui::Key::W)]);
         actions.extend(h.frame(Vec::new()));
-        assert_eq!((h.st.tabs.len(), h.dual.tabs.len()), (2, 1), "Ctrl+W closes the right pane's tab");
-        assert!(h.ctx.memory(|m| m.has_focus(focus_id(&h.dual))), "the Tab gives it the keyboard");
-        assert_eq!((h.st.browse, h.dual.browse), (id(8000), id(8000)), "nothing is entered");
+        assert_eq!(h.st.tabs.len(), 1, "Ctrl+W closes the tab");
+        assert_eq!(h.st.browse, id(8000), "nothing is entered");
+        assert!(h.st.selection.len() > 2, "Ctrl+A selects every row: {:?}", h.st.selection);
         assert!(actions.is_empty(), "nothing opens: {} actions", actions.len());
     }
 

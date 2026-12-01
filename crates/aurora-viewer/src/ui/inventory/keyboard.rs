@@ -284,8 +284,10 @@ pub(super) fn take_enter(ui: &mut egui::Ui) -> bool {
 /// window draws: the split view's Tab settles the pane that gets the Enter
 /// first, the focused one or, with a Tab before Enter, the other one
 /// ([`settle`], `clipboard::split_tab`), and Ctrl+W, taken without its
-/// order, cancels the Enter in the tab it closes (`inventory.rs`), so the
-/// split view leaves Enter to it. A plain Esc is not a case: it takes the keyboard from
+/// order, cancels the Enter in the tab it closes (`inventory.rs`); the
+/// split view cancels it before the Tab is read, when it closes a tab of
+/// the focused pane or with a Tab in its frame, so the Tab moves as it does
+/// with no Enter. A plain Esc is not a case: it takes the keyboard from
 /// the list at the start of the frame (egui's focus), so that frame's
 /// Enter is not read at all.
 pub(super) fn settle_enter(ui: &egui::Ui, st: &InventoryUi) {
