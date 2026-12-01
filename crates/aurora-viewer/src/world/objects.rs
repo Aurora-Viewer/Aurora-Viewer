@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertextureanim.cpp,
+//   newview/llviewertextureanim.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object store: every prim, mesh and avatar known to the viewer.
 
 use super::edit_echo::{SentEdits, Transform};
@@ -26,6 +42,10 @@ pub const CARRIED_LOCAL_ID: u32 = u32::MAX;
 
 /// Private namespace for render-only Blender attachments, never a grid handle.
 pub const PREVIEW_REGION: RegionHandle = u64::MAX;
+
+/// Parent chains longer than this are cut: a guard against malformed or
+/// cyclic data, not a real linkset depth (a linkset is flat).
+pub const MAX_PARENT_DEPTH: u8 = 16;
 
 /// Every texture entry of a prim in a `blinn_phong_faces` mask.
 #[cfg(test)]
@@ -60,6 +80,8 @@ pub struct RenderState {
     /// Texture handles held by this object (for refcounting).
     pub textures: Vec<Uuid>,
     pub needs_records: bool,
+    /// Only the Ignore Object bit of existing draw records needs an update.
+    pub click_pick_dirty: bool,
     pub lod: u8,
     pub last_lod_check: u32,
     /// World bounds (render space): center, radius.
@@ -351,6 +373,15 @@ impl Object {
         })
     }
 
+    /// Only Ignore Object is part of the GPU face records.
+    pub fn set_click_action(&mut self, action: u8) {
+        let ignore = crate::interaction::code::IGNORE;
+        if (self.click_action == ignore) != (action == ignore) {
+            self.render.click_pick_dirty = true;
+        }
+        self.click_action = action;
+    }
+
     pub fn apply_full(&mut self, mut u: ObjectUpdate) {
         // Like LLViewerObject::processUpdateMessage
         // (indra/newview/llviewerobject.cpp), retain an existing flexi
@@ -406,7 +437,7 @@ impl Object {
         self.parent_id = u.parent_id;
         self.pcode = u.pcode;
         self.state = u.state;
-        self.click_action = u.click_action;
+        self.set_click_action(u.click_action);
         self.position = u.position;
         self.rotation = u.rotation;
         self.scale = u.scale;
@@ -821,6 +852,23 @@ struct HeldPose {
 }
 
 impl ObjectStore {
+    /// At exit: lets go of every object without freeing it, as the system
+    /// takes the memory back when the process ends. Freeing tens of
+    /// thousands of objects one block at a time took up to half a minute
+    /// after a long session (memory Windows had moved out to disk is read
+    /// back to be freed), with the window no longer answering (#2894,
+    /// #3612). Objects save nothing when dropped.
+    pub(crate) fn leak_at_exit(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.slots));
+        std::mem::forget(std::mem::take(&mut self.graveyard));
+        std::mem::forget(std::mem::take(&mut self.by_key));
+        std::mem::forget(std::mem::take(&mut self.by_uuid));
+        std::mem::forget(std::mem::take(&mut self.children));
+        self.free.clear();
+        self.removed_slots.clear();
+        self.count = 0;
+    }
+
     /// The whole prim in Blinn-Phong (the tests' shorthand; the Texture tab
     /// uses `set_blinn_phong_faces` with the faces it edits).
     #[cfg(test)]
@@ -1215,7 +1263,7 @@ impl ObjectStore {
     /// avatar or a link of the chain is unknown.
     fn seat_root(&self, avatar: &Object) -> Option<usize> {
         let mut idx = self.parent_of(avatar)?;
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let o = self.get(idx)?;
             if o.is_avatar() {
                 return None;
@@ -1965,7 +2013,7 @@ impl ObjectStore {
     /// The root of the linkset of `idx`: the prim whose parent is an avatar
     /// (an attachment) or nothing.
     pub fn linkset_root(&self, mut idx: usize) -> usize {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(parent) = self.get(idx).and_then(|o| self.parent_of(o)) else {
                 break;
             };
@@ -1980,7 +2028,7 @@ impl ObjectStore {
     /// A prim of a linkset worn on a HUD point (31–38). The simulator only
     /// sends the HUDs of our own avatar.
     pub fn worn_on_hud(&self, mut idx: usize) -> bool {
-        for _ in 0..16 {
+        for _ in 0..MAX_PARENT_DEPTH {
             let Some(o) = self.get(idx) else {
                 return false;
             };
@@ -2079,6 +2127,26 @@ mod tests {
     }
 
     const SMOOTH_ON: u8 = TextureAnim::ON | TextureAnim::SMOOTH | TextureAnim::LOOP;
+
+    #[test]
+    fn only_entering_or_leaving_ignore_invalidates_click_draw_records() {
+        use crate::interaction::code::{BUY, IGNORE, TOUCH};
+        let mut update = update(1, PRIM, "");
+        update.click_action = TOUCH;
+        let mut object = Object::from_update(1, update.clone());
+        object.material_dirty = false;
+        for (action, dirty) in [(BUY, false), (IGNORE, true), (IGNORE, false), (TOUCH, true)] {
+            object.render.click_pick_dirty = false;
+            object.set_click_action(action);
+            assert_eq!(object.render.click_pick_dirty, dirty);
+            assert!(!object.material_dirty);
+        }
+        update.click_action = IGNORE;
+        object.render.click_pick_dirty = false;
+        object.apply_full(update);
+        assert!(object.render.click_pick_dirty);
+        assert!(!object.material_dirty);
+    }
 
     #[test]
     fn full_update_with_empty_name_values_keeps_previous() {

@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentbenefits.cpp,
+//   newview/llagentbenefits.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml,
+//   newview/skins/default/xui/en/menu_object.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The object menu entries that take more than one message: "Return",
 //! "Drop", "Put on", the script actions of a selection, particle filters,
 //! the favorites of our attachments, "Take multiple" and "Link",
@@ -147,11 +169,13 @@ impl App {
     }
 
     /// The right click opened the menu on `target`: what the entries of
-    /// the object menus read from the pick itself.
+    /// the object menus read from the pick itself. Its touch is read on
+    /// `touch_ray` when given (`Scene::surface_ray`), else on `ray`.
     pub(super) fn object_menu_pick(
         &mut self,
         picked: Option<usize>,
         ray: Option<(Vec3, Vec3)>,
+        touch_ray: Option<(Vec3, Vec3)>,
         particles: Vec<crate::scene::particles::ParticleHit>,
         particle_only: bool,
     ) {
@@ -176,7 +200,10 @@ impl App {
             && let Some(o) = self.world.objects.get(idx)
             && !o.is_avatar()
         {
-            m.touch = self.scene.touch_surface(&self.world, idx, (origin, dir)).map(|s| (o.key, s));
+            m.touch = self
+                .scene
+                .touch_surface(&self.world, idx, touch_ray.unwrap_or((origin, dir)))
+                .map(|s| (o.key, s));
         }
     }
 

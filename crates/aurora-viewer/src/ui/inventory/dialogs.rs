@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h,
+//   newview/llinventoryfunctions.cpp, llui/llmodaldialog.cpp,
+//   llui/llmodaldialog.h, llui/llpanel.cpp, llui/llpanel.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewsound.cpp,
+//   newview/llpreviewsound.h, newview/lltoastalertpanel.cpp,
+//   newview/lltoastalertpanel.h, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp, newview/rlvui.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory properties, thumbnail and confirmation floaters.
 //! Follows LLFloaterProperties / LLFloaterInventory (Firestorm, LGPL 2.1).
 
@@ -184,6 +208,11 @@ pub(super) fn show(
                 } else {
                     aurora_i18n::tr!("ui-inventory-dialogs-items-will-be-moved-to-trash")
                 });
+                // a purge is the one change the inventory's Undo never takes
+                // back (`world::inventory::undo`)
+                if *purge {
+                    ui.label(aurora_i18n::tr!("inventory-purge-no-undo"));
+                }
                 // DeleteItems ignore box; PurgeSelectedItems has none (#2344).
                 if !*purge {
                     ui.add_space(8.0);
@@ -251,6 +280,7 @@ pub(super) fn show(
                 ui.label(aurora_i18n::tr!(
                     "ui-inventory-dialogs-all-items-in-trash-will-be-permanently-deleted"
                 ));
+                ui.label(aurora_i18n::tr!("inventory-purge-no-undo"));
                 if confirmation_buttons(
                     ui,
                     p,
@@ -460,10 +490,16 @@ fn share(
                     (Fate::NoCopy, aurora_i18n::tr!("ui-inventory-dialogs-no-copy"), String::new())
                 }
                 Ok(_) => (Fate::Given, "", String::new()),
-                Err(why) if item.is_some_and(|it| rules::held(inv, it) & rules::TRANSFER == 0) => {
-                    (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"), why)
-                }
-                Err(why) => (Fate::Excluded, aurora_i18n::tr!("ui-inventory-dialogs-left-out"), why),
+                Err(why @ rules::OfferRefusal::NoTransfer) if item.is_some() => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-no-transfer"),
+                    why.text().to_owned(),
+                ),
+                Err(why) => (
+                    Fate::Excluded,
+                    aurora_i18n::tr!("ui-inventory-dialogs-left-out"),
+                    why.text().to_owned(),
+                ),
             };
             (icon, rules::name(inv, *id).to_string(), fate, tag, why)
         })
@@ -545,17 +581,15 @@ fn share(
         // icons line up
         if excluded > 0 {
             ui.add_space(4.0);
-            share_note(
-                ui,
-                "info-circle-filled",
-                p.muted,
-                None,
-                aurora_i18n::tr!(
+            let reason = match rows.as_slice() {
+                [(_, _, Fate::Excluded, _, why)] if !why.is_empty() => why.clone(),
+                _ => aurora_i18n::tr!(
                     "ui-inventory-dialogs-not-given",
                     count = excluded,
                     number = aurora_i18n::integer(excluded as i64)
                 ),
-            );
+            };
+            share_note(ui, "info-circle-filled", p.muted, None, reason);
         }
         if no_copy > 0 {
             ui.add_space(4.0);
@@ -573,13 +607,16 @@ fn share(
         }
         ui.add_space(14.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // nothing left to give: Give stays greyed, the line above says why
-            ui.add_enabled_ui(!given.is_empty(), |ui| {
-                let primary =
-                    crate::ui::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("ui-inventory-dialogs-give"), Vec2::new(96.0, 28.0));
-                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
-                give = !given.is_empty() && (primary.clicked() || crate::ui::widgets::enter_pressed(ui));
-            });
+            let label = aurora_i18n::tr!("ui-inventory-dialogs-give");
+            let size = Vec2::new(96.0, 28.0);
+            let primary = if given.is_empty() {
+                widgets::action_button_if(ui, p, "", label, widgets::ActionKind::Flat, size, false)
+            } else {
+                let primary = widgets::primary_button_sized(ui, p, label, size);
+                give = primary.clicked() || widgets::enter_pressed(ui);
+                primary
+            };
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(("inventory_share_give", ui_id)), primary.rect));
             cancel = crate::ui::widgets::flat_button_sized(ui, p, aurora_i18n::tr!("common-cancel"), Vec2::new(96.0, 28.0)).clicked();
         });
     });
@@ -659,6 +696,7 @@ pub(super) fn preview(
     let Some(it) = inv.items.get(&id) else {
         st.preview = None;
         super::clipboard::return_document_focus(ctx, st);
+        stop_shown_animation(st, actions);
         return;
     };
     if it.asset_type == 20 {
@@ -1038,13 +1076,6 @@ pub(super) fn preview(
         // The closed document gives the list that opened it its keyboard
         // back (LLToastAlertPanel restores the focus it saved).
         super::clipboard::return_document_focus(ctx, st);
-        if let Some((asset, local)) = st.playing {
-            actions.push(InvAction::Animation {
-                asset,
-                local,
-                start: false,
-            });
-        }
     }
 }
 
@@ -1104,6 +1135,7 @@ fn animation(
         st.animation_description = Some((it.id, it.desc.clone()));
         st.animation_details = true;
     }
+    st.animation_asset = Some(it.asset_id);
     let mut open = true;
     Floater::new(
         &format!("inventory_preview_{}_{}", st.ui_id, it.id),
@@ -1135,12 +1167,12 @@ fn animation(
             }
         });
         ui.horizontal(|ui| {
-            let playing = st.playing.filter(|(asset, _)| *asset == it.asset_id);
+            let playing = super::plays::playing(&st.plays, it.asset_id);
             for (local, label) in [
                 (false, aurora_i18n::tr!("ui-inventory-dialogs-play-for-everyone")),
                 (true, aurora_i18n::tr!("common-play-locally")),
             ] {
-                let same = playing.is_some_and(|(_, mode)| mode == local);
+                let same = playing.is_some_and(|play| play.local == local);
                 if ui
                     .add_enabled(
                         playing.is_none() || same,
@@ -1218,13 +1250,20 @@ fn animation(
         // The closed document gives the list that opened it its keyboard
         // back (LLToastAlertPanel restores the focus it saved).
         super::clipboard::return_document_focus(ctx, st);
-        if let Some((asset, local)) = st.playing.filter(|(asset, _)| *asset == it.asset_id) {
-            actions.push(InvAction::Animation {
-                asset,
-                local,
-                start: false,
-            });
-        }
+        stop_shown_animation(st, actions);
+    }
+}
+
+/// LLPreviewAnim::onClose: the window stops its own animation, and leaves
+/// those of the other windows playing.
+fn stop_shown_animation(st: &mut InventoryUi, actions: &mut Vec<InvAction>) {
+    let asset = st.animation_asset.take();
+    if let Some(play) = st.plays.iter().find(|play| Some(play.asset) == asset) {
+        actions.push(InvAction::Animation {
+            asset: play.asset,
+            local: play.local,
+            start: false,
+        });
     }
 }
 
@@ -2899,9 +2938,22 @@ mod tests {
             modifiers: Default::default(),
         };
         st.dialog = Some(EditDialog::Share(vec![no_transfer], vec![resident]));
+        let mut texts = Vec::new();
         for _ in 0..3 {
-            frame(&mut st, Vec::new());
+            texts = frame(&mut st, Vec::new()).0;
         }
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == aurora_i18n::tr!("inventory-give-transfer-required"))
+        );
+        let disabled_give = ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_share_give", st.ui_id))))
+            .expect("give button")
+            .center();
+        frame(&mut st, vec![egui::Event::PointerMoved(disabled_give), press(true, disabled_give)]);
+        let (_, actions) = frame(&mut st, vec![press(false, disabled_give)]);
+        assert!(actions.is_empty() && st.dialog.is_some(), "clicking cannot give the excluded item");
         let (_, actions) = frame(&mut st, vec![enter]);
         assert!(actions.is_empty() && st.dialog.is_some(), "nothing to give");
         // Escape

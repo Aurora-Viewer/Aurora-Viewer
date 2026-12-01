@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llprimitive/llmodel.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/gltfscenemanager.cpp
+//     Copyright (C) 2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llskinningutil.cpp
+//     Copyright (C) 2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The binary glTF 2.0 file (`.glb`) of a model. Aurora's own: the Legacy
 //! Viewer's Develop › GLTF › Save As (GLTFSceneManager::saveAs,
 //! indra/newview/gltfscenemanager.cpp) only saves the test scene hung on an
@@ -400,7 +423,21 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
             let mut list: Vec<usize> = Vec::new();
             let mut bind: Vec<[f32; 16]> = Vec::new();
             for (name, inverse) in skin.joint_names.iter().zip(&skin.inverse_bind) {
-                let mut node = joints.by_name[name];
+                // (joint_nodes made one for every skin name; a name it ever
+                // misses gets a node of its own rather than a panic that
+                // would stop the export, under the root so that it stays in
+                // the scene's tree)
+                let mut node = match joints.by_name.get(name) {
+                    Some(&node) => node,
+                    None => {
+                        nodes.push(json!({ "name": name }));
+                        let own = nodes.len() - 1;
+                        if let Some(children) = nodes[0]["children"].as_array_mut() {
+                            children.push(json!(own));
+                        }
+                        own
+                    }
+                };
                 if list.contains(&node) {
                     // a name and its alias both listed: glTF wants each joint
                     // once, so the second gets a node of its own on the first

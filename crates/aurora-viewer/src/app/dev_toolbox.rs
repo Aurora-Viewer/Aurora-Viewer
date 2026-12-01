@@ -441,6 +441,7 @@ impl App {
             }),
             "N2" => Some(self.region_text()),
             "J10" => Some(self.contacts_text()),
+            "N4" => Some(self.world.inventory_loading_report()),
             "L1" => Some(self.cursor_text(renderer)),
             "L2" => Some(self.worn_text()),
             "L3" => Some(warnings_text(20, &AssetIds::diagnostics(&self.world))),
@@ -698,10 +699,7 @@ impl App {
         );
         let (w, h) = renderer.size();
         let _ = writeln!(out, "Screen: {w}×{h} at {:.0} Hz", self.screen_rate.hz());
-        let aa = ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
-            .get(self.settings.antialiasing as usize)
-            .copied()
-            .unwrap_or("?");
+        let aa = super::about::aa_name(self.settings.antialiasing, renderer.dlss_drawing());
         let _ = writeln!(
             out,
             "Graphics: shadows {}, AA {aa}, draw distance {:.0} m, texture budget {} MB",

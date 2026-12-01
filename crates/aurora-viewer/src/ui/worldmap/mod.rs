@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llworldmapview.cpp,
+//   newview/llworldmapview.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World map floater (LLFloaterWorldMap + LLWorldMapView): map server tiles
 //! by mip level with coarser levels shown while the current one loads,
 //! region names and access, people, hubs, land for sale and events,
@@ -20,7 +37,7 @@ use crate::settings::{MapSettings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::place_details::Source;
-use crate::world::worldmap::{Track, access_label, location_label, teleport_command};
+use crate::world::worldmap::{SIM_ACCESS_NONE, SimInfo, Track, access_label, location_label, teleport_command};
 use aurora_net::{NetCommand, map_item};
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
@@ -72,9 +89,6 @@ pub struct WorldMapUi {
     zoom_pivot: Option<Vec2>,
     was_open: bool,
     focus_search: bool,
-    /// The next opening comes from a script (llMapDestination) without
-    /// BEACON_FOCUS_MAP: it must not take the keyboard.
-    opened_by_script: bool,
     tiles_complete: bool,
     search: String,
     selected: Option<(u32, u32)>,
@@ -106,7 +120,6 @@ impl Default for WorldMapUi {
             zoom_pivot: None,
             was_open: false,
             focus_search: false,
-            opened_by_script: false,
             tiles_complete: false,
             search: String::new(),
             selected: None,
@@ -151,10 +164,36 @@ struct MapInput {
 }
 
 impl WorldMapUi {
-    /// The map is about to open for a script (llMapDestination) without
-    /// BEACON_FOCUS_MAP: its search does not take the keyboard.
-    pub fn open_for_script(&mut self) {
-        self.opened_by_script = true;
+    /// How the map open last frame is shown again, read once per frame
+    /// drawn: true when a script without BEACON_FOCUS_MAP showed it last
+    /// (`widgets::show_floater_quietly`) and no show of the user's came
+    /// since the last frame (`widgets::take_floater_keyboard`).
+    /// A show by a button or a link (`widgets::show_floater`) puts the
+    /// keyboard in its search again, LLFloater::openFloater running
+    /// LLFloaterWorldMap::onOpen on every showInstance; so does an expand of
+    /// the minimized map by its toolbar button or Ctrl+M
+    /// (LLFloaterReg::toggleInstance opens a floater that is not shown).
+    /// Its title button only unminimizes (LLFloater::setMinimized) and takes
+    /// nothing. A minimized map hidden with the interface expands when the
+    /// interface comes back: a script's show waits with it, until a show by
+    /// the user replaces it. A script's show after the user's leaves the
+    /// keyboard that show gave the search (LLFloaterWorldMap::onOpen has
+    /// focused it already; setVisibleAndFrontmost(false) takes nothing back),
+    /// also while it waits for the map to draw.
+    fn take_show(&mut self, ctx: &egui::Context) -> bool {
+        let shown = widgets::take_floater_shown(ctx, "worldmap");
+        let users = widgets::take_floater_keyboard(ctx, "worldmap");
+        let expanding = widgets::floater_expand_asked(ctx, "worldmap") && widgets::floater_minimized(ctx, "worldmap");
+        let quiet = if expanding {
+            widgets::floater_shown_quietly(ctx, "worldmap")
+        } else {
+            widgets::take_floater_quiet(ctx, "worldmap")
+        };
+        let by_script = quiet && !users;
+        if self.was_open && (shown || expanding) {
+            self.focus_search |= !by_script;
+        }
+        by_script
     }
 
     /// AURORA_DEMO_MAP=search:<text>: the region search, as if typed.
@@ -211,19 +250,24 @@ impl WorldMapUi {
         if !*open {
             self.was_open = false;
             self.focus_search = false;
+            widgets::take_floater_quiet(ctx, "worldmap");
+            widgets::take_floater_shown(ctx, "worldmap");
+            widgets::take_floater_keyboard(ctx, "worldmap");
             return actions;
         }
+        let by_script = self.take_show(ctx);
         if !self.was_open {
             // LLFloaterWorldMap::onOpen: back on our position, items reloaded,
             // and the location editor takes the keyboard when the floater
             // opens focused: always for the user (toolbar, menus, Ctrl+M, "show
             // on map"), with BEACON_FOCUS_MAP for a script
             self.was_open = true;
-            self.focus_search = !std::mem::take(&mut self.opened_by_script);
+            self.focus_search = !by_script;
             self.pan = Vec2::ZERO;
             self.target_pan = Vec2::ZERO;
             self.zoom = (opts.world_scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
             self.target_zoom = self.zoom;
+            self.ov.reopen_card();
             world.map.reload_items(false);
         }
         self.focus(world, cam);
@@ -1091,21 +1135,11 @@ impl WorldMapUi {
                     c => world.map.push(c),
                 }
             }
-            let slurl = world.map.track.as_ref().and_then(|t| {
-                let ((sx, sy), s) = world.map.sim_at_global(t.x, t.y)?;
-                Some(crate::slurl::make(
-                    &s.name,
-                    glam::Vec3::new((t.x - sx as f64 * 256.0) as f32, (t.y - sy as f64 * 256.0) as f32, t.z),
-                ))
-            });
+            let slurl = self.current_slurl(world);
             if column_widget(ui, id("slurl"), |ui| {
-                ui.add_enabled(
-                    slurl.is_some() && !world.rlva.has("showloc"),
-                    egui::Button::new(aurora_i18n::tr!("common-copy-slurl")),
-                )
+                ui.add_enabled(slurl.is_some(), egui::Button::new(aurora_i18n::tr!("common-copy-slurl")))
             })
             .clicked()
-                && !world.rlva.has("showloc")
                 && let Some(u) = slurl
             {
                 ui.ctx().copy_text(u);
@@ -1165,6 +1199,74 @@ impl WorldMapUi {
         }
         self.center_on(world, cam, x, y);
     }
+
+    /// The SLURL of the map's current location: the tracked spot, or our own
+    /// position when nothing is tracked (LLFloaterWorldMap::updateLocation's
+    /// mSetToUserPosition, and the copy_slurl tool tip of
+    /// floater_world_map.xml). A landmark or a followed friend still being
+    /// resolved has no SLURL yet.
+    fn current_slurl(&self, world: &World) -> Option<String> {
+        if self.landmark.is_some() || world.map.avatar.is_some() {
+            world.map.track.as_ref().and_then(|t| map_slurl(world, Some(t)))
+        } else {
+            map_slurl(world, world.map.track.as_ref())
+        }
+    }
+}
+
+/// The SLURL of `track`, or of our own position when nothing is tracked.
+/// None under RLVa `@showloc`, or when no region is known yet.
+fn map_slurl(world: &World, track: Option<&Track>) -> Option<String> {
+    if world.rlva.has("showloc") {
+        return None;
+    }
+    let (x, y, z, region) = match track {
+        Some(t) => (t.x, t.y, t.z, world.map.sim_at_global(t.x, t.y).map(|(k, s)| (k, s.clone()))),
+        None => {
+            let (x, y, z, region) = own_place(world)?;
+            (x, y, z, Some(region))
+        }
+    };
+    // a tracked place is disabled until the map knows its region; our own
+    // position is already named from the connected region
+    let ((sx, sy), s) = region?;
+    let local = glam::Vec3::new((x - sx as f64 * 256.0) as f32, (y - sy as f64 * 256.0) as f32, z);
+    Some(crate::slurl::make(&s.name, local))
+}
+
+/// Our own position in global meters and the region it is in
+/// (LLFloaterWorldMap::updateLocation's mSetToUserPosition): the map's own
+/// region once it knows it, otherwise the connected region named from the
+/// world, so both layouts can show and copy it before the map metadata
+/// arrives. Difference from the Legacy Viewer, which takes the position once
+/// (mSetToUserPosition is cleared after the first updateLocation) and keeps
+/// that SLURL while we walk: here it follows our current position, like the
+/// copy_slurl tool tip ("Copies current location as SLurl").
+fn own_place(world: &World) -> Option<(f64, f64, f32, ((u32, u32), SimInfo))> {
+    let (ox, oy) = world.main_origin()?;
+    let p = world.agent.position;
+    let (x, y) = (ox as f64 + p.x as f64, oy as f64 + p.y as f64);
+    let region = match world.map.sim_at_global(x, y) {
+        Some((k, s)) => (k, s.clone()),
+        None => {
+            let name = world.region_name();
+            if name.is_empty() {
+                return None;
+            }
+            (
+                (ox / 256, oy / 256),
+                SimInfo {
+                    name,
+                    access: SIM_ACCESS_NONE,
+                    flags: 0,
+                    image: Uuid::nil(),
+                    size_x: 256,
+                    size_y: 256,
+                },
+            )
+        }
+    };
+    Some((x, y, p.z, region))
 }
 
 /// A region's label in the full-frame layout, at its bottom left: the
@@ -1622,6 +1724,29 @@ mod coordinate_tests {
         assert_eq!((t.x, t.y, t.z), (256600.0, 256700.0, 30.0));
         assert!(t.pending && !t.teleport);
     }
+
+    #[test]
+    fn the_slurl_without_a_beacon_is_our_own_position() {
+        let mut b = Bench::new();
+        let ours = b.map.current_slurl(&b.world).expect("our own SLURL");
+        assert!(ours.ends_with("Coordinate%20Region/32/48/70"), "{ours}");
+        b.world.map.track_location(256_100.0, 256_110.0, 90.0, false);
+        let tracked = b.map.current_slurl(&b.world).expect("the tracked place's SLURL");
+        assert!(tracked.ends_with("Coordinate%20Region/100/110/90"), "{tracked}");
+    }
+
+    #[test]
+    fn editing_only_the_height_of_our_own_position_sets_a_destination() {
+        let mut b = Bench::new();
+        // our own card: our position is the Bench's (32, 48, 70) in its
+        // region, and a height alone still commits all three fields
+        // (LLFloaterWorldMap::onCoordinatesCommit → trackURL)
+        b.map.commit_coordinates(&mut b.world, true, 256_032.0, 256_048.0, 90.0, false);
+        let t = b.world.map.track.as_ref().expect("the edited height becomes a destination");
+        assert_eq!((t.x, t.y, t.z), (256_032.0, 256_048.0, 90.0));
+        assert!(t.label.starts_with("Coordinate Region"), "{}", t.label);
+        assert!(b.world.map.take_commands().is_empty(), "editing coordinates does not teleport");
+    }
 }
 
 /// The side panel layout's region search.
@@ -1788,6 +1913,64 @@ mod size_tests {
     #[test]
     fn the_full_frame_layout_keeps_its_size() {
         assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("common-copy-slurl"));
+    }
+
+    /// With no place selected, both layouts still offer the SLURL of our own
+    /// position (LLFloaterWorldMap's mSetToUserPosition): the side panel's
+    /// button and the full-frame layout's place card.
+    #[test]
+    fn the_copy_slurl_button_copies_our_position_with_nothing_selected() {
+        let library = Arc::new(AvatarLibrary::load());
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut map = Map::new(&library);
+            map.world.map.clear_track();
+            map.world.agent.position = glam::Vec3::new(128.0, 128.0, 25.0);
+            map.world.map.apply_blocks(vec![aurora_net::MapBlock {
+                x: 1000,
+                y: 1000,
+                name: "Home Region".into(),
+                access: 13,
+                region_flags: 0,
+                water_height: 20,
+                agents: 0,
+                map_image_id: Uuid::nil(),
+                size_x: 256,
+                size_y: 256,
+            }]);
+            let mut frames = Frames::new();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&frames.ctx, 1.0);
+            crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+            let p = theme.palette();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(vec![], |ui| map.show(ui.ctx(), &p, style));
+            }
+            let label = aurora_i18n::tr!("common-copy-slurl");
+            let button = texts
+                .iter()
+                .find(|t| t.source == label)
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} is drawn"));
+            let pos = button.rect.center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let (_, out) = frames.run_with_output(vec![egui::Event::PointerMoved(pos), press(true), press(false)], |ui| {
+                map.show(ui.ctx(), &p, style)
+            });
+            let copied = out
+                .commands
+                .iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} copies"));
+            assert!(copied.ends_with("Home%20Region/128/128/25"), "{style:?}: {copied}");
+        }
     }
 
     /// The side panel layout in a window placed at (40, 40) with `size`,
@@ -2044,7 +2227,7 @@ mod focus_tests {
         for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
             let mut bench = Bench::new(style);
             // llMapDestination without BEACON_FOCUS_MAP
-            bench.map.open_for_script();
+            widgets::show_floater_quietly(&bench.ctx, "worldmap", &mut false);
             bench.frame(true, vec![]);
             assert!(
                 bench.ctx.memory(|memory| memory.focused().is_none()),
@@ -2058,7 +2241,7 @@ mod focus_tests {
     #[test]
     fn a_later_user_opening_takes_the_keyboard_again() {
         let mut bench = Bench::new(WorldMapStyle::Aurora);
-        bench.map.open_for_script();
+        widgets::show_floater_quietly(&bench.ctx, "worldmap", &mut false);
         bench.frame(true, vec![]);
         bench.frame(false, vec![]);
         bench.frame(true, vec![]);
@@ -2154,5 +2337,198 @@ mod privacy_tests {
             position: glam::Vec3::ZERO,
             message: command.into(),
         }));
+    }
+}
+
+#[cfg(test)]
+mod reshow_tests {
+    use super::*;
+
+    /// A show of the map already open, by a button or a link, puts the
+    /// keyboard in its search again (LLFloaterWorldMap::onOpen on every
+    /// show), once; a closed map leaves it to its opening.
+    #[test]
+    fn a_show_of_the_open_map_takes_the_keyboard_again() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi::default();
+        let mut open = false;
+        widgets::show_floater(&ctx, "worldmap", &mut open);
+        assert!(open);
+        assert!(!map.take_show(&ctx));
+        assert!(!map.focus_search, "a closed map takes it when it opens");
+        map.was_open = true;
+        widgets::show_floater(&ctx, "worldmap", &mut open);
+        assert!(!map.take_show(&ctx));
+        assert!(map.focus_search);
+        map.focus_search = false;
+        map.take_show(&ctx);
+        assert!(!map.focus_search, "one show, one focus");
+    }
+
+    /// A script without BEACON_FOCUS_MAP shows the open map without moving
+    /// the keyboard.
+    #[test]
+    fn a_script_show_of_the_open_map_leaves_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        let mut open = true;
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx));
+        assert!(!map.focus_search);
+        assert!(!map.take_show(&ctx), "nothing waits: the map was not minimized");
+    }
+
+    /// A minimized map expanded by its toolbar button takes the keyboard;
+    /// not by its title button, which asks no expand.
+    #[test]
+    fn a_minimized_map_expanded_by_its_button_takes_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        widgets::minimize_floater(&ctx, "worldmap");
+        map.take_show(&ctx);
+        assert!(!map.focus_search, "no expand asked: the title button");
+        let mut open = true;
+        widgets::toggle_floater(&ctx, "worldmap", &mut open);
+        assert!(open);
+        map.take_show(&ctx);
+        assert!(map.focus_search);
+    }
+
+    /// A script without BEACON_FOCUS_MAP shows the minimized map while the
+    /// interface is hidden: the expand waits for the interface, and the
+    /// keyboard stays out of the search on every frame until it is drawn.
+    #[test]
+    fn a_script_expand_waiting_for_the_interface_leaves_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        widgets::minimize_floater(&ctx, "worldmap");
+        let mut open = true;
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx));
+        assert!(map.take_show(&ctx), "the expand still waits");
+        assert!(!map.focus_search);
+        // the floater, drawn again, applies the expand
+        widgets::cancel_expand(&ctx, "worldmap");
+        map.take_show(&ctx);
+        assert!(!map.take_show(&ctx), "nothing waits any more");
+        assert!(!map.focus_search);
+    }
+
+    /// A show that may take the keyboard after a script's quiet one, while
+    /// the minimized map waits for the hidden interface: the newer one wins
+    /// (Ctrl+M, Show on map, llMapDestination with BEACON_FOCUS_MAP).
+    #[test]
+    fn a_later_show_replaces_a_waiting_script_show() {
+        type Show = fn(&egui::Context, &str, &mut bool);
+        let shows: [(&str, Show); 2] = [("toggle", widgets::toggle_floater), ("show", widgets::show_floater)];
+        for (name, show) in shows {
+            let ctx = egui::Context::default();
+            let mut map = WorldMapUi {
+                was_open: true,
+                ..WorldMapUi::default()
+            };
+            widgets::minimize_floater(&ctx, "worldmap");
+            let mut open = true;
+            widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+            show(&ctx, "worldmap", &mut open);
+            assert!(open, "{name}");
+            assert!(!map.take_show(&ctx), "{name}");
+            assert!(map.focus_search, "{name}: its search takes the keyboard");
+        }
+    }
+
+    /// A script's quiet show of the open map leaves nothing behind for the
+    /// next show by the user, the map minimized or not.
+    #[test]
+    fn a_show_after_a_script_expand_takes_the_keyboard() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        widgets::minimize_floater(&ctx, "worldmap");
+        let mut open = true;
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx));
+        // the floater, drawn, applies the expand
+        widgets::cancel_expand(&ctx, "worldmap");
+        widgets::show_floater(&ctx, "worldmap", &mut open);
+        assert!(!map.take_show(&ctx));
+        assert!(map.focus_search);
+    }
+
+    /// The user's show of the minimized map waiting for a hidden interface
+    /// keeps the keyboard it gave the search when a script without
+    /// BEACON_FOCUS_MAP shows the map after it: onOpen focused the search
+    /// at once, and the script's show takes nothing back.
+    #[test]
+    fn a_script_show_after_the_users_leaves_the_search_its_keyboard() {
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        widgets::minimize_floater(&ctx, "worldmap");
+        let mut open = true;
+        widgets::show_floater(&ctx, "worldmap", &mut open);
+        assert!(!map.take_show(&ctx));
+        assert!(map.focus_search);
+        // a later frame, the map still minimized (its expand not yet drawn)
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx));
+        assert!(map.focus_search, "the user's show keeps its keyboard");
+    }
+
+    /// The user's show and a script's quiet show before the map draws (a
+    /// button drawn after the map, the script's message read before it):
+    /// the search has the keyboard the user's show gave it, the map open
+    /// or not.
+    #[test]
+    fn a_script_show_in_the_same_frame_leaves_the_users_keyboard() {
+        // (open, minimized: the map waits for a hidden interface)
+        for (was_open, minimized) in [(true, false), (true, true), (false, false)] {
+            let ctx = egui::Context::default();
+            let mut map = WorldMapUi {
+                was_open,
+                ..WorldMapUi::default()
+            };
+            if minimized {
+                widgets::minimize_floater(&ctx, "worldmap");
+            }
+            let mut open = was_open;
+            widgets::show_floater(&ctx, "worldmap", &mut open);
+            widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+            assert!(!map.take_show(&ctx), "open: {was_open}, minimized: {minimized}");
+            if was_open {
+                assert!(map.focus_search, "minimized: {minimized}: the user's show keeps its keyboard");
+            }
+        }
+        // closed by its toggle, then shown by a script before it draws: quiet
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi::default();
+        let mut open = true;
+        widgets::toggle_floater(&ctx, "worldmap", &mut open);
+        assert!(!open);
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx), "the close gave no keyboard");
+        // the script's show alone still takes nothing
+        let ctx = egui::Context::default();
+        let mut map = WorldMapUi {
+            was_open: true,
+            ..WorldMapUi::default()
+        };
+        let mut open = true;
+        widgets::show_floater_quietly(&ctx, "worldmap", &mut open);
+        assert!(map.take_show(&ctx));
+        assert!(!map.focus_search);
     }
 }

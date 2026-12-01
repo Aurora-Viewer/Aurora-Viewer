@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentui.cpp, newview/llagentui.h,
+//   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
+//   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
+//   newview/llfloaterperms.h, newview/llfloatersnapshot.cpp,
+//   newview/llfloatersnapshot.h, newview/llinventorypanel.cpp,
+//   newview/llinventorypanel.h, newview/llpanelsnapshotinventory.cpp,
+//   newview/llpanelsnapshotpostcard.cpp, newview/llpanelsnapshotprofile.cpp,
+//   newview/llpostcard.cpp, newview/llpostcard.h,
+//   newview/llsnapshotlivepreview.cpp, newview/llsnapshotlivepreview.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h, newview/llviewermenufile.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/commands.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos in the app (LLFloaterSnapshot, LLSnapshotLivePreview,
 //! LLViewerWindow::rawSnapshot / saveImageLocal, indra/newview, originally
 //! LGPL 2.1): a photo is a job of one or more frames drawn offscreen at its
@@ -1503,6 +1531,12 @@ impl App {
             || self.capture_360.busy()
     }
 
+    /// A photo is being drawn in parts, waits between them included
+    /// (`FrameParams::photo_job`).
+    pub(super) fn photo_job_open(&self) -> bool {
+        self.snapshots.job.is_some()
+    }
+
     /// Any photo work that still owns the renderer's snapshot slot: a
     /// part or a preview drawn or awaited, a request out, an answer not yet
     /// taken (a 360° capture waits for all of it).
@@ -1669,7 +1703,7 @@ impl App {
                 self.world.inventory.add_items(vec![item]);
                 // the inventory shows the new photo (upload_done_callback,
                 // openInventoryPanelAndSetSelection)
-                self.panels.inventory = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 self.inventory_ui.show_original(&self.world.inventory, id);
                 self.snapshots.message = Some((aurora_i18n::tr!("photo-uploaded").to_owned(), false));
                 self.snapshots.message_item = Some(id);
@@ -2033,7 +2067,9 @@ impl App {
                     self.settings.save();
                 }
             }
-            Action::PersonalLighting => self.panels.personal_lighting = true,
+            Action::PersonalLighting => {
+                crate::ui::widgets::open_floater(&self.egui_ctx, "personal_lighting", &mut self.panels.personal_lighting)
+            }
             Action::KeepLight => self.keep_photo_light(),
             Action::Controls => {
                 if !self.panels.camera_controls && !self.panels.movement_controls {
@@ -2045,7 +2081,7 @@ impl App {
             }
             Action::ShowItem => {
                 if let Some(id) = self.snapshots.message_item {
-                    self.panels.inventory = true;
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                     self.inventory_ui.show_original(&self.world.inventory, id);
                 }
             }
@@ -2873,7 +2909,7 @@ LUT_3D_SIZE {n}
         use crate::camera::free::{CLEARANCE, collide};
         let (world, scene) = (&self.world, &self.scene);
         let moved = collide(from, delta, |at, dir, length| {
-            let (hit, _) = scene.selection_pick(world, Some((at, dir)), None, true, false, length);
+            let hit = scene.photo_probe(world, (at, dir), length);
             let mut room = hit.map_or(length, |p| (p - at).dot(dir).clamp(0.0, length));
             if dir.z < 0.0
                 && let Some(land) = world.ground_height(at)
@@ -3167,6 +3203,7 @@ LUT_3D_SIZE {n}
             max_samples: renderer.msaa_supported().iter().copied().filter(|&n| n <= 8).max().unwrap_or(1),
             // (the renderer's measure, else the photo plan's fallback)
             target_bytes: snapshot::pass_bytes_per_pixel(self.snapshots.target_bytes, samples) - snapshot::PASS_OUTPUT_BYTES,
+            wide_normals: self.settings.normals_high(),
         };
         let memory = self.photo_memory(renderer);
         snapshot::quality::plan(memory, user, screen, current, may_raise)

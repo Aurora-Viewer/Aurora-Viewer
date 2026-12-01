@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmoveview.cpp, newview/llmoveview.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The floating Stand / Stop flying / Flycam buttons in the app
 //! (`ui/stand_fly.rs`, LLPanelStandStopFlying): what a frame shows and what
 //! each click does, with the same commands as the menus and the toolbar.
@@ -81,8 +96,7 @@ impl App {
             // RLVa restrictions arriving once seated / flying
             (300, "locked" | "fly-rlva") => {
                 // the global opt-in, for this run only (the demo never saves)
-                self.settings.rlva_enabled = true;
-                self.world.rlva_configure(true);
+                self.rlva_demo_switch(true);
                 self.world.rlva_console_input(if mode == "locked" { "@unsit=n" } else { "@fly=n" });
             }
             (480, "stand") => self.stand_fly_action(Action::Stand),

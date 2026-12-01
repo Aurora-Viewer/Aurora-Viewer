@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, llwindow/llwindow.cpp, llwindow/llwindow.h,
+//   llwindow/llwindowmacosx.cpp, llwindow/llwindowmacosx.h,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h,
+//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The mouse pointer hidden while a text field takes typing, shown again when
 //! the mouse moves. Port of `LLWindow::hideCursorUntilMouseMove`, called by
 //! `LLLineEditor` and `LLTextEditor` when a key adds characters

@@ -8,6 +8,21 @@ template and fills it in on GitHub. "Copy trace" and "Open report folder",
 in the crash window, give the full technical details, to review before
 sharing them (the full trace may contain personal paths).
 
+## Fake fixes in the comments
+
+**The team never hands out a fix or a tool as a download.** A test build
+only ever comes from a
+[release page of the repository](https://github.com/Aurora-Viewer/Aurora-Viewer/releases),
+named on the issue by a team member (the "Member" badge beside their name).
+A comment that offers a file to download as a "fix" or a "diagnostic tool"
+(a zip on a file-sharing site, a chat attachment, a shortened link), above
+all from an account you do not know, is malware: do not open it, and ask on
+the issue when in doubt. If you ran it: delete it, run a full scan with
+your antivirus and change the passwords saved on that PC. The Issue lure
+guard workflow hides such comments when a new account writes them and warns
+the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
+catch everything.
+
 ## Crash reports
 
 After a crash, "Send a crash report" in the standalone window shows the
@@ -74,16 +89,29 @@ What each part tells the one who fixes it:
   panic's stack.
 - **Exit code**, when the watcher saw the end, with its usual meaning:
   `0x00000001` is what Task Manager's End task gives (often after a
-  freeze), `0xC0000409` a fast fail (abort, out of memory), `0xC00000FD`
-  a stack overflow.
+  freeze), `0xCFFFFFFF` that Windows ended a viewer it judged not
+  responding (the "Close the program" of a window marked "Not
+  responding"), `0xC0000409` a fast fail (abort, out of memory),
+  `0xC00000FD` a stack overflow.
 - **End of session**, when the watcher did not see it (it stopped with the
   viewer): the duration then comes from the last sign of life (`alive.txt`,
   every 5 s), and a Windows start right after it says the system went down
   (system crash, power loss). A shutdown or restart of Windows itself is
   heard by the watcher and never reported. On Linux, a viewer stopped by
   SIGTERM, SIGHUP or SIGINT (log out, shutdown, a closed terminal, Ctrl+C)
-  is not reported either.
+  is not reported either. Nor is a new version that an update's helper
+  ended before its first frame and rolled back, the previous version
+  coming back with its "did not complete" notice; a rollback that could
+  not restore the previous version is still reported.
 - **Window**: answering until the end, or not answering for the last N s.
+  A window that came out of a freeze in the last 60 s reads "answering
+  again M s before the end, after not answering for about N s": Windows
+  may still end a window it took for hung after it answers again (exit
+  code `0xCFFFFFFF`), and without it the report would say it answered
+  until the end. The end is when the watcher saw the viewer stop; with no
+  watcher (Linux) it is the viewer's last note, written every 5 s, so M
+  can read up to 5 s low (0 for a session ended within 5 s of the window
+  answering again).
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
@@ -105,6 +133,12 @@ What each part tells the one who fixes it:
   to) and the card was lost again, each later loss in the same words,
   numbered (`loss 2: …`). "nothing submitted yet (lost while starting)"
   there is a recovery whose new device was lost before its first frame.
+- **Open files at the loss** (Linux): how many files the viewer had open
+  when the card was lost, against its open-file limit, and what held them
+  (`812 of 1024 (sockets 690, sync files 3, files 119)`). At the limit,
+  Mesa reports the descriptor it could not get as "out of memory" and the
+  card is lost, so the row tells that apart from video memory that ran out
+  (#2970). Counts only, never a file name.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came

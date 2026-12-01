@@ -59,7 +59,7 @@ pub fn materials() -> Vec<(Uuid, aurora_assets::material::PbrMaterial)> {
     vec![(OUR_MATERIAL, steel), (BOUGHT_MATERIAL, gold)]
 }
 
-/// `AURORA_DEMO_OBJECT_EXPORT=collada|obj`: the window opened in that
+/// `AURORA_DEMO_OBJECT_EXPORT=collada|obj|gltf`: the window opened in that
 /// format on the lamp.
 pub fn mode() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();

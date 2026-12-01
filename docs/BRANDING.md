@@ -147,7 +147,12 @@ dragging a handle switch to `violet_light`, like any selection.
 - **Name plate.** The tag above an avatar (`ui/nameplate.rs`) is the
   **only exception** to the almost square corners: a glass plate with fully
   rounded ends. It is not a precedent: nothing else in the interface is
-  rounder, but for the residents' pictures (below).
+  rounder, but for the residents' pictures and the payment card (below).
+- **Payment card.** The card of the Pay window's contactless terminal
+  (`ui/pay/terminal.rs`) and the place it is held on have the corners of a
+  payment card: the drawing of a thing, like a picture, not a surface of
+  the interface. The card is black under every skin, its colours declared
+  as content to the theme guard. The human's choice of 2026-11-28.
 - **Residents' pictures.** The profile pictures of the residents are round:
   on the name plates, and in the Conversations window (bubbles, head of a
   conversation, list), drawn by `widgets::avatar_disc`, with their status
@@ -261,9 +266,10 @@ dragging a handle switch to `violet_light`, like any selection.
   only for code-like text (script editor, UUIDs, keys, colour codes, URLs,
   paths, versions), and an arrow or a caret is a Tabler icon, never a
   character (`widgets::disclosure_caret`, `sort_caret`). The characters they lack
-  (display names and messages in Georgian, Japanese, Arabic, mathematical
-  letters…) are drawn with the system fonts, which are never chosen for a
-  text of the interface itself.
+  (display names and messages in small capitals, Georgian, Japanese, Arabic,
+  mathematical letters…) are drawn first by the embedded Noto Sans, on every
+  system, then by the system fonts, which are never chosen for a text of the
+  interface itself.
 - **Text size.** Preferences › Fonts and the skin's font scale apply to all
   font faces, including explicit rich text, painter fonts and monospace.
   Keep font sizes in unscaled points; shaping supplies the scaled advances
@@ -311,6 +317,10 @@ its mane made of aurora ribbons, in a circle. Its colours: violet `#8B5CF6`
 and indigo `#4F46E5` for the head, turquoise `#5EEAD4` and a deeper
 turquoise `#56CAA9` for the ribbons. Do not distort it, recolour it or add
 an effect to it; the one-colour versions above are the only recolourings.
+One exception, the human's choice of 2026-11-28: the wolf engraved in the
+payment card of the Pay window (`ui/pay/terminal.rs`) is the white
+silhouette under a dark tint, tone on tone, and a band of light crosses it
+as the card moves to the reader. It is not a precedent.
 
 ## README buttons
 
@@ -365,6 +375,27 @@ hand-drawn in the Tabler filled style as `luau.svg` (and `luau-link.svg` for
 shortcuts), because Tabler has none. It is tinted like the other script
 icons (`teal`): only the shape tells an SLua script from an LSL one. It is
 the one hand-drawn icon allowed next to Tabler (decision on PR #2802).
+
+**Exception: four clothing icons** (the team's decision on PR #4171).
+Exactly these four files are hand-drawn:
+`assets/icons/aurora/clothing/pants.svg`, `skirt.svg`, `underpants.svg` and
+`undershirt.svg`. They are not a precedent for more drawn icons. Tabler has
+no pants, skirt, underpants or undershirt; until now they borrowed `walk`,
+`woman-filled`, `diaper` and `shirt-sport`. Zakka drew them for Aurora in
+the Tabler filled style (read through
+`ui/inventory/category.rs`'s `CLOTHING_DRAWINGS`; their link icons are made
+by `scripts/generate-inventory-icons.py`). They are tinted like the other
+clothing (`rose`). Zakka dedicated them to the public domain under
+CC0 1.0 (NOTICE.md, Bundled assets).
+
+**System folder icons are Tabler combined, not drawn.** Each system folder
+(Textures, Sounds… Settings, Materials) is Tabler's `folder-filled` /
+`folder-open-filled` with its category's Tabler symbol cut out of the
+middle, written by `scripts/generate-inventory-icons.py` into
+`assets/icons/aurora/folders/` (and the link corner of the hand-made links
+added for shortcuts). The symbols are those of the items
+(`ui/inventory/category.rs`): change a symbol there and in the script, then
+run it again.
 
 **The controller pictograms are text, not icons.** Preferences › Controls ›
 Game Controls draws each controller input (face buttons, D-pad, sticks,

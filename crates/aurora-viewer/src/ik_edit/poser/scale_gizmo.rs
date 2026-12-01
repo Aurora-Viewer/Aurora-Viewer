@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llmanipscale.cpp, newview/llmanipscale.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Joint-local scale handles: axis cubes and a central uniform-scale cube.
 //! Like LLManipScale, handle sizes stay constant on screen; only pose channels change.
 use super::*;
@@ -182,7 +197,7 @@ impl Editor {
         let pose = Arc::make_mut(&mut session.pose);
         pose.scales[bone] = scale;
         pose.locks.remove(&bone);
-        together::follow(rig, &before, pose, bone, &followers, together::Change::Scale);
+        together::follow(rig, &before, pose, bone, &followers, together::Change::Scale, false);
         if self.symmetry {
             for changed in std::iter::once(bone).chain(followers.iter().copied()) {
                 if let Some(other) = self.mirrors.counterpart(changed)

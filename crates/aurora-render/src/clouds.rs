@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cloudsF.glsl
+//     Copyright (C) 2005, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Volumetric clouds: a sky-attached layer raymarched in compute and
 //! composited into the sky pass (shaders/clouds.wgsl), an Aurora choice
 //! beside the Legacy Viewer's flat cloud layer (the Legacy path is the one
@@ -467,7 +478,7 @@ pub(crate) struct Clouds {
     prev_camera_km: [f64; 2],
     frame: u32,
     layout: wgpu::BindGroupLayout,
-    composite: Vec<((u32, bool), wgpu::RenderPipeline)>,
+    composite: Vec<((u32, Option<wgpu::TextureFormat>, bool), wgpu::RenderPipeline)>,
     composite_group: Option<wgpu::BindGroup>,
 }
 
@@ -953,18 +964,19 @@ impl Clouds {
         }
     }
 
-    /// Makes the composite pipeline for the scene pass's sample count and
-    /// G-buffer, if not made yet: before the pass begins.
+    /// Makes the composite pipeline for the scene pass's sample count,
+    /// G-buffer (`gbuf`: its format) and base colour (Ray Reconstruction's),
+    /// if not made yet: before the pass begins.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
         samples: u32,
-        gbuf: bool,
+        gbuf: Option<wgpu::TextureFormat>,
+        albedo: bool,
         color: wgpu::TextureFormat,
-        gbuf_format: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
     ) {
-        if self.composite.iter().any(|(k, _)| *k == (samples, gbuf)) {
+        if self.composite.iter().any(|(k, _)| *k == (samples, gbuf, albedo)) {
             return;
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -987,12 +999,19 @@ impl Clouds {
             blend: Some(blend),
             write_mask: wgpu::ColorWrites::COLOR,
         })];
-        if gbuf {
+        if let Some(format) = gbuf {
             targets.push(Some(wgpu::ColorTargetState {
-                format: gbuf_format,
+                format,
                 blend: None,
                 write_mask: wgpu::ColorWrites::empty(),
             }));
+            if albedo {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format: crate::renderer::ALBEDO_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                }));
+            }
         }
         let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("clouds composite"),
@@ -1018,20 +1037,21 @@ impl Clouds {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &self.module,
-                entry_point: Some(if gbuf { "fs_clouds_g" } else { "fs_clouds" }),
+                entry_point: Some(if gbuf.is_some() { "fs_clouds_g" } else { "fs_clouds" }),
                 compilation_options: Default::default(),
                 targets: &targets,
             }),
             multiview_mask: None,
             cache: None,
         });
-        self.composite.push(((samples, gbuf), pipeline));
+        self.composite.push(((samples, gbuf, albedo), pipeline));
     }
 
     /// Draws the clouds over the sky in scene pass A, if [`Self::encode`]
     /// made them this frame. `prepare` has been called for these `samples`.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: bool) {
-        let (Some(group), Some((_, pipeline))) = (&self.composite_group, self.composite.iter().find(|(k, _)| *k == (samples, gbuf))) else {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: Option<wgpu::TextureFormat>, albedo: bool) {
+        let key = (samples, gbuf, albedo);
+        let (Some(group), Some((_, pipeline))) = (&self.composite_group, self.composite.iter().find(|(k, _)| *k == key)) else {
             return;
         };
         pass.set_pipeline(pipeline);

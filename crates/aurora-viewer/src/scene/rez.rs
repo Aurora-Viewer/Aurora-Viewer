@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The rez effect (Preferences › Aurora, "Rez effect"): nothing shows grey
 //! while it loads. A face whose texture has not come (its slot still points
 //! at the grey placeholder) is drawn as a glowing grid by the shader itself
@@ -1160,10 +1172,11 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
-            // the animation editor's mirror of us is a copy made of what is
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // a copy made of what is
             // already on the screen: no arrival grid or line over it (nor
             // over what it wears, which comes with it)
-            if world.is_mirror(&o.full_id) && !rez.avatars_seen.contains_key(&o.full_id) {
+            if world.is_local_copy(&o.full_id) && !rez.avatars_seen.contains_key(&o.full_id) {
                 rez.avatars_seen.insert(o.full_id, (now, look));
                 continue;
             }

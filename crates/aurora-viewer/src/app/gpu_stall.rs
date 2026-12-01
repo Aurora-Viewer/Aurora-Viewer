@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llwatchdog.cpp, llcommon/llwatchdog.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! When the graphics card stops finishing frames: the renderer no longer
 //! waits for it on the main thread (aurora-render, `Renderer::stalled_for`),
 //! so the window keeps answering, the world and the sound go on. Nothing
@@ -70,6 +81,10 @@ impl App {
         let now = Instant::now();
         // a VR session is not recovered yet (TASKS.md): it closes as before
         let recovers = super::gpu_recovery::enabled(self.settings.gpu_recovery) && !renderer.vr_engaged();
+        // once per loss, whether it is recovered or closes the viewer
+        if renderer.device_lost() && !self.gpu_stall.lost {
+            crate::crash::open_files_at_loss();
+        }
         if renderer.device_lost() && recovers && !self.gpu_stall.lost {
             crate::crash::gpu_loss_snapshot();
             use super::gpu_recovery::LossStep;

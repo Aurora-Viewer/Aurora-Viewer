@@ -13,6 +13,12 @@ name: PR description
 # code: the script reads the description through the API, and the text
 # never reaches a command line. Pull requests that change the check run its
 # fixture tests (pull_request, read-only).
+#
+# From 2026-12-02 GitHub blocks pull_request_target by default on public
+# repositories. An Actions policy of the repository allows it for this
+# workflow (Settings > Actions > Policies; HUMANS.md "Actions policy"). The
+# policy is an allow-list: only the four events below start this workflow,
+# and an event added here does not until an admin adds it to the policy.
 on:
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review]
