@@ -3663,6 +3663,10 @@ impl World {
                 if hidden > 0 {
                     log::info!("invisible: hidden again from {hidden} friend(s) the login still showed us to");
                 }
+                let given = self.status.resume_give_back(&mut self.social, &mut self.groups.out);
+                if given > 0 {
+                    log::info!("invisible: online right given back again to {given} friend(s) the login still showed hidden");
+                }
                 self.social_history = social_history::History::load(
                     &crate::settings::accounts_dir(),
                     l.agent_id,
@@ -5295,6 +5299,8 @@ impl World {
                 // LLAvatarTracker::processChange
                 for (related, r) in rights {
                     if agent == self.agent_id {
+                        // what the server holds, whether shown or not
+                        self.status.rights_confirmed(related, r);
                         // the answer to our grant: see friend_rights
                         let shown = match self.social.rights_sync.answered(related, r) {
                             friend_rights::Answer::Show(r) => Some(r),

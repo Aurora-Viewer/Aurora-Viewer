@@ -12,9 +12,11 @@
 //! newest choice is kept and shown, answers that are not the latest no
 //! longer overwrite it, and the newest choice leaves once the server has
 //! answered. The Legacy Viewer has no timeout; one covers an answer that
-//! never comes, so a lost reply cannot hold the friend's changes forever.
+//! never comes, so a lost reply cannot hold the friend's changes forever,
+//! and a grant left with no answer at all is sent once more (a lost hide
+//! would otherwise show us online under Invisible until the next login).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -32,6 +34,8 @@ struct Pending {
     /// The last answer that did not match `sent`: what the server holds,
     /// shown if the grant's own answer never comes.
     other_answer: Option<i32>,
+    /// This grant is already the second try of an unanswered one.
+    retried: bool,
 }
 
 /// What the world does with a ChangeUserRights answer about a friend.
@@ -48,6 +52,8 @@ pub enum Answer {
 #[derive(Debug, Default)]
 pub struct RightsSync {
     pending: HashMap<Uuid, Pending>,
+    /// Friends whose next grant is the second try of an unanswered one.
+    retry: HashSet<Uuid>,
 }
 
 impl RightsSync {
@@ -61,6 +67,7 @@ impl RightsSync {
                 false
             }
             _ => {
+                let retried = self.retry.remove(&friend);
                 self.pending.insert(
                     friend,
                     Pending {
@@ -68,6 +75,7 @@ impl RightsSync {
                         at: now,
                         wanted: None,
                         other_answer: None,
+                        retried,
                     },
                 );
                 true
@@ -93,14 +101,15 @@ impl RightsSync {
         }
     }
 
-    /// Grants whose answer never came: the friend's newest choice to send
-    /// (`Answer::Send`), or what the server last said to show
-    /// (`Answer::Show`).
+    /// Grants whose answer never came: the friend's newest choice to send,
+    /// or the grant itself once more (`Answer::Send`); after a second try
+    /// with no answer, what the server last said to show (`Answer::Show`).
     pub fn expired(&mut self, now: Instant) -> Vec<(Uuid, Answer)> {
         if self.pending.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
+        let retry = &mut self.retry;
         self.pending.retain(|id, p| {
             if now.duration_since(p.at) < ANSWER_TIMEOUT {
                 return true;
@@ -108,6 +117,10 @@ impl RightsSync {
             log::warn!("friend rights: no answer to the grant for {id} after {ANSWER_TIMEOUT:?}");
             match (p.wanted, p.other_answer) {
                 (Some(w), _) => out.push((*id, Answer::Send(w))),
+                (None, _) if !p.retried => {
+                    retry.insert(*id);
+                    out.push((*id, Answer::Send(p.sent)));
+                }
                 (None, Some(a)) => out.push((*id, Answer::Show(a))),
                 (None, None) => {}
             }
@@ -123,12 +136,14 @@ impl RightsSync {
     pub fn take_waiting(&mut self) -> Vec<(Uuid, i32)> {
         let out = self.pending.iter().filter_map(|(id, p)| p.wanted.map(|w| (*id, w))).collect();
         self.pending.clear();
+        self.retry.clear();
         out
     }
 
     /// The friendship ended: nothing waits for them any more.
     pub fn forget(&mut self, friend: &Uuid) {
         self.pending.remove(friend);
+        self.retry.remove(friend);
     }
 
     /// A grant waits for its answer.
@@ -213,15 +228,36 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_answer_with_nothing_newer_shows_what_the_server_said() {
+    fn a_lost_answer_with_nothing_newer_sends_the_grant_once_more() {
         let mut s = RightsSync::default();
         let t = Instant::now();
+        let later = t + ANSWER_TIMEOUT;
+        assert!(s.send(id(1), 0, t));
+        assert_eq!(s.expired(later), vec![(id(1), Answer::Send(0))]);
+        // the second try leaves through the gate, and is answered
+        assert!(s.send(id(1), 0, later));
+        assert_eq!(s.answered(id(1), 0), Answer::Show(0));
+        // a later grant is a first try again
+        assert!(s.send(id(1), 1, later));
+        assert_eq!(s.expired(later + ANSWER_TIMEOUT), vec![(id(1), Answer::Send(1))]);
+    }
+
+    #[test]
+    fn a_second_try_with_no_answer_shows_what_the_server_said_and_stops() {
+        let mut s = RightsSync::default();
+        let t = Instant::now();
+        let later = t + ANSWER_TIMEOUT;
         assert!(s.send(id(1), 3, t));
         assert_eq!(s.answered(id(1), 2), Answer::Keep);
-        assert_eq!(s.expired(t + ANSWER_TIMEOUT), vec![(id(1), Answer::Show(2))]);
-        // a lone lost answer leaves the choice shown as it is
+        assert_eq!(s.expired(later), vec![(id(1), Answer::Send(3))]);
+        assert!(s.send(id(1), 3, later));
+        assert_eq!(s.expired(later + ANSWER_TIMEOUT), Vec::new());
+        // with no answer at all either, the second try is the last
         assert!(s.send(id(2), 1, t));
-        assert!(s.expired(t + ANSWER_TIMEOUT).is_empty());
+        assert_eq!(s.expired(later), vec![(id(2), Answer::Send(1))]);
+        assert!(s.send(id(2), 1, later));
+        assert!(s.expired(later + ANSWER_TIMEOUT).is_empty());
+        assert!(!s.waiting(&id(2)));
     }
 
     #[test]
