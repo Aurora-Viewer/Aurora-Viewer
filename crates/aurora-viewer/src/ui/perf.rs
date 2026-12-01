@@ -77,14 +77,16 @@ fn fps_of(ms: f32) -> f32 {
     1000.0 / ms.max(0.1)
 }
 
-/// The frames shown and drawn a second while DLSS frame generation shows
-/// frames (shown, drawn), else None: the top bar counts the shown ones,
-/// the Resource monitor the drawn ones beside the shown.
+/// The frames shown and drawn a second while DLSS or FSR frame generation
+/// shows frames (shown, drawn), else None: the top bar counts the shown
+/// ones, the Resource monitor the drawn ones beside the shown. The two
+/// never run together (DLSS's needs DLSS, FSR's TAA or FSR).
 pub(crate) fn fg_rates() -> Option<(f32, f32)> {
     use aurora_render::DlssFgShown as S;
     let fg = aurora_render::dlss_fg_status();
     (matches!(fg.shown, S::Presenter | S::TwoPresents(_) | S::Streamline(None)) && fg.shown_fps > 0.0)
         .then_some((fg.shown_fps, fg.drawn_fps))
+        .or_else(aurora_render::fsr_fg_rates)
 }
 
 /// Frame generation's tag, "FG" on the colour of the rate it follows, laid out
@@ -115,7 +117,12 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
-    resp.on_hover_text(aurora_i18n::tr!("fg-tag-tip"))
+    // (FSR's frame generation when it is the one that runs)
+    resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
+        aurora_i18n::tr!("fg-tag-tip-fsr")
+    } else {
+        aurora_i18n::tr!("fg-tag-tip")
+    })
 }
 
 /// Top of the graph scale (images/s) for these frames: above the fast

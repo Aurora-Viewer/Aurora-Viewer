@@ -780,6 +780,9 @@ pub struct World {
     omnifilter_urls: Vec<String>,
     pub anti_spam: anti_spam::Registry,
     pub teleporting: bool,
+    /// A teleport began or moved on since the app last asked
+    /// (`teleport_moved`, `take_teleport_began`).
+    teleport_began: bool,
     /// Since when a teleport to another region waits for that region's
     /// lists of our animations (`OWN_ANIMATIONS_WAIT` at most): the AO does
     /// not act on the list of the region left (`awaiting_own_animations`).
@@ -1318,6 +1321,7 @@ impl World {
             demo_outfit_region: false,
             avatar_lib,
             teleporting: false,
+            teleport_began: false,
             tp_show_progress: false,
             tp_progress: 0.0,
             tp_status: String::new(),
@@ -1903,6 +1907,25 @@ impl World {
         std::mem::take(&mut self.origin_shift)
     }
 
+    /// A teleport began or moved to its next step (LLAgent::setTeleportState,
+    /// indra/newview/llagent.cpp, originally LGPL 2.1, with a state past
+    /// TELEPORT_NONE, local teleports included). Firestorm hides the photo
+    /// window there while FreezeTime is on, which thaws the world: the
+    /// photo mode's frozen world ends at the next frame
+    /// (`take_teleport_began`), so we never arrive frozen, our avatar held
+    /// where it left.
+    fn teleport_moved(&mut self) {
+        self.teleporting = true;
+        self.teleport_began = true;
+    }
+
+    /// Whether a teleport began or moved on since last asked
+    /// (`teleport_moved`); a start and its arrival handled in the same
+    /// frame still count.
+    pub fn take_teleport_began(&mut self) -> bool {
+        std::mem::take(&mut self.teleport_began)
+    }
+
     /// Behaviour of LLAgent::teleportCore(is_local), indra/newview/llagent.cpp:
     /// track local teleports without showing progress. Intentional difference
     /// requested for Aurora: local teleports are also silent.
@@ -1910,7 +1933,7 @@ impl World {
         self.cancel_friend_join_flight();
         self.cancel_friend_join();
         self.map.cancel_avatar_teleport();
-        self.teleporting = true;
+        self.teleport_moved();
         self.arrival_wait_since = None;
         self.tp_show_progress = show_progress;
         self.tp_failed = false;
@@ -4278,7 +4301,7 @@ impl World {
                     "pending" => aurora_i18n::tr!("world-mod-waiting-for-server"),
                     _ => aurora_i18n::tr!("world-mod-teleporting"),
                 };
-                self.teleporting = true;
+                self.teleport_moved();
                 self.tp_progress = (self.tp_progress + 0.06).clamp(0.15, 0.42);
                 self.tp_status = text.into();
                 None
@@ -4296,7 +4319,7 @@ impl World {
                 // the region left is still the main one: the session changes
                 // it right after this event (switch_region)
                 self.tp_back_slurl = self.back_place();
-                self.teleporting = true;
+                self.teleport_moved();
                 let remote = Some(handle) != self.main_region;
                 // TeleportStart has no destination. Unlike Firestorm's
                 // process_teleport_start, defer its sound until a region change
@@ -4326,7 +4349,7 @@ impl World {
                 // process_teleport_local, indra/newview/llviewermessage.cpp.
                 // This also covers server-initiated teleports: the following
                 // AgentMovementComplete must record the arrival in history.
-                self.teleporting = true;
+                self.teleport_moved();
                 self.tp_show_progress = false;
                 self.local_teleport = true;
                 // A friend hop preserves existing flight here, but defers
@@ -4344,7 +4367,7 @@ impl World {
                     self.tp_show_progress = false;
                     log::info!("TeleportStart (arrived {})", self.arrived_once);
                 }
-                self.teleporting = true;
+                self.teleport_moved();
                 self.tp_failed = false;
                 self.tp_progress = self.tp_progress.max(0.10);
                 self.tp_status = aurora_i18n::tr!("common-teleport-accepted").into();
@@ -4618,6 +4641,21 @@ impl World {
             }
             NetEvent::ExperienceEnvironment { experience, message } => {
                 self.eep.push_experience(experience, &message);
+                None
+            }
+            NetEvent::ExperiencesRefused {
+                handle,
+                parcel,
+                experiences,
+            } => {
+                // testExperiencesOnParcelCoro: "Agent no longer on queried
+                // parcel"; local ids repeat from one region to the next
+                if self.main_region == Some(handle) && self.parcel.as_ref().is_some_and(|p| p.local_id == parcel) {
+                    for experience in experiences {
+                        log::info!("experience {experience} is not allowed on parcel {parcel}: its environment goes");
+                        self.eep.clear_experience(experience, eep_env::TRANSITION_FAST);
+                    }
+                }
                 None
             }
             NetEvent::ExperienceList { kind, ids } => {
@@ -5042,6 +5080,13 @@ impl World {
                 }
                 self.parcel = Some(info);
                 self.record_arrival();
+                None
+            }
+            NetEvent::AgentParcelChanged { handle, local_id } => {
+                if self.main_region == Some(handle) {
+                    let pushing = self.eep.pushing_experiences();
+                    self.experiences.check_parcel(handle, local_id, pushing);
+                }
                 None
             }
             NetEvent::ParcelVoiceInfo {
@@ -7996,6 +8041,96 @@ mod motion_tests {
         assert!(world.held_kills.is_empty());
     }
 
+    /// Every step of a teleport tells the photo mode's frozen world to thaw
+    /// (LLAgent::setTeleportState past TELEPORT_NONE hides the snapshot
+    /// floater): the request, the simulator's start, progress and finish,
+    /// a local teleport, and one whose arrival comes in the same frame.
+    #[test]
+    fn every_teleport_step_ends_the_frozen_world() {
+        let (mut world, me, handle) = fixture();
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone()],
+        });
+        world.freeze_motion(Some(Instant::now()));
+        assert!(!world.take_teleport_began(), "no teleport yet");
+        world.begin_teleport(true);
+        assert!(world.take_teleport_began(), "request");
+        assert!(!world.take_teleport_began(), "taken once");
+        let elsewhere = handle + (512u64 << 32);
+        for (step, ev) in [
+            ("start", NetEvent::TeleportStarted { flags: 0 }),
+            (
+                "progress",
+                NetEvent::TeleportProgress {
+                    message: "sending_dest".into(),
+                    flags: 0,
+                },
+            ),
+            (
+                "finish",
+                NetEvent::TeleportFinished {
+                    handle: elsewhere,
+                    flying: false,
+                },
+            ),
+            ("local", NetEvent::TeleportLocal { flying: false }),
+        ] {
+            world.apply(ev);
+            assert!(world.take_teleport_began(), "{step}");
+        }
+        // a local teleport and its arrival handled before the next frame
+        world.teleporting = false;
+        world.apply(NetEvent::TeleportLocal { flying: false });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: me.position + Vec3::new(10.0, 6.0, 0.0),
+            look_at: Vec3::X,
+        });
+        assert!(!world.teleporting, "arrived");
+        assert!(world.take_teleport_began(), "start and arrival in one frame");
+    }
+
+    /// Frozen through a teleport, the new region's report of our avatar
+    /// gives it its new key (`ObjectStore::rekey`), and the frozen world
+    /// first keeps the place it was drawn at (`hold_before_report`): the
+    /// old region's coordinates, now read in the new region. That is the
+    /// avatar seen hovering at a stray spot after the arrival. The thaw a
+    /// teleport now brings lets it go.
+    #[test]
+    fn our_avatar_arriving_frozen_keeps_its_old_coordinates_until_the_thaw() {
+        let (mut world, me, handle) = fixture();
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone()],
+        });
+        world.freeze_motion(Some(Instant::now()));
+        let there = handle + (512u64 << 32);
+        world.apply(NetEvent::TeleportFinished {
+            handle: there,
+            flying: false,
+        });
+        world.ensure_region(there, (256, 256));
+        let mut arrived = me.clone();
+        arrived.local_id = me.local_id + 1000;
+        arrived.position = me.position + Vec3::new(40.0, -30.0, -20.0);
+        world.apply(NetEvent::ObjectUpdates {
+            handle: there,
+            objects: vec![arrived.clone()],
+        });
+        let held = |world: &World| {
+            let idx = world.objects.index_of_uuid(&me.full_id).expect("our avatar");
+            let o = world.objects.get(idx).expect("our avatar");
+            assert_eq!(o.key.region, there, "moved to the new region");
+            world.objects.held_pose(o).map(|(p, _)| p)
+        };
+        let at = held(&world).expect("held while frozen");
+        assert!(at.distance(me.position) < 0.01, "the old region's place: {at:?}");
+        assert!(world.take_teleport_began());
+        world.freeze_motion(None);
+        assert_eq!(held(&world), None, "drawn where the new region puts it");
+    }
+
     #[test]
     fn the_couple_partner_stays_where_couple_mode_took_them_while_they_walk() {
         let mut world = World::new(Arc::new(AvatarLibrary::load()));
@@ -9507,6 +9642,67 @@ mod motion_tests {
             experience,
             region: 77,
         }
+    }
+
+    /// DayInjection::onParcelChange: entering a parcel asks about the
+    /// experiences that pushed an environment, and those it refuses lose it.
+    #[test]
+    fn a_parcel_that_refuses_an_experience_ends_its_environment() {
+        let (mut world, _, handle) = fixture();
+        let (kept, refused) = (Uuid::from_u128(0xE1), Uuid::from_u128(0xE2));
+        let enter = |world: &mut World, handle, local_id| {
+            world.apply(NetEvent::AgentParcel(Arc::new(aurora_net::ParcelInfo {
+                local_id,
+                ..Default::default()
+            })));
+            world.apply(NetEvent::AgentParcelChanged { handle, local_id });
+            world.experiences.take_commands()
+        };
+        world.experiences.take_commands();
+        assert!(enter(&mut world, handle, 1).is_empty(), "nothing pushed, nothing to ask");
+        let push = |world: &mut World, experience, key: &str| {
+            let mut sky = aurora_llsd::Llsd::new_map();
+            sky.insert(key, 2.0);
+            world.apply(NetEvent::ExperienceEnvironment {
+                experience,
+                message: aurora_llsd::llsd_map! {
+                    "action" => "PushPartialEnvironment",
+                    "action_data" => aurora_llsd::llsd_map! { "settings" => aurora_llsd::llsd_map! { "sky" => sky } },
+                },
+            });
+        };
+        push(&mut world, kept, "gamma");
+        push(&mut world, refused, "star_brightness");
+        // a full environment still waiting for its asset is asked about too
+        let waiting = Uuid::from_u128(0xE3);
+        world.apply(NetEvent::ExperienceEnvironment {
+            experience: waiting,
+            message: aurora_llsd::llsd_map! {
+                "action" => "PushFullEnvironment",
+                "action_data" => aurora_llsd::llsd_map! { "asset_id" => Uuid::from_u128(0xA5) },
+            },
+        });
+        assert!(enter(&mut world, handle + 1, 2).is_empty(), "another region's parcel");
+        assert!(matches!(
+            &enter(&mut world, handle, 2)[..],
+            [aurora_net::NetCommand::ExperienceQuery { handle: h, parcel: 2, experiences }]
+                if *h == handle && experiences == &[kept, refused, waiting]
+        ));
+        // the same parcel sent again (its settings changed) asks again
+        assert_eq!(enter(&mut world, handle, 2).len(), 1);
+        let answer = |world: &mut World, handle, parcel| {
+            world.apply(NetEvent::ExperiencesRefused {
+                handle,
+                parcel,
+                experiences: vec![refused, waiting],
+            });
+        };
+        // late answers: the parcel left, or the same local id elsewhere
+        answer(&mut world, handle, 1);
+        answer(&mut world, handle + 1, 2);
+        assert_eq!(world.eep.pushing_experiences(), vec![kept, refused, waiting]);
+        answer(&mut world, handle, 2);
+        assert_eq!(world.eep.pushing_experiences(), vec![kept]);
     }
 
     #[test]

@@ -35,7 +35,8 @@ pub(super) type PaintJob = Mutex<mpsc::Receiver<Option<PaintMap>>>;
 impl PaintMap {
     /// The staging runs as a job of `jobs`, which the quit waits for
     /// before it drops the renderer (`Jobs::finish_for_exit`): the job holds
-    /// the staging memory.
+    /// the staging memory. Not started once the quit has drawn its last
+    /// frame (`Jobs::run_skipped_at_quit`): no frame would draw it.
     pub fn prepare(&mut self, pool: Arc<StagingPool>, jobs: &Jobs) -> Option<&StagedTexture> {
         if let Some(job) = &mut self.restage {
             match job.get_mut().unwrap_or_else(|e| e.into_inner()).try_recv() {
@@ -51,7 +52,7 @@ impl PaintMap {
             let mips = self.mips.clone();
             let (tx, rx) = mpsc::channel();
             self.restage = Some(Mutex::new(rx));
-            jobs.run(move || {
+            jobs.run_skipped_at_quit(move || {
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
                 let _ = tx.send(StagedTexture::new(&pool, &levels));
             });
@@ -111,7 +112,7 @@ impl SurfaceState {
             // TerrainPaintResolution defaults to 2048. Keep the work and its
             // mapped staging writes off the frame thread; no GPU readback.
             let resolution = resolution(max_dimension, pool.max_region_bytes());
-            jobs.run(move || {
+            jobs.run_skipped_at_quit(move || {
                 let pixels = bake(&hm, comp, resolution);
                 let mips = Arc::new(aurora_render::build_mips(resolution, resolution, pixels, u32::MAX));
                 let levels: Vec<_> = mips.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
