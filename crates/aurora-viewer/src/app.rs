@@ -320,6 +320,7 @@ mod plate_click;
 mod pointing;
 mod pose_stand;
 mod quick_prefs;
+mod recompile;
 mod region_restart;
 mod region_window;
 mod release_keys;
@@ -4772,16 +4773,23 @@ impl App {
             return;
         }
         if let NetEvent::ScriptLoaded { request, target, result } = ev {
-            self.script_editors.loaded(request, target, result);
+            if !self.recompile_loaded(request, &result) {
+                self.script_editors.loaded(request, target, result);
+            }
             return;
         }
         if let NetEvent::ScriptExperiences { request, target, result } = ev {
-            self.script_editors.experiences_loaded(request, target, result);
+            if !self.recompile_experiences(request, &result) {
+                self.script_editors.experiences_loaded(request, target, result);
+            }
             return;
         }
         if let NetEvent::ScriptSaved { request, target, result } = ev {
             if self.particle_inject.owns(request) {
                 self.particle_script_uploaded(request, result);
+                return;
+            }
+            if self.recompile_saved(request, target, &result) {
                 return;
             }
             self.script_saved(request, target, result);

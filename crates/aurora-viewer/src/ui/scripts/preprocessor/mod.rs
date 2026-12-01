@@ -64,7 +64,7 @@ mod macros;
 const START: &str = "//start_unprocessed_text\n/*";
 const END: &str = "*/\n//end_unprocessed_text";
 
-pub(super) fn decode(source: &str) -> String {
+pub(crate) fn decode(source: &str) -> String {
     let Some(body) = source.strip_prefix(START).and_then(|s| s.split_once(END).map(|p| p.0)) else {
         return source.into();
     };
@@ -94,20 +94,20 @@ fn encode(source: &str) -> String {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Environment {
+pub(crate) struct Environment {
     pub agent: Uuid,
     pub agent_name: String,
 }
-pub(super) struct Include {
+pub(crate) struct Include {
     pub source: String,
     pub asset: Uuid,
 }
-pub(super) struct Request {
+pub(crate) struct Request {
     pub id: Uuid,
     pub name: String,
     pub reply: mpsc::Sender<Result<Include, String>>,
 }
-pub(super) struct Output {
+pub(crate) struct Output {
     pub uploaded: String,
     #[cfg(test)]
     pub generated: String,
@@ -115,7 +115,7 @@ pub(super) struct Output {
     pub warnings: Vec<String>,
 }
 
-pub(super) struct Job {
+pub(crate) struct Job {
     pub done: mpsc::Receiver<Result<Output, String>>,
     pub includes: mpsc::Receiver<Request>,
     cancelled: Arc<AtomicBool>,
@@ -126,7 +126,7 @@ impl Drop for Job {
     }
 }
 
-pub(super) fn start(source: String, name: String, settings: ScriptSettings, environment: Environment) -> Job {
+pub(crate) fn start(source: String, name: String, settings: ScriptSettings, environment: Environment) -> Job {
     let (done_tx, done) = mpsc::channel();
     let (include_tx, includes) = mpsc::channel();
     let cancelled = Arc::new(AtomicBool::new(false));

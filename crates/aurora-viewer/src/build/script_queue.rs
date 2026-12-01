@@ -10,19 +10,23 @@
 // See NOTICE.md.
 
 //! The script actions of a selection: "Reset / Run / Stop / Remove
-//! scripts" of the object menu (Tools.SelectedScriptAction). Port of
-//! queue_actions (indra/newview/llviewermenu.cpp) and LLFloaterScriptQueue
-//! with its reset, run, not-run and delete queues
+//! scripts" and "Recompile scripts" of the object menu
+//! (Tools.SelectedScriptAction). Port of queue_actions
+//! (indra/newview/llviewermenu.cpp) and LLFloaterScriptQueue with its
+//! reset, run, not-run, delete and compile queues
 //! (indra/newview/llcompilequeue.cpp), originally LGPL 2.1: every prim of
 //! the selection that is scripted and that we may modify, one after the
 //! other, its inventory listed, then each of its scripts reset, set
-//! running or not, or removed, with the lines of the progress window.
+//! running or not, or removed, with the lines of the progress window. A
+//! recompile hands the scripts it lists to `build::recompile`
+//! ([`ScriptQueue::found`]), which takes them one at a time.
 
 use super::BuildTool;
 use super::contents::AT_LSL_TEXT;
 use crate::ui::context::flags;
 use crate::world::World;
 use aurora_net::build::BuildCmd;
+use aurora_net::scripts::CompileTarget;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -37,6 +41,8 @@ pub enum QueueKind {
     Run,
     Stop,
     Delete,
+    /// LLFloaterCompileQueue, for the target of the menu entry.
+    Compile(CompileTarget),
 }
 
 impl QueueKind {
@@ -47,6 +53,7 @@ impl QueueKind {
             QueueKind::Run => aurora_i18n::tr!("script-queue-run-title"),
             QueueKind::Stop => aurora_i18n::tr!("script-queue-stop-title"),
             QueueKind::Delete => aurora_i18n::tr!("script-queue-delete-title"),
+            QueueKind::Compile(_) => aurora_i18n::tr!("script-queue-compile-title"),
         }
     }
 
@@ -57,6 +64,7 @@ impl QueueKind {
             QueueKind::Run => aurora_i18n::tr!("script-queue-run-start"),
             QueueKind::Stop => aurora_i18n::tr!("script-queue-stop-start"),
             QueueKind::Delete => aurora_i18n::tr!("script-queue-delete-start"),
+            QueueKind::Compile(_) => aurora_i18n::tr!("script-queue-compile-start"),
         }
     }
 
@@ -68,6 +76,8 @@ impl QueueKind {
             QueueKind::Run => aurora_i18n::tr!("script-queue-running", script = script),
             QueueKind::Stop => aurora_i18n::tr!("script-queue-not-running", script = script),
             QueueKind::Delete => aurora_i18n::tr!("script-queue-deleting", script = script),
+            // a recompile's scripts are rows of their own (build::recompile)
+            QueueKind::Compile(_) => script,
         }
     }
 
@@ -79,6 +89,7 @@ impl QueueKind {
             QueueKind::Run => aurora_i18n::tr!("script-queue-cannot-run"),
             QueueKind::Stop => aurora_i18n::tr!("script-queue-cannot-stop"),
             QueueKind::Delete => aurora_i18n::tr!("script-queue-cannot-delete"),
+            QueueKind::Compile(_) => aurora_i18n::tr!("script-queue-cannot-compile"),
         };
         let second = if scripted {
             aurora_i18n::tr!("script-queue-select-modifiable-scripts")
@@ -109,8 +120,12 @@ pub fn queue_objects(prims: &[(Uuid, u32, String)]) -> Result<Vec<(Uuid, String)
 pub struct ScriptQueue {
     pub kind: QueueKind,
     pub lines: Vec<String>,
-    /// Every object went through ("Done.", the Close button enabled).
+    /// Every object went through ("Done.", the Close button enabled; a
+    /// recompile is done once its scripts are, too).
     pub done: bool,
+    /// A recompile's scripts as their objects are listed: the object, its
+    /// name and its scripts (item and name), taken by the app.
+    pub found: Vec<(Uuid, String, Vec<(Uuid, String)>)>,
     objects: VecDeque<(Uuid, String)>,
     /// The object whose inventory is awaited, and since when.
     current: Option<(Uuid, String, Instant)>,
@@ -124,6 +139,7 @@ impl ScriptQueue {
             kind,
             lines: vec![line],
             done: false,
+            found: Vec::new(),
             objects: objects.into(),
             current: None,
         }
@@ -136,7 +152,10 @@ impl ScriptQueue {
         while !self.done {
             let Some((id, name, since)) = self.current.clone() else {
                 let Some((id, name)) = self.objects.pop_front() else {
-                    self.lines.push(aurora_i18n::tr!("script-queue-done").into());
+                    // a recompile says Done once its scripts are
+                    if !matches!(self.kind, QueueKind::Compile(_)) {
+                        self.lines.push(aurora_i18n::tr!("script-queue-done").into());
+                    }
                     self.done = true;
                     return;
                 };
@@ -175,6 +194,10 @@ impl ScriptQueue {
                 .filter(|i| i.asset_type == AT_LSL_TEXT)
                 .map(|i| (i.item_id, i.name.clone()))
                 .collect();
+            if matches!(self.kind, QueueKind::Compile(_)) {
+                self.found.push((id, name, scripts));
+                continue;
+            }
             let Some(o) = world.objects.get(idx) else { continue };
             let handle = o.key.region;
             for (item_id, script) in scripts {
@@ -187,6 +210,7 @@ impl ScriptQueue {
                     }),
                     QueueKind::Run | QueueKind::Stop => build.set_script_running(world, idx, item_id, self.kind == QueueKind::Run),
                     QueueKind::Delete => build.remove_item(world, idx, item_id),
+                    QueueKind::Compile(_) => {}
                 }
             }
         }

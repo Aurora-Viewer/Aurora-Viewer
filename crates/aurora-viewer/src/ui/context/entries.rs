@@ -32,6 +32,7 @@ use super::{CtxAction, Facts, Target};
 use crate::build::script_queue::QueueKind;
 use crate::report_abuse::ReportTarget;
 use crate::world::objects::ObjKey;
+use aurora_net::scripts::CompileTarget;
 use glam::Vec3;
 use uuid::Uuid;
 
@@ -308,6 +309,25 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         ] {
             ui.item_if(icon, label, o.scripts, CtxAction::Scripts { id, action });
         }
+        // Tools.SelectedScriptAction "compile …" (menu_viewer.xml, Build ›
+        // Scripts): the four targets, enabled as EditableSelectedMono,
+        // EditableSelected and EditableSelectedLua
+        ui.submenu(
+            "file-code-filled",
+            aurora_i18n::tr!("ui-context-recompile-scripts"),
+            o.scripts,
+            |ui| {
+                for (label, target, enabled) in [
+                    (aurora_i18n::tr!("ui-context-recompile-mono"), CompileTarget::Mono, o.mono),
+                    (aurora_i18n::tr!("ui-context-recompile-lsl2"), CompileTarget::Lsl2, o.scripts),
+                    (aurora_i18n::tr!("ui-context-recompile-lsl-luau"), CompileTarget::LslLuau, o.lua),
+                    (aurora_i18n::tr!("ui-context-recompile-lua"), CompileTarget::Luau, o.lua),
+                ] {
+                    let action = QueueKind::Compile(target);
+                    ui.item_if("file-code-filled", label, enabled, CtxAction::Scripts { id, action });
+                }
+            },
+        );
     });
     // Not on the Legacy Viewer's object menu: its closest model is the
     // attachment's "Show original" (handle_object_show_original,
@@ -2095,6 +2115,32 @@ mod tests {
             let r = row(menu(&f), key);
             assert!(r.enabled);
             assert!(matches!(r.kind, Kind::Action(CtxAction::Scripts { id, action }) if id == ID && action == kind));
+        }
+        // Recompile: LSL2 with the other script actions, Mono with
+        // UpdateScriptTask (EditableSelectedMono), the Lua targets on a
+        // region that runs SLua (EditableSelectedLua)
+        let recompile = |f: &Facts, key| row(menu(f), key);
+        assert!(recompile(&f, "ui-context-recompile-lsl2").enabled);
+        for key in [
+            "ui-context-recompile-mono",
+            "ui-context-recompile-lsl-luau",
+            "ui-context-recompile-lua",
+        ] {
+            assert!(!recompile(&f, key).enabled, "{key}");
+        }
+        (f.object.mono, f.object.lua) = (true, true);
+        for (key, target) in [
+            ("ui-context-recompile-mono", CompileTarget::Mono),
+            ("ui-context-recompile-lsl2", CompileTarget::Lsl2),
+            ("ui-context-recompile-lsl-luau", CompileTarget::LslLuau),
+            ("ui-context-recompile-lua", CompileTarget::Luau),
+        ] {
+            let r = recompile(&f, key);
+            assert!(r.enabled, "{key}");
+            assert!(
+                matches!(r.kind, Kind::Action(CtxAction::Scripts { action: QueueKind::Compile(t), .. }) if t == target),
+                "{key}"
+            );
         }
         // Put on: Wear replaces on its own point, Add and the points add
         f.attach_points = vec![

@@ -15,46 +15,171 @@
 //! The progress window of a script action on a selection (floater_script_queue.xml,
 //! LLFloaterScriptQueue): one line per step, "Close" once it is done. The
 //! queue itself is `build::script_queue`.
+//!
+//! A recompile (`build::recompile`) shows one row per script instead of
+//! Firestorm's list of lines: its result, and for a failure the compiler's
+//! errors as text that can be selected and copied (Firestorm's list cannot
+//! be copied from), a button to copy the row and one to open the script,
+//! with "Copy report", "Open failed" and "Recompile failed" at the foot.
 
 use super::widgets;
+use crate::build::recompile::{Outcome, Recompile, Step, outcome_label};
 use crate::build::script_queue::ScriptQueue;
 use crate::theme::Palette;
 use egui::{RichText, Vec2};
 
+/// What the recompile's buttons ask of the app (copying is done here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueEvent {
+    /// Open the script of that row, with its errors.
+    Open(usize),
+    OpenFailed,
+    RetryFailed,
+}
+
 /// Draw the window; false once it is closed (the queue stops there, like
-/// the coroutine of a closed floater).
-pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue) -> bool {
+/// the coroutine of a closed floater), with what its buttons asked for.
+pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue, recompile: Option<&Recompile>) -> (bool, Vec<QueueEvent>) {
     let mut open = true;
     let mut close = false;
-    widgets::Floater::new(
-        "script_queue",
-        queue.kind.title(),
-        egui::pos2(420.0, 120.0),
-        Vec2::new(300.0, 400.0),
-    )
-    .show(ctx, p, &mut open, |ui| {
+    let mut events = Vec::new();
+    let done = queue.done && recompile.is_none_or(Recompile::finished);
+    let size = if recompile.is_some() {
+        Vec2::new(520.0, 460.0)
+    } else {
+        Vec2::new(300.0, 400.0)
+    };
+    widgets::Floater::new("script_queue", queue.kind.title(), egui::pos2(420.0, 120.0), size).show(ctx, p, &mut open, |ui| {
         let (mut list, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
-            .max_height(list.available_height())
-            .auto_shrink([false, false])
-            .stick_to_bottom(true)
-            .show(&mut list, |ui| {
-                for line in &queue.lines {
-                    ui.add(egui::Label::new(RichText::new(line).size(12.5).color(p.ink)).wrap());
-                }
-            });
+        match recompile {
+            Some(r) => rows(&mut list, p, queue, r, &mut events),
+            None => {
+                egui::ScrollArea::vertical()
+                    .max_height(list.available_height())
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(&mut list, |ui| {
+                        for line in &queue.lines {
+                            ui.add(egui::Label::new(RichText::new(line).size(12.5).color(p.ink)).wrap());
+                        }
+                    });
+            }
+        }
         foot.show(ui, |ui| {
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, 26.0);
-                let label = aurora_i18n::tr!("common-close");
-                if widgets::action_button_if(ui, p, "x", label, widgets::ActionKind::Flat, size, queue.done).clicked() {
-                    close = true;
+                if let Some(r) = recompile {
+                    let failed = r.rows.iter().any(|row| matches!(row.outcome, Some(Outcome::Failed { .. })));
+                    let retry = r.rows.iter().any(|row| row.outcome.as_ref().is_some_and(Outcome::retryable));
+                    let label = aurora_i18n::tr!("script-queue-copy-report");
+                    if widgets::action_button(ui, p, "copy-filled", label, widgets::ActionKind::Flat, size).clicked() {
+                        ui.ctx().copy_text(r.report());
+                    }
+                    let label = aurora_i18n::tr!("script-queue-open-failed");
+                    if widgets::action_button_if(ui, p, "external-link-filled", label, widgets::ActionKind::Flat, size, failed).clicked() {
+                        events.push(QueueEvent::OpenFailed);
+                    }
+                    let label = aurora_i18n::tr!("script-queue-retry-failed");
+                    if widgets::action_button_if(ui, p, "refresh", label, widgets::ActionKind::Flat, size, retry && done).clicked() {
+                        events.push(QueueEvent::RetryFailed);
+                    }
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = aurora_i18n::tr!("common-close");
+                    if widgets::action_button_if(ui, p, "x", label, widgets::ActionKind::Flat, size, done).clicked() {
+                        close = true;
+                    }
+                });
             });
         });
     });
-    open && !close
+    (open && !close, events)
+}
+
+/// The recompile's rows: how far it is, then each script and its result.
+fn rows(ui: &mut egui::Ui, p: &Palette, queue: &ScriptQueue, r: &Recompile, events: &mut Vec<QueueEvent>) {
+    let finished = r.rows.iter().filter(|row| row.outcome.is_some()).count();
+    let count = |f: fn(&Outcome) -> bool| r.rows.iter().filter(|row| row.outcome.as_ref().is_some_and(f)).count();
+    let summary = aurora_i18n::tr!(
+        "script-queue-compile-summary",
+        compiled = count(|o| matches!(o, Outcome::Compiled { .. })),
+        failed = count(|o| matches!(o, Outcome::Failed { .. } | Outcome::Error(_))),
+        skipped = count(|o| matches!(o, Outcome::Skipped(_))),
+    );
+    let fraction = if r.rows.is_empty() {
+        0.0
+    } else {
+        finished as f32 / r.rows.len() as f32
+    };
+    let width = ui.available_width();
+    widgets::progress(ui, p, "script_queue_progress", fraction, width, &summary, None);
+    // the listing's own lines (loading, timeouts) while objects are listed
+    if !queue.done
+        && let Some(line) = queue.lines.last()
+    {
+        ui.label(RichText::new(line).size(12.0).color(p.muted));
+    }
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .max_height(ui.available_height())
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, row) in r.rows.iter().enumerate() {
+                ui.push_id(i, |ui| {
+                    ui.horizontal(|ui| {
+                        let color = match &row.outcome {
+                            Some(Outcome::Compiled { .. }) => p.success,
+                            Some(Outcome::Failed { .. } | Outcome::Error(_)) => p.danger,
+                            Some(Outcome::Skipped(_)) | None => p.muted,
+                        };
+                        let status = match (&row.outcome, r.step_of(i)) {
+                            (None, Step::Waiting) => outcome_label(None, r.target),
+                            (None, Step::Checking) => aurora_i18n::tr!("script-queue-compile-checking").into(),
+                            (None, Step::Loading) => aurora_i18n::tr!("script-queue-compile-loading").into(),
+                            (None, Step::Preprocessing) => aurora_i18n::tr!("script-queue-compile-preprocessing").into(),
+                            (None, Step::Compiling) => aurora_i18n::tr!("script-queue-compile-compiling").into(),
+                            (Some(outcome), _) => outcome_label(Some(outcome), r.target),
+                        };
+                        let name = format!("{} › {}", row.object, row.script);
+                        if ui
+                            .add(egui::Label::new(RichText::new(name).size(12.5).color(p.ink)).sense(egui::Sense::click()))
+                            .on_hover_text(aurora_i18n::tr!("script-queue-open"))
+                            .clicked()
+                        {
+                            events.push(QueueEvent::Open(i));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("script-queue-open"), true) {
+                                events.push(QueueEvent::Open(i));
+                            }
+                            let copy = row.outcome.is_some();
+                            if widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("script-queue-copy"), copy) {
+                                ui.ctx().copy_text(row.text(r.target));
+                            }
+                            ui.label(RichText::new(status).size(12.0).color(color));
+                        });
+                    });
+                    // the compiler's errors and the preprocessor's warnings,
+                    // as text that can be selected and copied
+                    let (errors, warnings): (&[String], &[String]) = match &row.outcome {
+                        Some(Outcome::Failed { errors, warnings }) => (errors, warnings),
+                        Some(Outcome::Compiled { warnings }) => (&[], warnings),
+                        _ => (&[], &[]),
+                    };
+                    for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
+                        for line in lines {
+                            ui.add(
+                                egui::Label::new(RichText::new(line).monospace().size(12.0).color(color))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                        }
+                    }
+                });
+                ui.add_space(2.0);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -75,7 +200,7 @@ mod tests {
                 queue
             },
             |queue, ctx, p| {
-                show(ctx, p, queue);
+                show(ctx, p, queue, None);
             },
         );
     }

@@ -51,6 +51,9 @@ pub(super) struct ObjectMenu {
     confirm: Option<(Confirm, bool)>,
     /// The script action under way and its window.
     queue: Option<ScriptQueue>,
+    /// A recompile's scripts, one at a time (with `queue`, whose listing
+    /// feeds it).
+    pub(super) recompile: Option<crate::build::recompile::Recompile>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
     pub particle_owner: Option<Uuid>,
     pub particle_only: bool,
@@ -281,6 +284,11 @@ impl App {
             && roots
                 .iter()
                 .all(|&r| w.rlva_can_edit(r) && !w.rlva_locked_attachment(r) && within(r));
+        // LLEditableSelectedMono / LLEditableSelectedLua (llviewermenu.cpp):
+        // the agent's region, as there
+        let region = w.main();
+        f.mono = f.scripts && region.is_some_and(|r| r.caps.contains_key("UpdateScriptTask"));
+        f.lua = f.scripts && region.is_some_and(|r| r.lua_scripts);
         let wearer = crate::ui::context::wearer(w, idx);
         // object_is_wearable / object_selected_and_point_valid
         let r = flags_of(root);
@@ -537,7 +545,18 @@ impl App {
                 self.flush_build();
             }
             Confirm::Drop(key) => self.drop_attachment(key),
-            Confirm::Scripts(kind, objects) => self.object_menu.queue = Some(ScriptQueue::new(kind, objects)),
+            Confirm::Scripts(kind, objects) => {
+                self.object_menu.recompile = match kind {
+                    QueueKind::Compile(target) => Some(crate::build::recompile::Recompile::new(
+                        target,
+                        self.settings.script_editor.clone(),
+                        self.world.agent_id,
+                        self.world.social.name_of(&self.world.agent_id),
+                    )),
+                    _ => None,
+                };
+                self.object_menu.queue = Some(ScriptQueue::new(kind, objects));
+            }
         }
     }
 
@@ -735,10 +754,16 @@ impl App {
         }
         if let Some(queue) = self.object_menu.queue.as_mut() {
             queue.step(&mut self.build, &self.world, Instant::now());
-            let open = ui::script_queue::show(ctx, p, queue);
+            let found = std::mem::take(&mut queue.found);
+            self.recompile_step(found);
+            let Some(queue) = self.object_menu.queue.as_ref() else { return };
+            let (open, events) = ui::script_queue::show(ctx, p, queue, self.object_menu.recompile.as_ref());
             if !open {
+                // closing stops the queue, as the coroutine of a closed floater
                 self.object_menu.queue = None;
+                self.object_menu.recompile = None;
             }
+            self.recompile_events(events);
             self.flush_build();
         }
     }
