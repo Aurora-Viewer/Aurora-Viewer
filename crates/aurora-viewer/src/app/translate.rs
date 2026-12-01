@@ -21,6 +21,15 @@ pub(super) fn effective(settings: &Settings, demo: bool, service: &crate::transl
     if let Some(language) = service.session_outgoing.filter(|_| demo) {
         eff.outgoing_language = language;
     }
+    if demo {
+        for (&id, &rule) in &service.session_conversations {
+            if rule.mode == crate::translate::ConversationMode::Default && rule.peer_language.is_none() {
+                eff.conversations.remove(&id);
+            } else {
+                eff.conversations.insert(id, rule);
+            }
+        }
+    }
     if demo && service.demo_off {
         eff.incoming = false;
     }
@@ -94,9 +103,58 @@ impl App {
                 self.translation.demo_offer = true;
             }
         }
+        if let Some((model, mut rx)) = self.translation.license_fetch.take() {
+            match rx.try_recv() {
+                Ok(Ok(text)) => {
+                    self.options_ui.translate_download.license_modal =
+                        crate::ui::options::translate_download::LicenseModal::Text { model, text };
+                }
+                Ok(Err(failure)) => {
+                    self.options_ui.translate_download.license_modal =
+                        crate::ui::options::translate_download::LicenseModal::Failed { model, failure };
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+                    if !matches!(
+                        self.options_ui.translate_download.license_modal,
+                        crate::ui::options::translate_download::LicenseModal::Idle
+                    ) {
+                        self.translation.license_fetch = Some((model, rx));
+                    }
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    self.options_ui.translate_download.license_modal = crate::ui::options::translate_download::LicenseModal::Failed {
+                        model,
+                        failure: crate::translate::download::Failure::Network,
+                    };
+                }
+            }
+        }
         if let Some(ask) = self.options_ui.translate_download.ask.take() {
             let models = crate::translate::models_dir(env);
             match ask {
+                Ask::FetchLicense(id) => {
+                    if let Some(model) = catalog::get(id) {
+                        self.options_ui.translate_download.license_modal =
+                            crate::ui::options::translate_download::LicenseModal::Fetching(model);
+                        if let Some(client) = crate::translate::download::client() {
+                            let (tx, rx) = tokio::sync::oneshot::channel();
+                            let url = model.license_url;
+                            let wake = self.egui_ctx.clone();
+                            self.net.runtime().spawn(async move {
+                                let res = crate::translate::download::fetch_text(&client, url).await;
+                                let _ = tx.send(res);
+                                wake.request_repaint();
+                            });
+                            self.translation.license_fetch = Some((model, rx));
+                        } else {
+                            self.options_ui.translate_download.license_modal =
+                                crate::ui::options::translate_download::LicenseModal::Failed {
+                                    model,
+                                    failure: crate::translate::download::Failure::Network,
+                                };
+                        }
+                    }
+                }
                 Ask::Start(id) => {
                     if let Some(model) = catalog::get(id) {
                         let there = catalog::MODELS
