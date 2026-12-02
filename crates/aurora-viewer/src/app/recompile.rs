@@ -193,7 +193,9 @@ impl App {
             .queues
             .iter_mut()
             .filter_map(|w| w.recompile.as_mut())
+            .chain(self.object_menu.held.iter_mut())
             .any(|r| r.saved(request, result));
+        self.object_menu.held.retain(|r| r.waiting());
         if ours && let Ok(saved) = result {
             self.script_asset_saved(target, saved);
         }

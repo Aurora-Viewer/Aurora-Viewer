@@ -397,6 +397,21 @@ impl Recompile {
         self.objects.retain(|o| o.id != id);
     }
 
+    /// The window closes: every object is taken out as by its ✕. Whether a
+    /// save already sent is still to be answered, so that whoever closes it
+    /// keeps the queue until then.
+    pub fn closing(&mut self) -> bool {
+        for id in self.objects.iter().map(|o| o.id).collect::<Vec<_>>() {
+            self.remove_object(id);
+        }
+        self.waiting()
+    }
+
+    /// A save sent for an object taken out has not been answered yet.
+    pub fn waiting(&self) -> bool {
+        !self.let_go.is_empty()
+    }
+
     /// One of the object's scripts is under way.
     pub fn busy(&self, id: Uuid) -> bool {
         self.current.as_ref().is_some_and(|c| self.rows[c.row].target.object == id)
@@ -1096,6 +1111,33 @@ mod tests {
         assert!(q.saved(request, &saved(false, &["(1, 1) : ERROR : Syntax error"])));
         assert!(!q.owns(request) && !q.saved(request, &saved(true, &[])), "once");
         assert!(q.finished());
+    }
+
+    #[test]
+    fn a_window_closed_while_a_script_compiles_waits_for_its_answer() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        q.loaded(request, Ok("x".into()), now);
+        let [Need::Save { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        assert!(q.closing(), "the sent save is still to come");
+        assert!(q.objects.is_empty() && q.rows.is_empty());
+        assert!(q.saved(request, &saved(true, &[])));
+        assert!(!q.waiting());
+        // nothing sent: nothing to wait for
+        let mut idle = queue(CompileTarget::Mono, false);
+        let (gate, scripts) = object(200, &[3]);
+        idle.queue_object(gate, "Gate".into(), CompileTarget::Mono, Redo::All);
+        idle.listed(gate, scripts);
+        assert!(!idle.closing());
     }
 
     #[test]

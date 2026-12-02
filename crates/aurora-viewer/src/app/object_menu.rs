@@ -54,6 +54,9 @@ pub(super) struct ObjectMenu {
     /// window for recompiles, which takes every object recompiled while it
     /// is open as a node of its tree.
     pub(super) queues: Vec<QueueWindow>,
+    /// Recompiles whose window closed while a script's save was sent: kept
+    /// until its answer comes, which is logged and keeps the new asset.
+    pub(super) held: Vec<crate::build::recompile::Recompile>,
     /// Scripts of a recompile to open once their object is listed again.
     pub(super) opening: Vec<super::recompile::Opening>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
@@ -805,10 +808,8 @@ impl App {
             let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else { continue };
             let (open, events) = ui::script_queue::show(ctx, p, slot, &w.queue, w.recompile.as_ref(), lua);
             if !open {
-                ui::script_queue::forget_target(ctx, slot);
                 // closing stops the queue, as the coroutine of a closed floater
-                self.object_menu.queues.retain(|w| w.slot != slot);
-                self.object_menu.opening.retain(|o| o.slot != slot);
+                self.close_queue(ctx, slot);
                 continue;
             }
             self.recompile_events(slot, events);
@@ -819,13 +820,27 @@ impl App {
                 .iter()
                 .any(|w| w.slot == slot && w.recompile.as_ref().is_some_and(|r| r.objects.is_empty()))
             {
-                ui::script_queue::forget_target(ctx, slot);
-                self.object_menu.queues.retain(|w| w.slot != slot);
-                self.object_menu.opening.retain(|o| o.slot != slot);
+                self.close_queue(ctx, slot);
             }
         }
         self.recompile_opening();
         self.flush_build();
+    }
+}
+
+impl App {
+    /// A queue window goes. A recompile that sent a save keeps waiting for
+    /// its answer out of sight (`held`).
+    fn close_queue(&mut self, ctx: &egui::Context, slot: usize) {
+        ui::script_queue::forget_target(ctx, slot);
+        self.object_menu.opening.retain(|o| o.slot != slot);
+        let Some(at) = self.object_menu.queues.iter().position(|w| w.slot == slot) else { return };
+        let window = self.object_menu.queues.remove(at);
+        if let Some(mut r) = window.recompile
+            && r.closing()
+        {
+            self.object_menu.held.push(r);
+        }
     }
 }
 
