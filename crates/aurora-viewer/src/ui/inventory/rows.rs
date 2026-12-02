@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
-//   llui/llfolderviewitem.h, newview/llinventorygallery.cpp,
+//   llui/llfolderviewitem.h, newview/llinventorybridge.cpp,
+//   newview/llinventorygallery.cpp,
 //   newview/llinventorygallery.h, newview/llinventorypanel.cpp,
 //   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
 //   newview/llpanelmaininventory.h
@@ -76,6 +77,29 @@ pub fn row_height(ui: &egui::Ui, p: &Palette, st: &InventoryUi) -> f32 {
     permissions::Permissions::default().append_suffix(ui, &mut label, p);
     let text = ui.fonts_mut(|fonts| fonts.layout_job(label).size().y);
     ROW_HEIGHT.max(text + 2.0 * crate::ui::widgets::INVENTORY_LABEL_PADDING.y)
+}
+
+/// How an item's name reads in the Legacy-style rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelStyle {
+    pub bold: bool,
+    pub italics: bool,
+    /// The "Link" tag after the name.
+    pub link: bool,
+}
+
+/// LLItemBridge::getLabelStyle (indra/newview/llinventorybridge.cpp): a worn
+/// item's name in bold, otherwise a link's in italics; and
+/// LLItemBridge::getLabelSuffix's " (link)" (any link, even worn or broken),
+/// shown as the "Link" tag of Aurora's rows (`aurora::rows`) the way the
+/// worn suffix is its "Worn" tag (issue #5102).
+pub fn label_style(worn: bool, asset_type: i32) -> LabelStyle {
+    let link = matches!(asset_type, 24 | 25);
+    LabelStyle {
+        bold: worn,
+        italics: link && !worn,
+        link,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -758,6 +782,37 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// #5102: a link reads apart from its original (italics and the Link
+    /// tag), a worn item in bold, a worn link in bold with its Link tag.
+    #[test]
+    fn links_and_worn_items_read_like_the_legacy_viewer() {
+        let plain = LabelStyle {
+            bold: false,
+            italics: false,
+            link: false,
+        };
+        assert_eq!(label_style(false, 6), plain);
+        assert_eq!(label_style(true, 13), LabelStyle { bold: true, ..plain });
+        for link in [24, 25] {
+            assert_eq!(
+                label_style(false, link),
+                LabelStyle {
+                    italics: true,
+                    link: true,
+                    ..plain
+                }
+            );
+            assert_eq!(
+                label_style(true, link),
+                LabelStyle {
+                    bold: true,
+                    link: true,
+                    ..plain
+                }
+            );
+        }
     }
 
     /// root 1: folders 10 (items 100, 101; folder 11 with item 110), 20
