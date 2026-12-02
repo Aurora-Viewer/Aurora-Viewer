@@ -3467,6 +3467,9 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let slot = packed % 4096u;
     let color_slot = packed / 4096u;
     var sn = lit_n;
+    // how far down between the snow's soft rolls (0..1): the sky reaches
+    // less of it (below)
+    var trough = 0.0;
     var height = 0.5;
     let along = max(abs(dot(normalize(cam - world), n)), 0.08);
     let footprint = dist * 1.15 * frame.screen.w / along;
@@ -3484,7 +3487,18 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         let tn = t.xyz * 2.0 - vec3<f32>(1.0);
         height = t.w;
         // its bumps over the surface's own facing (the snow lies level-ish)
-        sn = normalize(up_n + vec3<f32>(tn.xy * 0.7, 0.0));
+        // (half as strong as it was: fresh powder is soft, not a crust
+        // of sculpted lumps)
+        sn = normalize(up_n + vec3<f32>(tn.xy * 0.35, 0.0));
+        // soft rolls over the whole field, about half a metre across, as
+        // fresh snow lies (a snowfield, not a flat textured sheet)
+        let k = 1.9;
+        let r0 = snow_noise(xy * k) + 0.5 * snow_noise(xy * k * 2.2 + vec2<f32>(3.1, 7.7));
+        let rx = snow_noise((xy + vec2<f32>(0.04, 0.0)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.04, 0.0)) * k * 2.2 + vec2<f32>(3.1, 7.7));
+        let ry = snow_noise((xy + vec2<f32>(0.0, 0.04)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.0, 0.04)) * k * 2.2 + vec2<f32>(3.1, 7.7));
+        let roll = vec2<f32>(rx - r0, ry - r0) / 0.04 * 0.06 * (1.0 - smoothstep(25.0, 50.0, dist));
+        sn = normalize(sn - vec3<f32>(roll, 0.0));
+        trough = clamp((0.75 - r0) * 1.6, 0.0, 1.0) * (1.0 - smoothstep(25.0, 50.0, dist));
     }
     // a fine powder over the lumps, close by (a granular, loose surface
     // rather than a smooth sculpted one, fresh snow), gone before its tile
@@ -3496,7 +3510,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         if (near > 0.0) {
             let gt = sample_tex_level(slot, turned / SNOW_GRAIN_TILE, grain_lod);
             let gn = gt.xyz * 2.0 - vec3<f32>(1.0);
-            sn = normalize(sn + vec3<f32>(gn.xy * 0.45 * near, 0.0));
+            sn = normalize(sn + vec3<f32>(gn.xy * 0.3 * near, 0.0));
             height = mix(height, height * (0.7 + 0.6 * gt.w), near);
         }
     }
@@ -3557,7 +3571,12 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // (deep snow: the lower the view meets it, the more its walls shade it)
     // (how far into a deep snow trench the view met it)
     risen = 1.0 - snow_sunk;
-    let cavity = (0.86 + 0.14 * height) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
+    // (its hollows half as dark as they were: grey, the snow read as a
+    // crust, not powder)
+    // (and between the soft rolls a little shaded, the sky reaching less of
+    // it: what shows their shape under an overcast sky, where a facing
+    // alone barely does)
+    let cavity = (0.93 + 0.07 * height) * (1.0 - 0.08 * trough) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
     // Snow 004's colour (nearly white, a little blue in the hollows) and
     // roughness: the colour against its mean (about 0.93), so the snow
     // keeps its brightness and only varies; the smoother patches a soft
@@ -3566,7 +3585,9 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     var sheen = vec3<f32>(0.0);
     if (color_slot > 0u) {
         let cr = sample_tex_level(color_slot, xy / 1.6, lod);
-        albedo = clamp(cr.rgb / 0.93, vec3<f32>(0.6), vec3<f32>(1.15));
+        // (its colour's variation at 40 %: its blue blotches, at full,
+        // spotted every snowfield)
+        albedo = mix(vec3<f32>(1.0), clamp(cr.rgb / 0.93, vec3<f32>(0.6), vec3<f32>(1.15)), 0.4);
         let smooth_ = 1.0 - cr.a;
         sheen = sunlit * lifted * pow(max(dot(sn, half), 0.0), mix(12.0, 60.0, smooth_)) * smooth_ * 0.25;
     }
@@ -3574,7 +3595,8 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // haze, or the PBR shading, the lamps with them), its albedo about
     // 0.85: lit by its own light, brighter than all else, it clipped to a
     // flat white and its lumps and colour were lost
-    var base = vec3<f32>(0.85) * albedo * cavity;
+    // (fresh snow's albedo, about 0.92: 0.85 drew it grey)
+    var base = vec3<f32>(0.92) * albedo * cavity;
     // Snow is translucent. Light goes into it and comes out again
     // nearby, losing its red on the way: the edge between lit and shaded
     // softens, rims and thin walls glow against the sun, and what the sun
