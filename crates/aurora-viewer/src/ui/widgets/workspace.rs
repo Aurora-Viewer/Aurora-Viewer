@@ -31,26 +31,32 @@ pub(crate) fn inventory_item_label(
     sense: Sense,
     bold_name: Option<std::sync::Arc<egui::Galley>>,
 ) -> egui::Response {
-    inventory_item_label_tagged(ui, label, selected, sense, bold_name, None)
+    inventory_item_label_tagged(ui, label, selected, sense, bold_name, &[])
 }
 
-/// `inventory_item_label` with a row tag (`paint_row_tag`), such as "Worn" (active),
-/// in the room `reserve_row_tag` left in `label` before the character `at`.
+/// `inventory_item_label` with row tags (`paint_row_tag`), such as "Worn"
+/// (active) or "Link", each in the room `reserve_row_tag` left in `label`
+/// before its character `at`.
 pub(crate) fn inventory_item_label_tagged(
     ui: &mut egui::Ui,
     label: egui::text::LayoutJob,
     selected: bool,
     sense: Sense,
     bold_name: Option<std::sync::Arc<egui::Galley>>,
-    tag: Option<(&Palette, &str, usize, bool)>,
+    tags: &[(&Palette, &str, usize, bool)],
 ) -> egui::Response {
     inventory_spacing(ui);
     let text_id = egui::IdSalt::new("label");
-    let tag = tag.map(|(p, text, at, active)| {
-        let galley = ui.fonts_mut(|fonts| fonts.layout_job(label.clone()));
-        let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
-        (p, text, x - row_tag_width(ui, text), active)
-    });
+    let galley = (!tags.is_empty()).then(|| ui.fonts_mut(|fonts| fonts.layout_job(label.clone())));
+    let tags: Vec<_> = galley
+        .iter()
+        .flat_map(|galley| {
+            tags.iter().map(|&(p, text, at, active)| {
+                let x = galley.pos_from_cursor(egui::text::CCursor::new(at)).min.x;
+                (p, text, x - row_tag_width(ui, text), active)
+            })
+        })
+        .collect();
     ui.add_sized([ui.available_width(), 20.0], |ui: &mut egui::Ui| {
         let response = egui::Button::selectable(selected, "")
             .left_text(egui::Atom::from(label).atom_id(text_id))
@@ -66,8 +72,10 @@ pub(crate) fn inventory_item_label_tagged(
             let color = ui.visuals().text_color();
             ui.painter().galley(rect.min + offset, name, color);
         }
-        if let Some(((p, text, x, active), rect)) = tag.zip(response.rect(text_id)) {
-            paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+        if let Some(rect) = response.rect(text_id) {
+            for (p, text, x, active) in tags {
+                paint_row_tag(ui, p, text, active, rect.left() + x, rect.center().y);
+            }
         }
         response.response
     })
