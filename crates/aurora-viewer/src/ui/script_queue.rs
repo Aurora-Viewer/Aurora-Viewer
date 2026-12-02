@@ -95,22 +95,44 @@ pub fn show(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let size = Vec2::new(0.0, 26.0);
-                if let Some(r) = recompile {
+                let close_label = aurora_i18n::tr!("common-close");
+                let copy_label = aurora_i18n::tr!("script-queue-copy-report");
+                let failed_label = aurora_i18n::tr!("script-queue-open-failed");
+                let face = recompile.map(|r| recompile_face(ui, slot, r, lua_scripts));
+                // too narrow for the labels: every button keeps its icon
+                // alone, its label as a tooltip
+                let mut widths = vec![widgets::action_button_fit(ui, "x", close_label)];
+                if let Some(f) = &face {
+                    widths.push(widgets::action_button_fit(ui, "copy-filled", copy_label));
+                    widths.push(widgets::action_button_fit(ui, "external-link-filled", failed_label));
+                    widths.push(widgets::split_action_button_fit(ui, &f.label));
+                }
+                let icons = !fits(&widths, ui.spacing().item_spacing.x, ui.available_width());
+                let shown = |label: &'static str| if icons { "" } else { label };
+                let tip = |resp: egui::Response, label: &str| if icons { resp.on_hover_text(label) } else { resp };
+                if let (Some(r), Some(f)) = (recompile, face) {
                     let failed = r.rows.iter().any(|row| matches!(row.outcome, Some(Outcome::Failed { .. })));
-                    let retry = r.rows.iter().any(|row| row.outcome.as_ref().is_some_and(Outcome::retryable));
-                    let label = aurora_i18n::tr!("script-queue-copy-report");
-                    if widgets::action_button(ui, p, "copy-filled", label, widgets::ActionKind::Flat, size).clicked() {
+                    let resp = widgets::action_button(ui, p, "copy-filled", shown(copy_label), widgets::ActionKind::Flat, size);
+                    if tip(resp, copy_label).clicked() {
                         ui.ctx().copy_text(r.report());
                     }
-                    let label = aurora_i18n::tr!("script-queue-open-failed");
-                    if widgets::action_button_if(ui, p, "external-link-filled", label, widgets::ActionKind::Flat, size, failed).clicked() {
+                    let resp = widgets::action_button_if(
+                        ui,
+                        p,
+                        "external-link-filled",
+                        shown(failed_label),
+                        widgets::ActionKind::Flat,
+                        size,
+                        failed,
+                    );
+                    if tip(resp, failed_label).clicked() {
                         events.push(QueueEvent::OpenFailed);
                     }
-                    recompile_button(ui, p, slot, r, retry, done, lua_scripts, &mut events);
+                    recompile_button(ui, p, slot, f, icons, done, lua_scripts, &mut events);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = aurora_i18n::tr!("common-close");
-                    if widgets::action_button_if(ui, p, "x", label, widgets::ActionKind::Flat, size, done).clicked() {
+                    let resp = widgets::action_button_if(ui, p, "x", shown(close_label), widgets::ActionKind::Flat, size, done);
+                    if tip(resp, close_label).clicked() {
                         close = true;
                     }
                 });
@@ -132,30 +154,24 @@ fn recompile_button(
     ui: &mut egui::Ui,
     p: &Palette,
     slot: usize,
-    r: &Recompile,
-    retry: bool,
+    f: RecompileFace,
+    icon_only: bool,
     done: bool,
     lua_scripts: bool,
     events: &mut Vec<QueueEvent>,
 ) {
+    let RecompileFace {
+        current,
+        mut chosen,
+        failed_only,
+        label,
+    } = f;
     let id = target_id(slot);
-    let current = r.target;
-    let mut chosen = ui
-        .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id))
-        .filter(|(beside, _)| *beside == current)
-        .map_or(current, |(_, chosen)| chosen);
-    if !lua_scripts && lua(chosen) {
-        chosen = CompileTarget::Mono;
-    }
-    let failed_only = retry && chosen == current;
-    let label = if failed_only {
-        aurora_i18n::tr!("script-queue-retry-failed").to_string()
-    } else {
-        aurora_i18n::tr!("script-queue-recompile-for", target = short_target(chosen)).to_string()
-    };
     let open_id = id.with("open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-    let (face, arrow) = widgets::split_action_button(ui, p, "script_queue_recompile", "refresh", &label, done, open, 26.0);
+    let shown = if icon_only { "" } else { label.as_str() };
+    let (face, arrow) = widgets::split_action_button(ui, p, "script_queue_recompile", "refresh", shown, done, open, 26.0);
+    let face = if icon_only { face.on_hover_text(&label) } else { face };
     if face.clicked() {
         events.push(if failed_only {
             QueueEvent::RetryFailed
@@ -171,12 +187,58 @@ fn recompile_button(
     });
 }
 
+/// What the footer's Recompile button runs and says.
+struct RecompileFace {
+    /// The target the last run used.
+    current: CompileTarget,
+    /// The target picked from the chevron's menu.
+    chosen: CompileTarget,
+    /// The face runs the failures again rather than every script.
+    failed_only: bool,
+    label: String,
+}
+
+fn recompile_face(ui: &egui::Ui, slot: usize, r: &Recompile, lua_scripts: bool) -> RecompileFace {
+    let current = r.target;
+    let mut chosen = ui
+        .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(target_id(slot)))
+        .filter(|(beside, _)| *beside == current)
+        .map_or(current, |(_, chosen)| chosen);
+    if !lua_scripts && lua(chosen) {
+        chosen = CompileTarget::Mono;
+    }
+    let retry = r.rows.iter().any(|row| row.outcome.as_ref().is_some_and(Outcome::retryable));
+    let failed_only = retry && chosen == current;
+    let label = if failed_only {
+        aurora_i18n::tr!("script-queue-retry-failed").to_string()
+    } else {
+        aurora_i18n::tr!("script-queue-recompile-for", target = short_target(chosen)).to_string()
+    };
+    RecompileFace {
+        current,
+        chosen,
+        failed_only,
+        label,
+    }
+}
+
+/// Whether buttons of `widths`, `gap` apart, fit in `available`.
+fn fits(widths: &[f32], gap: f32, available: f32) -> bool {
+    let gaps = gap * widths.len().saturating_sub(1) as f32;
+    widths.iter().sum::<f32>() + gaps <= available
+}
+
 /// The targets as a menu under `arrow`, `chosen` ticked; `pick` gets the
 /// one clicked. The Lua targets only where the region runs SLua. True
 /// while the menu is open.
 fn target_menu(arrow: &egui::Response, p: &Palette, chosen: CompileTarget, lua_scripts: bool, mut pick: impl FnMut(CompileTarget)) -> bool {
     crate::ui::menu::dropdown(arrow, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
+        for t in [
+            CompileTarget::Mono,
+            CompileTarget::Lsl2,
+            CompileTarget::LslLuau,
+            CompileTarget::Luau,
+        ] {
             if lua(t) && !lua_scripts {
                 continue;
             }
@@ -321,9 +383,17 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
             let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
             let (face, arrow) = widgets::split_action_button(ui, p, "object_recompile", "refresh", "", !listing, open, 22.0);
             let tip = if retry {
-                aurora_i18n::tr!("script-queue-object-recompile-failed", object = o.name.clone(), target = short_target(o.compile))
+                aurora_i18n::tr!(
+                    "script-queue-object-recompile-failed",
+                    object = o.name.clone(),
+                    target = short_target(o.compile)
+                )
             } else {
-                aurora_i18n::tr!("script-queue-object-recompile", object = o.name.clone(), target = short_target(o.compile))
+                aurora_i18n::tr!(
+                    "script-queue-object-recompile",
+                    object = o.name.clone(),
+                    target = short_target(o.compile)
+                )
             };
             if face.on_hover_text(tip).clicked() {
                 events.push(QueueEvent::RecompileObject(o.id, None));
@@ -349,14 +419,7 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
 
 /// A script of an object: its name (a click opens it), its result with
 /// Copy and Open, then its errors and warnings as text to select.
-fn script_row(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    r: &Recompile,
-    i: usize,
-    row: &crate::build::recompile::Row,
-    events: &mut Vec<QueueEvent>,
-) {
+fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &crate::build::recompile::Row, events: &mut Vec<QueueEvent>) {
     ui.horizontal(|ui| {
         let color = match &row.outcome {
             Some(Outcome::Compiled { .. }) => p.success,
@@ -438,7 +501,11 @@ mod tests {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
         let mut r = Recompile::new(CompileTarget::Mono, Default::default(), Uuid::from_u128(7), "Pip".into());
-        let objects = [(100, "Door", CompileTarget::Mono, 3), (200, "Lamp", CompileTarget::Lsl2, 2), (300, "Bell", CompileTarget::Mono, 0)];
+        let objects = [
+            (100, "Door", CompileTarget::Mono, 3),
+            (200, "Lamp", CompileTarget::Lsl2, 2),
+            (300, "Bell", CompileTarget::Mono, 0),
+        ];
         for (n, name, compile, scripts) in objects {
             let id = Uuid::from_u128(n);
             r.queue_object(id, name.into(), compile, Redo::All);
@@ -499,8 +566,21 @@ mod tests {
                 assert_eq!(drawn("script 0.lsl"), 1, "{case}: the lamp stays folded");
                 assert_eq!(drawn("Lamp · Legacy"), 1, "{case}: the lamp's own target");
                 assert_eq!(drawn("Door"), 1, "{case}: the window's target is not repeated");
-                assert_eq!(drawn(aurora_i18n::tr!("script-queue-object-listing")), 1, "{case}: the bell is listing");
+                assert_eq!(
+                    drawn(aurora_i18n::tr!("script-queue-object-listing")),
+                    1,
+                    "{case}: the bell is listing"
+                );
             },
         );
+    }
+
+    /// The footer keeps its labels while they fit, gaps counted, and
+    /// falls back to icons one pixel short.
+    #[test]
+    fn footer_labels_fit_with_their_gaps() {
+        assert!(fits(&[100.0, 50.0], 8.0, 158.0));
+        assert!(!fits(&[100.0, 50.0], 8.0, 157.0));
+        assert!(fits(&[], 8.0, 0.0));
     }
 }
