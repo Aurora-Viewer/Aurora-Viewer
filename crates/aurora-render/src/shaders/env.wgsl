@@ -3585,6 +3585,8 @@ struct PrintOut {
     @location(1) @interpolate(flat) stamp: vec4<f32>,
     @location(2) @interpolate(flat) depth: f32,
     @location(3) @interpolate(flat) oval: f32,
+    // the sole's or the body part's height (m)
+    @location(4) @interpolate(flat) sole: f32,
 };
 
 @vertex
@@ -3592,6 +3594,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     var out: PrintOut;
     out.stamp = a;
     out.oval = b.w;
+    out.sole = b.x;
     out.depth = exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0) * clamp(b.z, 0.0, 1.0);
     let surface = rain_surface_height(a.xy, b.x + 1.0);
     // how far above the surface the sole or the underside may be: a foot
@@ -3617,7 +3620,16 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
 
 @fragment
 fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
-    let d = snow_trail_stamp(in.world, in.stamp, in.oval) * in.depth;
+    var d = snow_trail_stamp(in.world, in.stamp, in.oval) * in.depth;
+    // The map has no height: every surface over a print read it, and a
+    // trail along the ground under a roof's eave showed on the roof above
+    // it. Pressed only where nothing stands half a metre over the foot (the
+    // shelter map's topmost surface): under cover the ground is bare anyway.
+    let st = rain_shelter_texel(in.world, frame.camera_pos.z);
+    if (st.z > 0.5) {
+        let top = rain_shelter_height_at(vec2<i32>(floor(st.xy)));
+        if (top > -1e8 && top - in.sole > 0.5) { d = 0.0; }
+    }
     return vec4<f32>(d, 0.0, 0.0, 1.0);
 }
 
@@ -4344,6 +4356,12 @@ fn snow_mesh_side(back: f32, ahead: f32, back_none: bool, ahead_none: bool) -> f
     if (back_none && ahead_none) { return 0.0; }
     if (back_none) { return ahead; }
     if (ahead_none) { return back; }
+    // a crease (a ridge, a valley: the two sides slope opposite ways, each
+    // as a slope does) is as steep as its steeper side: the gentler one, as
+    // a step's, put a vertex a few centimetres off a 35° roof's ridge on
+    // nearly level ground, and deep snow stood in strips along the ridge
+    let crease = back * ahead < 0.0 && min(abs(back), abs(ahead)) > 0.03 && max(abs(back), abs(ahead)) < 0.31;
+    if (crease) { return select(ahead, back, abs(back) > abs(ahead)); }
     if (abs(back - ahead) > 0.1) { return select(ahead, back, abs(back) < abs(ahead)); }
     return 0.5 * (back + ahead);
 }
@@ -4716,10 +4734,17 @@ fn snow_mesh_supported(xy: vec2<f32>) -> bool {
     let allow = 0.1 + 0.7 * texel;
     let dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
     var held = 0;
+    var below: array<bool, 4>;
     for (var k = 0; k < 4; k++) {
         let n = rain_shelter_height_at(c + dirs[k]);
         if (n > -1e8 && abs(n - h) <= allow) { held += 1; }
+        below[k] = n < -1e8 || h - n > 0.03;
     }
+    // nor on a peak: a ridge falls away on both sides (its neighbours only
+    // a few centimetres lower each, held by the rule above), and the snow
+    // stood on it in a strip along it once the slopes either side, too
+    // steep, held none. A slope falls on one side only.
+    if ((below[0] && below[1]) || (below[2] && below[3])) { return false; }
     return held >= 3;
 }
 
