@@ -625,11 +625,11 @@ pub(super) fn show(
 const LIST_FOOT: f32 = 6.0;
 
 /// The grey pulse behind an unread entry, against the thumbnails' strength
-/// (`flash::MARK_REST` at rest, twice the violet's peak at the top of a
-/// rise): ink at 0.06 to 0.17.
-pub(super) const PULSE: f32 = 0.5;
-/// The pulse's edge, the same at rest and while it rises.
-pub(super) const PULSE_EDGE: f32 = 0.22;
+/// (twice the violet's peak at the top of a rise): ink up to 0.17.
+const PULSE: f32 = 0.5;
+/// The pulse at rest, until the conversation is read: ink at 0.09, with no
+/// edge, which reads as a box round the entry.
+pub(super) const PULSE_REST: f32 = 0.09;
 /// The grey glow round an unread entry's picture, against the same.
 const GLOW: f32 = 2.0;
 
@@ -1003,15 +1003,7 @@ fn entry(
         wash(p.violet.gamma_multiply(e.flash));
     }
     if mark == UnreadMark::Pulse && grey > 0.0 {
-        wash(p.ink.gamma_multiply(PULSE * grey));
-        // a soft edge that stays at rest, so the faint wash left until the
-        // conversation is read is not taken for the pointer's
-        ui.painter().rect_stroke(
-            rect,
-            radius,
-            egui::Stroke::new(1.0, p.ink.gamma_multiply(PULSE_EDGE)),
-            egui::StrokeKind::Inside,
-        );
+        wash(p.ink.gamma_multiply((PULSE * grey).max(PULSE_REST)));
     } else if unread && mark == UnreadMark::Tick {
         // the mark of an unread conversation, against the column's edge
         let tick = egui::Rect::from_min_size(egui::pos2(rect.left() - 6.0, rect.center().y - 4.0), egui::vec2(3.0, 8.0));

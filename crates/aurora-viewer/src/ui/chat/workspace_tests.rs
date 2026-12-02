@@ -506,7 +506,7 @@ fn a_narrow_window_has_a_rail() {
 
 /// How the column marks an unread conversation (Preferences › Chat ›
 /// Unread conversations in the list): a tick against its left edge, a
-/// grey pulse behind the entry with its soft edge, or a grey glow round
+/// grey pulse behind the entry with no edge, or a grey glow round
 /// its picture, only the one chosen, wide and in the rail.
 #[test]
 fn an_unread_conversation_wears_the_chosen_mark() {
@@ -533,13 +533,13 @@ fn an_unread_conversation_wears_the_chosen_mark() {
             };
             let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
             // the flash off (the harness's default): the rest, still
-            let rest = super::super::flash::MARK_REST;
-            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE * rest));
-            let edge = rects().any(|r| r.rect == bob && r.stroke.color == p.ink.gamma_multiply(super::super::sidebar::PULSE_EDGE));
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE_REST));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.width > 0.0);
             let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
             let case = format!("rail={rail} {mark:?}");
             assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
-            assert_eq!(pulse && edge, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert_eq!(pulse, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert!(!edge, "{case}: no box round the entry");
             assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
         }
     }

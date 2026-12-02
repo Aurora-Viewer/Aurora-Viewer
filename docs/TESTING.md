@@ -9566,8 +9566,8 @@ failure. Grid validation and any paid upload are performed by the human.
   column of the Aurora and Compact styles marks a conversation with unread
   messages for the run (`ui/chat/sidebar.rs`), Preferences › Chat ›
   Unread conversations in the list left alone. `tick`: a short tick at the
-  entry's left edge; `pulse`: a grey wash behind the entry, with a soft
-  grey edge; `glow`: a grey glow round the entry's picture; no tick with
+  entry's left edge; `pulse`: a grey wash behind the entry, with no
+  edge; `glow`: a grey glow round the entry's picture; no tick with
   either. With `AURORA_DEMO_CONV=aurora:group:collapsed` and
   `AURORA_DEMO_FLASH=1`, the entry in the rail of pictures that receives
   the demo's "Are you there?" messages (it reads "Nova ♪" in this scene)
