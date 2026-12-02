@@ -1387,9 +1387,12 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             snow.iter().filter(|l| l.starts_with("m.color")).all(|l| l.ends_with("m.color.a);")),
             "the snow must keep the material's alpha: {snow:?}"
         );
-        let fs_mask = fn_lines(src, "fs_mask");
-        has_line(&fs_mask, "let m = eval_material(in, front);", "fs_mask material");
-        has_line(&fs_mask, "let alpha = mask_color(rec, m.color).a;", "fs_mask alpha test");
+        // (fs_mask_g is the scene pass's shader when the G-buffer is drawn)
+        for entry in ["fs_mask", "fs_mask_g"] {
+            let lines = fn_lines(src, entry);
+            has_line(&lines, "let m = eval_material(in, front);", entry);
+            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+        }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
         has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
