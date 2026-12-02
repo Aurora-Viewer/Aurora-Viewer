@@ -415,7 +415,7 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
             t.finish(status, bytes, ok);
         }
     };
-    let resp = match req.header("Accept", "application/llsd+xml").send().await {
+    let resp = match send_timed(req.header("Accept", "application/llsd+xml"), GridReply::Capability).await {
         Ok(resp) => resp,
         Err(e) => {
             finish(timed, 0, 0, false);
@@ -591,23 +591,42 @@ pub enum EqMessage {
     Lost(std::net::SocketAddr),
 }
 
-/// Where the `Date` of the event queue's replies goes (`on_grid_date`):
-/// the viewer refines its reading of the grid's clock from them (#4233).
-type GridDateSink = fn(&str, std::time::SystemTime);
+/// Which request of the grid a reading of its clock came from (the log
+/// names it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GridReply {
+    Login,
+    EventQueue,
+    Capability,
+    ChatService,
+}
+
+/// One reply of the grid that tells its clock (#4233): its HTTP `Date`,
+/// the computer's clock when the request left, and how long it took until
+/// the reply's headers arrived (a monotonic clock).
+#[derive(Debug, Clone, Copy)]
+pub struct GridDate<'a> {
+    pub date: &'a str,
+    pub sent: std::time::SystemTime,
+    pub round_trip: Duration,
+    pub source: GridReply,
+}
+
+/// Where the grid's replies go (`on_grid_date`): the viewer refines its
+/// reading of the grid's clock from them.
+type GridDateSink = fn(&GridDate<'_>);
 static GRID_DATE_SINK: std::sync::OnceLock<GridDateSink> = std::sync::OnceLock::new();
 
-/// Hands `sink` the `Date` header of each reply of the grid's event queues
-/// with the computer's clock when its headers arrived; set once, at start.
-/// It runs on the network's threads.
+/// Hands `sink` each reply of the grid sent through `send_timed`; set
+/// once, at start. It runs on the network's threads.
 pub fn on_grid_date(sink: GridDateSink) {
     let _ = GRID_DATE_SINK.set(sink);
 }
 
-/// Whether a reply from the event queue at `url` tells the grid's clock:
-/// on Second Life only, over TLS to one of Linden Lab's hosts. That is the
-/// simulator's own endpoint, checked against Linden Lab's authority
-/// (sim_tls.rs), whose clock is the grid's; any status counts, its "no
-/// event" 502 included (LLEventPollImpl, indra/newview/lleventpoll.cpp).
+/// Whether a reply from `url` tells the grid's clock: on Second Life only,
+/// over TLS to one of Linden Lab's hosts (simulators, the login server,
+/// the grid's services), checked against Linden Lab's authority or a
+/// public one (sim_tls.rs), whose clocks are the grid's; any status counts.
 /// Elsewhere (OpenSim, hypergrid) each region may run on a machine with a
 /// clock of its own, or behind a proxy answering with its own: the login's
 /// reading stays, as in Firestorm, and the Chat Service history that needs
@@ -616,17 +635,35 @@ fn tells_grid_time(url: &reqwest::Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(crate::sim_tls::is_linden_host)
 }
 
-/// Passes the `Date` of an event queue reply to the sink (`on_grid_date`).
-fn grid_date(resp: &reqwest::Response, received: std::time::SystemTime) {
-    let Some(sink) = GRID_DATE_SINK.get() else {
-        return;
-    };
+/// Sends `req`, timing it for the grid's clock: the computer's clock is
+/// read just before the request leaves and the round trip measured until
+/// the reply's headers arrive, before its body. A reply of the grid
+/// (`tells_grid_time`) with a `Date` goes to the sink (`on_grid_date`),
+/// which keeps the quick ones only.
+pub(crate) async fn send_timed(req: reqwest::RequestBuilder, source: GridReply) -> reqwest::Result<reqwest::Response> {
+    let sent = std::time::SystemTime::now();
+    let started = std::time::Instant::now();
+    let resp = req.send().await?;
+    let round_trip = started.elapsed();
+    if let Some(sink) = GRID_DATE_SINK.get()
+        && let Some(date) = grid_date(&resp)
+    {
+        sink(&GridDate {
+            date,
+            sent,
+            round_trip,
+            source,
+        });
+    }
+    Ok(resp)
+}
+
+/// The `Date` of a reply that tells the grid's clock.
+fn grid_date(resp: &reqwest::Response) -> Option<&str> {
     if !tells_grid_time(resp.url()) {
-        return;
+        return None;
     }
-    if let Some(date) = resp.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok()) {
-        sink(date, received);
-    }
+    resp.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok())
 }
 
 // LLEventPollImpl::eventPollCoro (indra/newview/lleventpoll.cpp, originally
@@ -705,16 +742,14 @@ pub async fn event_queue_loop(
         }
         let body = llsd_map! { "ack" => ack.clone(), "done" => false };
         let started = std::time::Instant::now();
-        let fut = http
+        let req = http
             .post(&url)
             .header("Content-Type", "application/llsd+xml")
             .header("Accept", "application/llsd+xml")
             .timeout(Duration::from_secs(75))
-            .body(to_xml(&body))
-            .send();
+            .body(to_xml(&body));
         // (errors are described without their URL: it is a capability)
-        // (the clock read as the headers arrive, before the body)
-        let (end, why) = match fut.await.inspect(|resp| grid_date(resp, std::time::SystemTime::now())) {
+        let (end, why) = match send_timed(req, GridReply::EventQueue).await {
             Ok(resp) => match resp.status().as_u16() {
                 200 => match resp.bytes().await {
                     Ok(bytes) => {
@@ -925,7 +960,7 @@ mod tests {
     #[tokio::test]
     async fn the_event_queue_hands_on_the_grids_date() {
         static DATES: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
-        on_grid_date(|date, _| DATES.lock().push(date.to_owned()));
+        on_grid_date(|reply| DATES.lock().push(reply.date.to_owned()));
         let dated = |status: &str, body: &[u8]| {
             let mut r = format!(
                 "HTTP/1.1 {status}\r\nConnection: close\r\nDate: Sun, 06 Nov 1994 08:49:{} GMT\r\nContent-Length: {}\r\n\r\n",

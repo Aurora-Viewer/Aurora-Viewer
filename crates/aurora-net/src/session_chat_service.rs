@@ -66,7 +66,8 @@ async fn request(http: &reqwest::Client, url: &str, body: Option<&Llsd>) -> (u16
             t.finish(status, bytes, ok);
         }
     };
-    let resp = match req.send().await {
+    // (timed for the grid's clock, which the matching of its rows needs)
+    let resp = match crate::caps::send_timed(req, crate::caps::GridReply::ChatService).await {
         Ok(resp) => resp,
         Err(e) => {
             log::info!("chat service history: request failed ({})", e.without_url());
