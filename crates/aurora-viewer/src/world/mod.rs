@@ -56,7 +56,8 @@
 //   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
 //   newview/llstatusbar.h, newview/llteleporthistory.cpp,
 //   newview/llteleporthistory.h, newview/llteleporthistorystorage.cpp,
-//   newview/llteleporthistorystorage.h, newview/lltexturectrl.cpp,
+//   newview/llteleporthistorystorage.h,
+//   llmessage/lltemplatemessagebuilder.cpp, newview/lltexturectrl.cpp,
 //   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
 //   newview/lltoastimpanel.cpp, newview/lltoastimpanel.h,
 //   llui/llurlregistry.cpp, llui/llurlregistry.h, newview/llviewerchat.cpp,
@@ -555,6 +556,28 @@ pub fn object_speaker_name(name: String, mark: bool) -> String {
         true if mark => aurora_i18n::tr!("world-chat-unnamed-object").to_owned(),
         true => String::new(),
     }
+}
+
+/// The bytes of a teleport offer's text StartLure's Message can carry: a
+/// Variable 1 field, of which the Legacy Viewer's message builder keeps 254
+/// bytes and their NUL (LLTemplateMessageBuilder::addData,
+/// indra/llmessage/lltemplatemessagebuilder.cpp).
+const LURE_MESSAGE_BYTES: usize = 254;
+
+/// A teleport offer's text as it leaves: within [`LURE_MESSAGE_BYTES`], cut
+/// at a character boundary (the Legacy Viewer cuts the bytes wherever they
+/// fall), so that what leaves is what the Chat Service keeps and what its
+/// capture holds (#4891): an invitation of multibyte characters with our
+/// SLURL overruns it well within the window's 178 characters.
+fn lure_message(mut message: String) -> String {
+    if message.len() > LURE_MESSAGE_BYTES {
+        let mut end = LURE_MESSAGE_BYTES;
+        while !message.is_char_boundary(end) {
+            end -= 1;
+        }
+        message.truncate(end);
+    }
+    message
 }
 
 /// Whether a nearby line makes its speaker the last one heard: a resident
@@ -5847,9 +5870,12 @@ impl World {
             return;
         }
         // processNewMessage: every dialog, before it is handled
+        let unfiltered = self.omnifilter.enabled.then(|| im.message.clone());
         if !self.omnifilter_im(&mut im) {
             return;
         }
+        // an offer's service copy keeps the body a rule replaced (#4891)
+        self.chat_service.unfiltered_body = unfiltered.filter(|body| *body != im.message);
         // IM queries obey the same friends-only policy, before recvim.
         if im.dialog == 0 && self.friends_only_drops(&im.from_agent_id, &im.from_name) {
             log::info!("message from a non-friend dropped (friends only)");
@@ -7170,6 +7196,7 @@ impl World {
     /// invitee, and the TeleportOfferSent notice of each.
     pub fn offer_teleport(&mut self, to: Vec<Uuid>, message: &str) -> aurora_net::NetCommand {
         let message = format!("{message}\r\n{}", crate::slurl::make(&self.region_name(), self.agent.position));
+        let message = lure_message(message);
         let offer = aurora_net::NetCommand::OfferTeleport { to, message };
         // the body the service keeps, as it leaves (`App::send` lets RLVa
         // hide it): the copy of each invitee pairs with their notice (#4891)

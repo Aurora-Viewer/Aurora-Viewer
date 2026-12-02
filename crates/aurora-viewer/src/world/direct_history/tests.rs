@@ -1122,3 +1122,101 @@ fn the_history_window_reads_offers_as_offers() {
         ]
     );
 }
+
+/// An offer's own row is matched with the service by its raw body only:
+/// a line Jane typed with the item's name, logged in the same minute and
+/// read back from the transcript, stays (#4891).
+#[test]
+fn an_offer_never_takes_a_typed_line_of_the_same_words() {
+    let root = temp();
+    let mut w = world(&root);
+    w.on_im(im("Club Notecard", false, 0));
+    put_away(w);
+    // reopened before any service row: the transcript is the history
+    let mut w = world(&root);
+    w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
+    settle(&mut w);
+    let live = lines(&w);
+    // (the offer's own logged notice comes back too: no archive yet, the
+    // transcript is read whole)
+    assert_eq!(live[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im), "{live:?}");
+    assert!(
+        matches!(live.last(), Some((_, Origin::Live, ChatKind::InventoryOffer(_)))),
+        "{live:?}"
+    );
+    clean(&w, &root);
+}
+
+/// StartLure's Message keeps 254 bytes: an invitation of multibyte
+/// characters with our SLURL is cut, at a character boundary, before it
+/// leaves, and the capture holds what left (#4891).
+#[test]
+fn a_long_teleport_offer_is_cut_as_it_leaves_and_captured_so() {
+    let root = temp();
+    let mut w = world(&root);
+    w.agent.position = POS;
+    open_jane(&mut w);
+    let invitation = "あ".repeat(100);
+    let aurora_net::NetCommand::OfferTeleport { message, .. } = w.offer_teleport(vec![JANE], &invitation) else {
+        panic!("not a teleport offer");
+    };
+    assert!(message.len() <= 254, "{} bytes", message.len());
+    assert!(message.len() > 250, "cut at the last whole character: {} bytes", message.len());
+    assert!(invitation.starts_with(&message));
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some(message.as_str()));
+    clean(&w, &root);
+}
+
+/// An Omnifilter rule replaces an offer's text for the eyes; the service
+/// keeps the original, which the capture holds (#4891).
+#[test]
+fn a_filtered_offer_still_pairs_with_its_service_row() {
+    use crate::omnifilter::{DEFAULT_SET, Engine, Rule, RuleSet, Source};
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "Club Notecard", d::INVENTORY_OFFERED)],
+    );
+    let mut w = world(&root);
+    let mut rule = Rule::new("rule");
+    rule.enabled = true;
+    rule.content = "Club".into();
+    rule.chat_replace = "gift".into();
+    rule.set_source(Source::InventoryOffer, true);
+    w.omnifilter = Engine::with_sets(vec![RuleSet {
+        name: DEFAULT_SET.into(),
+        rules: vec![rule],
+    }]);
+    w.omnifilter.enabled = true;
+    w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::InventoryOffer(_))), "{live:?}");
+    let c = w.chat_service.views[&JANE].captures.last().expect("captured");
+    assert_eq!(c.context.original_text.as_deref(), Some("Club Notecard"));
+    clean(&w, &root);
+}
+
+/// A first conversation: the offer's row is the only history, shown grey
+/// until the offer is confirmed, then taken away (#4891).
+#[test]
+fn our_first_inventory_offer_s_row_goes_once_its_offer_is_confirmed() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(&root, &[own_offer_row(now + 2, "Club Notecard", d::INVENTORY_OFFERED)]);
+    let mut w = world(&root);
+    let context = w.inventory_offer_context(JANE);
+    open_jane(&mut w);
+    settle(&mut w);
+    assert_eq!(lines(&w).len(), 1, "the row, before the confirmation");
+    w.inventory_offer_sent(JANE, "Club Notecard", false, true, context);
+    w.direct_load(JANE);
+    settle(&mut w);
+    let item = crate::world::inventory_offers::item_label("Club Notecard");
+    let noted = aurora_i18n::tr!("world-inventory-offers-item-sent", item = item);
+    assert_eq!(lines(&w), [(noted, Origin::Live, ChatKind::System)]);
+    clean(&w, &root);
+}

@@ -194,6 +194,10 @@ pub struct ChatService {
     place_version: u64,
     /// A delete closed the History window (invalidateHistory).
     pub close_preview: bool,
+    /// The body of the IM being handled before an Omnifilter rule replaced
+    /// it (`World::on_im`), `None` when none did: what the service keeps of
+    /// an offer, for its capture (#4891).
+    pub(super) unfiltered_body: Option<String>,
 }
 
 /// The World's half of the manager's queries (LLMuteList, LLAvatarNameCache).
@@ -860,9 +864,13 @@ impl World {
                     .iter()
                     .filter(|c| c.offer.is_some() && c.of(l))
                     .map(|c| {
+                        // the raw body only as `original_text`, which the
+                        // service rows are matched by: the line's own body
+                        // stays the `message` a plaintext line is matched
+                        // by, so this row never takes a typed line of the
+                        // same words
                         let mut offer_row = HistoryMessage {
                             from_id: c.offer.as_ref().map(|o| o.from_id),
-                            message: c.context.original_text.clone().unwrap_or_default(),
                             timestamp: Some(c.timestamp as i32),
                             ..row.clone()
                         };
@@ -920,9 +928,12 @@ impl World {
         if v.placed.as_ref() == Some(&composed) {
             return;
         }
+        // history shown before: an emptied composition still takes it away
+        // (`current` holds only live rows, so replace_history sees no change)
+        let had_history = v.placed.as_ref().is_some_and(|p| !p.is_empty());
         v.placed = Some(composed.clone());
         let mut current = live;
-        if !replace_history(&mut current, &composed, true) {
+        if !replace_history(&mut current, &composed, true) && !had_history {
             return;
         }
         let peer = Some(id);
@@ -1108,10 +1119,12 @@ impl World {
         let Some(line) = self.newest_line(from, |l| l.kind == card) else {
             return;
         };
-        let context = incoming_context(im.offline.then_some(im.message.as_str()), !im.offline);
+        // the body the server keeps, not an Omnifilter rule's replacement
+        let raw = self.chat_service.unfiltered_body.take().unwrap_or_else(|| im.message.clone());
+        let context = incoming_context(im.offline.then_some(raw.as_str()), !im.offline);
         let mut timestamp = if im.offline { im.timestamp } else { 0 };
         let now = grid_now();
-        let context = capture_live_message(&im.message, &mut timestamp, &context, now);
+        let context = capture_live_message(&raw, &mut timestamp, &context, now);
         let offer = OfferCopy {
             from_id: from,
             card: Some(card),
