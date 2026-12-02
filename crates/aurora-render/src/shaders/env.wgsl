@@ -3557,6 +3557,18 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
 fn snow_trail_stamp(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
     let along = vec2<f32>(cos(stamp.z), sin(stamp.z));
     let d = xy - stamp.xy;
+    // a drag: a capsule along the move, as wide all along as its sole (an
+    // oval narrowed at both ends, and a dragged foot's prints 4 cm apart
+    // joined by ovals made a trench whose walls were notched at every join:
+    // a saw along it)
+    if (oval < 0.0) {
+        // (its half length, scene/snow_trail.rs `drag_join`, takes in its
+        // round ends)
+        let half_wide = max(stamp.w * -oval, 0.03);
+        let straight = max(stamp.w - half_wide, 0.0);
+        let on = clamp(dot(d, along), -straight, straight);
+        return 1.0 - smoothstep(0.6, 1.05, length(d - along * on) / half_wide);
+    }
     let a = dot(d, along) / max(stamp.w, 0.04);
     let b = dot(d, vec2<f32>(-along.y, along.x)) / max(stamp.w * select(0.42, abs(oval), oval != 0.0), 0.03);
     // a sole: wider at the ball than the heel; a body part, a drag: an oval
@@ -3610,8 +3622,14 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     let along = vec2<f32>(cos(a.z), sin(a.z));
     let side = vec2<f32>(-along.y, along.x);
     let half_len = max(a.w, 0.04);
-    let half_wide = half_len * max(0.75, abs(b.w) * 1.25);
-    let xy = a.xy + along * c.x * half_len * 1.25 + side * c.y * half_wide;
+    var half_wide = half_len * max(0.75, abs(b.w) * 1.25);
+    var reach = half_len * 1.25;
+    if (b.w < 0.0) {
+        // a drag's capsule: its round ends past the move
+        half_wide = max(a.w * -b.w, 0.03) * 1.1;
+        reach = a.w * 1.1;
+    }
+    let xy = a.xy + along * c.x * reach + side * c.y * half_wide;
     out.world = xy;
     let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
     out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, select(1.0, 0.0, out.depth < 0.02));
@@ -4852,7 +4870,15 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     snow_sunk = clamp((in.world.z - at.z) / 0.3, 0.0, 1.0);
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
-    let c = snow_cover_lit(in.clip.xy, at, vec3<f32>(at.xy, in.base), normalize(in.ground), n);
+    // (judged on the ground under the point met, carried along the
+    // ground's slope from the pixel's: the view runs up to 2 m into a
+    // trench, and judged at the pixel's own height, on a slope or past a
+    // ledge, no snow lay there: the pixel was dropped, and the trench
+    // showed a hole down to the ground's flat snow, in and out as the view
+    // turned)
+    let ground = normalize(in.ground);
+    let under = in.base + dot(at.xy - in.world.xy, -ground.xy / max(ground.z, 0.3));
+    let c = snow_cover_lit(in.clip.xy, at, vec3<f32>(at.xy, under), ground, n);
     // opaque or not drawn at all (what it writes in the depth hides the
     // ground): where it is not whole (far, at the distance's fade), the
     // ground's own snow shows instead
