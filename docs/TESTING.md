@@ -14914,7 +14914,12 @@ What the inventory must show with these scenarios:
   (the faces posed, the levels built and the trace on the GPU, the faces
   placed, and the render thread's time), `rt lights:`, `rt gi:`,
   `gi probes:` (the probes' rays and their update) and `rt reflections:`
-  (each pass's GPU time).
+  (each pass's GPU time), and `rt shadows: a slow build, … ms` for a
+  frame whose levels took the GPU more than 8 ms to build (four a second
+  at most), with what that frame built: the placed faces' new levels and
+  their triangles, the merged cells, whether the scene's top level was
+  built, the skeletons' levels built and how many of them were made anew,
+  and whether the arena had just grown.
 - **`AURORA_DEMO_NEON_ROOM=1`**: a closed room on the open patch at
   (100, 100), 9 × 7 × 3.4 m, its floor a metre over the ground on a
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is
