@@ -1,3 +1,34 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/exogroupmutelist.cpp
+//     Copyright (C) 2012 Katharine Berry
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
+//     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h,
+//   newview/llimprocessing.cpp, newview/llimview.cpp,
+//   llmessage/llinstantmessage.h, newview/llnotificationgrouphandler.cpp,
+//   newview/llnotificationhandlerutil.cpp, newview/llspeakers.cpp,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/lltoolplacer.cpp, newview/lltoolplacer.h, llui/lltrans.cpp,
+//   llui/lltrans.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/strings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Groups and multi-agent chat sessions (group chat, ad-hoc conferences),
 //! after Firestorm's LLIMMgr / LLIMModel (llimview.cpp, llimprocessing.cpp)
 //! and exoGroupMuteList (originally LGPL 2.1):

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/shadowUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // The view the ray-traced passes start from (rt_shadows.rs `source`): a
 // pixel's world position and normal from the single-sample depth prepass.
 // Each shader that takes it declares `depth_tex` and a `params` uniform with
@@ -24,6 +35,10 @@ fn unproject(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
 fn from_eye(pixel: vec2<i32>, depth: f32) -> vec3<f32> {
     let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
         + vec2<f32>(-1.0, 1.0);
+    return from_eye_ndc(ndc, depth);
+}
+
+fn from_eye_ndc(ndc: vec2<f32>, depth: f32) -> vec3<f32> {
     let m = params.world_from_clip;
     let eye = params.camera.xyz;
     let place = (m[0].xyz - eye * m[0].w) * ndc.x + (m[1].xyz - eye * m[1].w) * ndc.y
@@ -111,6 +126,10 @@ fn mesh_normal(packed: vec2<f32>) -> vec3<f32> {
     }
     return normalize(n);
 }
+
+// fs_sky_layer stores a 10-bit octahedral normal plus one, with bit 10
+// tagging a direct-only fiber receiver. Binary16 represents 2048 exactly.
+fn direct_only_layer(code: f32) -> bool { return abs(code) > 1024.0; }
 
 // Where a ray from the pixel at `world` starts: off the surface along its
 // normal bent towards the eye (the depth's normal is a face's, so on curved

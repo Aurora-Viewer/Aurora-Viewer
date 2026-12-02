@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llflexibleobject.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Per-object flexies: world-space physics and swept geometry in parallel;
 //! vertex allocations and face records stay in place between frames.
 //! Source: LLVolumeImplFlexible (indra/newview/llflexibleobject.cpp, LGPL 2.1).
@@ -119,11 +130,11 @@ pub(super) struct State {
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
-    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<Vec3> {
+    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<glam::DVec3> {
         let o = world.objects.get(idx)?;
-        let (pos, rot, _) = Self::object_transform(world, idx, now, 0)?;
+        let (pos, rot, _) = super::anchors::edit_transform(world, idx, now)?;
         Some(if o.is_flexible() {
-            pos - rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)
+            pos - (rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)).as_dvec3()
         } else {
             pos
         })

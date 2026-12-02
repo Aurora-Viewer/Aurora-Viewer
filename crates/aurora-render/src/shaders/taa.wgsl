@@ -1,5 +1,6 @@
 // Temporal anti-aliasing: reprojection through each pixel's motion (the
-// depth prepass's, motion_history.rs) or, for the sky, through the camera;
+// depth prepass's, motion_history.rs) or, for the sky, the water and what
+// did not move, through the camera;
 // 3x3 neighbourhood clamp.
 
 @group(0) @binding(0) var cur_tex: texture_2d<f32>;
@@ -7,11 +8,16 @@
 @group(0) @binding(2) var hist_tex: texture_2d<f32>;
 @group(0) @binding(3) var lin: sampler;
 
+// `reproj` takes this frame's clip space, without the jitter, to the last
+// frame's (renderer.rs `taa_uniform`, FSR's `motion_reproj`): the static path
+// unprojects where the jittered sample really was and moves the pixel by the
+// camera alone, so a still pixel reads its own history (#3649).
 struct TaaParams {
-    inv_view_proj: mat4x4<f32>,
-    prev_view_proj: mat4x4<f32>,
+    reproj: mat4x4<f32>,
     params: vec4<f32>, // x reset, y current weight, z width, w height
-    motion: vec4<f32>, // x: 1 when the motion vectors move the history (AURORA_TAA_MOTION)
+    // x: 1 when the motion vectors move the history (AURORA_TAA_MOTION);
+    // yz: where the jitter moved the image, in uv (y down)
+    motion: vec4<f32>,
 };
 @group(0) @binding(4) var<uniform> taa: TaaParams;
 // xy: the mesh normal (GTAO's), zw: the pixel's screen motion since the
@@ -79,17 +85,16 @@ fn fs_taa(in: Out) -> @location(0) vec4<f32> {
     } else {
         // the sky, what only the main pass drew (water: the prepass left
         // its motion cleared) and what did not move: the camera alone,
-        // through the depth
-        let d = max(depth, 1e-7);
-        let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-        let wp = taa.inv_view_proj * vec4<f32>(ndc, d, 1.0);
-        let world = wp.xyz / wp.w;
-        let pp = taa.prev_view_proj * vec4<f32>(world, 1.0);
+        // through the depth, from where the jittered sample was (as FSR's
+        // camera_motion, fsr/prepare_inputs.wgsl)
+        let cur_uv = in.uv - taa.motion.yz;
+        let ndc = vec2<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0);
+        let pp = taa.reproj * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
         if (pp.w <= 0.0) {
             return vec4<f32>(itm(c), glow);
         }
         let pn = pp.xy / pp.w;
-        puv = vec2<f32>(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5);
+        puv = in.uv + vec2<f32>(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5) - cur_uv;
     }
     if (puv.x < 0.0 || puv.y < 0.0 || puv.x > 1.0 || puv.y > 1.0) {
         return vec4<f32>(itm(c), glow);

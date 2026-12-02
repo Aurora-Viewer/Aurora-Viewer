@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lloutfitgallery.cpp, newview/lloutfitgallery.h,
+//   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The outfit showcase: Aurora's outfit gallery (Fider #447, the mockup the
 //! human chose on 2026-11-10, "B v2 — Vitrine"). A rail of collections (all
 //! outfits, the favorites, those without a picture, the folders of My
@@ -96,15 +111,8 @@ impl State {
             let favorite = |id: &Uuid| inv.folders.get(id).is_some_and(|f| f.info.favorite);
             let pictured: HashSet<Uuid> = shown.iter().copied().filter(|id| st_pictures(*id)).collect();
             let within = |id: &Uuid, folder: Uuid| {
-                let mut at = inv.folders.get(id).map(|f| f.info.parent);
-                for _ in 0..=crate::world::outfit_folders::MAX_DEPTH {
-                    match at {
-                        Some(parent) if parent == folder => return true,
-                        Some(parent) => at = inv.folders.get(&parent).map(|f| f.info.parent),
-                        None => return false,
-                    }
-                }
-                false
+                // at any depth below it (#5488)
+                *id != folder && crate::world::inventory::actions::under(inv, *id, folder)
             };
             let outfits: Vec<Uuid> = shown
                 .iter()
@@ -417,7 +425,7 @@ fn collection_menu(
         for entry in groups {
             let text = format!(
                 "{}{} ({})",
-                "   ".repeat(entry.depth),
+                folders::menu_indent(entry.depth),
                 filter_label(world, Filter::Folder(entry.id)),
                 entry.outfits
             );

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llprimitive.cpp, newview/llfloater360capture.cpp,
+//   newview/llfloater360capture.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Local lights of a frame: the prim lights around the camera, as
 //! LLPipeline::calcNearbyLights and renderDeferredLighting collect them
 //! (indra/newview/pipeline.cpp, originally LGPL 2.1, Linden Research). A

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLTextureCtrl TEXTURE_CHANGE / SELECT / CANCEL and LLSelectMgr's saved
 //! textures (Firestorm lltexturectrl.cpp / llselectmgr.cpp, LGPL 2.1).
 //! A live picker owns its original faces and can restore mixed selections.
@@ -63,6 +80,12 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// See `FloaterState::follow_rekeyed`.
+    pub(super) fn follow_rekeyed(&mut self, pairs: &[(ObjKey, ObjKey)]) {
+        crate::build::rekey_all(&mut self.selection, pairs);
+        crate::build::rekey_map(&mut self.faces, pairs);
+    }
+
     fn capture(tool: &mut BuildTool, world: &World, env: &Env, target: PickTarget) -> Self {
         let mut saved = Vec::new();
         for s in super::texture::selected(tool, world) {
