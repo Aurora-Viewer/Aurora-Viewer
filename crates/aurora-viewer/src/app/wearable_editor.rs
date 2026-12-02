@@ -25,12 +25,7 @@ impl App {
             return true;
         }
         self.wearable_ui.dismiss_picker();
-        if self
-            .wearable_ui
-            .draft
-            .as_ref()
-            .is_some_and(|draft| draft.pending.is_some() || draft.dirty())
-        {
+        if self.wearable_ui.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) || self.wearable_ui.unsaved(&self.world) {
             self.wearable_ui.close_confirmation = self.wearable_ui.draft.as_ref().is_some_and(|draft| draft.pending.is_none());
             return false;
         }

@@ -84,6 +84,26 @@ pub(super) fn appearance_controls(ui: &mut egui::Ui, p: &Palette, mut controls: 
 /// (`shape_editor::xml_export`), greyed out without modify rights too
 /// (`actions::appearance_xml_export_allowed`). Which one was clicked.
 pub(super) fn name_row(ui: &mut egui::Ui, p: &Palette, glyph: Option<&str>, name: RichText, import: bool, export: bool) -> (bool, bool) {
+    let name_w = egui::WidgetText::from(name.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+        .size()
+        .x;
+    title_row(ui, p, glyph, name_w, import, export, |ui| {
+        ui.add(egui::Label::new(name).truncate());
+    })
+}
+
+/// [`name_row`] with other content in the name's place (the layer editor's
+/// name field), which needs `name_w` points beside the buttons.
+pub(super) fn title_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    glyph: Option<&str>,
+    name_w: f32,
+    import: bool,
+    export: bool,
+    name: impl FnOnce(&mut egui::Ui),
+) -> (bool, bool) {
     let mut clicked = (false, false);
     let buttons = |ui: &mut egui::Ui, clicked: &mut (bool, bool)| {
         clicked.1 = widgets::action_button_if(
@@ -123,10 +143,6 @@ pub(super) fn name_row(ui: &mut egui::Ui, p: &Palette, glyph: Option<&str>, name
     .map(|(icon, label)| widgets::action_button_keyed_content(ui, icon, label, None) + widgets::KEYED_PAD + spacing)
     .sum();
     let glyph_w = if glyph.is_some() { 24.0 + spacing } else { 0.0 };
-    let name_w = egui::WidgetText::from(name.clone())
-        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
-        .size()
-        .x;
     let one_row = glyph_w + name_w + spacing + buttons_w <= ui.available_width();
     ui.horizontal(|ui| {
         if let Some(icon) = glyph {
@@ -135,12 +151,10 @@ pub(super) fn name_row(ui: &mut egui::Ui, p: &Palette, glyph: Option<&str>, name
         if one_row {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 buttons(ui, &mut clicked);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(name.clone()).truncate());
-                });
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
             });
         } else {
-            ui.add(egui::Label::new(name.clone()).truncate());
+            name(ui);
         }
     });
     if !one_row {
