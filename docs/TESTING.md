@@ -5040,7 +5040,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_FLUFFY=0\|1` | Fluffy snow off or on until the Aurora Weather window is used (by default it follows the quality: on at High) |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
-| `AURORA_DEMO_SNOW_DRIFTS=1\|above` | A pitched roof and a wall in a west wind, where the snow piles up |
+| `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up; `ridge`, `ridge-high`: its ridge from below and from its height (with `AURORA_DEMO_POS`) |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
