@@ -44,8 +44,8 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidate,
-    RTCIceConnectionState, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent,
-    RTCPeerConnectionState, RTCSessionDescription, Registry, SettingEngineBuilder, StatsSelector, register_default_interceptors,
+    RTCIceConnectionState, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription,
+    Registry, SettingEngineBuilder, StatsSelector, register_default_interceptors,
 };
 
 use crate::ice_report::{self, End, IceView};
@@ -343,13 +343,6 @@ struct Handler {
 impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         self.candidates.lock().push(to_local_candidate(&event.candidate));
-    }
-
-    async fn on_ice_candidate_error(&self, event: RTCPeerConnectionIceErrorEvent) {
-        // The STUN server that gives our public address did not answer, or
-        // refused: no server-reflexive candidate from it. The local address
-        // of the event is left out of the log (crate::ice_report).
-        log::info!("voice: STUN {}: error {} {}", event.url, event.error_code, event.error_text);
     }
 
     async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {

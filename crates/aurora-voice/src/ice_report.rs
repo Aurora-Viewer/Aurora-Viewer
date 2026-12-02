@@ -7,12 +7,19 @@
 //! ends, or from a link that worked and then stopped. At each such end the
 //! session now logs one warning built here from webrtc's statistics:
 //!
-//! - how far the connection came (the ICE and DTLS states);
+//! - how far the connection came (the ICE state, and whether DTLS connected);
 //! - the kinds of local addresses offered to the server;
 //! - the server's addresses;
-//! - for each candidate pair, the connectivity checks sent and answered, and
-//!   those that came from the server;
+//! - the address pair ICE selected, if any, with its connectivity checks;
 //! - a short verdict naming the step that did not happen.
+//!
+//! webrtc-rs (rtc 0.21.1) only lists a candidate pair in its statistics once
+//! ICE selects it (`SelectedCandidatePairChange`, rtc
+//! `peer_connection/handler/ice.rs`), and only that pair's checks are
+//! counted; its transport's DTLS state only ever moves to `connected`. So a
+//! connection that never comes up has no pair at all: the checks of the
+//! failed pairs cannot be told apart from here, and the verdict says that no
+//! check got through.
 //!
 //! Local addresses are never written, only their kind (`IPv4 private`,
 //! `IPv6 global`…): the warning is meant to be copied with the Dev Toolbox
@@ -28,7 +35,8 @@ use rtc::peer_connection::transport::RTCDtlsTransportState;
 use rtc::statistics::stats::ice_candidate_pair::RTCStatsIceCandidatePairState;
 use webrtc::peer_connection::{RTCStatsReport, RTCStatsReportEntry};
 
-/// Candidate pairs written in one warning; the others are counted.
+/// Candidate pairs written in one warning; the others are counted (a pair
+/// selected earlier stays listed after ICE selects another).
 const MAX_PAIRS: usize = 8;
 
 /// How the session ends a connection.
@@ -139,7 +147,6 @@ pub(crate) struct Pair {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct IceView {
     pub ice_state: String,
-    pub dtls_state: String,
     pub dtls_connected: bool,
     pub local: Vec<Candidate>,
     pub remote: Vec<Candidate>,
@@ -171,7 +178,6 @@ impl IceView {
             match entry {
                 RTCStatsReportEntry::Transport(t) => {
                     view.ice_state = t.ice_state.to_string();
-                    view.dtls_state = t.dtls_state.to_string();
                     view.dtls_connected = t.dtls_state == RTCDtlsTransportState::Connected;
                 }
                 RTCStatsReportEntry::LocalCandidate(c) => view.local.push(candidate(c)),
@@ -200,28 +206,35 @@ impl IceView {
             return "the voice server named no address to reach it";
         }
         if self.pairs.is_empty() {
-            return "none of the local addresses can reach the server's (no common address family)";
+            // no pair selected (see the module documentation)
+            return if self.shares_a_family() {
+                "no address pair succeeded: no connectivity check with the voice server got through \
+                 (most often a firewall, a VPN or the router dropping the voice traffic)"
+            } else {
+                "none of the local addresses can reach the server's (no common address family)"
+            };
         }
         if end == End::Lost {
-            return "the connection was up, then dropped";
-        }
-        let sent: u64 = self.pairs.iter().map(|p| p.requests_sent).sum();
-        let answered: u64 = self.pairs.iter().map(|p| p.responses_received).sum();
-        let heard: u64 = self.pairs.iter().map(|p| p.requests_received).sum();
-        if sent == 0 {
-            "no connectivity check was sent"
-        } else if answered == 0 && heard == 0 {
-            "nothing from the voice server reached this computer: no check was answered and none came from the server \
-             (a firewall, a VPN or the router dropping it)"
-        } else if answered == 0 {
-            "the server's checks arrive, but none of ours was answered"
-        } else if !self.pairs.iter().any(|p| p.state == "succeeded") {
-            "the server answered some checks, but no address pair succeeded"
+            "the connection was up, then dropped"
         } else if !self.dtls_connected {
             "an address pair works, but the encrypted link (DTLS) did not complete"
         } else {
             "an address pair and the encrypted link are up, but the connection did not complete"
         }
+    }
+
+    /// Whether a local address and a server address are of the same IP
+    /// family; an address whose family is unknown (mDNS) could be either.
+    fn shares_a_family(&self) -> bool {
+        let family = |c: &Candidate| match c.address.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
+            Ok(ip) => Some(ip.to_canonical().is_ipv4()),
+            Err(_) => None,
+        };
+        self.local.iter().any(|l| {
+            self.remote
+                .iter()
+                .any(|r| matches!((family(l), family(r)), (Some(a), Some(b)) if a == b) || family(l).is_none() || family(r).is_none())
+        })
     }
 
     /// The warning of a connection that ends: see the module documentation.
@@ -235,7 +248,7 @@ impl IceView {
             "voice: {what} after {} s: ICE {}, DTLS {}; offered {}; server {}",
             elapsed.as_secs(),
             or_dash(&self.ice_state),
-            or_dash(&self.dtls_state),
+            if self.dtls_connected { "connected" } else { "not connected" },
             candidate_kinds(self.local.iter().map(Candidate::kind)),
             if self.remote.is_empty() {
                 "none".to_string()
@@ -246,7 +259,11 @@ impl IceView {
         let mut pairs: Vec<&Pair> = self.pairs.iter().collect();
         // the pairs that got furthest first, so the cap keeps them
         pairs.sort_by_key(|p| (p.state != "succeeded", !p.nominated, std::cmp::Reverse(p.responses_received)));
-        let _ = write!(s, "; {} pairs", pairs.len());
+        if pairs.is_empty() {
+            s.push_str("; no address pair selected");
+        } else {
+            let _ = write!(s, "; {} selected pair{}", pairs.len(), if pairs.len() == 1 { "" } else { "s" });
+        }
         for p in pairs.iter().take(MAX_PAIRS) {
             let local = self
                 .local
@@ -332,7 +349,6 @@ mod tests {
     fn view(pairs: Vec<Pair>, dtls_connected: bool) -> IceView {
         IceView {
             ice_state: "checking".into(),
-            dtls_state: if dtls_connected { "connected" } else { "new" }.into(),
             dtls_connected,
             local: vec![
                 cand("L1", "host", "192.168.1.20", 60_042),
@@ -340,6 +356,14 @@ mod tests {
             ],
             remote: vec![cand("R1", "host", "203.0.113.7", 10_626)],
             pairs,
+        }
+    }
+
+    /// The pair ICE selected: rtc 0.21.1 lists no other.
+    fn selected(local: &str, remote: &str, sent: u64, answered: u64, heard: u64) -> Pair {
+        Pair {
+            nominated: true,
+            ..pair(local, remote, "succeeded", sent, answered, heard)
         }
     }
 
@@ -373,68 +397,67 @@ mod tests {
     }
 
     #[test]
-    fn nothing_coming_back_points_at_the_network() {
-        let v = view(vec![pair("L1", "R1", "failed", 150, 0, 0)], false);
-        assert!(
-            v.verdict(End::TimedOut)
-                .starts_with("nothing from the voice server reached this computer")
-        );
+    fn no_pair_selected_points_at_the_network() {
+        let v = view(vec![], false);
+        assert!(v.verdict(End::TimedOut).starts_with("no address pair succeeded"));
+        assert!(v.verdict(End::Failed).starts_with("no address pair succeeded"));
     }
 
     #[test]
     fn the_verdict_names_the_step_that_did_not_happen() {
-        let v = view(vec![pair("L1", "R1", "in progress", 20, 0, 4)], false);
-        assert_eq!(
-            v.verdict(End::TimedOut),
-            "the server's checks arrive, but none of ours was answered"
-        );
-        let v = view(vec![pair("L1", "R1", "in progress", 20, 3, 0)], false);
-        assert_eq!(
-            v.verdict(End::TimedOut),
-            "the server answered some checks, but no address pair succeeded"
-        );
-        let v = view(vec![pair("L1", "R1", "succeeded", 20, 3, 0)], false);
+        let v = view(vec![selected("L1", "R1", 20, 3, 2)], false);
         assert_eq!(
             v.verdict(End::Failed),
             "an address pair works, but the encrypted link (DTLS) did not complete"
         );
-        let v = view(vec![pair("L1", "R1", "succeeded", 20, 3, 0)], true);
+        let v = view(vec![selected("L1", "R1", 20, 3, 2)], true);
         assert_eq!(v.verdict(End::Lost), "the connection was up, then dropped");
-        let v = view(vec![pair("L1", "R1", "waiting", 0, 0, 0)], false);
-        assert_eq!(v.verdict(End::TimedOut), "no connectivity check was sent");
-        let v = view(vec![], false);
+        assert_eq!(
+            v.verdict(End::TimedOut),
+            "an address pair and the encrypted link are up, but the connection did not complete"
+        );
+        let mut v = view(vec![], false);
+        v.local = vec![cand("L1", "host", "2a01:e0a::1", 60_042)];
         assert!(v.verdict(End::TimedOut).starts_with("none of the local addresses"));
+        v.local.push(cand("L2", "host", "4b1c3c0e-1d5c.local", 60_042));
+        assert!(v.verdict(End::TimedOut).starts_with("no address pair succeeded"));
+        let mut v = view(vec![], false);
+        v.remote.clear();
+        assert!(v.verdict(End::TimedOut).starts_with("the voice server named no address"));
         let v = IceView::default();
         assert!(v.verdict(End::TimedOut).starts_with("no local address was gathered"));
     }
 
     #[test]
     fn the_line_keeps_local_addresses_out_and_the_server_in() {
-        let v = view(
-            vec![pair("L1", "R1", "failed", 150, 0, 0), pair("L2", "R1", "failed", 150, 0, 0)],
-            false,
-        );
-        let line = v.line(End::TimedOut, Duration::from_secs(30));
+        let line = view(vec![], false).line(End::TimedOut, Duration::from_secs(30));
         assert!(
-            line.starts_with("voice: not connected after 30 s: ICE checking, DTLS new;"),
+            line.starts_with("voice: not connected after 30 s: ICE checking, DTLS not connected;"),
             "{line}"
         );
         assert!(line.contains("offered 1 udp host IPv4 private, 1 udp srflx IPv4 public"), "{line}");
-        assert!(line.contains("server udp host 203.0.113.7:10626"), "{line}");
         assert!(
-            line.contains("[udp host IPv4 private -> 203.0.113.7:10626: failed, 150 checks sent, 0 answered, 0 from the server]"),
+            line.contains("server udp host 203.0.113.7:10626; no address pair selected;"),
             "{line}"
         );
         assert!(!line.contains("192.168.1.20") && !line.contains("198.51.100.9"), "{line}");
+        let line = view(vec![selected("L2", "R1", 30, 30, 2)], true).line(End::Lost, Duration::from_secs(95));
+        assert!(
+            line.contains(
+                "; 1 selected pair [udp srflx IPv4 public -> 203.0.113.7:10626: succeeded nominated, 30 checks sent, 30 answered, 2 from the server]"
+            ),
+            "{line}"
+        );
+        assert!(!line.contains("198.51.100.9"), "{line}");
     }
 
     #[test]
     fn the_line_caps_the_pairs_and_keeps_the_best_ones() {
         let mut pairs: Vec<Pair> = (0..10).map(|_| pair("L1", "R1", "failed", 150, 0, 0)).collect();
-        pairs.push(pair("L2", "R1", "succeeded", 30, 30, 2));
+        pairs.push(selected("L2", "R1", 30, 30, 2));
         let line = view(pairs, true).line(End::Lost, Duration::from_secs(95));
         assert!(
-            line.contains("; 11 pairs [udp srflx IPv4 public -> 203.0.113.7:10626: succeeded"),
+            line.contains("; 11 selected pairs [udp srflx IPv4 public -> 203.0.113.7:10626: succeeded"),
             "{line}"
         );
         assert!(line.contains(" and 3 more;"), "{line}");
