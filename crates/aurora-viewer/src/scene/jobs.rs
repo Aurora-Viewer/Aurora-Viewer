@@ -649,6 +649,27 @@ impl Jobs {
         log::info!("background jobs done in {} ms", started.elapsed().as_millis());
         true
     }
+
+    /// Holds `held` until `hold` after the quit's wait for the jobs has
+    /// begun (`finish_for_exit`), counted like a job, for the demo's
+    /// `AURORA_DEMO_JOB_HOLD`. It waits on a thread of its own, not on the
+    /// pool's: with three CPUs or fewer the pool has one worker, which the
+    /// hold would keep from the scene's jobs until the quit.
+    pub fn hold_past_quit(&self, hold: std::time::Duration, held: impl Send + 'static) {
+        let busy = Busy::new(&self.busy);
+        let closing = self.closing.clone();
+        let spawned = std::thread::Builder::new().name("aurora-demo-hold".into()).spawn(move || {
+            while !closing.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(hold);
+            drop(held);
+            drop(busy);
+        });
+        if let Err(e) = spawned {
+            log::warn!("AURORA_DEMO_JOB_HOLD: no thread for the hold: {e}");
+        }
+    }
 }
 
 /// Values to free off the main thread, gathered over a step and handed to
@@ -1237,6 +1258,104 @@ mod tests {
         for _ in 0..3 {
             let dropped_on = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("value freed");
             assert_ne!(dropped_on, here);
+        }
+    }
+
+    /// The demo's hold is counted by the quit's wait, holds nothing back
+    /// before the quit, then lasts its time past it, which the wait runs
+    /// out on; and it holds on a thread of its own: every pool worker is
+    /// free at once for the scene's jobs.
+    #[test]
+    fn the_demo_hold_outlasts_the_quit_off_the_pool() {
+        /// Tells when its drop began, then is held until the test lets it
+        /// go and tells on which thread it was dropped: the hold lasts as
+        /// long as the test needs, whatever the scheduling.
+        struct Held {
+            entered: std::sync::mpsc::Sender<std::time::Instant>,
+            release: std::sync::mpsc::Receiver<()>,
+            dropped: std::sync::mpsc::Sender<Option<String>>,
+        }
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = self.entered.send(std::time::Instant::now());
+                // Only on the hold's thread: dropped on the test's (no
+                // thread for the hold), it would wait for itself; the test
+                // then fails on the count instead.
+                if std::thread::current().name() == Some("aurora-demo-hold") {
+                    // (the test's sender, dropped if it fails, lets it go too)
+                    let _ = self.release.recv();
+                }
+                let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
+            }
+        }
+        let (jobs, _results) = Jobs::new();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let (dropped_tx, dropped) = std::sync::mpsc::channel();
+        let held = Held {
+            entered: entered_tx,
+            release: release_rx,
+            dropped: dropped_tx,
+        };
+        let hold = std::time::Duration::from_millis(200);
+        jobs.hold_past_quit(hold, held);
+        // counted on this thread, before any job runs
+        assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
+        // (the workers run below normal priority; a loaded runner can keep
+        // one waiting for seconds)
+        let wait = std::time::Duration::from_secs(30);
+        // One job per worker, meeting at a barrier: they all get past it
+        // only if every worker is free at the same time.
+        let workers = jobs.pool.current_num_threads();
+        let all_free = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let (ran_tx, ran) = std::sync::mpsc::channel();
+        for _ in 0..workers {
+            let (ran_tx, all_free) = (ran_tx.clone(), all_free.clone());
+            jobs.run(move || {
+                all_free.wait();
+                let _ = ran_tx.send(());
+            });
+        }
+        for _ in 0..workers {
+            ran.recv_timeout(wait).expect("a pool worker taken by the hold");
+        }
+        // each job is uncounted only after its send: the hold alone from here
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 1 {
+            assert!(std::time::Instant::now() < until, "the workers' jobs still counted");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            entered.recv_timeout(std::time::Duration::from_millis(50)).is_err(),
+            "the hold let go before the quit"
+        );
+        let quit = std::time::Instant::now();
+        assert!(
+            !jobs.finish_for_exit(std::time::Duration::from_millis(20)),
+            "the quit's wait outlasted the hold"
+        );
+        let at = entered.recv_timeout(wait).expect("the hold let go");
+        // (20 ms of slack: a sleep may end a little early on the clock
+        // `Instant` reads; without the wait for the quit it ends 50 ms or
+        // more short, without the sleep about 200 ms)
+        let slack = std::time::Duration::from_millis(20);
+        assert!(
+            at.duration_since(quit) + slack >= hold,
+            "the hold did not last its time past the quit"
+        );
+        // its value is still being dropped: the quit's wait must not end yet
+        assert_eq!(
+            jobs.busy.load(Ordering::Acquire),
+            1,
+            "the hold uncounted before its value was dropped"
+        );
+        let _ = release.send(());
+        let on = dropped.recv_timeout(wait).expect("the hold ended");
+        assert_eq!(on.as_deref(), Some("aurora-demo-hold"));
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 0 {
+            assert!(std::time::Instant::now() < until, "the hold still counted once it ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }

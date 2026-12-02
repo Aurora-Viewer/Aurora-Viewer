@@ -363,7 +363,9 @@ mod wearable_editor;
 mod wearable_favorites;
 mod world_click_demo;
 mod world_look;
+mod worn_complete;
 mod worn_demo;
+mod worn_trace;
 
 enum Screen {
     Login,
@@ -786,6 +788,9 @@ pub struct App {
     /// What the viewer's own window reads of a drag held in another window
     /// over it, at the next pass (`carry_pointer`).
     carry_own: Vec<egui::Event>,
+    /// The keys an inventory list takes at the next pass, one at a time
+    /// (`inventory::keys_in_order`).
+    inventory_keys_held: Vec<egui::Event>,
     /// The window such a drag is or was last over, and the keys held it
     /// was given (`carry_keys`).
     carry_keyed: Option<(WindowId, egui::Modifiers)>,
@@ -1181,6 +1186,10 @@ pub struct App {
     area_search_feed: area_search::Feed,
     /// What the regions send (app/interest_list.rs).
     interest_list: interest_list::InterestList,
+    /// AURORA_WORN_TRACE (app/worn_trace.rs).
+    worn_trace: worn_trace::WornTraceLog,
+    /// Avatars left without what they wear (app/worn_complete.rs).
+    worn_complete: worn_complete::WornComplete,
     /// "Asset blacklist" (World menu).
     blacklist_ui: ui::blacklist::BlacklistUi,
     group_titles_ui: ui::group_titles::GroupTitlesUi,
@@ -2163,6 +2172,7 @@ impl App {
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
         let palette = skin.theme.palette();
+        let cursors = crate::cursors::Cursors::with_preferences(&palette, &settings.pointer);
         egui_ctx.set_zoom_factor(ui_scale(&settings));
         // last view of the previous session for the loading screen
         let mut backdrop = ui::backdrop::Backdrop::default();
@@ -2320,6 +2330,7 @@ impl App {
             outside,
             carry: Default::default(),
             carry_own: Vec::new(),
+            inventory_keys_held: Vec::new(),
             carry_keyed: None,
             outside_demo: None,
             egui_shadow: Default::default(),
@@ -2354,7 +2365,7 @@ impl App {
             couple_demo_since: None,
             hud_drag: None,
             interactions: Default::default(),
-            cursors: crate::cursors::Cursors::with_palette(&palette),
+            cursors,
             cursor_shown: Default::default(),
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
@@ -2539,6 +2550,8 @@ impl App {
             avatar_render_settings_ui: Default::default(),
             area_search_feed: Default::default(),
             interest_list: Default::default(),
+            worn_trace: Default::default(),
+            worn_complete: Default::default(),
             blacklist_ui: Default::default(),
             group_titles_ui: Default::default(),
             bumps_ui: Default::default(),
@@ -4219,6 +4232,7 @@ impl App {
         self.screen = Screen::Login;
         // (the next session starts in the default mode: asked again there)
         self.interest_list = Default::default();
+        self.worn_complete = Default::default();
         self.login_form.busy = false;
         self.login_form.transition = None;
         self.login_form.pending_connect = None;
@@ -5272,7 +5286,17 @@ impl App {
                 camera_eye,
                 camera_at,
                 force_mouselook,
+                auto_pilot,
+                ..
             } => {
+                // the sit's walk replaces a running one (startAutoPilotGlobal
+                // ends it, its finish callback included) and the turn to a
+                // selection, which would otherwise turn the agent away from
+                // the seat's facing until the seat arrives (World::face_sit)
+                if self.world.sit_walk(object, auto_pilot) {
+                    self.selection_turn = None;
+                    self.stop_autopilot(false);
+                }
                 self.camera.on_sit_response(object, camera_eye, camera_at, force_mouselook);
                 // VR ignores creator poses, but the saved desktop view must
                 // receive seats entered while the headset is active.
@@ -10166,7 +10190,8 @@ impl App {
 
     /// A Windows Alt code typed in a text field (alt_codes.rs): true for one
     /// of its digits, which neither the field nor the viewer's shortcuts
-    /// see. Left Alt's release hands the character to egui's next frame.
+    /// see. The release of the last Alt held hands the character to egui's
+    /// next frame.
     /// Outside a text field, Alt and the numpad keep their shortcuts.
     fn alt_code_key(&mut self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event: ke, .. } = event else {
@@ -10176,16 +10201,20 @@ impl App {
             return false;
         };
         let pressed = ke.state == ElementState::Pressed;
-        if code == KeyCode::AltLeft {
-            if pressed {
-                if !ke.repeat {
-                    self.alt_codes.alt_pressed();
-                }
-            } else if let Some(text) = self.alt_codes.alt_released(ke.text.as_deref())
+        // the press decides by what the layout types (AltGr is no Alt
+        // here); any Alt release lets go, so a sequence never stays held
+        if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
                 && !self.exit_prompt.open
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
+            }
+            return false;
+        }
+        if pressed && crate::alt_codes::alt_key(code, &ke.logical_key) {
+            if !ke.repeat {
+                self.alt_codes.alt_pressed(code);
             }
             return false;
         }
@@ -11618,6 +11647,16 @@ impl App {
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
             self.request_exit();
         }
+        // AURORA_DEMO_JOB_HOLD: a thread counted with the jobs holds the
+        // staging memory past the quit's wait, to see what the quit leaves to the process
+        if self.demo
+            && let Some((frame, hold)) = crate::demo::job_hold()
+            && self.frame_count == frame
+            && let Some(gfx) = &self.gfx
+        {
+            log::warn!("AURORA_DEMO_JOB_HOLD: a thread holds the staging memory until {hold:?} after the quit's wait for the jobs begins");
+            self.scene.jobs.hold_past_quit(hold, gfx.renderer.staging_pool());
+        }
         // AURORA_DEMO_TELEPORT_ACCESS: a teleport to the eastern neighbour
         // (a lure accepted for `lure`), once settled
         if self.demo
@@ -12064,6 +12103,21 @@ impl App {
                 self.world_edits.insert(request);
                 self.send(NetCommand::EditInventory { request, change });
             }
+            // the system folders a new account lacks (#5057,
+            // createCommonSystemCategories), once the region's capabilities
+            // are in: the session refuses an inventory change before them.
+            // The demo's inventory leaves some out on purpose, except as a
+            // new account.
+            if (!self.demo || crate::demo::new_account())
+                && !self.world.teleporting
+                && self.world.main().is_some_and(|r| !r.caps.is_empty())
+            {
+                for change in self.world.inventory.take_common_folders() {
+                    let request = uuid::Uuid::new_v4();
+                    self.world_edits.insert(request);
+                    self.send(NetCommand::EditInventory { request, change });
+                }
+            }
             // outfit restore at login (queues the COF fetch below)
             let second_life = !matches!(self.settings.grid, crate::settings::GridChoice::Custom);
             self.world.update_outfit(second_life, Instant::now());
@@ -12287,7 +12341,9 @@ impl App {
         // part of it this frame draws, the height its details are chosen for
         // a 360° snapshot's face this frame: its camera swapped in, the
         // square photo frame asked (app/capture_360.rs)
+        self.worn_complete_frame();
         self.interest_list_frame();
+        self.worn_trace_frame();
         self.capture_360_frame(&mut gfx.renderer);
         self.outfit_batch_frame();
         self.outfit_portrait_frame(&gfx.renderer);
@@ -12969,13 +13025,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::new(
+            self.build.cam = crate::build::geom::Cam::for_world(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
-                vp,
+                view,
+                proj,
                 render_fov,
-                w as f32,
-                h as f32,
+                [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
@@ -12994,13 +13050,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    self.camera.proj(aspect) * self.camera.view(),
+                    self.camera.view(),
+                    self.camera.proj(aspect),
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -13032,27 +13088,23 @@ impl App {
             if bare {
                 self.scene.fit_clip = None;
             }
-            let mut selection_wire = if bare {
-                Default::default()
-            } else {
-                self.build.wire_selection(&self.world, &self.settings.build)
-            };
+            self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
+            let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection (it cannot be selected)
-                for idx in self.menu_outline() {
-                    selection_wire.entry(idx).or_insert(false);
-                }
-                for (idx, current) in self.inspect_outline() {
-                    selection_wire.entry(idx).or_insert(current);
+                let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
+                for (idx, current) in menu.chain(self.inspect_outline()) {
+                    if !highlights.contours.contains_key(&idx) {
+                        highlights.wire.entry(idx).or_insert(current);
+                    }
                 }
             }
-            self.scene.set_wire_selection(&mut self.world, selection_wire);
-            self.scene.selection_silhouettes = if bare {
-                Default::default()
-            } else {
-                self.build.silhouette_selection(&self.world, &self.settings.build)
-            };
+            if !self.build.wireframe_supported {
+                highlights.contours.extend(highlights.wire.drain());
+            }
+            self.scene
+                .set_object_selection(&mut self.world, highlights.wire, highlights.contours, !highlights.through_walls);
             // Use face coverage while highlighting local appearances. Actual
             // build selection, wire outlines and edits stay untouched; its
             // ordinary face overlay returns when the mode is switched off.
@@ -13162,13 +13214,13 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    vp,
+                    view,
+                    proj,
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -14207,6 +14259,7 @@ impl App {
                 || std::env::var("AURORA_DEMO_TOOLBAR").is_ok_and(|mode| mode.starts_with("notecard-"))
                 || std::env::var("AURORA_DEMO_OBJECT_MENU").is_ok_and(|mode| mode.starts_with("customize"))
                 || std::env::var("AURORA_DEMO_MARKETPLACE_LISTINGS").is_ok_and(|mode| mode.starts_with("menu-"))
+                || ui::texture_picker::demo_menu_input()
                 || std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| {
                     matches!(
                         v.as_str(),
@@ -14230,6 +14283,8 @@ impl App {
                             | "aurora-keyboard-down"
                             | "aurora-keyboard-wide"
                             | "enter-key"
+                            | "aurora-explorer-enter"
+                            | "aurora-explorer-enter-ctrl-a"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -14333,6 +14388,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
             raw.events
@@ -14439,18 +14495,8 @@ impl App {
         }
         self.build.sync_mesh_inspector(&mut self.world, &mut self.scene);
         if self.in_world() && self.build.open {
-            for idx in self.build.sel_prims(&self.world) {
-                // counted again once the shape changes (a hollow adds a face)
-                if !self.build.face_count_known(&self.world, idx)
-                    && let Some(n) = self.media.face_count(&self.world, &self.scene, idx)
-                {
-                    self.build.set_face_count(&self.world, idx, n);
-                }
-            }
-            if self.build.face_counts.len() > 1024 {
-                self.build.face_counts.clear();
-                self.build.face_count_shapes.clear();
-            }
+            self.build
+                .refresh_selection_face_counts(&self.world, |id| self.scene.meshes.face_count(id));
         }
         let mut actions = UiActions::default();
         let vsync = gfx.renderer.vsync();
@@ -14478,6 +14524,9 @@ impl App {
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
         crate::keybinds::keep_select_all_exact(&mut raw.events);
+        // a list takes its keys in turn, like Firestorm: what follows the
+        // first key waits for the next pass
+        crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
@@ -14787,6 +14836,9 @@ impl App {
             // Windows substitutes arrows for the system Grabbing cursor.
             full.platform_output.cursor_image = self.cursors.hud_drag();
         }
+        if full.platform_output.cursor_icon == egui::CursorIcon::Default && full.platform_output.cursor_image.is_none() {
+            full.platform_output.cursor_image = self.cursors.pointer();
+        }
         if self.demo
             && self.frame_count == 650
             && (std::env::var_os("AURORA_DEMO_ACTIONS").is_some() || std::env::var_os("AURORA_DEMO_PLATE_HOVER").is_some())
@@ -14881,6 +14933,7 @@ impl App {
                 self.palette = self.skin.theme.palette();
                 self.cursors.set_palette(&self.palette);
             }
+            self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
@@ -15159,8 +15212,15 @@ impl App {
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
-        let paced_by_vsync = gfx.renderer.vsync() && cap >= monitor_hz - 0.5;
-        let target = (cap >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / cap));
+        // the cap counts the frames shown; with frame generation the loop
+        // draws fewer (`drawn_cap`)
+        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
+        // the mode the window presents in, not the setting: Windows' DLSS
+        // frame generation presents in the vsync-off mode whatever it says
+        let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
+        let drawn = drawn_cap(cap, per_drawn);
+        let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
         // Autotune's frame time: the frame's work and the GPU's, without the
@@ -15185,11 +15245,13 @@ impl App {
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
-        let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
+        let held_to = match (vsync, cap >= 1.0) {
             (true, true) => cap.min(monitor_hz),
             (true, false) => monitor_hz,
             (false, _) => cap,
         };
+        // (the drawn frames': with frame generation, a part of the shown)
+        let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
         // the graph's frame time: from one end of the limiter to the next,
         // the pace the frames really leave at. `dt` starts after the input
@@ -16760,7 +16822,7 @@ impl App {
             for step in crate::build::demo::steps(&v, self.frame_count, &self.build, &self.world, &self.settings.build) {
                 match step {
                     crate::build::demo::Step::Open(t, m, land) => {
-                        self.build.open_build(t);
+                        self.build.open_by_user(t, &self.settings.build);
                         self.build.edit_mode = m;
                         crate::build::demo::apply_tab(&mut self.build);
                         crate::build::demo::apply_handle_size(&mut self.settings.build);
@@ -21119,7 +21181,7 @@ impl App {
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.scene, &self.settings.build, mods);
+                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
                     let mut env = crate::build::ui::Env {
@@ -24173,7 +24235,7 @@ impl ApplicationHandler for App {
                 let b = &mut self.settings.build;
                 for option in list.split(',').map(str::trim) {
                     match option {
-                        "hidden" => b.show_hidden_selection = true,
+                        "hidden" => b.occlude_selection = false,
                         "light" => b.show_light_radius = true,
                         "probes" => b.show_probe_volumes = true,
                         "locked" => b.select_locked_only = true,
@@ -25505,6 +25567,9 @@ impl ApplicationHandler for App {
                     if view.starts_with("folders-many") {
                         crate::world::outfit_folders::seed_demo_many(&mut self.world.inventory);
                     }
+                    if view.starts_with("folders-deep") {
+                        crate::world::outfit_folders::seed_demo_deep(&mut self.world.inventory, self.world.agent_id);
+                    }
                 }
                 if view.starts_with("layers") {
                     crate::world::appearance::seed_demo_layers(&mut self.world.inventory, self.world.agent_id);
@@ -25548,7 +25613,13 @@ impl ApplicationHandler for App {
                 self.panels.perf = false;
                 self.appearance_ui.open(
                     match view.as_str() {
-                        "outfits" | "multi-outfits" | "folders-outfits" | "folders-many-outfits" | "wearables-outfits" | "broken" => 1,
+                        "outfits"
+                        | "multi-outfits"
+                        | "folders-outfits"
+                        | "folders-many-outfits"
+                        | "folders-deep-outfits"
+                        | "wearables-outfits"
+                        | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,
                     },
@@ -25748,6 +25819,8 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-path"
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
+                        | "aurora-explorer-enter"
+                        | "aurora-explorer-enter-ctrl-a"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
@@ -25916,6 +25989,14 @@ impl ApplicationHandler for App {
                             self.panels.camera_controls = false;
                         }
                         if view.starts_with("aurora-explorer") {
+                            if view == "aurora-explorer-enter-ctrl-a" {
+                                // a row in the subfolder, for the Ctrl+A
+                                // pressed with the Enter that goes into it
+                                if let Some(mut item) = self.world.inventory.items.get(&uuid::Uuid::from_u128(8104)).cloned() {
+                                    item.parent = uuid::Uuid::from_u128(8001);
+                                    self.world.inventory.server_updated(Vec::new(), vec![item]);
+                                }
+                            }
                             // Back, Up, the breadcrumb's chevrons and two
                             // folders pinned to Quick access
                             self.inventory_ui.demo_explorer(&view);
@@ -26959,12 +27040,16 @@ impl ApplicationHandler for App {
         // renderers a GPU recovery replaced, which a job started before the
         // loss may still hold.
         if !jobs_done || !live_closed {
-            if let Some(gfx) = &self.gfx {
-                std::mem::forget(gfx.renderer.staging_pool());
-            }
+            let current = self.gfx.as_ref().map(|gfx| std::mem::forget(gfx.renderer.staging_pool())).is_some();
+            let mut replaced = 0;
             for pool in self.retired_staging.drain(..).filter_map(|pool| pool.upgrade()) {
                 std::mem::forget(pool);
+                replaced += 1;
             }
+            log::warn!(
+                "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
+                usize::from(current)
+            );
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]
@@ -27854,16 +27939,22 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
-    frame_cap_paced(
-        s,
-        aurora_render::dlss_fg_running(),
-        focused,
-        headset_engaged,
-        in_world,
-        monitor_hz,
-        timed,
-        fps_limit,
-    )
+    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
+    // must not throttle simulation while the headset is presenting.
+    if headset_engaged {
+        return fps_limit.map_or(0.0, |limit| limit as f32);
+    }
+    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    if let Some(limit) = fps_limit {
+        cap = cap.min(limit as f32);
+    }
+    if !focused && s.background_fps_cap && !timed {
+        cap = cap.min(s.background_fps_limit as f32);
+    }
+    if !in_world {
+        cap = cap.min(monitor_hz);
+    }
+    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// DLSS frame generation runs only while the viewer is in front (its window
@@ -27876,42 +27967,37 @@ fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
     in_front || timed
 }
 
-/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
-#[allow(clippy::too_many_arguments)]
-fn frame_cap_paced(
-    s: &Settings,
-    fg_paced: bool,
-    focused: bool,
-    headset_engaged: bool,
-    in_world: bool,
-    monitor_hz: f32,
-    timed: bool,
-    fps_limit: Option<u32>,
-) -> f32 {
-    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
-    // must not throttle simulation while the headset is presenting.
-    if headset_engaged {
-        return fps_limit.map_or(0.0, |limit| limit as f32);
-    }
-    // DLSS frame generation presents two frames for each drawn, under
-    // Fifo: the screen paces them, and the user's limit would only break
-    // the pairs (aurora-render dlss_fg.rs). The background, test and
-    // out-of-world limits still apply.
-    let mut cap = if s.fps_cap && !fg_paced {
-        s.fps_limit as f32
+/// Frames shown per frame drawn: 1 without frame generation, 2 with one
+/// generated for each real frame (DLSS's or FSR's), more with DLSS's
+/// multi-frame generation. As measured over the last second
+/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
+/// number of frames for each one drawn. (The first second of a start is not
+/// measured yet: the frames drawn then are not divided.)
+fn shown_per_drawn(measured: Option<f32>) -> f32 {
+    measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
+}
+
+/// The window presents under vertical sync: the mode the backend reported
+/// with its last frame (Fifo or FifoRelaxed), or the setting before the
+/// first.
+fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bool) -> bool {
+    use aurora_render::wgpu::PresentMode as M;
+    mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
+}
+
+/// The rate the frame limiter holds the drawn frames to for a cap on the
+/// frames shown (0 = none): the user's frame rate limit counts what the
+/// screen shows, as the top bar does, so with frame generation the viewer
+/// draws a half (a third, a quarter) of it. The generators space the frames
+/// they show by the drawn frames' interval (frame_gen_present.rs, sl-ngx's
+/// presenter, Streamline), so a slower drawn rate stays evenly paced.
+/// A cap stays a cap: at least 1 drawn a second.
+fn drawn_cap(shown_cap: f32, per_drawn: f32) -> f32 {
+    if shown_cap >= 1.0 {
+        (shown_cap / per_drawn.max(1.0)).max(1.0)
     } else {
-        f32::INFINITY
-    };
-    if let Some(limit) = fps_limit {
-        cap = cap.min(limit as f32);
+        shown_cap
     }
-    if !focused && s.background_fps_cap && !timed {
-        cap = cap.min(s.background_fps_limit as f32);
-    }
-    if !in_world {
-        cap = cap.min(monitor_hz);
-    }
-    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// Zero explicitly disables the user cap for reproducible uncapped tests;
@@ -28139,8 +28225,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
-        frame_generation_allowed, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -28776,7 +28862,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_generation_sets_the_user_cap_aside() {
+    fn frame_generation_keeps_the_user_cap_on_the_frames_shown() {
         let capped = Settings {
             fps_cap: true,
             fps_limit: 90,
@@ -28784,13 +28870,39 @@ mod tests {
             background_fps_limit: 15,
             ..Settings::default()
         };
-        // in front, in world: the screen paces the pairs, no cap
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
-        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
-        // the background, out-of-world and process caps stay
-        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
+        // the cap is the frames shown, frame generation or not
+        let shown = frame_cap(&capped, true, false, true, 144.0, false, None);
+        assert_eq!(shown, 90.0);
+        // none known to be generated: drawn as shown
+        assert_eq!(shown_per_drawn(None), 1.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(None)), 90.0);
+        // one generated for each drawn (DLSS's or FSR's): half drawn
+        assert_eq!(shown_per_drawn(Some(1.97)), 2.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(2.0))), 45.0);
+        // DLSS's multi-frame generation, 4x
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(4.0))), 22.5);
+        // no cap stays none, a low one stays a cap
+        assert_eq!(drawn_cap(0.0, 2.0), 0.0);
+        assert_eq!(drawn_cap(1.0, 2.0), 1.0);
+        assert_eq!(drawn_cap(2.0, 4.0), 1.0);
+        assert_eq!(shown_per_drawn(Some(f32::NAN)), 1.0);
+        // the background, out-of-world and process caps are frames shown too
+        assert_eq!(drawn_cap(frame_cap(&capped, false, false, true, 144.0, false, None), 2.0), 7.5);
+        assert_eq!(drawn_cap(frame_cap(&capped, true, false, true, 144.0, false, Some(60)), 2.0), 30.0);
+    }
+
+    #[test]
+    fn vsync_pacing_follows_the_mode_presented() {
+        use aurora_render::wgpu::PresentMode as M;
+        assert!(presents_in_vsync(Some(M::Fifo), false), "forced Fifo (Linux DLSS frame generation)");
+        assert!(presents_in_vsync(Some(M::FifoRelaxed), false));
+        assert!(
+            !presents_in_vsync(Some(M::Immediate), true),
+            "Windows frame generation: vsync-off mode"
+        );
+        assert!(!presents_in_vsync(Some(M::Mailbox), true));
+        assert!(presents_in_vsync(None, true), "before the first frame: the setting");
+        assert!(!presents_in_vsync(None, false));
     }
 
     #[test]

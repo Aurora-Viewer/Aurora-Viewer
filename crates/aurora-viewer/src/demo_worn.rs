@@ -93,6 +93,16 @@ pub fn temporary_resources() -> Option<aurora_net::land::ScriptAttachment> {
 }
 
 pub fn events() -> Vec<NetEvent> {
+    if matches!(std::env::var("AURORA_DEMO_WORN").as_deref(), Ok("cube-move" | "cube-orbit")) {
+        let mut cube = linkset(ROOT, 2).swap_remove(0);
+        cube.position = Vec3::new(0.00022, -0.13038, -0.03169);
+        cube.scale = Vec3::splat(0.024);
+        cube.rotation = Quat::from_euler(glam::EulerRot::ZYX, 1.59, -1.06, -0.016);
+        return vec![NetEvent::ObjectUpdates {
+            handle: HANDLE,
+            objects: vec![cube],
+        }];
+    }
     vec![NetEvent::ObjectUpdates {
         handle: HANDLE,
         objects: linkset(ROOT, POINT),

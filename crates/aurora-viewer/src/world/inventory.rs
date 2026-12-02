@@ -26,6 +26,7 @@ mod action_tests;
 pub mod actions;
 pub mod asset_ids;
 pub mod background;
+mod common_folders;
 pub mod demo;
 pub mod items;
 mod lost;
@@ -76,6 +77,8 @@ pub struct Inventory {
     pub(crate) retrying_folders: HashSet<Uuid>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
+    /// The common system folders were looked for this login (`take_common_folders`).
+    pub(crate) common_folders_checked: bool,
     /// Bumped whenever folders or items change (cached views rebuild).
     pub generation: u64,
     /// Link originals the server answered do not exist: broken links, which outfits skip instead
@@ -936,73 +939,67 @@ impl Inventory {
 
     /// Write fetched folders and their items (LLInventoryModel::saveToFile).
     pub fn save_cache(&self, path: &std::path::Path) {
-        use aurora_llsd::llsd_map;
-        let mut folders = Vec::new();
-        let mut items = Vec::new();
-        let excluded = self.outgoing.uncached_folders(&self.items);
-        for f in self
-            .folders
-            .values()
-            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
-        {
-            folders.push(llsd_map! {
-                "id" => f.info.id,
-                "parent" => f.info.parent,
-                "name" => f.info.name.clone(),
-                "type" => f.info.type_default,
-                "version" => f.info.version,
-                "favorite" => f.info.favorite,
-                "thumbnail" => f.info.thumbnail,
-            });
-            for id in &f.items {
-                if let Some(it) = self.items.get(id) {
-                    items.push(llsd_map! {
-                            "id" => it.id,
-                            "parent" => it.parent,
-                            "name" => it.name.clone(),
-                            "desc" => it.desc.clone(),
-                            "asset_type" => it.asset_type,
-                            "inv_type" => it.inv_type,
-                            "asset_id" => it.asset_id,
-                            "flags" => it.flags as i32,
-                    "favorite" => it.favorite,
-                        "thumbnail" => it.thumbnail,
-                        "base_mask" => it.base_mask as i32,
-                        "owner_mask" => it.owner_mask as i32,
-                        "last_owner" => it.last_owner, "group_id" => it.group_id, "group_owned" => it.group_owned,
-                        "sale_type" => i32::from(it.sale_type), "sale_price" => it.sale_price,
-                            "creator" => it.creator,
-                            "created_at" => it.created_at as i32,
-                            "owner" => it.owner,
-                            "group_mask" => it.group_mask as i32,
-                            "everyone_mask" => it.everyone_mask as i32,
-                            "next_owner_mask" => it.next_owner_mask as i32,
-                        });
-                }
-            }
-        }
-        if folders.is_empty() && excluded.is_empty() {
+        let Some(bytes) = self.cache_bytes() else {
             return;
-        }
-        let doc = llsd_map! {
-            "version" => CACHE_VERSION,
-            "folders" => Llsd::Array(folders),
-            "items" => Llsd::Array(items),
         };
-        // The document is the snapshot; its encoding, sealing and writing
-        // go to a save thread (saves.rs): a large inventory on a slow disk
-        // held the frame for over a minute at exit (#3466). The exit waits
-        // for it with a bound, and the next login's read waits for it.
+        // The encoding is the snapshot; its sealing and writing go to a
+        // save thread (saves.rs): a large inventory on a slow disk held the
+        // frame for over a minute at exit (#3466). The exit waits for it
+        // with a bound, and the next login's read waits for it. It is
+        // sealed as it is written, without a sealed copy in memory: on a
+        // PC out of memory, the save of before failed at logout while its
+        // encoding grew by doubling (#5389).
         let path = path.to_path_buf();
         crate::saves::replace(path.clone(), move || {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let tmp = path.with_extension("tmp");
-            if crate::cache::write(&tmp, &aurora_llsd::to_binary(&doc)).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            let saved = crate::cache::write_streamed(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(e) = saved {
+                log::warn!("inventory cache not saved: {e}");
             }
         });
+    }
+
+    /// The cache file's plain bytes, None when there is nothing to save.
+    /// Written as binary LLSD straight from the folders and items, without
+    /// the [`Llsd`] tree of before: that tree took about five times the
+    /// size of its encoding (555 MB for 200,000 items, 105 MB encoded), all
+    /// of it allocated on the frame thread at logout, where #4806 stood
+    /// still in its copies of the names. A first pass counts the bytes, so
+    /// the buffer is allocated once at its size; when the allocator refuses
+    /// that memory, the save is skipped instead of ending the viewer. In
+    /// #5389 mimalloc faulted inside the allocation instead of refusing it:
+    /// what helps there is the smaller peak, not the skip.
+    fn cache_bytes(&self) -> Option<Vec<u8>> {
+        use aurora_llsd::binary::{Count, Writer};
+        let excluded = self.outgoing.uncached_folders(&self.items);
+        let folders: Vec<&Folder> = self
+            .folders
+            .values()
+            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
+            .collect();
+        if folders.is_empty() && excluded.is_empty() {
+            return None;
+        }
+        let items: Vec<&InvItem> = folders
+            .iter()
+            .flat_map(|f| f.items.iter().filter_map(|id| self.items.get(id)))
+            .collect();
+        let mut count = Writer::new(Count::default());
+        write_cache(&mut count, &folders, &items);
+        let len = count.into_inner().0;
+        let mut buffer = Vec::new();
+        if let Err(e) = buffer.try_reserve_exact(len) {
+            log::warn!("inventory cache not saved: no memory for its {len} bytes: {e}");
+            return None;
+        }
+        let mut out = Writer::new(buffer);
+        write_cache(&mut out, &folders, &items);
+        let bytes = out.into_inner();
+        debug_assert_eq!(bytes.len(), len);
+        Some(bytes)
     }
 
     /// Restore cached folders whose version still matches the login
@@ -1091,6 +1088,91 @@ struct CachedFolder {
 /// An inventory cache file, read and decoded ([`read_cache`]).
 pub struct CachedInventory {
     folders: Vec<CachedFolder>,
+}
+
+/// The document of the cache file, `{version, folders, items}`, read back by
+/// [`read_cache`]. Each map is opened with its count of keys: a key added
+/// here raises the count, and `CACHE_VERSION` when [`read_cache`] needs it.
+fn write_cache<S: aurora_llsd::binary::Sink>(w: &mut aurora_llsd::binary::Writer<S>, folders: &[&Folder], items: &[&InvItem]) {
+    w.begin_map(3);
+    w.key("version");
+    w.integer(CACHE_VERSION);
+    w.key("folders");
+    w.begin_array(folders.len());
+    for f in folders {
+        let f = &f.info;
+        w.begin_map(7);
+        w.key("id");
+        w.uuid(&f.id);
+        w.key("parent");
+        w.uuid(&f.parent);
+        w.key("name");
+        w.string(&f.name);
+        w.key("type");
+        w.integer(f.type_default);
+        w.key("version");
+        w.integer(f.version);
+        w.key("favorite");
+        w.boolean(f.favorite);
+        w.key("thumbnail");
+        w.uuid(&f.thumbnail);
+        w.end_map();
+    }
+    w.end_array();
+    w.key("items");
+    w.begin_array(items.len());
+    for it in items {
+        w.begin_map(23);
+        w.key("id");
+        w.uuid(&it.id);
+        w.key("parent");
+        w.uuid(&it.parent);
+        w.key("name");
+        w.string(&it.name);
+        w.key("desc");
+        w.string(&it.desc);
+        w.key("asset_type");
+        w.integer(it.asset_type);
+        w.key("inv_type");
+        w.integer(it.inv_type);
+        w.key("asset_id");
+        w.uuid(&it.asset_id);
+        w.key("flags");
+        w.integer(it.flags as i32);
+        w.key("favorite");
+        w.boolean(it.favorite);
+        w.key("thumbnail");
+        w.uuid(&it.thumbnail);
+        w.key("base_mask");
+        w.integer(it.base_mask as i32);
+        w.key("owner_mask");
+        w.integer(it.owner_mask as i32);
+        w.key("last_owner");
+        w.uuid(&it.last_owner);
+        w.key("group_id");
+        w.uuid(&it.group_id);
+        w.key("group_owned");
+        w.boolean(it.group_owned);
+        w.key("sale_type");
+        w.integer(i32::from(it.sale_type));
+        w.key("sale_price");
+        w.integer(it.sale_price);
+        w.key("creator");
+        w.uuid(&it.creator);
+        w.key("created_at");
+        w.integer(it.created_at as i32);
+        w.key("owner");
+        w.uuid(&it.owner);
+        w.key("group_mask");
+        w.integer(it.group_mask as i32);
+        w.key("everyone_mask");
+        w.integer(it.everyone_mask as i32);
+        w.key("next_owner_mask");
+        w.integer(it.next_owner_mask as i32);
+        w.end_map();
+    }
+    w.end_array();
+    w.end_map();
 }
 
 /// Read a cache file written by [`Inventory::save_cache`]. Everything that
@@ -1601,6 +1683,89 @@ mod tests {
         let cache = read_cache(&path).expect("synthetic cache");
         std::fs::remove_file(path).expect("synthetic cache cleanup");
         cache
+    }
+
+    /// The cache document as `save_cache` built it before it wrote the
+    /// binary LLSD itself: the encoding must read back as this tree.
+    fn document_built_as_before(inv: &Inventory) -> Llsd {
+        use aurora_llsd::llsd_map;
+        let excluded = inv.outgoing.uncached_folders(&inv.items);
+        let mut folders = Vec::new();
+        let mut items = Vec::new();
+        for f in inv
+            .folders
+            .values()
+            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
+        {
+            folders.push(llsd_map! {
+                "id" => f.info.id, "parent" => f.info.parent, "name" => f.info.name.clone(),
+                "type" => f.info.type_default, "version" => f.info.version,
+                "favorite" => f.info.favorite, "thumbnail" => f.info.thumbnail,
+            });
+            for it in f.items.iter().filter_map(|id| inv.items.get(id)) {
+                items.push(llsd_map! {
+                    "id" => it.id, "parent" => it.parent, "name" => it.name.clone(), "desc" => it.desc.clone(),
+                    "asset_type" => it.asset_type, "inv_type" => it.inv_type, "asset_id" => it.asset_id,
+                    "flags" => it.flags as i32, "favorite" => it.favorite, "thumbnail" => it.thumbnail,
+                    "base_mask" => it.base_mask as i32, "owner_mask" => it.owner_mask as i32,
+                    "last_owner" => it.last_owner, "group_id" => it.group_id, "group_owned" => it.group_owned,
+                    "sale_type" => i32::from(it.sale_type), "sale_price" => it.sale_price,
+                    "creator" => it.creator, "created_at" => it.created_at as i32, "owner" => it.owner,
+                    "group_mask" => it.group_mask as i32, "everyone_mask" => it.everyone_mask as i32,
+                    "next_owner_mask" => it.next_owner_mask as i32,
+                });
+            }
+        }
+        llsd_map! { "version" => CACHE_VERSION, "folders" => Llsd::Array(folders), "items" => Llsd::Array(items) }
+    }
+
+    #[test]
+    fn the_cache_encoding_reads_back_as_the_document_of_before() {
+        let mut inv = fixture();
+        // every encoded field of a folder and an item away from its default,
+        // and no two numbers, ids or strings of the item equal, so a field
+        // written under another's key fails (its two booleans differ on a
+        // second item); a listed item twice (an old cache's duplicate
+        // membership), and a name that is not ASCII
+        let folder = inv.folders.get_mut(&Uuid::from_u128(704)).expect("outfit");
+        folder.info.favorite = true;
+        folder.info.thumbnail = Uuid::from_u128(999);
+        let listed = *folder.items.first().expect("an item in the outfit");
+        let second = folder
+            .items
+            .iter()
+            .copied()
+            .find(|id| *id != listed)
+            .expect("a second item in the outfit");
+        folder.items.push(listed);
+        inv.items.get_mut(&second).expect("second item").group_owned = true;
+        let item = inv.items.get_mut(&listed).expect("listed item");
+        item.name = "Robe \u{e9}t\u{e9} \u{2728}".to_owned();
+        item.desc = "a description".to_owned();
+        item.asset_type = 24;
+        item.inv_type = 18;
+        item.asset_id = Uuid::from_u128(1006);
+        item.flags = u32::MAX;
+        item.favorite = true;
+        item.thumbnail = Uuid::from_u128(1001);
+        item.last_owner = Uuid::from_u128(1002);
+        item.group_id = Uuid::from_u128(1003);
+        item.creator = Uuid::from_u128(1004);
+        item.owner = Uuid::from_u128(1005);
+        item.base_mask = 0x7fff_ffff;
+        item.owner_mask = 0x000f_e000;
+        item.group_mask = 0x0000_2000;
+        item.everyone_mask = 0x8000_0000;
+        item.next_owner_mask = 0x0008_a000;
+        item.group_owned = true;
+        item.sale_type = 3;
+        item.sale_price = 250;
+        item.created_at = 1_700_000_000;
+        let bytes = inv.cache_bytes().expect("fetched folders to save");
+        let (read, used) = aurora_llsd::from_binary_local(&bytes).expect("the encoding parses");
+        assert_eq!(used, bytes.len());
+        assert_eq!(read, document_built_as_before(&inv));
+        assert!(skeleton().cache_bytes().is_none(), "nothing fetched, nothing to save");
     }
 
     #[test]
