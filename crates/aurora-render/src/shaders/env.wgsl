@@ -4342,6 +4342,12 @@ fn snow_mesh_morph(g: vec2<f32>, s: f32, half: f32, me: vec2<f32>, last: bool) -
 // edges; at a jump (a ledge, a kerb, 20 cm and more) the texel's own, the
 // step kept sharp (as `snow_lying` does for the snow drawn flat).
 fn snow_mesh_surface(xy: vec2<f32>, near_z: f32) -> f32 {
+    return snow_mesh_surface_ex(xy, near_z).x;
+}
+
+// `snow_mesh_surface`, y 1 where it is the terrain's own height (one
+// continuous surface: no ledge, no kerb on it, only its slope).
+fn snow_mesh_surface_ex(xy: vec2<f32>, near_z: f32) -> vec2<f32> {
     let mapped = snow_mesh_surface_mapped(xy, near_z);
     // On the terrain, its own height (smooth between its half-metre cells),
     // as the flat snow's (`snow_lying`): the shelter map's texels are off it
@@ -4350,8 +4356,8 @@ fn snow_mesh_surface(xy: vec2<f32>, near_z: f32) -> f32 {
     // patches of it standing and not, shifting as my avatar walked. What
     // stands over the terrain (a floor, a roof) is the map's.
     let terrain = rain_terrain(xy);
-    if (mapped > -1e8 && terrain > -1e8 && abs(mapped - terrain) < 0.35) { return terrain; }
-    return mapped;
+    if (mapped > -1e8 && terrain > -1e8 && abs(mapped - terrain) < 0.35) { return vec2<f32>(terrain, 1.0); }
+    return vec2<f32>(mapped, 0.0);
 }
 
 fn snow_mesh_surface_mapped(xy: vec2<f32>, near_z: f32) -> f32 {
@@ -4498,9 +4504,10 @@ fn snow_memory_depth(xy: vec2<f32>) -> f32 {
 // footprints into it (`snow_mesh_carve`): pressed into the grid, a print's
 // wall dropped within a cell, and across the coarse cells out from the
 // finest square that drew every trench's edge as a saw along the triangles.
-fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
-    let surface = snow_mesh_surface(xy, frame.camera_pos.z);
-    if (surface < -1e8 || surface < frame.params.y) { return vec3<f32>(-1e9, 0.0, 0.0); }
+fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec4<f32> {
+    let found = snow_mesh_surface_ex(xy, frame.camera_pos.z);
+    let surface = found.x;
+    if (surface < -1e8 || surface < frame.params.y) { return vec4<f32>(-1e9, 0.0, 0.0, 0.0); }
     let lying = snow_memory_depth(xy) * fade;
     // standing up only where it lies deep: as it thins (melting in rain),
     // the surface sinks into what it lies on, its footprints with it, and
@@ -4508,7 +4515,8 @@ fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
     // puddles filled them). It stands from where the cover is whole
     // (SNOW_MESH_SOLID), so it is never seen through.
     let thick = smoothstep(SNOW_MESH_SOLID, 0.9, lying);
-    return vec3<f32>(surface, lying * thick * SNOW_DEEP_TOP * 0.8, lying);
+    // (w: 1 on the terrain itself)
+    return vec4<f32>(surface, lying * thick * SNOW_DEEP_TOP * 0.8, lying, found.y);
 }
 
 // How deep the footprints' map is pressed at `xy` (0..1, none outside it),
@@ -4741,8 +4749,13 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             // against it, and piles there (`snow_pile`)
             let bent = smoothstep(0.08, 0.13, -(a.x + b.x - 2.0 * c.x));
             let reach_r = 0.1 + 0.7 * away[r];
-            let a_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - a.x), bent * select(0.0, 1.0, a.x <= b.x)), 1.0, a.x < -1e8);
-            let b_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - b.x), bent * select(0.0, 1.0, b.x < a.x)), 1.0, b.x < -1e8);
+            var a_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - a.x), bent * select(0.0, 1.0, a.x <= b.x)), 1.0, a.x < -1e8);
+            var b_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - b.x), bent * select(0.0, 1.0, b.x < a.x)), 1.0, b.x < -1e8);
+            // (the terrain is one surface: a hollow in it is no ledge,
+            // only its slope, which `fade` takes. Taken for one, deep snow
+            // stopped round a hollow in a cut, a hole down to the ground)
+            if (c.w > 0.5 && a.w > 0.5) { a_drop = 0.0; }
+            if (c.w > 0.5 && b.w > 0.5) { b_drop = 0.0; }
             let sh = snow_shoulder(edge_at[r], shoulder);
             let ka = mix(1.0, sh.x, a_drop);
             if (ka < keep) { keep = ka; fall = sh.y * a_drop; fall_dir = dirs[axis * 2]; }
@@ -4771,7 +4784,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             var fails = 1.0;
             if (t.x > -1e8) {
                 let limit = 0.1 + 0.7 * far * length(around[k]);
-                let jump = smoothstep(limit * 0.8, limit * 1.25, abs(t.x - c.x));
+                let jump = select(smoothstep(limit * 0.8, limit * 1.25, abs(t.x - c.x)), 0.0, c.w > 0.5 && t.w > 0.5);
                 // (beyond a cell: where it stands at nothing, too)
                 let flat = select(0.0, 1.0 - smoothstep(0.003, 0.02, t.y), ring > 1);
                 fails = max(max(jump, flat), 1.0 - snow_mesh_support(at));
@@ -4854,9 +4867,12 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     var highest = -1e9;
     var at: array<vec2<f32>, 3>;
     var hb: array<f32, 3>;
+    var on_terrain = true;
     for (var k = 0u; k < 3u; k++) {
         at[k] = snow_mesh_morph(origin + vec2<f32>(cell_ij + corners[first + k]), s, half, me, last);
-        hb[k] = snow_mesh_surface(at[k], z);
+        let found = snow_mesh_surface_ex(at[k], z);
+        hb[k] = found.x;
+        on_terrain = on_terrain && found.y > 0.5;
         lowest = min(lowest, hb[k]);
         highest = max(highest, hb[k]);
     }
@@ -4866,11 +4882,17 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     // cells on any hill (they came back as I came nearer, finer)
     // (and none of them under the water, where `snow_mesh_top` puts
     // no snow: that vertex would stand at the camera's height)
-    if (lowest < -1e8 || lowest < frame.params.y || highest - lowest > max(0.1, s * 1.4142)) { return false; }
-    for (var k = 0u; k < 3u; k++) {
-        let j = (k + 1u) % 3u;
-        let mid = snow_mesh_surface((at[k] + at[j]) * 0.5, z);
-        if (mid < -1e8 || abs(mid - 0.5 * (hb[k] + hb[j])) > 0.1) { return false; }
+    // (on the terrain, one surface: no step in it, its slope alone, which
+    // the snow's fade takes; a hollow's coarse cells failed the edges'
+    // middles and left a hole in the snow down to the ground)
+    if (lowest < -1e8 || lowest < frame.params.y) { return false; }
+    if (!on_terrain) {
+        if (highest - lowest > max(0.1, s * 1.4142)) { return false; }
+        for (var k = 0u; k < 3u; k++) {
+            let j = (k + 1u) % 3u;
+            let mid = snow_mesh_surface((at[k] + at[j]) * 0.5, z);
+            if (mid < -1e8 || abs(mid - 0.5 * (hb[k] + hb[j])) > 0.1) { return false; }
+        }
     }
     // the snow whole at each corner, as the flat snow lies there (by the
     // facing of the ground; the first corner's is the vertex's own), on
