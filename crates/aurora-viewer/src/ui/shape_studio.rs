@@ -1277,7 +1277,14 @@ fn action_bar(
     let save_allowed = modify && dirty && !busy;
     let h = Vec2::new(0.0, 32.0);
     let advanced = st.deform.advanced_tab && st.deform.active;
-    let undo = widgets::icon_button_sized(ui, p, "arrow-back-up", aurora_i18n::tr!("shape-studio-undo"), can_undo || (advanced && modify && !busy), 32.0);
+    let undo = widgets::icon_button_sized(
+        ui,
+        p,
+        "arrow-back-up",
+        aurora_i18n::tr!("shape-studio-undo"),
+        can_undo || (advanced && modify && !busy),
+        32.0,
+    );
     if undo && advanced && modify && !busy {
         changed |= st.deform.undo();
     } else if undo
@@ -1286,7 +1293,14 @@ fn action_bar(
     {
         changed |= hi.undo(d);
     }
-    let redo = widgets::icon_button_sized(ui, p, "arrow-forward-up", aurora_i18n::tr!("shape-studio-redo"), can_redo || (advanced && modify && !busy), 32.0);
+    let redo = widgets::icon_button_sized(
+        ui,
+        p,
+        "arrow-forward-up",
+        aurora_i18n::tr!("shape-studio-redo"),
+        can_redo || (advanced && modify && !busy),
+        32.0,
+    );
     if redo && advanced && modify && !busy {
         changed |= st.deform.redo();
     } else if redo

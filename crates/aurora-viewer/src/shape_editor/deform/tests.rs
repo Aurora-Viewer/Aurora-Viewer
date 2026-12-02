@@ -267,14 +267,28 @@ fn values_come_back_from_a_deformer_s_overrides() {
         scale: &rig.scale,
     };
     // a slider alone on its joints comes back as it was
-    for (id, value) in [("shoulder_width", 60.0), ("neck_length", 25.0), ("chin_height", 80.0), ("thigh_length", -40.0)] {
+    for (id, value) in [
+        ("shoulder_width", 60.0),
+        ("neck_length", 25.0),
+        ("chin_height", 80.0),
+        ("thigh_length", -40.0),
+    ] {
         let r = resolve(&rig, &values(&[(id, value)]));
         let back = engine::recover(&rig, &base, &r.joints);
         assert_eq!(back.value(id, 0), value, "{id}");
-        assert_eq!(engine::fingerprint(&rig, &resolve(&rig, &back)), engine::fingerprint(&rig, &r), "{id}");
+        assert_eq!(
+            engine::fingerprint(&rig, &resolve(&rig, &back)),
+            engine::fingerprint(&rig, &r),
+            "{id}"
+        );
     }
     // shared joints: other sliders, the same deformer
-    let mixed = values(&[("leg_length", -40.0), ("arm_length", 30.0), ("shoulder_width", 20.0), ("eye_spacing", 50.0)]);
+    let mixed = values(&[
+        ("leg_length", -40.0),
+        ("arm_length", 30.0),
+        ("shoulder_width", 20.0),
+        ("eye_spacing", 50.0),
+    ]);
     let r = resolve(&rig, &mixed);
     let back = engine::recover(&rig, &base, &r.joints);
     let again = resolve(&rig, &back);
@@ -289,7 +303,10 @@ fn values_come_back_from_a_deformer_s_overrides() {
 
 fn poc() -> (Arc<Rig>, Resolved) {
     let rig = rig();
-    let r = resolve(&rig, &values(&[("shoulder_width", 70.0), ("arm_length", 30.0), ("leg_length", 20.0)]));
+    let r = resolve(
+        &rig,
+        &values(&[("shoulder_width", 70.0), ("arm_length", 30.0), ("leg_length", 20.0)]),
+    );
     (rig, r)
 }
 
@@ -327,7 +344,11 @@ fn the_asset_carries_exactly_the_overrides_and_upload_matches_preview() {
     let uploaded_skin = mesh::read_skin(uploaded).expect("uploaded skin");
     assert_eq!(uploaded_skin.joint_names, skin.joint_names);
     assert_eq!(uploaded_skin.alt_inverse_bind, skin.alt_inverse_bind);
-    assert_eq!(resources["instance_list"][0]["face_list"][0]["diffuse_color"][3].as_f64(), 0.0, "invisible");
+    assert_eq!(
+        resources["instance_list"][0]["face_list"][0]["diffuse_color"][3].as_f64(),
+        0.0,
+        "invisible"
+    );
     let query = aurora_llsd::from_xml(&request.query).expect("query");
     assert_eq!(query["asset_type"].as_str(), "mesh");
     assert_eq!(query["inventory_type"].as_str(), "object");
@@ -395,7 +416,13 @@ fn deformer(item: u128, fingerprint: &str) -> Deformer {
     }
 }
 
-fn inputs<'a>(store: &'a Store, worn: &'a [Uuid], fingerprint: &'a str, neutral: bool, exists: &'a dyn Fn(&Uuid) -> bool) -> PlanInputs<'a> {
+fn inputs<'a>(
+    store: &'a Store,
+    worn: &'a [Uuid],
+    fingerprint: &'a str,
+    neutral: bool,
+    exists: &'a dyn Fn(&Uuid) -> bool,
+) -> PlanInputs<'a> {
     PlanInputs {
         store,
         enabled: true,
@@ -429,7 +456,10 @@ fn the_plan_uploads_only_when_no_deformer_has_these_overrides() {
     );
     // but not when its item was deleted
     let gone = |i: &Uuid| *i != Uuid::from_u128(2);
-    assert!(matches!(save::plan(&inputs(&store, &worn, "bb", false, &gone)), Plan::Upload { .. }));
+    assert!(matches!(
+        save::plan(&inputs(&store, &worn, "bb", false, &gone)),
+        Plan::Upload { .. }
+    ));
     // neutral: no neutral deformer, ours comes off
     assert_eq!(
         save::plan(&inputs(&store, &worn, "", true, &all)),
@@ -520,7 +550,9 @@ fn to_fee(saver: &mut Saver, old: Vec<Uuid>) -> Uuid {
         assert_eq!(name, save::FOLDERS[depth]);
         let request = *request;
         let id = *id;
-        outs = saver.folder_created(request, &reply(Some((id, Uuid::from_u128(200 + depth as u128))))).expect("ours");
+        outs = saver
+            .folder_created(request, &reply(Some((id, Uuid::from_u128(200 + depth as u128)))))
+            .expect("ours");
     }
     let commands = sent(&outs);
     let Some(NetCommand::QuoteMesh { request, upload }) = commands.first() else {
@@ -570,7 +602,10 @@ fn cancelling_the_fee_uploads_nothing_and_keeps_the_values() {
     to_fee(&mut saver, Vec::new());
     let outs = saver.confirm(false);
     assert!(matches!(sent(&outs)[..], [NetCommand::DiscardMeshQuote(t)] if *t == Uuid::from_u128(300)));
-    assert!(!outs.iter().any(|o| matches!(o, Out::Send(NetCommand::UploadMesh { .. }) | Out::Wear(_) | Out::Detach(_) | Out::SaveShape)));
+    assert!(!outs.iter().any(|o| matches!(
+        o,
+        Out::Send(NetCommand::UploadMesh { .. }) | Out::Wear(_) | Out::Detach(_) | Out::SaveShape
+    )));
     assert!(matches!(outs.last(), Some(Out::Failed(_))));
     assert!(!saver.busy());
     // a later yes without a new fee query does nothing
@@ -656,7 +691,11 @@ fn replies_of_other_requests_are_left_to_their_owners() {
     let mut saver = Saver::default();
     assert!(saver.folder_created(Uuid::from_u128(1), &reply(None)).is_none());
     assert!(saver.quoted(Uuid::from_u128(1), Err(Error::Rejected)).is_none());
-    assert!(saver.uploaded(Uuid::from_u128(1), Err(Error::Rejected), Instant::now(), 0).is_none());
+    assert!(
+        saver
+            .uploaded(Uuid::from_u128(1), Err(Error::Rejected), Instant::now(), 0)
+            .is_none()
+    );
     let request = to_fee(&mut saver, Vec::new());
     assert!(saver.quoted(request, Err(Error::Rejected)).is_none(), "already quoted");
     // a second save while one runs does nothing
@@ -696,7 +735,12 @@ fn reuse_wears_without_paying_and_remove_only_takes_ours_off() {
 fn mesh_permission_and_funds_refusals_stop_before_the_upload() {
     let mut saver = Saver::default();
     let (rig, r) = poc();
-    let mut outs = saver.start(Plan::Upload { detach: vec![] }, Some(job(&rig, &r)), (Uuid::from_u128(5), 3), Instant::now());
+    let mut outs = saver.start(
+        Plan::Upload { detach: vec![] },
+        Some(job(&rig, &r)),
+        (Uuid::from_u128(5), 3),
+        Instant::now(),
+    );
     let Some(NetCommand::QuoteMesh { request, .. }) = sent(&outs).first().copied() else {
         panic!("quote at once when the folders exist: {outs:?}");
     };

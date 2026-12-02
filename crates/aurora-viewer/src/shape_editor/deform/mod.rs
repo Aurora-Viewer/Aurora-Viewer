@@ -95,7 +95,6 @@ impl Values {
         self.0.values().all(|pair| *pair == [0.0; 2])
     }
 
-
     /// Whether a sided slider has different left and right values.
     pub fn asymmetric(&self, id: &str) -> bool {
         self.get(id).is_some_and(|[l, r]| l != r)
@@ -103,13 +102,13 @@ impl Values {
 
     /// Only the sliders the catalogue knows (an older file, a removed one).
     pub fn known(mut self) -> Self {
-        self.0.retain(|id, pair| catalog::find(id).is_some() && pair.iter().all(|v| v.is_finite()));
+        self.0
+            .retain(|id, pair| catalog::find(id).is_some() && pair.iter().all(|v| v.is_finite()));
         for pair in self.0.values_mut() {
             *pair = pair.map(|v| v.clamp(-100.0, 100.0));
         }
         self
     }
-
 }
 
 /// What the scene shows on our avatar while the Studio previews: the skin of

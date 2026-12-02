@@ -145,12 +145,28 @@ pub enum Stage {
     #[default]
     Idle,
     /// Making the folder `FOLDERS[depth]` under `parent`.
-    Folder { request: Uuid, asked: Uuid, depth: usize },
-    Quoting { request: Uuid },
+    Folder {
+        request: Uuid,
+        asked: Uuid,
+        depth: usize,
+    },
+    Quoting {
+        request: Uuid,
+    },
     /// Waiting for the user: the fee the server asked for.
-    Confirm { request: Uuid, token: Uuid, cost: i32 },
-    Uploading { request: Uuid },
-    Wearing { item: Uuid, since: Instant, detach: Vec<Uuid> },
+    Confirm {
+        request: Uuid,
+        token: Uuid,
+        cost: i32,
+    },
+    Uploading {
+        request: Uuid,
+    },
+    Wearing {
+        item: Uuid,
+        since: Instant,
+        detach: Vec<Uuid>,
+    },
 }
 
 /// A deformer upload the server did not confirm either way.
@@ -236,7 +252,12 @@ impl Saver {
 
     /// The answer to a folder's creation.
     pub fn folder_created(&mut self, request: Uuid, result: &Result<Reply, String>) -> Option<Vec<Out>> {
-        let Stage::Folder { request: asked_for, asked, depth } = self.stage else {
+        let Stage::Folder {
+            request: asked_for,
+            asked,
+            depth,
+        } = self.stage
+        else {
             return None;
         };
         if asked_for != request {
@@ -440,10 +461,15 @@ fn rewrite_folder(request: &mesh_upload::Request, folder: Uuid) -> mesh_upload::
     out
 }
 
-/// The user's words for an upload failure (the importer's, shared).
+/// The user's words for an upload failure.
 pub fn error_text(error: Error) -> String {
-    let detail = crate::imports::ui::error(error);
-    aurora_i18n::tr!("shape-deform-error-upload", reason = detail)
+    let reason = match error {
+        Error::MeshPermission => aurora_i18n::tr!("shape-deform-error-permission"),
+        Error::Rejected | Error::Refused(_) | Error::PriceChanged(_) => aurora_i18n::tr!("shape-deform-error-refused"),
+        Error::Unknown | Error::Uncertain(_) | Error::Verification => aurora_i18n::tr!("shape-deform-error-unknown"),
+        Error::Invalid | Error::Unavailable | Error::Response => aurora_i18n::tr!("shape-deform-error-unavailable"),
+    };
+    aurora_i18n::tr!("shape-deform-error-upload", reason = reason)
 }
 
 /// The deepest existing folder of `FOLDERS` and how many levels it covers.

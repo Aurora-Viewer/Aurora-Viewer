@@ -153,8 +153,7 @@ pub fn overrides_of(rig: &Rig, skin: &SkinInfo) -> Vec<(usize, Vec3)> {
         .filter_map(|(name, matrix)| {
             let joint = *rig.names.get(name)?;
             let position = matrix.w_axis.truncate();
-            (position.is_finite() && position.distance(rig.local_pos[joint]) > super::engine::VIEWER_THRESHOLD)
-                .then_some((joint, position))
+            (position.is_finite() && position.distance(rig.local_pos[joint]) > super::engine::VIEWER_THRESHOLD).then_some((joint, position))
         })
         .collect()
 }
@@ -204,12 +203,12 @@ pub fn request(model: &Model, folder: uuid::Uuid, name: &str, description: &str)
         formats.insert(key, Llsd::String("generated".into()));
     }
     let resources = llsd_map! { "mesh_list" => Llsd::Array(vec![Llsd::Binary(asset)]), "texture_list" => Llsd::Array(Vec::new()),
-        "instance_list" => Llsd::Array(vec![instance]), "source_format" => formats, "metric" => "MUT_Unspecified" };
+    "instance_list" => Llsd::Array(vec![instance]), "source_format" => formats, "metric" => "MUT_Unspecified" };
     let mut query_resources = resources.clone();
     query_resources.insert("texture_info", Llsd::Array(Vec::new()));
     let query = llsd_map! { "folder_id" => folder, "texture_folder_id" => folder, "asset_type" => "mesh", "inventory_type" => "object",
-        "name" => name, "description" => description, "next_owner_mask" => rights.next_owner as i32, "group_mask" => rights.group as i32,
-        "everyone_mask" => rights.everyone as i32, "asset_resources" => query_resources };
+    "name" => name, "description" => description, "next_owner_mask" => rights.next_owner as i32, "group_mask" => rights.group as i32,
+    "everyone_mask" => rights.everyone as i32, "asset_resources" => query_resources };
     let request = mesh_upload::Request {
         folder,
         texture_folder: folder,

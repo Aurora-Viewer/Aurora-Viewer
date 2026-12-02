@@ -42,9 +42,7 @@ impl App {
                 .and_then(|mesh| self.scene.meshes.meta(mesh))
                 .and_then(|m| m.skin);
             let world = &self.world;
-            self.shape_ui
-                .deform
-                .open(shape, || skin.map(|skin| Session::recover(world, &skin)));
+            self.shape_ui.deform.open(shape, || skin.map(|skin| Session::recover(world, &skin)));
             let exists = |item: &uuid::Uuid| self.world.inventory.items.contains_key(item);
             if self.shape_ui.deform.store.forget_missing(exists) {
                 self.shape_ui.deform.write_store();
@@ -318,8 +316,9 @@ impl App {
     /// it shows its overrides like a downloaded one. True when handled.
     pub(super) fn deform_demo_command(&mut self, command: &NetCommand) -> bool {
         match command {
-            NetCommand::UploadMesh { request, .. } if matches!(self.shape_ui.deform.saver.stage, save::Stage::Uploading { request: r } if r == *request) => {
-                let fails = std::env::var("AURORA_DEMO_DEFORM").as_deref() == Ok("upload-fails");
+            NetCommand::UploadMesh { request, .. } if matches!(self.shape_ui.deform.saver.stage, save::Stage::Uploading { request: r } if r == *request) =>
+            {
+                let fails = std::env::var("AURORA_DEMO_ADVANCED_DEFORM").as_deref() == Ok("upload-fails");
                 let result = if fails {
                     Err(aurora_net::inventory::upload::Error::Rejected)
                 } else {
@@ -334,14 +333,7 @@ impl App {
                         self.scene.meshes.insert_local(asset, std::sync::Arc::new(bytes), header, skin);
                     }
                     let folder = save::existing_folder(&self.world.inventory).0;
-                    let name = mesh::item_name(
-                        &self
-                            .shape_ui
-                            .draft
-                            .as_ref()
-                            .map(|d| d.item.name.clone())
-                            .unwrap_or_default(),
-                    );
+                    let name = mesh::item_name(&self.shape_ui.draft.as_ref().map(|d| d.item.name.clone()).unwrap_or_default());
                     Ok(aurora_net::inventory::upload::Receipt {
                         item: aurora_net::inventory::InvItem {
                             id: uuid::Uuid::new_v4(),
@@ -364,7 +356,8 @@ impl App {
                 self.on_app_event(NetEvent::AssetUploaded { request: *request, result });
                 true
             }
-            NetCommand::QuoteMesh { request, .. } if matches!(self.shape_ui.deform.saver.stage, save::Stage::Quoting { request: r } if r == *request) => {
+            NetCommand::QuoteMesh { request, .. } if matches!(self.shape_ui.deform.saver.stage, save::Stage::Quoting { request: r } if r == *request) =>
+            {
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
                     result: Ok(aurora_net::inventory::mesh_upload::Quote {
@@ -410,10 +403,10 @@ impl App {
 }
 
 impl App {
-    /// `AURORA_DEMO_DEFORM=<mode>` with `AURORA_DEMO_SHAPE_STUDIO`: the
+    /// `AURORA_DEMO_ADVANCED_DEFORM=<mode>` with `AURORA_DEMO_SHAPE_STUDIO`: the
     /// Advanced tab of the category in a given state (docs/TESTING.md).
     fn deform_demo_step(&mut self) {
-        let Ok(mode) = std::env::var("AURORA_DEMO_DEFORM") else {
+        let Ok(mode) = std::env::var("AURORA_DEMO_ADVANCED_DEFORM") else {
             return;
         };
         let session = &mut self.shape_ui.deform;
@@ -429,12 +422,29 @@ impl App {
             session.enabled = mode != "off";
             session.advanced_tab = true;
             // the proof of concept: shoulders, arms, legs, in one deformer
-            for (id, value) in [("shoulder_width", 70.0), ("arm_length", 30.0), ("leg_length", 25.0), ("neck_length", 20.0)] {
+            for (id, value) in [
+                ("shoulder_width", 70.0),
+                ("arm_length", 30.0),
+                ("leg_length", 25.0),
+                ("neck_length", 20.0),
+            ] {
                 session.values.set(id, 0, value, true);
             }
             match mode.as_str() {
                 "asymmetric" => {
+                    // the Arms category, where the sides show apart
                     session.store.symmetry = false;
+                    let now = self.egui_ctx.input(|i| i.time);
+                    if let Some(index) = self
+                        .shape_ui
+                        .studio
+                        .catalogue
+                        .iter()
+                        .position(|c| c.cat == crate::shape_editor::studio::Cat::Arms)
+                    {
+                        self.shape_ui.studio.pick(index, now);
+                    }
+                    let session = &mut self.shape_ui.deform;
                     session.values.set("arm_length", 0, 60.0, false);
                     session.values.set("arm_length", 1, -10.0, false);
                 }
@@ -460,7 +470,7 @@ impl App {
     }
 
     /// A body deformer of someone else's on our avatar, moving the collars
-    /// the other way (AURORA_DEMO_DEFORM=conflict).
+    /// the other way (AURORA_DEMO_ADVANCED_DEFORM=conflict).
     fn deform_demo_foreign(&mut self) {
         let rig = self.world.avatar_lib.rig.clone();
         let mut values = deform::Values::default();
@@ -475,7 +485,9 @@ impl App {
         );
         let Ok(model) = mesh::model(&rig, &resolved) else { return };
         let Ok(bytes) = mesh::local_asset(&model) else { return };
-        let Ok(header) = aurora_assets::parse_mesh_header(&bytes) else { return };
+        let Ok(header) = aurora_assets::parse_mesh_header(&bytes) else {
+            return;
+        };
         let skin = mesh::read_skin(&bytes).ok().map(std::sync::Arc::new);
         let asset = uuid::Uuid::from_u128(0xF0E1_6000_0000_0000_0000_0000_0000_0001);
         self.scene.meshes.insert_local(asset, std::sync::Arc::new(bytes), header, skin);
@@ -507,4 +519,3 @@ impl App {
 
 /// The demo's fee for a deformer (the grid's is asked from the server).
 const DEMO_FEE: i32 = 10;
-

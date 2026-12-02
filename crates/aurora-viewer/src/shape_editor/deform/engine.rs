@@ -158,7 +158,11 @@ pub fn resolve(rig: &Rig, base: &Base, values: &Values) -> Resolved {
             let length = position.length();
             let limited = length.clamp(rest * MIN_STRETCH, rest * MAX_STRETCH);
             if (limited - length).abs() > NOISE {
-                position = if length > 1e-6 { position * (limited / length) } else { shape * MIN_STRETCH };
+                position = if length > 1e-6 {
+                    position * (limited / length)
+                } else {
+                    shape * MIN_STRETCH
+                };
                 clamped = true;
             }
         }

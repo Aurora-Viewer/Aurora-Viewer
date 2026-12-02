@@ -76,7 +76,13 @@ fn list_inner(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: 
             ui.scope(|ui| widgets::glyph(ui, "info-circle-filled", p.muted, 16.0))
                 .response
                 .on_hover_text(aurora_i18n::tr!("shape-deform-info"));
-            if widgets::icon_toggle(ui, p, "eye-filled", aurora_i18n::tr!("shape-deform-preview"), !st.deform.hide_preview) {
+            if widgets::icon_toggle(
+                ui,
+                p,
+                "eye-filled",
+                aurora_i18n::tr!("shape-deform-preview"),
+                !st.deform.hide_preview,
+            ) {
                 st.deform.hide_preview = !st.deform.hide_preview;
             }
             let symmetric = st.deform.symmetry();
@@ -188,7 +194,12 @@ fn row(ui: &mut egui::Ui, p: &Palette, st: &mut State, slider: &catalog::Slider,
                             tag(ui, p, mark, None);
                         }
                         if slider.section == catalog::Section::Fitted {
-                            tag(ui, p, aurora_i18n::tr!("shape-deform-fitted-tag"), Some(aurora_i18n::tr!("shape-deform-fitted-hint")));
+                            tag(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("shape-deform-fitted-tag"),
+                                Some(aurora_i18n::tr!("shape-deform-fitted-hint")),
+                            );
                         }
                     });
                     if let Some(v) = track(ui, p, value, saved, enabled) {
@@ -272,7 +283,10 @@ fn track(ui: &mut egui::Ui, p: &Palette, value: f32, saved: f32, enabled: bool) 
     let painter = ui.painter();
     let y = rect.center().y;
     let th = 3.0 + grow;
-    let bar = Rect::from_min_max(Pos2::new(rect.left() + 7.0, y - th * 0.5), Pos2::new(rect.right() - 7.0, y + th * 0.5));
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left() + 7.0, y - th * 0.5),
+        Pos2::new(rect.right() - 7.0, y + th * 0.5),
+    );
     painter.rect_filled(bar, widgets::TRACK_RADIUS, p.ink.gamma_multiply(0.12 + 0.06 * grow));
     let (a, b) = (x(shown.min(0.0)), x(shown.max(0.0)));
     painter.rect_filled(
@@ -281,7 +295,11 @@ fn track(ui: &mut egui::Ui, p: &Palette, value: f32, saved: f32, enabled: bool) 
         if enabled { p.violet } else { p.muted_dim },
     );
     let tick = |at: f32, half: f32, color| {
-        painter.rect_filled(Rect::from_min_max(Pos2::new(at - 1.0, y - half), Pos2::new(at + 1.0, y + half)), 0.0, color);
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(at - 1.0, y - half), Pos2::new(at + 1.0, y + half)),
+            0.0,
+            color,
+        );
     };
     tick(x(0.0), 4.5, p.muted.gamma_multiply(0.8));
     if value != saved {
@@ -304,15 +322,20 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut State) {
             ui.set_width(380.0);
             ui.horizontal(|ui| {
                 widgets::glyph(ui, "sparkles-filled", p.violet_light, 20.0);
-                ui.label(RichText::new(aurora_i18n::tr!("shape-deform-unlock-title")).strong().size(17.0).color(p.ink));
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("shape-deform-unlock-title"))
+                        .strong()
+                        .size(17.0)
+                        .color(p.ink),
+                );
             });
             ui.add_space(6.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-deform-unlock-text")).color(p.ink));
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
-                enable = widgets::primary_button_sized(ui, p, aurora_i18n::tr!("shape-deform-unlock-enable"), Vec2::new(220.0, 30.0))
-                    .clicked();
+                enable =
+                    widgets::primary_button_sized(ui, p, aurora_i18n::tr!("shape-deform-unlock-enable"), Vec2::new(220.0, 30.0)).clicked();
             });
         });
         // the click that opened the dialog is not a click outside it
@@ -333,7 +356,12 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut State) {
         let mut answer = None;
         let response = widgets::Modal::new(Id::unique("shape_deform_fee")).show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new(aurora_i18n::tr!("shape-deform-fee-title")).strong().size(17.0).color(p.ink));
+            ui.label(
+                RichText::new(aurora_i18n::tr!("shape-deform-fee-title"))
+                    .strong()
+                    .size(17.0)
+                    .color(p.ink),
+            );
             ui.add_space(6.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-deform-fee-text")).color(p.ink));
             ui.add_space(4.0);

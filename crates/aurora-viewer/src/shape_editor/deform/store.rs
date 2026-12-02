@@ -112,7 +112,6 @@ impl Store {
         self.deformers.iter().find(|d| d.item == *item)
     }
 
-
     /// The deformers with these overrides whose item still exists.
     pub fn reusable<'a>(&'a self, fingerprint: &'a str, exists: impl Fn(&Uuid) -> bool + 'a) -> Option<&'a Deformer> {
         self.deformers

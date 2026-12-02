@@ -7507,6 +7507,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
 | `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
 | `AURORA_DEMO_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
+| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12565,7 +12566,7 @@ editor's own and follow the same rights. The log says
 `shape studio demo: <mode>, category <name>`. Captures from frame 700
 (`AURORA_CAPTURE_FRAMES=700`) are past the loading fade and the glide.
 
-**`AURORA_DEMO_DEFORM=<mode>`**, with `AURORA_DEMO_SHAPE_STUDIO=<category>`,
+**`AURORA_DEMO_ADVANCED_DEFORM=<mode>`**, with `AURORA_DEMO_SHAPE_STUDIO=<category>`,
 opens the Advanced tab of that category (shape_editor/deform). The record stays
 in memory in the demo (the settings folder is shared). `unlock` shows the
 "Unlock Advanced Customization" dialog; every other mode unlocks it and sets the

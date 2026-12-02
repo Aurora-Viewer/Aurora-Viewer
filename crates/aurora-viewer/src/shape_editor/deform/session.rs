@@ -66,7 +66,7 @@ pub struct Session {
     undo: Vec<Values>,
     redo: Vec<Values>,
     edit_base: Option<Values>,
-    /// Frames into `AURORA_DEMO_DEFORM` (app/deform.rs).
+    /// Frames into `AURORA_DEMO_ADVANCED_DEFORM` (app/deform.rs).
     pub demo_step: u32,
     computed_key: u64,
     pub computed: Option<Arc<Computed>>,
@@ -260,7 +260,11 @@ impl Session {
             return None;
         }
         let show = self.enabled && !self.hide_preview;
-        let skin = if show { self.compute(world).and_then(|c| c.skin.clone()) } else { None };
+        let skin = if show {
+            self.compute(world).and_then(|c| c.skin.clone())
+        } else {
+            None
+        };
         if skin.is_none() && worn_meshes.is_empty() {
             return None;
         }
