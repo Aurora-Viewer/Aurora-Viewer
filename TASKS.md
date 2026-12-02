@@ -1,4 +1,5 @@
 # Aurora Viewer — task tracking
+- 🔧 Wearable editor: the item's name can be edited and is saved with the other changes, like Firestorm ([issue #5573](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5573); task `wearable-name-edit`, 2026-12-02).
 - ✅ Six Todo fixes ([PR #5608](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5608), task `six-todo-fixes-20261203`, 2026-12-03), validated by the human in the online test viewer.
   - [#5405](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5405): size the split inventory from the available window bounds and give Compact view a width for two panes.
   - [#4591](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/4591): stack the layer controls under search as icons when needed and keep the compass outside the overlays.
