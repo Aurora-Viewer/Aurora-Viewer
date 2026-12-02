@@ -756,6 +756,25 @@ impl World {
             && (!folder || !self.rlva_explicit_folder_descendant(&locks, item, actor))
     }
 
+    /// Whether a new item may be filed in `to` instead of `from`, the folder
+    /// the server would have used: the item test of
+    /// `rlva_inventory_move_allowed` (RlvFolderLocks::canMoveItem) for an item
+    /// that is not there yet, so that a delivery sent elsewhere never lands
+    /// under folder locks the default folder does not have, nor leaves them.
+    pub fn rlva_item_filing_allowed(&self, from: Uuid, to: Uuid) -> bool {
+        if from == to || !self.rlva.enabled() || !self.rlva.inventory_locked() {
+            return true;
+        }
+        let locks = FolderLocks::default();
+        let signature = |id, add| {
+            self.rlva_folder_signature_in(&locks, id, add, Uuid::nil())
+                .into_iter()
+                .filter(|(_, name, _)| !root_lock(name))
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        [false, true].into_iter().all(|add| signature(from, add) == signature(to, add))
+    }
+
     fn rlva_explicit_folder_descendant(&self, locks: &FolderLocks, folder: Uuid, actor: Uuid) -> bool {
         self.rlva
             .rules
