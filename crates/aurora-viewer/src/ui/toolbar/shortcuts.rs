@@ -18,7 +18,8 @@
 //! runs like its Aurora menu entry (`fallback`). The keys text fields, the
 //! chat and the system keep, and those of Preferences › Shortcuts, are
 //! refused (`refusal`); one a Preferences action has is taken over, the
-//! window saying so (`conflict`).
+//! window saying so (`conflict`), from the focused inventory list too, whose
+//! own keys those actions are (`inventory_list_keeps`, app.rs).
 
 use super::{Bar, Edit, ToolbarSettings, ToolbarUi, drawers, structure};
 use crate::keybinds::{Binding, Input, KeyBindings};

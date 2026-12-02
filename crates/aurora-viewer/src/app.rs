@@ -1685,6 +1685,25 @@ fn toolbar_function_key(input: &Input, mods: Mods, toolbar: bool) -> bool {
     toolbar && !mods.ctrl && !mods.alt && matches!(input, Input::Key(key) if ui::toolbar::shortcuts::function_key(key))
 }
 
+/// What a key press is bound to: a toolbar shortcut goes before the
+/// Preferences action of the same key (`App::on_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Nothing,
+    Preferences,
+    Toolbar,
+}
+
+/// Whether the focused inventory list keeps a key it handles itself
+/// (`ui::inventory::list_keeps_chord`). Not one a toolbar shortcut has: the
+/// shortcut window said it takes the list's command over
+/// (`ui::toolbar::shortcuts::conflict`), and F5 alone, the list's Refresh,
+/// did nothing on a button right after its item was dragged from the list
+/// (human report, 2026-12-02).
+fn inventory_list_keeps(ctx: &egui::Context, code: KeyCode, mods: Mods, shift: bool, alt: bool, toolbar: bool) -> bool {
+    !toolbar && ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt)
+}
+
 fn fullscreen_shortcut(
     pressed: bool,
     repeat: bool,
@@ -1707,7 +1726,9 @@ fn fullscreen_shortcut(
 
 /// The shortcut wins over the focused widget, so egui must not also treat
 /// the key as editing. Find, the script editor and a document save still
-/// own their chords (the checks in the key handler).
+/// own their chords (the checks in the key handler). A toolbar shortcut on
+/// a function key alone claims it too (`toolbar_function_key`): the focused
+/// widget must not run its own command of that key as well.
 fn shortcut_claims_focus(
     ctx: &egui::Context,
     code: KeyCode,
@@ -1715,9 +1736,12 @@ fn shortcut_claims_focus(
     mods: Mods,
     shift: bool,
     alt: bool,
-    bound: bool,
+    bound: Bound,
 ) -> bool {
-    if !shortcut_while_typing(true, mods, code, Some(logical), bound) {
+    let toolbar = bound == Bound::Toolbar;
+    if !shortcut_while_typing(true, mods, code, Some(logical), bound != Bound::Nothing)
+        && !toolbar_function_key(&Input::key(code), mods, toolbar)
+    {
         return false;
     }
     let letter = |ch: &str| matches!(logical, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case(ch));
@@ -1732,7 +1756,7 @@ fn shortcut_claims_focus(
     }
     // a focused inventory list keeps its file manager's chords (Ctrl+Shift+A
     // inverts there, not People; Ctrl+Shift+N makes a folder, not the sunset)
-    if ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt) {
+    if inventory_list_keeps(ctx, code, mods, shift, alt, toolbar) {
         return false;
     }
     true
@@ -6072,6 +6096,18 @@ impl App {
         (!keys.is_empty()).then_some(keys)
     }
 
+    /// What a key press is bound to, the toolbar's shortcut first.
+    fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
+        let input = Input::key(code);
+        if self.toolbar_shortcut(&input, mods).is_some() {
+            Bound::Toolbar
+        } else if self.settings.keybinds.triggered(&input, mods).is_some() {
+            Bound::Preferences
+        } else {
+            Bound::Nothing
+        }
+    }
+
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
         // the Director's playback (or a held playhead) ends on Escape,
@@ -6106,6 +6142,7 @@ impl App {
         // a toolbar button's, drawer's or floating block's shortcut, before
         // a Preferences action a modifier-less binding would fall back to
         if let Some(keys) = self.toolbar_shortcut(&input, mods) {
+            log::info!("toolbar shortcut {input:?}: {}", keys.join(", "));
             ui::toolbar::shortcuts::press_all(&self.egui_ctx, keys);
             return;
         }
@@ -27290,8 +27327,7 @@ impl ApplicationHandler for App {
                             key_mods,
                             self.shift,
                             self.alt,
-                            self.settings.keybinds.triggered(&Input::key(code), key_mods).is_some()
-                                || self.toolbar_shortcut(&Input::key(code), key_mods).is_some(),
+                            self.bound(code, key_mods),
                         ))
         );
         let fullscreen_toggle = matches!(
@@ -27677,6 +27713,12 @@ impl ApplicationHandler for App {
                             .manager
                             .key_trigger(key, u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 })
                     {
+                        // the gesture's key is the gesture's, as before the
+                        // menus' accelerators: said in the log, for a toolbar
+                        // shortcut that then seems to do nothing
+                        if self.toolbar_shortcut(&input, mods).is_some() {
+                            log::info!("gesture key {input:?}: played before the toolbar shortcut of the same key");
+                        }
                         self.gesture_play(id, Some(key));
                         return;
                     }
@@ -27780,9 +27822,9 @@ impl ApplicationHandler for App {
                         && matches!(&ke.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("s"))
                         && ui::inventory::document_save_focused(&self.egui_ctx);
                     // the focused inventory list's chord is the list's only
-                    // (shortcut_claims_focus gave it to egui)
-                    let inventory_chord =
-                        pressed && ui::inventory::list_keeps_chord(&self.egui_ctx, &Input::key(code), mods.ctrl, self.shift, self.alt);
+                    // (shortcut_claims_focus gave it to egui), unless a
+                    // toolbar shortcut has the key
+                    let inventory_chord = pressed && inventory_list_keeps(&self.egui_ctx, code, mods, self.shift, self.alt, toolbar_bound);
                     if pressed
                         && ((!resp.consumed && !typing) || shortcut || chat_pass)
                         && !ke.repeat
@@ -28696,6 +28738,50 @@ mod tests {
         assert!(!held(3000, true, false));
         assert!(!held(4000, true, true), "enabling starts a fresh hold");
         assert!(held(4501, true, true));
+    }
+
+    /// A toolbar shortcut takes its key from the focused inventory list
+    /// (human report, 2026-12-02: F5 alone, the list's Refresh, did nothing
+    /// on a button just dragged from the inventory): the list keeps a key
+    /// of its own from a Preferences action, never from the bars.
+    #[test]
+    fn a_toolbar_shortcut_takes_its_key_from_the_focused_inventory_list() {
+        use super::{Bound, inventory_list_keeps, shortcut_claims_focus};
+        use crate::keybinds::Mods;
+        use winit::keyboard::{Key, KeyCode, NamedKey};
+        let ctx = egui::Context::default();
+        let f5 = Key::Named(NamedKey::F5);
+        let n = Key::Character("n".into());
+        let none = Mods::default();
+        let new_folder = Mods {
+            ctrl: true,
+            shift: true,
+            alt: false,
+        };
+        let refresh = |bound| shortcut_claims_focus(&ctx, KeyCode::F5, &f5, none, false, false, bound);
+        let folder = |bound| shortcut_claims_focus(&ctx, KeyCode::KeyN, &n, new_folder, true, false, bound);
+        // no list has the keyboard: a toolbar shortcut claims its function
+        // key from whatever has it, a Preferences action needs Ctrl or Alt
+        assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false));
+        assert!(refresh(Bound::Toolbar));
+        assert!(!refresh(Bound::Preferences), "a key alone is the focused widget's");
+        assert!(!refresh(Bound::Nothing));
+        assert!(folder(Bound::Toolbar) && folder(Bound::Preferences) && !folder(Bound::Nothing));
+        for explorer in [false, true] {
+            crate::ui::inventory::focus_list_for_test(&ctx, explorer);
+            assert!(inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false), "Refresh");
+            assert!(
+                inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, false),
+                "New folder"
+            );
+            assert!(!folder(Bound::Preferences), "the list's, not the action's");
+            assert!(!refresh(Bound::Preferences));
+            // the bars' shortcut: the list neither keeps the key nor gets it
+            assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, true));
+            assert!(!inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, true));
+            assert!(refresh(Bound::Toolbar), "explorer {explorer}");
+            assert!(folder(Bound::Toolbar), "explorer {explorer}");
+        }
     }
 
     /// Ctrl+P opens the preferences from the login screen, a login field
