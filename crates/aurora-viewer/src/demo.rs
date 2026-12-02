@@ -222,6 +222,10 @@ pub mod keywords;
 /// A lamp switched off and on every few frames (AURORA_DEMO_LAMP_BLINK).
 #[path = "demo_lamp.rs"]
 pub mod lamp;
+/// Many lamps over a floor low walls mostly hide from them
+/// (AURORA_DEMO_LAMP_ROWS).
+#[path = "demo_lamp_rows.rs"]
+pub mod lamp_rows;
 /// About Land answers (AURORA_DEMO_LAND).
 #[path = "demo_land.rs"]
 pub mod land;
@@ -7324,6 +7328,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(lamp_rows::events());
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());
