@@ -4564,11 +4564,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // sinks into the ground there, its height with it, rather than end in
     // a slab cut along its triangles (teeth, and slivers along their edges)
     let ground = snow_mesh_ground(xy);
-    // Deep, it stands only to about 30° (gone by 32°): on a steeper roof the
-    // triangles' check (35°) passed and failed along the slope, and the snow
-    // stood in floating strips. Real snow that deep slides off it; the flat
-    // cover stays.
-    let fade = edge * smoothstep(0.55, 0.85, ground.z) * smoothstep(0.848, 0.906, ground.z);
+    // Deep, it stands up to about 38° (gone by 45°, the triangles' own
+    // limit): at a limit of 35°, a 35° roof's triangles passed and failed
+    // along the slope (strips), and faded out from 25°, a hill's trench was
+    // not carved, there being no depth to carve
+    let fade = edge * smoothstep(0.55, 0.85, ground.z) * smoothstep(0.707, 0.788, ground.z);
     let cell = s;
     let c = snow_mesh_top(xy, fade);
     out.base = c.x;
@@ -4744,7 +4744,7 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     // cells on any hill (they came back as I came nearer, finer)
     // (and none of them under the water, where `snow_mesh_top` puts
     // no snow: that vertex would stand at the camera's height)
-    if (lowest < -1e8 || lowest < frame.params.y || highest - lowest > max(0.1, 0.7 * s * 1.4142)) { return false; }
+    if (lowest < -1e8 || lowest < frame.params.y || highest - lowest > max(0.1, s * 1.4142)) { return false; }
     for (var k = 0u; k < 3u; k++) {
         let j = (k + 1u) % 3u;
         let mid = snow_mesh_surface((at[k] + at[j]) * 0.5, z);
