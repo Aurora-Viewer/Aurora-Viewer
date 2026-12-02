@@ -2747,3 +2747,43 @@ fn live_rows_on_the_grids_clock_consume_their_service_copies() {
     logged.legacy_wall_time = Some(f64::from(corrected[1].log_timestamp.unwrap_or(0) / 60 * 60) - 8.0 * 3600.0);
     assert!(filter(&[logged], &corrected).is_empty());
 }
+
+/// #4233, a computer whose clock is right: a slow login read the grid's
+/// clock 8.3 s early, so a receipt stamped with it falls 8 s ahead of its
+/// service row, outside the 5 s the receipt window allows, and the row
+/// shows again. Once a reply of the grid's event queue refines the reading
+/// (`ui::bars::clock`), the same receipt consumes it. The window itself is
+/// LL viewer 26.5's, unchanged.
+#[test]
+fn a_receipt_on_the_refined_grid_clock_consumes_its_service_copy() {
+    use crate::ui::bars::clock::GridClock;
+    use std::time::{Duration, Instant};
+    let grid = 1_795_068_780; // 2026-11-19 06:13:00 UTC
+    let received = Hm {
+        from_id: Some(RESIDENT),
+        from: "Example Resident".to_owned(),
+        message: "are you there?".to_owned(),
+        timestamp: Some(grid),
+        ..Hm::default()
+    };
+    let archive = vec![service_copy(&received, FIRST)];
+    // delivered as the grid records it, on a computer whose clock is right
+    let receipt_at = |correction: i64| {
+        let now = (i64::from(grid) + correction) as u32;
+        let mut timestamp = 0;
+        let context = capture_live_message(&received.message, &mut timestamp, &incoming_context(None, true), now);
+        let mut receipt = live_copy(&received);
+        receipt.timestamp = Some(timestamp as i32);
+        record_live_message(&mut receipt, &context, now);
+        vec![receipt]
+    };
+    let t0 = Instant::now();
+    let mut clock = GridClock::new();
+    let login = clock.login(t0, -8_300).expect("a login reading");
+    assert_eq!(login, -8);
+    assert_eq!(filter(&archive, &receipt_at(login)), archive);
+    // an event queue reply 0.6 s behind the grid
+    let refined = clock.reply(t0 + Duration::from_secs(30), -600).expect("a reply reading");
+    assert_eq!(refined, 0);
+    assert!(filter(&archive, &receipt_at(refined)).is_empty());
+}

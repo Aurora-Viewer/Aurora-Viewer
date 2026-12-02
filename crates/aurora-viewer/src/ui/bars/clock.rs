@@ -33,7 +33,9 @@
 //! SLT is the grid's time, not the computer's: like the Legacy Viewer's
 //! `time_corrected` (indra/llcommon/lltimer.cpp), it adds how far the
 //! computer's clock is from the login server's `seconds_since_epoch`
-//! (`gUTCOffset`, LLStartup's login response handling). A computer whose
+//! (`gUTCOffset`, LLStartup's login response handling), which Aurora then
+//! refines from the `Date` of the grid's event queue replies
+//! (`grid_reply_date`, #4233). A computer whose
 //! clock was set by hand, an hour off to show another zone's time, still
 //! shows the right SLT (#3018). Local time stays the computer's own clock,
 //! as its menu bar shows it.
@@ -57,19 +59,155 @@ pub(crate) fn now_unix() -> i64 {
 }
 
 /// Seconds to add to the computer's clock for the grid's time, from the
-/// last login (`set_grid_time`); 0 before any login, as in the Legacy
-/// Viewer, whose `gUTCOffset` starts at 0 and stays after a logout.
+/// last login (`set_grid_time`) refined by the grid's replies
+/// (`grid_reply_date`); 0 before any login, as in the Legacy Viewer, whose
+/// `gUTCOffset` starts at 0 and stays after a logout. The frame reads it
+/// alone; the samples behind it live in `GRID_CLOCK`.
 static GRID_CORRECTION: AtomicI64 = AtomicI64::new(0);
+
+/// The recent readings of the grid's clock that `GRID_CORRECTION` comes
+/// from, written by the login and the network's threads.
+static GRID_CLOCK: Mutex<GridClock> = Mutex::new(GridClock::new());
 
 /// Takes the grid's time from a login response's `seconds_since_epoch`
 /// (LLStartup: `gUTCOffset = server_utc_time - time(NULL)`); an absent or
-/// zero value leaves the correction as it was.
+/// zero value leaves the correction as it was. The grid's replies refine
+/// it afterwards (`grid_reply_date`).
 pub(crate) fn set_grid_time(seconds_since_epoch: &str) {
-    let Some(correction) = grid_correction(seconds_since_epoch, now_unix()) else {
+    let Some(offset) = login_offset_ms(seconds_since_epoch, unix_ms(std::time::SystemTime::now())) else {
+        return;
+    };
+    let mut clock = GRID_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(correction) = clock.login(std::time::Instant::now(), offset) else {
         return;
     };
     GRID_CORRECTION.store(correction, Ordering::Relaxed);
     log::info!("clock: the grid's time is {correction:+} s from the computer's clock");
+}
+
+/// A grid reply's HTTP `Date` header, read when the reply arrived
+/// (`received`, the computer's clock): the event queues hand them over
+/// (aurora_net::caps::on_grid_date, set at start). The correction follows
+/// the closest reading of the last minutes, logged when it moves.
+///
+/// The Legacy Viewer reads the grid's clock once, from the login
+/// response's `seconds_since_epoch` (LLStartup's login response handling,
+/// indra/newview/llstartup.cpp; `time_corrected`, indra/llcommon/
+/// lltimer.cpp), and never again. The login server takes that time while
+/// it builds its answer, so a slow login counts as a clock difference: -8 s
+/// on a freshly synced computer (#4233). The Chat Service history matches a
+/// received IM with the grid's row only when its capture is at most 5 s
+/// before the row (LL viewer 26.5's receipt window, `chat_log/service/
+/// merge.rs`), so Aurora refines the reading from the grid's own replies,
+/// each under a second off. What the user sees does not change: the
+/// clock and the stamps are only more exact.
+pub(crate) fn grid_reply_date(date: &str, received: std::time::SystemTime) {
+    let Some(server_ms) = http_date_ms(date) else {
+        return;
+    };
+    let offset = server_ms - unix_ms(received);
+    let mut clock = GRID_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(correction) = clock.reply(std::time::Instant::now(), offset) else {
+        return;
+    };
+    if GRID_CORRECTION.swap(correction, Ordering::Relaxed) != correction {
+        log::info!("clock: the grid's time is {correction:+} s from the computer's clock (refined from the grid's replies)");
+    }
+}
+
+/// The login's reading of the grid's clock, in milliseconds to add to the
+/// computer's at `now_ms`, when `grid_correction` takes its server time.
+fn login_offset_ms(seconds_since_epoch: &str, now_ms: i64) -> Option<i64> {
+    grid_correction(seconds_since_epoch, now_ms.div_euclid(1000))?;
+    let server = seconds_since_epoch.trim().parse::<i64>().ok()?;
+    server.checked_mul(1000)?.checked_sub(now_ms)
+}
+
+/// Milliseconds since the epoch of a reading of the computer's clock
+/// (negative before 1970).
+fn unix_ms(t: std::time::SystemTime) -> i64 {
+    match t.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+        Err(e) => i64::try_from(e.duration().as_millis()).map_or(i64::MIN, |ms| -ms),
+    }
+}
+
+/// Milliseconds since the epoch of an HTTP `Date` (RFC 7231's IMF-fixdate,
+/// "Sun, 06 Nov 1994 08:49:37 GMT", which is RFC 2822's form); none when
+/// it does not parse.
+fn http_date_ms(date: &str) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc2822(date.trim()).ok().map(|d| d.timestamp_millis())
+}
+
+/// How long a reading of the grid's clock counts. Each one is a lower
+/// bound of the true difference (the server's time is cut to the second
+/// and taken before the reply travels), so the closest is their maximum;
+/// a computer clock set forward (a time sync, a resume from sleep) lowers
+/// the difference, which the correction follows once the readings from
+/// before it are this old. The event queue of each region answers at
+/// least every 20 to 60 s: three minutes keep several readings.
+const GRID_CLOCK_WINDOW: std::time::Duration = std::time::Duration::from_secs(180);
+/// Readings kept at most (a session with many regions in view).
+const GRID_CLOCK_SAMPLES: usize = 64;
+/// A reply more than a day from the login's reading is not the grid's
+/// clock (a server's broken clock, a date from elsewhere).
+const GRID_CLOCK_ABSURD_MS: i64 = 86_400_000;
+
+/// The recent readings of the grid's clock, as milliseconds to add to the
+/// computer's, with when each arrived (a monotonic clock, which a computer
+/// clock that jumps does not move).
+#[derive(Debug)]
+pub(crate) struct GridClock {
+    /// The login's reading: replies only count after a login, near it.
+    login: Option<i64>,
+    samples: std::collections::VecDeque<(std::time::Instant, i64)>,
+}
+
+impl GridClock {
+    pub(crate) const fn new() -> Self {
+        Self {
+            login: None,
+            samples: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// A login's reading: the readings of an earlier session (perhaps
+    /// another grid) are forgotten. The correction it gives.
+    pub(crate) fn login(&mut self, at: std::time::Instant, offset_ms: i64) -> Option<i64> {
+        self.samples.clear();
+        self.login = Some(offset_ms);
+        self.add(at, offset_ms)
+    }
+
+    /// A reply's reading; none when it does not count (before a login,
+    /// absurd), else the correction.
+    pub(crate) fn reply(&mut self, at: std::time::Instant, offset_ms: i64) -> Option<i64> {
+        let login = self.login?;
+        if offset_ms.abs_diff(login) > GRID_CLOCK_ABSURD_MS.unsigned_abs() {
+            return None;
+        }
+        self.add(at, offset_ms)
+    }
+
+    fn add(&mut self, at: std::time::Instant, offset_ms: i64) -> Option<i64> {
+        self.samples.retain(|&(t, _)| at.saturating_duration_since(t) <= GRID_CLOCK_WINDOW);
+        if self.samples.len() >= GRID_CLOCK_SAMPLES {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((at, offset_ms));
+        self.correction()
+    }
+
+    /// The largest reading, rounded up to the second: `ceil(server -
+    /// computer)` is the login's `server - floor(computer)` of the Legacy
+    /// Viewer, and a stamp a little late stays inside the receipt window
+    /// where an early one would leave it. None when it does not fit an
+    /// `i32` (`gUTCOffset`).
+    fn correction(&self) -> Option<i64> {
+        let max = self.samples.iter().map(|&(_, ms)| ms).max()?;
+        let seconds = max.div_euclid(1000) + i64::from(max.rem_euclid(1000) != 0);
+        i32::try_from(seconds).ok().map(i64::from)
+    }
 }
 
 /// A reading of the computer's clock as the grid's time: the Legacy
@@ -657,6 +795,102 @@ mod tests {
         assert_eq!(grid_correction(&largest.to_string(), computer), Some(i64::from(i32::MAX)));
         assert_eq!(grid_correction(&(largest + 1).to_string(), computer), None);
         assert_eq!(grid_correction(&i64::MAX.to_string(), -1), None);
+    }
+
+    /// #4233: a slow login reads the grid's clock 8 s early; the grid's
+    /// replies, each under a second late, bring it back to their closest
+    /// reading.
+    #[test]
+    fn the_grids_replies_refine_a_slow_logins_reading() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut clock = GridClock::new();
+        // the login reading -8.3 s: -8, as the Legacy Viewer's gUTCOffset
+        assert_eq!(clock.login(t0, -8_300), Some(-8));
+        assert_eq!(login_offset_ms("1794350036", 1_794_350_044_300), Some(-8_300));
+        assert_eq!(grid_correction("1794350036", 1_794_350_044), Some(-8));
+        // replies 1.4 s and 2.2 s behind: the closest wins, rounded up
+        assert_eq!(clock.reply(t0 + s(30), -2_200), Some(-2));
+        assert_eq!(clock.reply(t0 + s(60), -1_400), Some(-1));
+        assert_eq!(clock.reply(t0 + s(90), -2_900), Some(-1));
+        // a whole second stays as it is, either way
+        let mut exact = GridClock::new();
+        assert_eq!(exact.login(t0, 3_000), Some(3));
+        assert_eq!(exact.login(t0, -3_000), Some(-3));
+        assert_eq!(exact.login(t0, 0), Some(0));
+        assert_eq!(exact.reply(t0, 1), Some(1));
+    }
+
+    /// The computer's clock set forward (a time sync, a resume): the grid
+    /// is now behind it; the correction follows once the readings from
+    /// before have left the window. Set back, it follows at once.
+    #[test]
+    fn a_computer_clock_that_jumps_is_followed_within_the_window() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut clock = GridClock::new();
+        assert_eq!(clock.login(t0, 9_500), Some(10));
+        assert_eq!(clock.reply(t0 + s(30), 9_800), Some(10));
+        // the clock jumps 10 s forward at t0 + 40 s
+        assert_eq!(clock.reply(t0 + s(60), -200), Some(10));
+        assert_eq!(clock.reply(t0 + s(200), -300), Some(10));
+        // the login's reading is past the window, then the one at 30 s
+        assert_eq!(clock.reply(t0 + s(205), -250), Some(10));
+        assert_eq!(clock.reply(t0 + s(211), -400), Some(0));
+        assert_eq!(GRID_CLOCK_WINDOW, s(180));
+        // set back 30 s: the next reading rules at once
+        assert_eq!(clock.reply(t0 + s(220), 29_600), Some(30));
+        // at most GRID_CLOCK_SAMPLES readings, the oldest leave first
+        let mut busy = GridClock::new();
+        busy.login(t0, 5_000);
+        for _ in 1..GRID_CLOCK_SAMPLES {
+            busy.reply(t0 + s(1), 0);
+        }
+        assert_eq!(busy.correction(), Some(5));
+        assert_eq!(busy.reply(t0 + s(1), 0), Some(0));
+        assert_eq!(busy.samples.len(), GRID_CLOCK_SAMPLES);
+    }
+
+    /// Readings that are not the grid's clock leave it alone: no login
+    /// yet, more than a day from the login's, out of an i32, no date.
+    #[test]
+    fn absurd_grid_readings_are_ignored() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let mut clock = GridClock::new();
+        assert_eq!(clock.reply(t0, 1_000), None);
+        assert!(clock.samples.is_empty());
+        assert_eq!(clock.login(t0, -3_600_000), Some(-3_600));
+        assert_eq!(clock.reply(t0, -3_600_000 + GRID_CLOCK_ABSURD_MS + 1), None);
+        assert_eq!(clock.reply(t0, -3_600_000 - GRID_CLOCK_ABSURD_MS - 1), None);
+        assert_eq!(clock.reply(t0, i64::MAX), None);
+        assert_eq!(clock.samples.len(), 1);
+        // a day off at most still counts (a clock fixed by hand)
+        assert_eq!(clock.reply(t0 + Duration::from_secs(1), -2_000), Some(-2));
+        // a login out of the i32 range of gUTCOffset
+        let mut far = GridClock::new();
+        assert_eq!(far.login(t0, (i64::from(i32::MAX) + 1) * 1000), None);
+        assert_eq!(login_offset_ms("", 0), None);
+        assert_eq!(login_offset_ms("soon", 0), None);
+        assert_eq!(login_offset_ms(&i64::MAX.to_string(), 0), None);
+        // dates that do not parse
+        assert_eq!(http_date_ms(""), None);
+        assert_eq!(http_date_ms("yesterday"), None);
+        assert_eq!(http_date_ms("1794350036"), None);
+    }
+
+    /// An HTTP `Date` header (RFC 7231's IMF-fixdate) and the computer's
+    /// clock, in milliseconds.
+    #[test]
+    fn http_dates_and_clock_readings() {
+        use std::time::{Duration, UNIX_EPOCH};
+        assert_eq!(http_date_ms("Sun, 06 Nov 1994 08:49:37 GMT"), Some(784_111_777_000));
+        assert_eq!(http_date_ms(" Tue, 10 Nov 2026 22:33:56 GMT "), Some(1_794_350_036_000));
+        assert_eq!(http_date_ms("Tue, 10 Nov 2026 22:33:56 +0000"), Some(1_794_350_036_000));
+        assert_eq!(unix_ms(UNIX_EPOCH + Duration::from_millis(1_794_350_036_250)), 1_794_350_036_250);
+        assert_eq!(unix_ms(UNIX_EPOCH - Duration::from_millis(1_500)), -1_500);
     }
 
     /// Windows short time patterns of a few regional formats.
