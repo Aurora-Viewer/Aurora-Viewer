@@ -24,7 +24,7 @@
 
 use super::appearance::{FT_MY_OUTFITS, FT_OUTFIT, base, system_folder};
 use super::inventory::actions;
-use super::inventory::{Folder, Inventory};
+use super::inventory::{FetchState, Folder, Inventory};
 use aurora_llsd::llsd_map;
 use aurora_net::inventory::operations::{Mutation, Operation};
 use serde::{Deserialize, Serialize};
@@ -373,33 +373,59 @@ pub fn folders(inv: &Inventory) -> Vec<Uuid> {
     out
 }
 
-/// The levels of groups `id` holds, itself included (0 for an outfit),
-/// counted no further than one past `GROUP_LEVELS`: a group so deep is
-/// never moved, and the walk of a cycle stops there.
-fn height(inv: &Inventory, id: Uuid) -> usize {
-    fn below(inv: &Inventory, id: Uuid, level: usize) -> usize {
-        if level > GROUP_LEVELS || !plain_group(inv, id) {
-            return 0;
-        }
-        let deepest = inv
-            .folders
-            .get(&id)
-            .into_iter()
-            .flat_map(|f| &f.children)
-            .map(|child| below(inv, *child, level + 1))
-            .max()
-            .unwrap_or(0);
-        deepest + 1
+/// The most folders a group may hold: MAX_CONTENT of
+/// can_move_to_my_outfits_as_subfolder.
+pub const GROUP_CONTENT_LIMIT: usize = 255;
+
+/// can_move_to_my_outfits_as_subfolder (llinventoryfunctions.cpp): whether
+/// the plain folder `id` can sit in My Outfits as a group, brought in or
+/// moved inside it. It holds no item and at most `GROUP_CONTENT_LIMIT`
+/// folders, each an outfit or such a group itself, with no more than
+/// `GROUP_LEVELS` levels of groups, its own included. The moves and the
+/// pastes share it. A folder not fetched yet does not pass until it is,
+/// where Firestorm reads it as empty: Appearance loads every group
+/// (`folders`), and a paste waits for what it copies the same way.
+pub fn group_fits(inv: &Inventory, id: Uuid) -> bool {
+    fn fits(inv: &Inventory, id: Uuid, level: usize) -> bool {
+        let Some(f) = inv.folders.get(&id) else {
+            return false;
+        };
+        f.state == FetchState::Fetched
+            && f.items.is_empty()
+            && f.info.type_default == FT_NONE
+            && f.children.len() <= GROUP_CONTENT_LIMIT
+            && level < GROUP_LEVELS
+            && f.children.iter().all(|child| outfit(inv, *child) || fits(inv, *child, level + 1))
     }
-    below(inv, id, 0)
+    fits(inv, id, 0)
+}
+
+/// Whether `id` can move within My Outfits at all, as
+/// LLFolderBridge::dragCategoryIntoFolder takes a folder there: an outfit
+/// of My Outfits, or a group that `group_fits` or that
+/// can_move_to_my_outfits_as_outfit takes for an outfit (a few wearables
+/// and no folder, which Firestorm moves as it is). A group holding loose
+/// items beside its folders, an old-style outfit, or more than
+/// `GROUP_CONTENT_LIMIT` folders stays where it is.
+///
+/// Aurora difference: an outfit moves whatever it holds, where Firestorm's
+/// drag refuses one with a folder or more than WearFolderLimit items in
+/// it: Aurora lists an outfit's folders (`contents_folders`), and refusing
+/// would strand such an outfit where it is.
+pub fn movable(inv: &Inventory, id: Uuid) -> bool {
+    in_my_outfits(inv, id) || (is_group(inv, id) && (group_fits(inv, id) || super::outfit_paste::makes_outfit(inv, id)))
+}
+
+/// Where a `movable` outfit or group may go: My Outfits or one of its
+/// groups, at any depth, never itself nor below itself.
+pub fn can_go(inv: &Inventory, id: Uuid, to: Uuid) -> bool {
+    container(inv, to) && id != to && !actions::under(inv, to, id)
 }
 
 /// Whether `id` (an outfit or a group) can be moved into the container
-/// `to`, at any depth: never into itself nor below itself, and a group
-/// only with no more than `GROUP_LEVELS` levels of groups.
+/// `to`: `movable` and `can_go`.
 pub fn can_move(inv: &Inventory, id: Uuid, to: Uuid) -> bool {
-    let movable = in_my_outfits(inv, id) || is_group(inv, id);
-    movable && container(inv, to) && id != to && !actions::under(inv, to, id) && height(inv, id) <= GROUP_LEVELS
+    movable(inv, id) && can_go(inv, id, to)
 }
 
 /// Moves outfits and groups into the container `to`; those already there
@@ -449,8 +475,7 @@ pub fn create_and_move(inv: &Inventory, parent: Uuid, name: &str, ids: &[Uuid]) 
         return Err(aurora_i18n::tr!("common-item-not-found").into());
     };
     for id in actions::roots(inv, ids) {
-        let movable = in_my_outfits(inv, id) || is_group(inv, id);
-        if !movable || id == parent || actions::under(inv, parent, id) || height(inv, id) > GROUP_LEVELS {
+        if !movable(inv, id) || id == parent || actions::under(inv, parent, id) {
             return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
         }
         let Some(from) = inv.folders.get(&id).map(|f| f.info.parent) else {
@@ -524,7 +549,6 @@ pub fn path(inv: &Inventory, id: Uuid) -> String {
 /// with two outfits, a "Beach" group with one and a "Night" subgroup with
 /// one, and an empty "Spring" group, beside the four demo outfits.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
-    use super::inventory::{FetchState, Folder};
     let Some(my) = my_outfits(inv) else {
         return;
     };
@@ -577,7 +601,8 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// Offline fixture for `AURORA_DEMO_APPEARANCE=folders-deep…`, on top of
 /// `seed_demo`: groups six levels deep, as a resident sorts a large wardrobe
 /// (avatar, look, hair, colour, store, season), two outfits at the bottom
-/// and an empty group beside them (#5488).
+/// and an empty group beside them (#5488); and a group holding a loose
+/// notecard, which cannot move.
 pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
     let Some(my) = my_outfits(inv) else {
         return;
@@ -594,6 +619,8 @@ pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
         (755, Uuid::from_u128(754), "Summer", FT_NONE),
         (756, Uuid::from_u128(754), "Store Look 1", FT_OUTFIT),
         (757, Uuid::from_u128(754), "Store Look 2", FT_OUTFIT),
+        (770, my, "Shopping list", FT_NONE),
+        (771, Uuid::from_u128(770), "Later", FT_NONE),
     ];
     for (id, parent, name, kind) in layout {
         let mut folder = template.clone();
@@ -616,6 +643,16 @@ pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
             .collect();
         super::appearance::demo_replace(inv, agent, Uuid::from_u128(outfit), &links);
     }
+    // A loose notecard beside a group: Shopping list cannot move (no group
+    // holds items, `group_fits`), where the group Later inside it can.
+    inv.add_items(vec![aurora_net::inventory::InvItem {
+        id: Uuid::from_u128(772),
+        parent: Uuid::from_u128(770),
+        name: "Stores to visit".into(),
+        asset_type: 7,
+        inv_type: 7,
+        ..Default::default()
+    }]);
     inv.generation = inv.generation.wrapping_add(1);
 }
 
@@ -975,6 +1012,82 @@ mod tests {
         assert!(create(&inv, super::super::appearance::cof(&inv).expect("cof"), "x").is_err());
     }
 
+    /// Whether a cut and paste of `group` into `to` moves it, as the move
+    /// of `can_move` does.
+    fn paste_moves(inv: &Inventory, group: Uuid, to: Uuid) -> bool {
+        let none = std::collections::HashSet::new();
+        matches!(
+            super::super::outfit_paste::plan(inv, &[group], to, true, &none),
+            Ok(super::super::outfit_paste::Paste::Edit(change))
+                if change.move_only()
+                    && change.operations.iter().any(|op| matches!(op, Operation::Patch { id, .. } if *id == group))
+        )
+    }
+
+    /// A group moves inside My Outfits on the rule of
+    /// can_move_to_my_outfits_as_subfolder, the paste's: no loose items, no
+    /// old-style outfit below it, at most 255 folders, all of them fetched.
+    /// A plain folder of a few wearables moves too, as Firestorm's drag
+    /// takes it for an outfit (can_move_to_my_outfits_as_outfit).
+    #[test]
+    fn a_group_moves_on_the_same_rule_as_its_paste() {
+        let spring = id(743);
+        let club = id(740);
+        // Spring holding a group (780) that holds the outfit Club Black
+        let nested = || {
+            let mut inv = demo();
+            add_group(&mut inv, 780, spring);
+            reparent(&mut inv, id(745), id(780));
+            inv
+        };
+        let base = demo();
+        let wearables: Vec<_> = (710..717).map(id).filter(|n| base.items.contains_key(n)).collect();
+        assert!(wearables.len() >= 4, "the demo's clothes");
+        // the demo's empty group, and one holding a group of outfits
+        assert!(movable(&base, spring) && paste_moves(&base, spring, club));
+        let inv = nested();
+        assert!(group_fits(&inv, spring) && can_move(&inv, spring, club));
+        assert!(paste_moves(&inv, spring, club));
+
+        // loose items beside its folders: neither a group nor an outfit
+        let mut loose = nested();
+        loose.folders.get_mut(&spring).expect("Spring").items.push(wearables[0]);
+        assert!(!movable(&loose, spring) && !can_move(&loose, spring, club));
+        assert!(!paste_moves(&loose, spring, club));
+        assert!(move_into(&loose, &[spring], club).is_err());
+        assert!(create_and_move(&loose, club, "New", &[spring]).is_err());
+        // its outfits and subgroups still move on their own
+        assert!(can_move(&loose, id(780), club) && can_move(&loose, id(745), club));
+
+        // a few wearables and no folder: Firestorm's drag moves it as it is
+        let mut few = demo();
+        few.folders.get_mut(&spring).expect("Spring").items.extend(&wearables[..2]);
+        assert!(is_group(&few, spring) && !group_fits(&few, spring));
+        assert!(can_move(&few, spring, club));
+
+        // an old-style outfit below it (a plain folder of more than three
+        // items and no folder) is not a group
+        let mut old = demo();
+        add_group(&mut old, 780, spring);
+        old.folders.get_mut(&id(780)).expect("group").items.extend(&wearables[..4]);
+        assert!(!can_move(&old, spring, club) && !paste_moves(&old, spring, club));
+
+        // at most 255 folders
+        let mut many = demo();
+        for n in 0..GROUP_CONTENT_LIMIT as u128 {
+            add_group(&mut many, 3_000 + n, spring);
+        }
+        assert!(can_move(&many, spring, club) && paste_moves(&many, spring, club));
+        add_group(&mut many, 3_000 + GROUP_CONTENT_LIMIT as u128, spring);
+        assert!(!can_move(&many, spring, club) && !paste_moves(&many, spring, club));
+
+        // a subgroup not fetched yet: its content is not known
+        let mut fetching = nested();
+        fetching.folders.get_mut(&id(780)).expect("group").state = FetchState::Fetching;
+        assert!(!can_move(&fetching, spring, club) && !paste_moves(&fetching, spring, club));
+        assert!(can_move(&fetching, id(745), club), "an outfit inside it still moves");
+    }
+
     /// The walks stop at `MAX_LEVELS`, the Inventory window's own bound: a
     /// chain of groups deeper than that lists and takes nothing past it.
     #[test]
@@ -1025,6 +1138,10 @@ mod tests {
         }
         assert!(can_move(&inv, id(744), id(755)));
         assert!(can_move(&inv, id(756), id(740)));
+        // Shopping list holds a loose notecard: it stays, its group moves
+        assert!(inv.folders[&id(770)].items.contains(&id(772)));
+        assert!(is_group(&inv, id(770)) && !movable(&inv, id(770)));
+        assert!(can_move(&inv, id(771), id(740)));
     }
 
     #[test]

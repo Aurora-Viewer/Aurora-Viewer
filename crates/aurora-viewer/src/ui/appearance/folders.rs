@@ -203,7 +203,9 @@ pub(super) fn new_folder_item(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, s
 /// `ids` checked, those that cannot take them greyed; then a new folder
 /// that takes them at once.
 pub(super) fn move_menu(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut AppearanceUi, ids: &[Uuid], actions: &mut Vec<Action>) {
-    let movable = !ids.is_empty() && ids.iter().all(|id| folders::in_my_outfits(inv, *id) || folders::is_group(inv, *id));
+    // The group rule walks what a group holds: once per selected entry, not
+    // once per target.
+    let movable = !ids.is_empty() && ids.iter().all(|id| folders::movable(inv, *id));
     menu::submenu(
         ui,
         p,
@@ -226,7 +228,7 @@ pub(super) fn move_menu(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mu
                         };
                         let label = format!("{}{name}", menu_indent(depth));
                         let here = parents.iter().all(|p| *p == target);
-                        let allowed = ids.iter().all(|id| folders::can_move(inv, *id, target));
+                        let allowed = ids.iter().all(|id| folders::can_go(inv, *id, target));
                         if menu::check(ui, p, "folder-filled", &label, here, allowed && !here)
                             && let Ok(change) = folders::move_into(inv, ids, target)
                         {

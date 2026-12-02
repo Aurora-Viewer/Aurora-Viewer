@@ -42,9 +42,6 @@ use uuid::Uuid;
 /// hold to become an outfit.
 const WEAR_FOLDER_LIMIT: usize = 125;
 
-/// The most folders a group may hold (can_move_to_my_outfits_as_subfolder).
-const GROUP_CONTENT_LIMIT: usize = 255;
-
 #[derive(Debug)]
 pub enum Paste {
     /// Not an outfit folder: the inventory's own rules apply.
@@ -210,23 +207,10 @@ fn as_outfit(inv: &Inventory, id: Uuid) -> Option<Vec<OutfitLink>> {
     Some(links)
 }
 
-/// can_move_to_my_outfits_as_subfolder: whether a plain folder of folders
-/// can be a group, `level` levels below the one moved: no items, at most
-/// `GROUP_CONTENT_LIMIT` folders, and no more than `GROUP_LEVELS` levels of
-/// plain folders, itself included. It may go into a container at any depth
-/// (#5488).
-fn as_group(inv: &Inventory, id: Uuid, level: usize) -> bool {
-    let Some(f) = inv.folders.get(&id) else {
-        return false;
-    };
-    f.state == super::inventory::FetchState::Fetched
-        && f.items.is_empty()
-        && f.info.type_default == -1
-        && f.children.len() <= GROUP_CONTENT_LIMIT
-        && level < outfit_folders::GROUP_LEVELS
-        && f.children
-            .iter()
-            .all(|child| outfit_folder(inv, *child) || as_group(inv, *child, level + 1))
+/// can_move_to_my_outfits_as_outfit: whether the folder `id` can become an
+/// outfit, for the moves of `outfit_folders::movable`.
+pub(super) fn makes_outfit(inv: &Inventory, id: Uuid) -> bool {
+    as_outfit(inv, id).is_some()
 }
 
 fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
@@ -244,7 +228,7 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
         if id == to || actions::under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
-        let group = as_group(inv, id, 0);
+        let group = outfit_folders::group_fits(inv, id);
         let movable = cut && actions::relocatable(inv, id, protected);
         if movable && (outfit_folder(inv, id) || group) {
             if f.info.parent != to {

@@ -12703,6 +12703,9 @@ gallery's double-click continues to open the outfit's contents.
   puts no limit on how deep an outfit or a group sits. A group that
   brings more than four levels of folders itself (here "Avatar" or "Main
   look") is still refused, as `can_move_to_my_outfits_as_subfolder` does.
+  "Shopping list" holds a loose notecard beside its group "Later": its
+  **Move to folder** is greyed out (a group holds no items, the rule of
+  Firestorm's drag and of a paste), while "Later" moves.
 - `outfits`: the list of outfits; `worn`: the worn items. A right click on
   an outfit's header opens the outfit menu: `AURORA_DEMO_POINTER="82,372,r"`
   (Neurolab) or `"90,397,r"` (the worn outfit) in the default window, capture
