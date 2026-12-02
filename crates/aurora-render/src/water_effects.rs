@@ -186,8 +186,10 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
     (target, target_view, read, read_view)
 }
 /// Snow footprints: texels a side of the trail map (`fs_snow_trail_update`)
-/// and the metres it covers around the camera (3 cm a texel).
-pub const SNOW_TRAIL_SIZE: u32 = 1024;
+/// and the metres it covers around the camera (1.6 cm a texel over 32 m,
+/// 3 cm over 64: at 1024, 6 cm a texel there, half a sole's width, and every
+/// print's walls came out in ragged streaks).
+pub const SNOW_TRAIL_SIZE: u32 = 2048;
 pub const SNOW_TRAIL_EXTENT: f32 = 32.0;
 
 #[derive(Debug, Clone, Default)]

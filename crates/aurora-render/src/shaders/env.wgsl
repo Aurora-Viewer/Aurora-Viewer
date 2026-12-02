@@ -3383,14 +3383,6 @@ const SNOW_GRAIN_TILE: f32 = 0.21;
 // more: inside a trench), set by `fs_snow_mesh` for `snow_cover_lit`.
 var<private> snow_sunk: f32 = 0.0;
 
-// Where deep snow's fine detail (the powder's grain, the glints' cells) is
-// read: its top's own place (`fs_snow_mesh`), not the point the march met,
-// which wanders a few millimetres from pixel to pixel (one jittered step
-// each) and drew the fine grain in streaks along every print. Unset: the
-// point shaded.
-var<private> snow_detail_xy: vec2<f32> = vec2<f32>(0.0);
-var<private> snow_detail_set: bool = false;
-
 // Deep snow (experimental, frame.snow_cover.z bit 4).
 fn snow_deep() -> bool {
     return (u32(frame.snow_cover.z + 0.5) & 4u) != 0u;
@@ -3521,8 +3513,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // rather than a smooth sculpted one, fresh snow), gone before its tile
     // would repeat into a pattern
     if (slot > 0u && dist < 9.0) {
-        let gxy = select(xy, snow_detail_xy, snow_detail_set);
-        let turned = vec2<f32>(gxy.x * 0.8 - gxy.y * 0.6, gxy.x * 0.6 + gxy.y * 0.8);
+        let turned = vec2<f32>(xy.x * 0.8 - xy.y * 0.6, xy.x * 0.6 + xy.y * 0.8);
         let grain_lod = max(log2(footprint / (SNOW_GRAIN_TILE / 512.0)), 0.0);
         let near = (1.0 - smoothstep(3.0, 9.0, dist)) * (1.0 - smoothstep(5.0, 7.5, grain_lod));
         if (near > 0.0) {
@@ -3566,7 +3557,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // somewhere in its cell of 1.7 cm (the whole cell lit drew bright
     // squares up close), no smaller than a pixel and as much light whatever
     // its size (far off: a faint shimmer, not a flicker)
-    let cells = select(xy, snow_detail_xy, snow_detail_set) * 60.0;
+    let cells = xy * 60.0;
     let cell = floor(cells);
     let hash = rain_hash(bitcast<u32>(i32(cell.x)) * 2654435761u ^ bitcast<u32>(i32(cell.y)));
     let g = rain_rand(hash);
@@ -3800,8 +3791,10 @@ fn snow_pressed(xy: vec2<f32>) -> vec3<f32> {
     let rl = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(o, -o), 0.0).r;
     let lh = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(-o, o), 0.0).r;
     let rh = textureSampleLevel(snow_trail, lin_clamp, uv + vec2<f32>(o, o), 0.0).r;
-    // (the taps 1.5 texels apart: the slope a texel's rise)
-    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) / 3.0, (lh + rh - ll - rl) / 3.0);
+    // (the taps 1.5 texels apart; the slope the rise over 3.1 cm, whatever
+    // the map's texel: by the texel, the walls' facing changed with its reach)
+    let per = 0.03125 * f32(textureDimensions(snow_trail).x) / extent / 3.0;
+    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per);
 }
 
 // Snow over what the wet pass drew there (premultiplied, over).
@@ -5069,12 +5062,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the feet standing in them show
     let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy);
     // (how deep into a trench: its blue floor and walls)
-    // (from the print's own depth there, smooth: the march's point, one
-    // jittered step a pixel, shaded each pixel its own, in feathery
-    // streaks along every print's walls)
-    snow_sunk = clamp(snow_pressed(at.xy).x * (in.world.z - 0.008 - in.base) / 0.3, 0.0, 1.0);
-    snow_detail_xy = in.world.xy;
-    snow_detail_set = true;
+    snow_sunk = clamp((in.world.z - at.z) / 0.3, 0.0, 1.0);
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
     // (judged on the ground under the point met, carried along the
