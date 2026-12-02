@@ -285,6 +285,8 @@ pub fn paint_in(painter: &egui::Painter, rect: egui::Rect, id: egui::Id, model: 
                 model,
                 view,
                 pose: None,
+                highlight: None,
+                veil: None,
             }),
         }));
     }
@@ -1183,26 +1185,26 @@ impl Target {
     ) -> (wgpu::Texture, wgpu::TextureView, Option<wgpu::TextureView>, wgpu::TextureView) {
         let texture = |label, format, samples, copied: bool| {
             device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size[0],
-                        height: size[1],
-                        depth_or_array_layers: 1,
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size[0],
+                    height: size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                // (the picture is copied for its veil, preview_veil.rs, and for a capture)
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | if copied {
+                        wgpu::TextureUsages::COPY_SRC
+                    } else {
+                        wgpu::TextureUsages::empty()
                     },
-                    mip_level_count: 1,
-                    sample_count: samples,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    // (the picture is copied for its veil, preview_veil.rs, and for a capture)
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING
-                        | if copied {
-                            wgpu::TextureUsages::COPY_SRC
-                        } else {
-                            wgpu::TextureUsages::empty()
-                        },
-                    view_formats: &[],
-                })
+                view_formats: &[],
+            })
         };
         let target = |label, format, samples, copied| texture(label, format, samples, copied).create_view(&Default::default());
         let color_texture = texture("Preview color", wgpu::TextureFormat::Rgba8Unorm, 1, true);
