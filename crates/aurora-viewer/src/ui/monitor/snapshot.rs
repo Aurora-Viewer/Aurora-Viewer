@@ -33,6 +33,8 @@ pub struct FrameParts {
     /// The frame's whole GPU time (ms): with `gpu`, its sum; without (Apple
     /// GPUs), the frame's own timing.
     pub gpu_total: Option<f32>,
+    /// `gpu` is timed pass by pass (Apple GPUs): some elements are in others.
+    pub gpu_by_pass: bool,
     /// The render thread's time per frame (ms); None without one.
     pub render_thread: Option<f32>,
 }

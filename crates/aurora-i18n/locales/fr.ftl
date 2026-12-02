@@ -4464,6 +4464,7 @@ ui-context-drop = Déposer
 ui-context-drop-question = Vous allez déposer votre attachement au sol. Voulez-vous vraiment continuer ?
 ui-inventory-context-detach-from-yourself = Détacher de vous
 ui-perf-per-item-details-unavailable-with-this-graphics-card = Détail par élément indisponible avec cette carte graphique
+monitor-gpu-by-pass = Mesuré passe par passe sur cette carte graphique : le terrain et le ciel sont comptés dans Objets et avatars, et la surface de l’eau, la lueur et le sol mouillé dans Transparents et particules
 ui-place-details-location-details = Détails de l'emplacement
 ui-place-details-location-details-2 = { "Détails de l'emplacement : " }{ $value0 }
 common-expand = Développer

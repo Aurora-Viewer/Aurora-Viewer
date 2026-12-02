@@ -16537,9 +16537,13 @@ parts, against the scene without weather. `--scenes` picks some,
     frame, and `ui_vertices_max`, the largest number of vertices of a frame
     of the second: a peak of `r_tessellate` without a peak of vertices is
     not extra work;
-  - the GPU time per element (`g_*`; 0 on a Mac, where Apple GPUs time
-    only the whole frame: `gpu` is then that time, read once the GPU has
-    finished the frame). The marks placed inside a pass do not
+  - the GPU time per element (`g_*`). On a Mac, Apple GPUs time only the
+    boundaries of a pass: the elements are timed pass by pass (a mark
+    between passes is the end of the pass before it, with the
+    `Aurora-Viewer/wgpu` fork's Metal backend), and those inside a pass go
+    whole to one element: the terrain and sky of the scene pass to
+    `g_objects`, its water surface, glow and wet ground to
+    `g_transparent`. The marks placed inside a pass do not
     wait for the end of the work of the draws that precede them: when the
     transparent faces are heavy, part of their lighting is counted in
     `g_post` (measured in demo: a share that changes from one second to the
