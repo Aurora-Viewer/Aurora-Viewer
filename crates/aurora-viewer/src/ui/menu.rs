@@ -332,38 +332,12 @@ pub fn context_menu_of_button(resp: &egui::Response, p: &Palette, body: impl FnO
     if !resp.enabled() {
         return false;
     }
-    let id = resp.id.with("context_menu");
-    let mut popup = Popup::context_menu(resp).id(id);
-    if let Some(pos) = reopened_at(&resp.ctx, id, resp.secondary_clicked()) {
-        popup = popup
-            .at_position(pos)
-            .open_memory((!Popup::is_id_open(&resp.ctx, id)).then_some(egui::SetOpenCommand::Bool(true)));
-    }
-    context_menu_popup(popup, p, resp.secondary_clicked(), body)
-}
-
-fn reopen_id(id: Id) -> Id {
-    id.with("menu_reopen_at")
-}
-
-/// Open the right-click menu `id` where another one stood, on the next frame
-/// it is drawn: "Customize interface" of a native control hands its menu to
-/// the editing target of the same control (human request, 2026-11-29).
-pub(crate) fn reopen_at(ctx: &egui::Context, id: Id, pos: egui::Pos2) {
-    ctx.data_mut(|data| data.insert_temp(reopen_id(id), (pos, false)));
-}
-
-/// Where a reopened menu stays anchored: egui's own memory has no position
-/// for a popup opened from code, so the anchor is kept until it closes or a
-/// new right click places it again.
-fn reopened_at(ctx: &egui::Context, id: Id, right_clicked: bool) -> Option<egui::Pos2> {
-    let (pos, opened) = ctx.data(|data| data.get_temp::<(egui::Pos2, bool)>(reopen_id(id)))?;
-    if right_clicked || (opened && !Popup::is_id_open(ctx, id)) {
-        ctx.data_mut(|data| data.remove::<(egui::Pos2, bool)>(reopen_id(id)));
-        return None;
-    }
-    ctx.data_mut(|data| data.insert_temp(reopen_id(id), (pos, true)));
-    Some(pos)
+    context_menu_popup(
+        Popup::context_menu(resp).id(resp.id.with("context_menu")),
+        p,
+        resp.secondary_clicked(),
+        body,
+    )
 }
 
 /// [`context_menu_of_button`] that `also` opens at the pointer: a right
@@ -657,7 +631,6 @@ fn row_presented(
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
     }
-    let sense = if click_guarded(ui.ctx()) { Sense::hover() } else { sense };
     if !filter_row(ui, p, label) {
         return hidden(ui);
     }
@@ -1123,43 +1096,6 @@ fn track(ui: &Ui, hovered: bool) {
 /// Enabled entry; true when clicked (the menu closes).
 pub fn item(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
     item_if(ui, p, icon, label, true)
-}
-
-/// Enabled entry that leaves the menu open, redrawn with what the click
-/// changed ("Customize interface": the rows of customization show in it,
-/// human request, 2026-11-29); true when clicked.
-pub fn item_keeps_open(ui: &mut Ui, p: &Palette, icon: &str, label: &str) -> bool {
-    let response = row(ui, p, icon, label, true, End::None, false);
-    // a menu that closes on any click stays open for this row
-    let key = keep_open_id(ui.layer_id());
-    let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        ui.ctx().data_mut(|d| d.insert_temp(click_guard_id(), pos));
-    }
-    response.clicked()
-}
-
-fn click_guard_id() -> Id {
-    Id::unique("menu_click_guard")
-}
-
-/// The menu redrawn under a row that keeps it open puts other rows under
-/// the pointer: a second click without moving would choose one of them (a
-/// quick double click on "Customize interface" locking the interface).
-/// Rows take no click until the pointer leaves the spot of that click
-/// (human request, 2026-11-29).
-fn click_guarded(ctx: &egui::Context) -> bool {
-    let Some(at) = ctx.data(|d| d.get_temp::<egui::Pos2>(click_guard_id())) else {
-        return false;
-    };
-    let still = ctx.input(|i| i.pointer.latest_pos()).is_some_and(|pos| pos.distance_sq(at) <= 16.0);
-    if !still {
-        ctx.data_mut(|d| d.remove::<egui::Pos2>(click_guard_id()));
-    }
-    still
 }
 
 /// A toolbar catalogue command with a right-click action to add or remove

@@ -119,15 +119,6 @@ pub(crate) fn preview(ui: &mut egui::Ui) {
     ui.disable();
 }
 
-/// The widget that takes a native control's gestures while editing.
-pub(crate) fn native_target_id(command: &str) -> Id {
-    match command {
-        "aurora_menu" => Id::unique("bars_island_menu"),
-        "report_bug" => Id::unique("bars_island_bug"),
-        _ => bars::tool_button_id(command),
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn native_target(
     ui: &mut egui::Ui,
@@ -139,13 +130,11 @@ pub(crate) fn native_target(
     locked: bool,
     rect: Rect,
 ) {
-    // the button's own id answers too, where the islands' menus take another
     let response = ui.interact(rect, bars::tool_button_id(&button.command), egui::Sense::click_and_drag());
-    let id = native_target_id(&button.command);
-    let response = if id == response.id {
-        response
-    } else {
-        ui.interact(rect, id, egui::Sense::click_and_drag())
+    let response = match button.command.as_str() {
+        "aurora_menu" => ui.interact(rect, Id::unique("bars_island_menu"), egui::Sense::click_and_drag()),
+        "report_bug" => ui.interact(rect, Id::unique("bars_island_bug"), egui::Sense::click_and_drag()),
+        _ => response,
     };
     toolbar.button(&response, bar, style, button, p, locked);
     if response.clicked() || response.secondary_clicked() {

@@ -661,12 +661,13 @@ fn locking_closes_the_right_click_and_unlocking_keeps_it_open_with_its_rows() {
     }
 }
 
-/// "Customize interface" leaves the right click open, with the rows of
-/// customization in it (human request, 2026-11-29).
+/// "Customize interface" closes the right click and opens customization;
+/// the next right click has the rows of customization (human request,
+/// 2026-12-02).
 #[test]
-fn customize_interface_keeps_the_right_click_open_with_its_customization_rows() {
+fn customize_interface_closes_the_right_click_and_the_next_one_has_its_customization_rows() {
     // a native control (the balance, the clock) is a disabled preview while
-    // editing: its editing target takes its menu over in the same place
+    // editing: its editing target takes its right click
     for (classic, command) in [false, true]
         .into_iter()
         .flat_map(|classic| ["inventory", "bar_balance", "bar_clock"].map(|command| (classic, command)))
@@ -690,43 +691,38 @@ fn customize_interface_keeps_the_right_click_open_with_its_customization_rows() 
             .rect
             .center();
         right_click_at(&mut bench, point);
-        let menu_at = egui::Popup::is_any_open(&bench.ctx).then(|| menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked")));
         let split = aurora_i18n::tr!("toolbar-edit-split-before");
         assert!(!bench.text.iter().any(|(text, _)| text == split), "classic={classic}");
         let customize = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-edit"));
+        let before = bench.settings.clone();
         bench.pointer(customize, Some(true));
         bench.pointer(customize, Some(false));
         for _ in 0..3 {
             bench.frame(Vec::new());
         }
         assert!(bench.state.open, "customization opens: {command}, classic={classic}");
-        assert!(egui::Popup::is_any_open(&bench.ctx), "the menu stays: {command}, classic={classic}");
+        assert!(
+            !egui::Popup::is_any_open(&bench.ctx),
+            "the menu closes: {command}, classic={classic}"
+        );
+        assert_eq!(bench.settings, before, "{command}, classic={classic}");
+        // the same control's next right click, the interface customized
+        let point = bench
+            .ctx
+            .read_response(bars::tool_button_id(command))
+            .expect("its editing target")
+            .rect
+            .center();
+        right_click_at(&mut bench, point);
         assert!(
             bench.text.iter().any(|(text, _)| text == split),
             "its rows show: {command}, classic={classic}"
-        );
-        let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
-        assert!(
-            menu_at.is_some_and(|at| (lock.x - at.x).abs() < 1.0),
-            "in the same place: {command}, classic={classic}"
         );
         assert!(
             !in_menu(&bench, aurora_i18n::tr!("toolbar-interface-edit")),
             "customizing already, no Customize interface: {command}, classic={classic}"
         );
-        // a quick second click where the first was chooses none of the rows
-        // the menu brought under the pointer (human request, 2026-11-29)
-        let before = bench.settings.clone();
-        bench.pointer(customize, Some(true));
-        bench.pointer(customize, Some(false));
-        for _ in 0..2 {
-            bench.frame(Vec::new());
-        }
         assert_eq!(bench.settings, before, "{command}, classic={classic}");
-        assert!(
-            bench.state.block_editor.is_none() && bench.state.pending.is_none(),
-            "{command}, classic={classic}"
-        );
     }
 }
 

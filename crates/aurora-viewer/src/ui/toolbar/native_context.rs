@@ -92,20 +92,10 @@ pub(crate) fn start_group(ui: &mut Ui, p: &Palette) {
 }
 
 /// The same wording, icon and final position, adjacent to button appearance.
-/// It leaves the menu open, redrawn with the customization rows (human
-/// request, 2026-11-29).
+/// The menu closes: customization opens in its window.
 pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
     mark_footer(ui);
-    let clicked = menu::item_keeps_open(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
-    // A native control is a disabled preview while editing, so its own menu
-    // stops being drawn: its editing target opens the same menu in its place.
-    if clicked
-        && !super::ToolbarUi::editing(ui.ctx())
-        && let Some(command) = target(ui.ctx())
-        && let Some(pos) = egui::Popup::position_of_id(ui.ctx(), ui.layer_id().id)
-    {
-        menu::reopen_at(ui.ctx(), super::edit_mode::native_target_id(&command).with("context_menu"), pos);
-    }
+    let clicked = menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
     // where the demo's right-click scenario clicks it
     let rect = ui.min_rect();
     ui.ctx().data_mut(|data| {

@@ -6744,7 +6744,8 @@ again at the same position at frame 500: the context must be closed at frame 620
 without executing a button action or reopening in the same input frame.
 `contexts-customize-inventory|contexts-customize-balance` click "Customize
 interface" in that right click at frame 450: customization opens and the menu
-stays open, with the block's split, merge, edit and removal rows added.
+closes; the block's split, merge, edit and removal rows are in the next right
+click.
 
 `AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
 saved bars, whatever the settings say; the demo never shows it otherwise. Its
