@@ -102,10 +102,9 @@ pub(crate) fn set_grid_time(seconds_since_epoch: &str) {
 /// each under a second off. What the user sees does not change: the
 /// clock and the stamps are only more exact.
 pub(crate) fn grid_reply_date(date: &str, received: std::time::SystemTime) {
-    let Some(server_ms) = http_date_ms(date) else {
+    let Some(offset) = http_date_ms(date).and_then(|server| server.checked_sub(unix_ms(received))) else {
         return;
     };
-    let offset = server_ms - unix_ms(received);
     let mut clock = GRID_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(correction) = clock.reply(std::time::Instant::now(), offset) else {
         return;
