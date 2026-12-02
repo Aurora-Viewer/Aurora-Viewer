@@ -4995,10 +4995,14 @@ fn on_deep_snow(world: vec3<f32>) -> bool {
 fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // (a triangle across a jump of the surface under it: its corners said so)
     if (in.valid < 0.999) { discard; }
+    // seen from under it (the camera low, inside the snow's height): its
+    // underside was drawn as its top, facing away from every light, a band
+    // of black over the ground; the ground's own flat snow is seen instead
+    let n = normalize(in.n);
+    if (dot(frame.camera_pos.xyz - in.world, n) < 0.0) { discard; }
     // the footprints carved into the snow drawn whole (`snow_mesh_carve`):
     // the view's own point on their floor or walls, at its own depth, so
     // the feet standing in them show
-    let n = normalize(in.n);
     let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy);
     // (how deep into a trench: its blue floor and walls)
     snow_sunk = clamp((in.world.z - at.z) / 0.3, 0.0, 1.0);
