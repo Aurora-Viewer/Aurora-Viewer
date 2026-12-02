@@ -2959,10 +2959,12 @@ pub(crate) struct Timer {
     samples: u32,
     frames: u32,
     /// The tag of the frame each readback holds ([`Timer::tag`] when it
-    /// was written), and the samples read since the caller last took them
-    /// (its tag, each step's time), a few at most.
+    /// was written), and, for a caller that asks for them (`keep`), the
+    /// samples read since it last took them (its tag, each step's time), a
+    /// few at most.
     tags: Vec<u64>,
     pub(crate) tag: u64,
+    pub(crate) keep: bool,
     pub(crate) fresh: Vec<(u64, Vec<f64>)>,
 }
 
@@ -3015,6 +3017,7 @@ impl Timer {
             frames: 0,
             tags: vec![0; RING],
             tag: 0,
+            keep: false,
             fresh: Vec::new(),
         })
     }
@@ -3044,7 +3047,7 @@ impl Timer {
                                 *sum += ms(t[k], t[k + 1]);
                             }
                             self.samples += 1;
-                            if self.fresh.len() < 2 * RING {
+                            if self.keep && self.fresh.len() < 2 * RING {
                                 self.fresh.push((self.tags[slot], t.windows(2).map(|w| ms(w[0], w[1])).collect()));
                             }
                         }
@@ -3234,7 +3237,8 @@ impl RtShadows {
             sun: ParamsU::zeroed(),
             lamps_still: Vec::new(),
             stats: RtStats::default(),
-            timer: Timer::new(device, queue, 4),
+            // (each frame's build is read back: the slow ones are logged)
+            timer: Timer::new(device, queue, 4).map(|t| Timer { keep: true, ..t }),
             built_log: VecDeque::new(),
             slow_logged: None,
             poser: Poser::new(device, &scene_layout),
@@ -4507,6 +4511,7 @@ impl RtShadows {
         }
         drop(entries);
         let cells_built = baked.len();
+        let cell_vertices: u64 = baked.iter().map(|(n, ..)| cells[*n].vertices as u64).sum();
         let scene_built = rebuild;
         for (n, _, _, blas) in baked {
             let cell = &cells[n];
@@ -4568,7 +4573,7 @@ impl RtShadows {
                     levels: built,
                     triangles,
                     cells: cells_built,
-                    cell_vertices: bake_vertices,
+                    cell_vertices,
                     scene: scene_built,
                     instances: self.scene_instances + cells.len(),
                     skeletons: skeletons_built,
