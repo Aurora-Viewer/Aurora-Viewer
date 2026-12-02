@@ -952,10 +952,12 @@ fn build_mode(
             Command::Links(id),
         );
     }
-    // Aurora's own advanced search runs in the list it was asked from: the
-    // texture picker's list has none (nor has the Legacy Viewer the entry)
+    // Aurora's own advanced search and Wardrobe rows run in the list they
+    // were asked from: the texture picker's list has neither (nor has the
+    // Firestorm the entries)
     if st.ui_id != super::picker_menu::PICKER || all {
         extra::similar(&mut c, &organize, inv, id, single, all);
+        extra::wardrobe(&mut c, &organize, inv, id, single, all);
     }
     if item.is_some() || all {
         c.add(
@@ -1729,8 +1731,15 @@ mod tests {
             "find-similar-creator",
             "find-similar-type",
             "find-similar-folder",
+            "wardrobe-add",
+            "wardrobe-show",
+            "wardrobe-remove",
         ] {
             assert!(ids.contains(id), "missing editor option {id}");
+        }
+        // the card rows only while the Wardrobe cards are switched on
+        for id in ["wardrobe-card-review", "wardrobe-card-create"] {
+            assert_eq!(ids.contains(id), crate::world::wardrobe::CARDS, "editor option {id}");
         }
         let targets: Vec<_> = inv.items.keys().chain(inv.folders.keys()).copied().collect();
         for worn in [false, true] {

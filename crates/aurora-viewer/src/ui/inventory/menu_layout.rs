@@ -136,6 +136,11 @@ impl Default for Profile {
                             "paste-link",
                             "find-links",
                             "find-similar",
+                            "wardrobe-add",
+                            "wardrobe-show",
+                            "wardrobe-remove",
+                            "wardrobe-card-review",
+                            "wardrobe-card-create",
                             "replace-links",
                             "separator:marketplace",
                             "marketplace-copy",
@@ -253,6 +258,11 @@ impl Profile {
             "new-outfit",
             "find-similar",
             "folder-color",
+            "wardrobe-add",
+            "wardrobe-remove",
+            "wardrobe-card-review",
+            "wardrobe-card-create",
+            "wardrobe-show",
         ] {
             let known = self.layout.placements.contains_key(id)
                 || self.layout.removed.contains(id)
@@ -328,6 +338,11 @@ impl Preferences {
                 ("recover-folder", "restore", TEXT),
                 ("copy-name", "image", "children:organize"),
                 ("find-similar", "find-links", "children:organize"),
+                ("wardrobe-add", "find-similar", "children:organize"),
+                ("wardrobe-remove", "wardrobe-add", "children:organize"),
+                ("wardrobe-card-review", "wardrobe-remove", "children:organize"),
+                ("wardrobe-card-create", "wardrobe-card-review", "children:organize"),
+                ("wardrobe-show", "wardrobe-add", "children:organize"),
             ] {
                 let known = profile.layout.placements.contains_key(id)
                     || profile.layout.removed.contains(id)

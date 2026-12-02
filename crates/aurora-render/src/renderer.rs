@@ -10849,10 +10849,11 @@ impl Backend {
         {
             accum.release();
         }
-        if self.film_reads.busy() {
+        if self.film_reads.busy() || self.previews.capturing() {
             self.lost.poll(&self.device);
         }
         let films = self.film_reads.answers();
+        self.previews.answer_captures();
         FrameResult {
             index,
             stats,
@@ -11006,6 +11007,9 @@ impl Backend {
         // (nothing was drawn for the pixel this frame began to answer)
         self.drawn_pick.abandon();
         self.part_pick.abandon();
+        // a picture drawn into an encoder that is never submitted has
+        // nothing to read: answered empty, never mapped as a black one
+        self.previews.abandon_captures();
         self.result(index, stats, None, spent)
     }
 
@@ -12004,6 +12008,8 @@ impl Backend {
             }
             cmds.push(encoder.finish());
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.into_iter().chain(cmds));
+            // a Wardrobe picture drawn by the interface pass maps too
+            self.previews.map_captures();
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
@@ -17636,6 +17642,7 @@ impl Backend {
         let captured = capture.and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
+        self.previews.map_captures();
 
         if let (Some(t), Some(slot)) = (&mut self.timer, timer_slot) {
             let ready = t.readback[slot].1.clone();
