@@ -201,8 +201,12 @@ pub struct Renderer {
     /// thread has left before the scene's stores go.
     host: Host,
     vr: Arc<crate::vr_control::Control>,
+    /// The OpenXR instance and the Vulkan instance the VR runtime made, when
+    /// VR was set up at the start: the device then comes from the runtime
+    /// too (`xr_device::Graphics::open`). Let go of only if the device is
+    /// not lost (`Drop`).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    _xr_graphics: Option<crate::xr_device::Graphics>,
+    xr_graphics: Option<crate::xr_device::Graphics>,
     pub device: wgpu::Device,
     pub info: GpuInfo,
     pub geometry: GeometryArena,
@@ -392,6 +396,36 @@ pub struct Renderer {
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
     /// the queue it goes on, let go once it is submitted.
     demo_hang: Option<(u64, wgpu::Queue)>,
+}
+
+/// Whether a renderer being dropped keeps its device, its instances and its
+/// OpenXR instance for the rest of the process: only a lost device the VR
+/// runtime made.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn keeps_lost_runtime_device(lost: bool, runtime_device: bool) -> bool {
+    lost && runtime_device
+}
+
+impl Drop for Renderer {
+    /// A device the VR runtime made (Virtual Desktop's VDXR, #5440) and
+    /// then lost is never destroyed: every report of such a loss ended the
+    /// viewer with a fast fail (0xC0000409) right after the render thread had
+    /// let go of it, on the close as on the recovery, while the XR session's
+    /// end before it had passed. The device, the Vulkan instance and the
+    /// OpenXR instance are kept until the process ends, like the lost
+    /// window's surface (`Backend`'s drop): nothing is called on them again.
+    /// The fields' own drops then only count down references, and a
+    /// recovery opens its device without the runtime (aurora-viewer's
+    /// `gpu_stall.rs`).
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if keeps_lost_runtime_device(self.lost.get(), self.xr_graphics.is_some()) {
+            log::warn!("GPU device lost: the device the VR runtime made is left to the process");
+            std::mem::forget(self.device.clone());
+            std::mem::forget(self.instance.clone());
+            std::mem::forget(self.xr_graphics.take());
+        }
+    }
 }
 
 impl Renderer {
@@ -839,7 +873,7 @@ impl Renderer {
             host,
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-            _xr_graphics: xr_graphics,
+            xr_graphics,
             device,
             info,
             geometry,
@@ -1273,6 +1307,15 @@ impl Renderer {
     /// is drawn any more, the viewer should close.
     pub fn device_lost(&self) -> bool {
         self.lost.get()
+    }
+
+    /// The device was made by the VR runtime (VR set up at the start),
+    /// whether VR was entered or not.
+    pub fn device_from_vr_runtime(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        return self.xr_graphics.is_some();
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        return false;
     }
 
     /// How long the GPU has kept the frame in the render thread's hands,
@@ -2725,6 +2768,17 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only a lost device the VR runtime made is kept: a device of its own
+    /// is destroyed as before, lost or not (#5440).
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[test]
+    fn only_a_lost_device_of_the_vr_runtime_is_kept() {
+        assert!(keeps_lost_runtime_device(true, true));
+        assert!(!keeps_lost_runtime_device(true, false));
+        assert!(!keeps_lost_runtime_device(false, true));
+        assert!(!keeps_lost_runtime_device(false, false));
+    }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
     #[derive(Debug)]

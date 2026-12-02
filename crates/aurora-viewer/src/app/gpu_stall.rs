@@ -99,6 +99,14 @@ impl App {
                             ""
                         }
                     );
+                    // a device the VR runtime made is kept, lost, for the
+                    // rest of the run (`Renderer`'s drop, #5440): the new one
+                    // is opened without the runtime, and VR waits for the
+                    // next start
+                    if renderer.device_from_vr_runtime() {
+                        log::warn!("the lost device came from the VR runtime: the new one is opened without it");
+                        self.vr_runtime_gone = true;
+                    }
                     self.gpu_stall.lost = true;
                     self.gpu_stall.recover = Some(safe);
                     return;

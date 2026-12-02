@@ -700,9 +700,9 @@ pub struct App {
     /// otherwise the restart dialog explains that VR is set up only once
     /// used.
     vr_set_up: bool,
-    /// The VR runtime closed during this run (SteamVR quit): the renderer
-    /// was made again without it, and VR waits for the next start
-    /// (`reopen_without_vr`).
+    /// The VR runtime closed during this run (SteamVR quit), or a device
+    /// it made was lost: the renderer was made again without it, and VR
+    /// waits for the next start (`reopen_without_vr`, `gpu_stall_frame`).
     vr_runtime_gone: bool,
     /// `--vr`: enter VR once the world has shown for a moment.
     vr_at_start: bool,
