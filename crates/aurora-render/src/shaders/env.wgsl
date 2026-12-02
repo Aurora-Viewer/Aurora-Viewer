@@ -3133,6 +3133,17 @@ fn rain_wet_surface(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>, n: vec3<f3
 
 // The snow lying at `world` from the memory (0..1, blended between cells);
 // none outside it.
+// How far the terrain's half-metre heights, read smoothly, may be from the
+// terrain drawn at `xy` (m): where it bends (a fold, a crest), by up to its
+// bend over half a metre (drawn in larger flat triangles). -1: no terrain
+// height there.
+fn rain_terrain_bend(xy: vec2<f32>, terrain: f32) -> f32 {
+    let around = rain_terrain(xy + vec2<f32>(0.5, 0.0)) + rain_terrain(xy - vec2<f32>(0.5, 0.0))
+        + rain_terrain(xy + vec2<f32>(0.0, 0.5)) + rain_terrain(xy - vec2<f32>(0.0, 0.5));
+    if (terrain < -1e8 || around < -1e8) { return -1.0; }
+    return min(abs(around * 0.25 - terrain) * 2.0, 0.25);
+}
+
 fn snow_lying(world: vec3<f32>) -> f32 {
     let extent = frame.rain_wet.z;
     if (extent <= 0.0) { return 0.0; }
@@ -3254,9 +3265,7 @@ fn snow_lying(world: vec3<f32>) -> f32 {
         // (and where it bends, a fold or a crest, its half-metre heights read
         // smoothly differ from the terrain drawn, in larger flat triangles,
         // by up to its bend: still blue dashes along a hill's folds)
-        let around = rain_terrain(world.xy + vec2<f32>(0.5, 0.0)) + rain_terrain(world.xy - vec2<f32>(0.5, 0.0))
-            + rain_terrain(world.xy + vec2<f32>(0.0, 0.5)) + rain_terrain(world.xy - vec2<f32>(0.0, 0.5));
-        let bend = select(min(abs(around * 0.25 - terrain) * 2.0, 0.25), 0.0, around < -1e8);
+        let bend = max(rain_terrain_bend(world.xy, terrain), 0.0);
         if (abs(world.z - terrain) < 0.1 + bend + far_off && abs(surface - terrain) < 0.35 + bend) {
             return depth * snow_gate_sloped(world.z - terrain, rise + bend + far_off) * open;
         }
@@ -4900,6 +4909,13 @@ fn on_deep_snow(world: vec3<f32>) -> bool {
     if (surface < -1e8) { return false; }
     // 8 mm at least: the surface's lift over what it lies on
     let up = world.z - surface;
+    // (the terrain itself, by its own height: on a steep hill the shelter
+    // map's surface is off it by a few centimetres, and the bare ground
+    // where deep snow drew no triangle was taken for deep snow, the flat
+    // snow left off it: seams of bare ground across the hill)
+    let terrain = rain_terrain(world.xy);
+    let bend = rain_terrain_bend(world.xy, terrain);
+    if (bend >= 0.0 && abs(world.z - terrain) < 0.03 + bend) { return false; }
     // (as high as a pile stands: `SNOW_PILE_MAX` full covers)
     return up > 0.005 && up < SNOW_DEEP_TOP * SNOW_PILE_MAX + 0.02 && snow_memory_depth(world.xy) * smoothstep(0.55, 0.85, snow_mesh_ground(world.xy).z) > SNOW_MESH_SOLID;
 }
