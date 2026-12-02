@@ -325,8 +325,8 @@ impl App {
     /// A Windows Alt code typed in a field of the window outside `id`
     /// (alt_codes.rs), as `alt_code_key` reads it in the viewer's own
     /// window: true for one of its digits, which neither the field nor the
-    /// viewer sees. Left Alt's release hands the character to the window's
-    /// next pass.
+    /// viewer sees. Alt's release (left, or right without AltGr) hands the
+    /// character to the window's next pass.
     fn outside_alt_code_key(&mut self, id: WindowId, event: &WindowEvent) -> bool {
         if self.outside.size_of(id).is_none() {
             return false;
@@ -344,7 +344,7 @@ impl App {
         };
         let pressed = ke.state == ElementState::Pressed;
         let reads = self.outside.reads_keys(id);
-        if code == KeyCode::AltLeft {
+        if crate::alt_codes::alt_key(code, &ke.logical_key) {
             if pressed {
                 if !ke.repeat {
                     self.alt_codes.alt_pressed();

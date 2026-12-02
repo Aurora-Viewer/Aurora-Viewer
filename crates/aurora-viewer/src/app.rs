@@ -10186,7 +10186,8 @@ impl App {
 
     /// A Windows Alt code typed in a text field (alt_codes.rs): true for one
     /// of its digits, which neither the field nor the viewer's shortcuts
-    /// see. Left Alt's release hands the character to egui's next frame.
+    /// see. Alt's release (left, or right without AltGr) hands the
+    /// character to egui's next frame.
     /// Outside a text field, Alt and the numpad keep their shortcuts.
     fn alt_code_key(&mut self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event: ke, .. } = event else {
@@ -10196,7 +10197,7 @@ impl App {
             return false;
         };
         let pressed = ke.state == ElementState::Pressed;
-        if code == KeyCode::AltLeft {
+        if crate::alt_codes::alt_key(code, &ke.logical_key) {
             if pressed {
                 if !ke.repeat {
                     self.alt_codes.alt_pressed();

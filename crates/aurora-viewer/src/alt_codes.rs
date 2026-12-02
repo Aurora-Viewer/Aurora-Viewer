@@ -1,5 +1,8 @@
-//! Windows Alt codes in every text field: left Alt held, digits typed on the
+//! Windows Alt codes in every text field: Alt held, digits typed on the
 //! numpad, Alt released gives the character (Alt + 3 = ♥, Alt + 0233 = é).
+//! Either Alt key starts one, as in Windows, except a right Alt the layout
+//! types as AltGr (French, German…): Windows reads AltGr as Ctrl + Alt and
+//! gives no Alt code with it (`alt_key`).
 //!
 //! Windows sends that character as a `WM_CHAR` after the Alt key-up; winit
 //! 0.30 only attaches a `WM_CHAR` to the key press before it and drops this
@@ -15,12 +18,12 @@
 //! around 256, as in Windows' edit controls. On Windows the system's own
 //! code pages are used; elsewhere, and in the tests, 437 and 1252.
 
-use winit::keyboard::KeyCode;
+use winit::keyboard::{Key, KeyCode, NamedKey};
 
 /// An Alt code being typed.
 #[derive(Debug, Default)]
 pub struct AltCodes {
-    /// Left Alt is held.
+    /// An Alt key is held.
     held: bool,
     digits: String,
     /// Another key came in between: the sequence gives nothing.
@@ -44,9 +47,24 @@ pub fn numpad_digit(code: KeyCode) -> Option<char> {
     })
 }
 
+/// Whether a key is the Alt of an Alt code: left Alt, or right Alt where
+/// the layout types it as a plain Alt (a US keyboard). On a layout with
+/// AltGr, winit reports that key as AltGraph, press and release.
+pub fn alt_key(code: KeyCode, logical: &Key) -> bool {
+    match code {
+        KeyCode::AltLeft => true,
+        KeyCode::AltRight => *logical != Key::Named(NamedKey::AltGraph),
+        _ => false,
+    }
+}
+
 impl AltCodes {
-    /// Left Alt pressed: a new sequence.
+    /// An Alt key pressed: a new sequence, unless one is already being typed
+    /// with the other Alt held.
     pub fn alt_pressed(&mut self) {
+        if self.held {
+            return;
+        }
         *self = AltCodes {
             held: true,
             ..AltCodes::default()
@@ -67,7 +85,7 @@ impl AltCodes {
                 true
             }
             None => {
-                if !matches!(code, KeyCode::AltLeft) {
+                if !matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
                     self.spoiled = true;
                 }
                 false
@@ -75,7 +93,7 @@ impl AltCodes {
         }
     }
 
-    /// Left Alt released: the character typed, if any. `delivered` is the
+    /// An Alt key released: the character typed, if any. `delivered` is the
     /// text the platform attached to the release (a future winit, another
     /// system): it is used as it is, never added to ours.
     pub fn alt_released(&mut self, delivered: Option<&str>) -> Option<String> {
@@ -98,7 +116,7 @@ impl AltCodes {
         *self = AltCodes::default();
     }
 
-    /// A sequence is being typed (left Alt held).
+    /// A sequence is being typed (an Alt key held).
     pub fn active(&self) -> bool {
         self.held
     }
@@ -284,6 +302,31 @@ mod tests {
         assert_eq!(a.alt_released(None), None);
         // without Alt, a numpad digit is the text field's
         assert!(!a.key_pressed(KeyCode::Numpad3, false));
+    }
+
+    #[test]
+    fn right_alt_counts_unless_the_layout_types_it_as_altgr() {
+        let alt = Key::Named(NamedKey::Alt);
+        let alt_graph = Key::Named(NamedKey::AltGraph);
+        assert!(alt_key(KeyCode::AltLeft, &alt));
+        // a US keyboard: right Alt is a plain Alt
+        assert!(alt_key(KeyCode::AltRight, &alt));
+        // a French or German keyboard: AltGr gives no Alt code in Windows
+        assert!(!alt_key(KeyCode::AltRight, &alt_graph));
+        assert!(!alt_key(KeyCode::ControlLeft, &Key::Named(NamedKey::Control)));
+        assert!(!alt_key(KeyCode::Numpad3, &Key::Character("3".into())));
+    }
+
+    #[test]
+    fn the_other_alt_pressed_on_the_way_keeps_the_digits() {
+        let mut a = AltCodes::default();
+        a.alt_pressed();
+        assert!(a.key_pressed(KeyCode::Numpad1, false));
+        // right Alt joins in: neither a new sequence nor a spoiled one
+        assert!(!a.key_pressed(KeyCode::AltRight, false));
+        a.alt_pressed();
+        assert!(a.key_pressed(KeyCode::Numpad6, false));
+        assert_eq!(a.released_with(None, table_char).as_deref(), Some("►"));
     }
 
     #[test]
