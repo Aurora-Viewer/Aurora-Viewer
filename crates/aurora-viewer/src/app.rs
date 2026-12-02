@@ -2890,6 +2890,14 @@ impl App {
                 return;
             }
         }
+        // Aurora's purchase folder (`world::purchases`): a purchase names it,
+        // a payment to an object makes its owner's next offers purchases
+        self.world.route_purchase(&mut cmd);
+        if matches!(cmd, NetCommand::PayObject { .. })
+            && let Some(owner) = self.interactions.take_paid_owner()
+        {
+            self.world.purchases.paid(owner, self.world.agent_id, Instant::now());
+        }
         if let NetCommand::PickInfoRequest { creator, pick } = &cmd {
             use crate::world::profiles::PickRead;
             match self.world.profiles.pick_read(*creator, *pick, Instant::now()) {
@@ -3192,6 +3200,14 @@ impl App {
                     kind = kind.to_string(),
                     amount = format!("{}", amount)
                 ));
+            }
+            // a vendor and a sale (`world::purchases`): the owner of a paid
+            // object offers its box, a purchase lands in the folder ObjectBuy
+            // names (AURORA_DEMO_ACTIONS=1 has both kinds of cube)
+            for event in crate::demo::purchase_reply(&cmd, self.world.purchases.last_paid(), self.world.agent_id) {
+                if let Some(e) = self.world.apply(event) {
+                    self.on_app_event(e);
+                }
             }
             // the simulator's MoneyBalanceReply names a gift (the money
             // tracker, the card in the payee's conversation)
@@ -11933,6 +11949,7 @@ impl App {
         self.world.events_this_frame = 0;
         self.sync_script_debug();
         self.world.received_items.enabled = self.settings.sort_received_items;
+        self.world.purchases.folder = self.settings.inventory.purchase_folder;
         // FSMarkObjects, before the frame's events: the first lines after
         // the login are marked too (AURORA_DEMO_OBJECT_CHAT=…:spoof: on for
         // the run)
