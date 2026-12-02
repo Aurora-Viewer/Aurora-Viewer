@@ -10684,6 +10684,8 @@ script-preferences-include-path = インクルードのディレクトリ
 script-preferences-choose-directory = フォルダを選択…
 script-preferences-owner-say = llOwnerSayをスクリプトのデバッグに送る
 script-preferences-recompile = ソースを変更せずに再コンパイルを許可
+script-recompile = 再コンパイル
+script-recompile-hint = 変更がなくてもスクリプトを再コンパイルします
 script-preferences-external = 外部エディタのコマンド
 script-preferences-external-hint = ファイルには %s を使用します。スペースを含むパスは引用符で囲んでください。
 script-preferences-websocket = WebSocket同期を有効化
@@ -10716,6 +10718,7 @@ script-color-preprocessor = プリプロセッサ
 script-color-variable = 変数
 
 script-preproc-processing = スクリプトを前処理しています…
+script-error-in-include = （{ $file } の { $line } 行目）
 script-preproc-failed = 前処理に失敗しました。ソースは保持されています。
 script-preproc-expression = プリプロセッサの条件に無効な整数式があります。
 script-preproc-macro = マクロの定義または引数が無効です。

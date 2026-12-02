@@ -1208,9 +1208,10 @@ impl<'a> Floater<'a> {
                 d.remove::<bool>(min_id);
                 d.remove::<Vec2>(egui::Id::unique(self.id).with("expanded_size"));
             });
-            if self.cascade.is_some() {
-                // it opens again as the first of its group
-                cascade::forget(ctx, egui::Id::unique(self.id));
+            if let Some(group) = self.cascade {
+                // it opens again as the first of its group, at its default
+                // place and size, not the rect its group remembers
+                cascade::forget_reset(ctx, egui::Id::unique(self.id), group);
             }
         }
         // persisted with the UI layout (ui_layout.ron)

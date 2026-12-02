@@ -10800,6 +10800,8 @@ script-preferences-include-path = Include directory
 script-preferences-choose-directory = Choose the folder…
 script-preferences-owner-say = Route llOwnerSay to script debug
 script-preferences-recompile = Allow recompilation without source changes
+script-recompile = Recompile
+script-recompile-hint = Compile the script again, even without changes
 script-preferences-external = External editor command
 script-preferences-external-hint = Use %s for the file; quote paths that contain spaces.
 script-preferences-websocket = Enable WebSocket sync
@@ -10835,6 +10837,7 @@ script-color-preprocessor = Preprocessor
 script-color-variable = Variables
 
 script-preproc-processing = Preprocessing script…
+script-error-in-include = (in { $file }, line { $line })
 script-preproc-failed = Preprocessing failed. Your source is preserved.
 script-preproc-expression = Invalid integer expression in a preprocessor condition.
 script-preproc-macro = Invalid macro definition or arguments.
