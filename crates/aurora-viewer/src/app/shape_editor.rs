@@ -71,7 +71,7 @@ impl App {
             return;
         }
         if self.wearable_ui.open && !self.wearable_ui.suspend_for_shape(&self.world) {
-            if self.wearable_ui.draft.as_ref().is_some_and(|d| !d.dirty() && d.pending.is_none()) {
+            if self.wearable_ui.draft.as_ref().is_some_and(|d| d.pending.is_none()) && !self.wearable_ui.unsaved(&self.world) {
                 // Keep the published local bakes in place while shape mode
                 // switches the compositor to the saved layers of the outfit.
                 self.wearable_ui.close_controls(&mut self.world);
