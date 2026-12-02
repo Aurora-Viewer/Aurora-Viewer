@@ -16,7 +16,9 @@
 //! permissions through CopyInventoryItem, then use the transaction hash_id
 //! in AIS and read the item back before reporting a successful save. Without
 //! AIS (OpenSim), the transaction goes in UpdateInventoryItem over the
-//! circuit, as LLViewerInventoryItem::updateServer's [UDP-Msg] branch.
+//! circuit, as LLViewerInventoryItem::updateServer's [UDP-Msg] branch. A
+//! save in place that renames the item (saveWearable's `new_name`) sends the
+//! new name in that same update; the asset keeps the name it was given.
 
 use super::*;
 use crate::inventory::{InvItem, operations::CopyItem};
@@ -26,6 +28,8 @@ pub(super) struct Pending {
     pub request: Uuid,
     pub item: InvItem,
     pub copy_name: Option<String>,
+    /// The item's new name, sent with the asset's transaction.
+    pub rename: Option<String>,
     pub transaction: Uuid,
     pub asset: Uuid,
     pub started: Instant,
@@ -73,6 +77,15 @@ pub(super) fn failure(item: &InvItem, why: Failure) -> String {
     .into()
 }
 
+/// A name the item may take: what LLInventoryObject::correctInventoryName
+/// (indra/llinventory/llinventory.cpp) leaves, at most
+/// DB_INV_ITEM_NAME_STR_LEN (63) bytes, trimmed, not empty, without `|` nor
+/// control characters. The editor cleans it before; a name it did not clean
+/// is refused, never changed here.
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 63 && name.trim() == name && !name.chars().any(|c| c.is_control() || c == '|')
+}
+
 fn eligible(item: &InvItem, owner: Uuid, copy: bool) -> bool {
     !item.id.is_nil()
         && item.owner == owner
@@ -86,8 +99,13 @@ fn same_kind(a: &InvItem, b: &InvItem) -> bool {
 }
 
 async fn commit_asset(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid, pending: &Pending) -> Result<InvItem, String> {
-    let body = llsd_map! {"hash_id"=>pending.transaction};
-    // Only the asset changes; no rewritten ownership, sale or masks.
+    let mut body = llsd_map! {"hash_id"=>pending.transaction};
+    // Only the asset changes, and the name when the editor renamed the item
+    // (saveWearable's template item, item_name); no rewritten ownership,
+    // sale or masks.
+    if let Some(name) = &pending.rename {
+        body.insert("name", name.as_str());
+    }
     crate::outfits::send(http.patch(format!("{}/item/{}", cap.trim_end_matches('/'), pending.item.id)), &body).await?;
     confirm(http, fetch, owner, pending).await
 }
@@ -127,6 +145,9 @@ async fn confirm_udp(http: &reqwest::Client, fetch: &str, owner: Uuid, pending: 
 fn udp_commit(agent: Uuid, session: Uuid, pending: &Pending) -> UpdateInventoryItem {
     let mut item = pending.item.clone();
     item.asset_id = pending.asset;
+    if let Some(name) = &pending.rename {
+        item.name.clone_from(name);
+    }
     let rights = crate::inventory::upload::Permissions {
         next_owner: item.next_owner_mask,
         group: item.group_mask,
@@ -143,8 +164,11 @@ fn udp_commit(agent: Uuid, session: Uuid, pending: &Pending) -> UpdateInventoryI
 }
 
 impl Session<'_> {
-    pub(super) fn save_wearable(&mut self, request: Uuid, item: InvItem, data: Vec<u8>, copy_name: Option<String>) {
+    pub(super) fn save_wearable(&mut self, request: Uuid, item: InvItem, data: Vec<u8>, copy_name: Option<String>, rename: Option<String>) {
         if !eligible(&item, self.agent_id(), copy_name.is_some())
+            // Save As copies under its own name; the original keeps its own
+            || copy_name.is_some() && rename.is_some()
+            || rename.as_deref().is_some_and(|name| !valid_name(name))
             || data.is_empty()
             || data.len() > 64 * 1024
             || self.inventory_uploads.wearable_copies.len() >= 8
@@ -167,6 +191,7 @@ impl Session<'_> {
             asset: item.asset_id,
             item,
             copy_name,
+            rename,
             transaction: Uuid::nil(),
             started: Instant::now(),
         };
@@ -353,6 +378,7 @@ mod tests {
                 ..Default::default()
             },
             copy_name: None,
+            rename: None,
             started: Instant::now(),
         }
     }
@@ -383,6 +409,68 @@ mod tests {
         assert_eq!(requests[0].1.as_map().expect("body").len(), 1);
         assert_eq!(requests[0].1["hash_id"].as_uuid(), pending.transaction);
         assert_eq!(requests[1].1["items"].at(0)["item_id"].as_uuid(), pending.item.id);
+    }
+    /// saveWearable with `new_name`: one update_inventory_item, the template
+    /// item carrying the new name with the transaction (AISAPI::UpdateItem).
+    #[tokio::test]
+    async fn a_renaming_save_sends_the_name_in_the_patch_that_names_the_asset() {
+        let mut pending = pending();
+        pending.rename = Some("Renamed skin".into());
+        let (base, task) = server(vec![(200, Llsd::default()), (200, saved(pending.asset))]).await;
+        commit_asset(
+            &crate::test_http_client(),
+            &format!("{base}/ais"),
+            &format!("{base}/fetch"),
+            pending.item.owner,
+            &pending,
+        )
+        .await
+        .expect("confirmed save");
+        let requests = task.await.expect("requests");
+        assert_eq!(requests.len(), 2, "one patch, one read-back: no separate rename");
+        assert!(requests[0].0.starts_with(&format!("PATCH /ais/item/{} ", pending.item.id)));
+        let body = requests[0].1.as_map().expect("body");
+        assert_eq!(body.len(), 2, "the transaction and the name, nothing else");
+        assert_eq!(requests[0].1["hash_id"].as_uuid(), pending.transaction);
+        assert_eq!(requests[0].1["name"].to_string_value(), "Renamed skin");
+    }
+    #[test]
+    fn without_ais_a_renaming_save_sends_the_name_with_the_transaction() {
+        let mut pending = pending();
+        pending.item.name = "Old name".into();
+        let message = udp_commit(Uuid::from_u128(2), Uuid::from_u128(3), &pending);
+        assert_eq!(
+            message.inventory_data[0].name,
+            str_field("Old name"),
+            "no rename, the name as it is"
+        );
+        pending.rename = Some("New name".into());
+        let message = udp_commit(Uuid::from_u128(2), Uuid::from_u128(3), &pending);
+        let [data] = &message.inventory_data[..] else {
+            panic!("one item");
+        };
+        assert_eq!(data.name, str_field("New name"));
+        assert_eq!(data.transaction_id, pending.transaction);
+        assert_eq!(data.item_id, pending.item.id);
+    }
+    #[test]
+    fn only_a_corrected_inventory_name_is_sent() {
+        for name in ["Skin", "A", &"x".repeat(63), "Name (with) [brackets] & 123"] {
+            assert!(valid_name(name), "{name:?}");
+        }
+        for name in [
+            "",
+            " ",
+            " Skin",
+            "Skin ",
+            "A|B",
+            "Tab\there",
+            "Line\nbreak",
+            &"x".repeat(64),
+            &"é".repeat(32),
+        ] {
+            assert!(!valid_name(name), "{name:?}");
+        }
     }
     #[test]
     fn without_ais_the_transaction_names_the_new_asset_over_the_circuit() {

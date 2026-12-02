@@ -410,6 +410,7 @@ impl State {
             item: Box::new(current.clone()),
             data,
             copy_name,
+            rename: None,
         })
     }
 
@@ -720,11 +721,13 @@ pub(crate) mod tests {
             item: saved,
             data,
             copy_name,
+            rename,
         }) = state.save(&world, None)
         else {
             panic!("save command");
         };
         assert!(saved.id == item && copy_name.is_none());
+        assert!(rename.is_none(), "the physics editor has no name field");
         assert!(is_physics(&saved));
         let asset = Wearable::parse(&data).expect("asset");
         assert_eq!((asset.kind, asset.params[&10021]), (KIND, 1.5));
