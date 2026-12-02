@@ -92,6 +92,7 @@ pub(crate) mod groups;
 pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
+mod key_order;
 mod keyboard;
 pub(crate) mod listings;
 mod markdown;
@@ -719,6 +720,14 @@ fn floater_id(id: Uuid) -> String {
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
+}
+
+/// The events of `window`, one key at a time while an inventory list there
+/// has the keyboard: `held` is what its last pass handed on, and keeps what
+/// this one hands to the next (`key_order`). None: a dialog is over the
+/// window, and its keys go to no list.
+pub fn keys_in_order(ctx: &egui::Context, window: Option<egui::ViewportId>, held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
+    key_order::in_order(ctx, window, held, events);
 }
 
 /// The user's inventory keys, for this frame's lists (`shortcuts::publish`).
@@ -2794,7 +2803,18 @@ fn rename_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid, st: &mu
         // before (Aurora difference: the Legacy Viewer's Tab ends the
         // rename only).
         let submitted = keyboard_owner && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab).then_some(i.modifiers.shift));
+        // Tab's own Shift, not the pass's last
+        let tab = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(modifiers.shift),
+                _ => None,
+            })
+        });
         st.rename = Some(edit);
         finish_rename(inv, st, actions);
         if let Some(back) = tab

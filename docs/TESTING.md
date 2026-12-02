@@ -8419,6 +8419,11 @@ failure. Grid validation and any paid upload are performed by the human.
   explorer goes into the subfolder, as a double-click does (#5376). The log's
   `demo inventory explorer enter` lines give the folder listed at frames 660
   and 690; capture at 700 or later (`AURORA_CAPTURE_FRAMES=700`).
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-enter-ctrl-a`**: the same, with
+  an item moved into the subfolder and Ctrl+A pressed in the frame of Enter.
+  The list takes its keys in turn, as Firestorm does: Enter goes into the
+  subfolder, then Ctrl+A selects its row. The log's line at frame 690 gives
+  the folder listed and the rows selected there.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-undo`**: the wide explorer in
   the right-click tests folder after a Delete of its notecard and an undone
   rename of its animation, the menu of the empty space open: "Undo delete of
