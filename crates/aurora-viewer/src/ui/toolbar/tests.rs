@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2011-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::{Panels, bars, chat::ChatUi, icons::Icons};
 use egui::Vec2;
@@ -663,6 +675,7 @@ fn drawer_contents_participate_in_live_menu_refresh_and_bug_visibility() {
                 enabled: true,
                 checked: None,
             }],
+            ..Default::default()
         },
     );
     assert!(!ToolbarUi::default().needs_commands(&ctx, Some(&ToolbarSettings::default())));

@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h,
+//   newview/llfloatergroups.cpp, newview/llfloatergroups.h,
+//   newview/llfloatermediasettings.cpp, newview/llfloatermediasettings.h,
+//   newview/llfloaterobjectweights.cpp, newview/llfloaterobjectweights.h,
+//   llinventory/llinventory.cpp, llinventory/llinventory.h,
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h,
+//   newview/llpanelmediasettingsgeneral.cpp,
+//   newview/llpanelmediasettingsgeneral.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_build_options.xml,
+//   newview/skins/default/xui/en/floater_whitelist_entry.xml,
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_preferences_firestorm.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Secondary floaters of the build floater: grid options
 //! (floater_build_options.xml), "Advanced" weights (LLFloaterObjectWeights),
 //! media settings (LLFloaterMediaSettings and its three panels, the
@@ -103,7 +133,7 @@ pub(super) fn ruler_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettin
         label(ui, p, aurora_i18n::tr!("build-ui-floaters-opacity"));
         ui.add(
             egui::Slider::new(&mut s.grid_opacity, 0.0..=1.0)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(super::common::parse_expression)
                 .step_by(0.05),
         );
     });
@@ -120,7 +150,7 @@ pub(super) fn handle_controls(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSetti
         if ui
             .add(
                 egui::Slider::new(&mut percent, range.start() * 100.0..=range.end() * 100.0)
-                    .custom_parser(aurora_i18n::parse_number)
+                    .custom_parser(super::common::parse_expression)
                     .step_by(10.0),
             )
             .changed()

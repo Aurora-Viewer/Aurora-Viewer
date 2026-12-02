@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llconversationlog.cpp, newview/llconversationlog.h,
+//   newview/llfloaterimsessiontab.cpp, newview/llfloaterimsessiontab.h,
+//   newview/lllogchat.cpp, newview/lllogchat.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's direct-IM history manager: the account-wide
 //! scheduler that lists the direct conversations from the region's
 //! capability, pages each one's history newest to oldest and has it
@@ -190,6 +207,10 @@ pub enum Action {
     ResolveName(Uuid),
     /// The resident's [`Snapshot`] changed: its views compose again.
     SnapshotChanged(Uuid),
+    /// The manager accepted the complete conversation list under its ordinary
+    /// gates. Aurora also offers these participants to People > Recent; no
+    /// extra HTTP request or history replay is needed for that addition.
+    ConversationsListed(Vec<aurora_net::chat_service::ListEntry>),
     /// LLConversationLog::addServiceConversation for the resident, at the
     /// archive's newest time (`None`: now). Only when conversation logging
     /// is on.

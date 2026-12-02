@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertoybox.cpp, newview/llfloatertoybox.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Toolbar buttons" window (LLFloaterToybox, floater_toybox.xml), in
 //! the layout of the bars mockup: the commands in a grid of tiles with a
 //! filter, categories, Locked, Clear all and
@@ -163,6 +174,8 @@ impl ToolbarUi {
         super::blocks::show(ctx, p, settings);
         let dragged = egui::DragAndDrop::payload::<Drag>(ctx);
         let mut open = self.open;
+        // undo and redo as the poser's title arrows (`history`)
+        let (mut undo, mut redo) = (false, false);
         let mut window = widgets::Floater::new(
             WINDOW,
             aurora_i18n::tr!("toolbar-title"),
@@ -170,9 +183,17 @@ impl ToolbarUi {
             Vec2::new(w, default_height(screen)),
         )
         .help(aurora_i18n::tr!("toolbar-help-modes"))
+        .action("arrow-forward-up", aurora_i18n::tr!("toolbar-redo"), &mut redo)
+        .action("arrow-back-up", aurora_i18n::tr!("toolbar-undo"), &mut undo)
         .steady_size();
         window.min_size = Vec2::new(560.0, 360.0);
+        let mut outside_key = None;
+        // a dialog in the viewer's window (an interface's Save or Delete)
+        let viewer_modal = ctx.memory(|m| m.top_modal_layer()).is_some();
         window.show(ctx, p, &mut open, |ui| {
+            if crate::outside::native(ui.ctx(), egui::Id::unique(WINDOW)) {
+                outside_key = self.outside_key(ui.ctx(), viewer_modal);
+            }
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.horizontal(|ui| {
@@ -291,6 +312,23 @@ impl ToolbarUi {
                                 let shown = !settings.hidden_interfaces.contains(key);
                                 if let Some(shown) = interface_eye(ui, p, response.rect, key, shown, active) {
                                     self.pending = Some(Edit::InterfaceShown(key.into(), shown));
+                                }
+                            }
+                            // the bars the notice's offer replaced (`notice`)
+                            if self.notice.previous {
+                                let tip = aurora_i18n::tr!("toolbar-previous-interface-tip", interface = super::notice::OFFERED.label());
+                                if widgets::action_button(
+                                    ui,
+                                    p,
+                                    super::notice::PREVIOUS_ICON,
+                                    aurora_i18n::tr!("toolbar-previous-interface"),
+                                    widgets::ActionKind::Flat,
+                                    Vec2::new(190.0, 30.0),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                {
+                                    self.notice.restore = true;
                                 }
                             }
                         });
@@ -508,6 +546,15 @@ impl ToolbarUi {
         if !self.open {
             self.selected = None;
         }
+        if undo || redo {
+            self.history_request = Some(if undo {
+                crate::keybinds::EditHistory::Undo
+            } else {
+                crate::keybinds::EditHistory::Redo
+            });
+        } else if outside_key.is_some() {
+            self.history_request = outside_key;
+        }
         self.show_appearance(ctx, p, settings, layout);
         self.show_menu_row_context(ctx, p, settings);
         super::block_window::show(ctx, p, self, settings, layout);
@@ -560,9 +607,9 @@ impl ToolbarUi {
                 });
                 ui.label(
                     egui::RichText::new(if restore {
-                        aurora_i18n::tr!("toolbar-confirm-restore")
+                        aurora_i18n::tr!("toolbar-confirm-restore-undoable")
                     } else {
-                        aurora_i18n::tr!("toolbar-confirm-clear")
+                        aurora_i18n::tr!("toolbar-confirm-clear-undoable")
                     })
                     .size(13.0)
                     .color(p.muted),
@@ -843,7 +890,8 @@ pub(super) fn interface_eye(ui: &mut egui::Ui, p: &Palette, button: Rect, key: &
 /// bar's labels. Never saved.
 pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
     let Some(mode) = demo_mode() else { return };
-    if mode.starts_with("notecard-") {
+    // `notice` shows the saved bars: its answer has to be seen on them
+    if mode.starts_with("notecard-") || mode.starts_with("notice") {
         return;
     }
     if let Some(preset) = super::presets::demo_mode(mode) {
@@ -1531,6 +1579,12 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     };
     if mode.starts_with("notecard-") {
+        return Vec::new();
+    }
+    if mode.starts_with("notice") {
+        if frame == 300 {
+            state.open = super::notice::demo() == Some(super::notice::Demo::Previous);
+        }
         return Vec::new();
     }
     if super::presets::demo_mode(mode).is_some() {

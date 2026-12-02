@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llvolume.cpp, llmath/llvolume.h, newview/llface.cpp,
+//   newview/llspatialpartition.cpp, newview/lltooldraganddrop.cpp,
+//   newview/lltooldraganddrop.h, newview/lltoolface.cpp, newview/lltoolface.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolpipette.cpp,
+//   newview/lltoolpipette.h, newview/lltoolplacer.cpp, newview/lltoolplacer.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLVOVolume::lineSegmentIntersect: CLICK_ACTION_IGNORE is excluded outside
 //! build mode (Firestorm llvovolume.cpp / llspatialpartition.cpp, LGPL 2.1).
 //! CPU triangles share the lifetime of the uploaded geometry, including sculpts.
@@ -72,6 +94,11 @@ pub(super) enum FacePick {
     /// transparent pick, except a plain hidden media panel, which lets a
     /// button behind it take the click.
     HudClick,
+    /// Inventory dropped on a HUD (LLToolDragAndDrop::dragOrDrop3D's pick,
+    /// without `pick_transparent`): the texels shown, and the faces at alpha
+    /// 0 of a prim with the special cursor, an invisible button for example
+    /// (LLVOVolume::lineSegmentIntersect). `hud_drop_pick` only.
+    HudDrop,
     /// Left button: only world Blend faces test exact texels at the legacy alpha threshold.
     Left,
     LeftBlend,
@@ -1096,7 +1123,11 @@ impl Scene {
             // press keeps a face at 1/255, like the media hit test.
             let hidden = o.te.as_ref().is_some_and(|te| {
                 let alpha = te.face(face).color[3];
-                if hud_click { alpha <= 0.0 } else { alpha < 0.004 }
+                if hud_click || mode == FacePick::HudDrop {
+                    alpha <= 0.0
+                } else {
+                    alpha < 0.004
+                }
             });
             if only_hidden && !hidden && !Self::face_undrawn(g, face) {
                 return None;
@@ -1109,7 +1140,13 @@ impl Scene {
             // unless its own prim shows the special cursor (specialHoverCursor).
             let hud_clicker =
                 hud_click && (crate::interaction::special_hover_cursor(o) || !o.te.as_ref().is_some_and(|te| te.face(face).has_media()));
-            if !include_hidden && super::plants::plant_face(o).is_none() && hidden && !(g.hud && mode == FacePick::Surface) && !hud_clicker
+            let hud_button = mode == FacePick::HudDrop && crate::interaction::special_hover_cursor(o);
+            if !include_hidden
+                && super::plants::plant_face(o).is_none()
+                && hidden
+                && !(g.hud && mode == FacePick::Surface)
+                && !hud_clicker
+                && !hud_button
             {
                 return None;
             }
@@ -1164,8 +1201,18 @@ impl Scene {
                         .faces
                         .get(hit.face)
                         .and_then(Option::as_ref)
-                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset))?;
-                    if g.hud && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
+                        .and_then(|a| g.faces.iter().find(|f| f.cmd.first_index == a.index_offset));
+                    if mode == FacePick::HudDrop && draw.is_none_or(|draw| draw.pass == Pass::Hidden) {
+                        // Not drawn: an invisible button, or the transparent
+                        // texture, whose texels a drop passes.
+                        let texture = draw.map_or_else(|| o.visual_texture_face(hit.face).texture, |draw| draw.tex_id);
+                        let mask = self.textures.pick_masks.get(&texture);
+                        return (texture != aurora_prim::te::TRANSPARENT_TEXTURE
+                            && mask.is_none_or(|mask| mask.hits(self.inventory_uv(world, o, &hit, model, ray, now))))
+                        .then_some(hit);
+                    }
+                    let draw = draw?;
+                    if g.hud && mode != FacePick::HudDrop && (draw.pass == Pass::Hidden || draw.te_alpha < 0.004) {
                         return matches!(mode, FacePick::Surface | FacePick::HudClick).then_some(hit);
                     }
                     let ignore_alpha = draw.pbr_alpha == Some(0)
@@ -1813,7 +1860,14 @@ impl Scene {
             if world.ground_height(p).is_some_and(|z| p.z <= z) {
                 return Some(p);
             }
-            t += 1.0;
+            // from 2^24 m on a step of 1 m can leave `t` unchanged (f32;
+            // from 2^25 m it always does), and `from` is as far as the drawn
+            // face under the cursor: the window froze there (#5021)
+            let next = t + 1.0;
+            if next <= t {
+                break;
+            }
+            t = next;
         }
         found.then_some(ray.0 + ray.1 * nearest)
     }
@@ -3314,6 +3368,47 @@ pub(crate) mod tests {
         (world, scene, front, back)
     }
 
+    /// Runs `walk` on what `setup` builds, on a thread of its own, and fails
+    /// when the walk has not returned within 10 s (it takes milliseconds):
+    /// a walk that no longer ends (#5021) fails by name instead of holding
+    /// the test run until it is killed. The clock starts once `setup` is
+    /// done. A walk that ends is waited for until its thread has dropped what
+    /// `setup` built, and a panic there fails the test; a spinning thread is
+    /// left behind, and the test process ends it.
+    #[track_caller]
+    pub(crate) fn walk_ends<S, T: Send + 'static>(
+        setup: impl FnOnce() -> S + Send + 'static,
+        walk: impl FnOnce(&mut S) -> T + Send + 'static,
+    ) -> T {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+        let (ready, set_up) = channel();
+        let (done, ended) = channel();
+        let thread = std::thread::spawn(move || {
+            let mut state = setup();
+            let _ = ready.send(());
+            let _ = done.send(walk(&mut state));
+        });
+        // a panic in `setup` or `walk` drops its sender: report it as is
+        let rethrow = |thread: std::thread::JoinHandle<()>| -> ! {
+            match thread.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => unreachable!("the thread sent its result"),
+            }
+        };
+        if set_up.recv().is_err() {
+            rethrow(thread);
+        }
+        match ended.recv_timeout(LIMIT) {
+            Ok(out) => match thread.join() {
+                Ok(()) => out,
+                Err(panic) => std::panic::resume_unwind(panic),
+            },
+            Err(RecvTimeoutError::Timeout) => panic!("the walk did not end within {LIMIT:?}"),
+            Err(RecvTimeoutError::Disconnected) => rethrow(thread),
+        }
+    }
+
     pub(crate) fn scene_with_two_objects() -> (World, Scene, usize, usize) {
         let lib = Arc::new(AvatarLibrary::load());
         let mut world = World::new(lib.clone());
@@ -3379,6 +3474,7 @@ pub(crate) mod tests {
             glow_pool: false,
             rez_glow: false,
             system: None,
+            layer: None,
             first_person_hidden: false,
         };
         for idx in [front, back] {
@@ -3792,6 +3888,102 @@ pub(crate) mod tests {
         assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, back);
         world.objects.get_mut(front).unwrap().render.blinn_phong_faces = 0;
         assert_eq!(scene.hud_pick(&world, cursor, true).unwrap().0, front);
+    }
+
+    /// LLToolDragAndDrop::dragOrDrop3D's pick on our HUDs: what is seen, and
+    /// the invisible faces of a prim with the special hover cursor.
+    #[test]
+    fn inventory_drops_pick_the_hud_seen_under_the_pointer() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let target = |world: &World, scene: &Scene| scene.hud_drop_pick(world, cursor).map(|(idx, _)| idx);
+        let (idx, point) = scene.hud_drop_pick(&world, cursor).unwrap();
+        assert_eq!(idx, front);
+        assert!((point - Vec3::new(0.5, 0.0, 0.0)).length() < 1e-5);
+        // The click action does not let the drop go behind.
+        for action in [crate::interaction::code::IGNORE, crate::interaction::code::DISABLED] {
+            world.objects.get_mut(front).unwrap().click_action = action;
+            assert_eq!(target(&world, &scene), Some(front), "click action {action}");
+        }
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+
+        // Holes of the texture let the drop through, an opaque material has none.
+        let texture = Uuid::from_u128(8888);
+        let texels = |scene: &mut Scene, alpha: u8| {
+            let mask = super::super::textures::PickMask::from_rgba(1, 1, &[255, 255, 255, alpha]).unwrap();
+            scene.textures.pick_masks.insert(texture, mask);
+        };
+        scene.gpu[front].faces[0].tex_id = texture;
+        scene.gpu[front].faces[0].pass = Pass::Blend;
+        texels(&mut scene, 0);
+        assert_eq!(target(&world, &scene), Some(back));
+        scene.gpu[front].faces[0].pbr_alpha = Some(0);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.gpu[front].faces[0].pbr_alpha = None;
+        texels(&mut scene, 255);
+        assert_eq!(target(&world, &scene), Some(front));
+
+        // A face at alpha 0, kept in the draw records or not.
+        let set_alpha = |world: &mut World, scene: &mut Scene, alpha: f32| {
+            Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].color[3] = alpha;
+            let draw = &mut scene.gpu[front].faces[0];
+            draw.te_alpha = alpha;
+            draw.pass = if alpha < 0.004 { Pass::Hidden } else { Pass::Blend };
+        };
+        set_alpha(&mut world, &mut scene, 1.0 / 255.0);
+        assert_eq!(target(&world, &scene), Some(front), "1/255 is not alpha 0");
+        set_alpha(&mut world, &mut scene, 0.0);
+        let drawn = scene.gpu[front].faces.clone();
+        Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap()).faces[0].texture = texture;
+        for faces in [drawn, Vec::new()] {
+            scene.gpu[front].faces = faces;
+            for (action, flags, expected) in [
+                (crate::interaction::code::NONE, 0, back),
+                (crate::interaction::code::SIT, 0, front),
+                (crate::interaction::code::NONE, crate::ui::context::flags::HANDLE_TOUCH, front),
+            ] {
+                let o = world.objects.get_mut(front).unwrap();
+                o.click_action = action;
+                o.update_flags = flags;
+                assert_eq!(target(&world, &scene), Some(expected), "invisible, {action}/{flags:#x}");
+            }
+            // The button's transparent texture is a hole too.
+            texels(&mut scene, 0);
+            assert_eq!(target(&world, &scene), Some(back));
+            texels(&mut scene, 255);
+        }
+        let te = Arc::make_mut(world.objects.get_mut(front).unwrap().te.as_mut().unwrap());
+        te.faces[0].texture = aurora_prim::te::TRANSPARENT_TEXTURE;
+        assert_eq!(target(&world, &scene), Some(back), "the transparent texture");
+        // Highlight transparent: every face counts.
+        scene.debug_alpha = Some(false);
+        assert_eq!(target(&world, &scene), Some(front));
+        scene.debug_alpha = None;
+
+        // Another resident's HUD, and ours while they are hidden.
+        scene.gpu[back].owner_avatar = None;
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        assert_eq!(target(&world, &scene), None);
+        scene.gpu[back].owner_avatar = Some(own);
+        scene.build_huds(&world, [1280, 720], false, |_| None);
+        assert_eq!(target(&world, &scene), None);
     }
 
     /// Ordinary HUD hover (no media focus) and HUD presses pick the same
@@ -5397,5 +5589,18 @@ pub(crate) mod tests {
             Some(front),
             "hidden faces included"
         );
+    }
+
+    #[test]
+    fn ground_march_behind_a_far_avatar_face_ends() {
+        // #5021: at these depths `t + 1.0 == t` in f32, while the avatar
+        // branch's limit (drawn.rs, `(at + 0.1).next_up()`) stays above `t`
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        for at in [16_777_216.0_f32, 1.0e9, f32::MAX / 2.0] {
+            let found = walk_ends(scene_with_two_objects, move |(world, scene, _, _)| {
+                scene.point_behind_rigged(world, ray, at, (at + 0.1).next_up(), None, None)
+            });
+            assert_eq!(found, None, "face at {at} m");
+        }
     }
 }
