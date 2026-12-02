@@ -3442,10 +3442,19 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // each one's own facing fell either side of it, the snow lying triangle
     // by triangle in a saw
     var facing = n.z;
+    // (and lit by it where the facing given turns away from it: seen from
+    // below at a grazing angle, a hillside's facing was turned to face the
+    // camera, downward, and the snow on it was lit from under, black)
+    var up_n = n;
+    var lit_n = lit;
     let terrain = rain_terrain(lies_at.xy);
     if (terrain > -1e8 && abs(lies_at.z - terrain) < 0.1 + max(rain_terrain_bend(lies_at.xy, terrain), 0.0)) {
         let tn = rain_terrain_normal(lies_at.xy);
-        if (tn.z > 0.0) { facing = tn.z; }
+        if (tn.z > 0.0) {
+            facing = tn.z;
+            if (dot(n, tn) < 0.5) { up_n = tn; }
+            if (dot(lit, tn) < 0.5) { lit_n = tn; }
+        }
     }
     let slope = smoothstep(0.55, 0.85, facing);
     let lying = depth * slope;
@@ -3457,7 +3466,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let packed = u32(frame.snow_cover.w + 0.5);
     let slot = packed % 4096u;
     let color_slot = packed / 4096u;
-    var sn = lit;
+    var sn = lit_n;
     var height = 0.5;
     let along = max(abs(dot(normalize(cam - world), n)), 0.08);
     let footprint = dist * 1.15 * frame.screen.w / along;
@@ -3475,7 +3484,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         let tn = t.xyz * 2.0 - vec3<f32>(1.0);
         height = t.w;
         // its bumps over the surface's own facing (the snow lies level-ish)
-        sn = normalize(n + vec3<f32>(tn.xy * 0.7, 0.0));
+        sn = normalize(up_n + vec3<f32>(tn.xy * 0.7, 0.0));
     }
     // a fine powder over the lumps, close by (a granular, loose surface
     // rather than a smooth sculpted one, fresh snow), gone before its tile
@@ -3514,7 +3523,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     cover *= 1.0 - smoothstep(far * 0.8, far, dist);
     if (cover <= 0.002) { return vec4<f32>(0.0); }
     let view = normalize(cam - world);
-    let shade = shadow_factor(world, n, dist);
+    let shade = shadow_factor(world, up_n, dist);
     // with the shadow intensity, for what is lit outside the classic sky's
     // sun (`ll_classic_diffuse` lifts its own, in `classic_shadowed`)
     let lifted = shadow_lift(shade);
