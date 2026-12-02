@@ -3383,6 +3383,14 @@ const SNOW_GRAIN_TILE: f32 = 0.21;
 // more: inside a trench), set by `fs_snow_mesh` for `snow_cover_lit`.
 var<private> snow_sunk: f32 = 0.0;
 
+// Where deep snow's fine detail (the powder's grain, the glints' cells) is
+// read: its top's own place (`fs_snow_mesh`), not the point the march met,
+// which wanders a few millimetres from pixel to pixel (one jittered step
+// each) and drew the fine grain in streaks along every print. Unset: the
+// point shaded.
+var<private> snow_detail_xy: vec2<f32> = vec2<f32>(0.0);
+var<private> snow_detail_set: bool = false;
+
 // Deep snow (experimental, frame.snow_cover.z bit 4).
 fn snow_deep() -> bool {
     return (u32(frame.snow_cover.z + 0.5) & 4u) != 0u;
@@ -3412,6 +3420,16 @@ fn snow_surface(xy: vec2<f32>, lying: f32, slot: u32, lod: f32) -> f32 {
 // first as a patchy dusting (the noise: grass tips, the high spots), then
 // a white blanket; lit by the sky, the sun (with its shadows) and the
 // lamps, a few glints toward the sun. `n`: the smooth facing.
+// Fresh snow's soft pillows at `xy` (0 a crease, 1 a mound's top): rounded
+// mounds about 40 cm across, a smaller lump on them, their tops round and
+// their creases tight (1 - (1 - n)^2), as fresh powder settles. Deep snow
+// stands in them (`vs_snow_mesh`), the flat snow is shaded by them
+// (`snow_cover_lit`), the same shapes.
+fn snow_pillow(xy: vec2<f32>) -> f32 {
+    let n = (snow_noise(xy * 2.5) * 0.7 + snow_noise(xy * 5.3 + vec2<f32>(3.1, 7.7)) * 0.3);
+    return 1.0 - (1.0 - n) * (1.0 - n);
+}
+
 fn snow_cover(clip: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return snow_cover_lit(clip, world, world, n, n);
 }
@@ -3492,19 +3510,19 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         sn = normalize(up_n + vec3<f32>(tn.xy * 0.35, 0.0));
         // soft rolls over the whole field, about half a metre across, as
         // fresh snow lies (a snowfield, not a flat textured sheet)
-        let k = 1.9;
-        let r0 = snow_noise(xy * k) + 0.5 * snow_noise(xy * k * 2.2 + vec2<f32>(3.1, 7.7));
-        let rx = snow_noise((xy + vec2<f32>(0.04, 0.0)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.04, 0.0)) * k * 2.2 + vec2<f32>(3.1, 7.7));
-        let ry = snow_noise((xy + vec2<f32>(0.0, 0.04)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.0, 0.04)) * k * 2.2 + vec2<f32>(3.1, 7.7));
-        let roll = vec2<f32>(rx - r0, ry - r0) / 0.04 * 0.06 * (1.0 - smoothstep(25.0, 50.0, dist));
+        let r0 = snow_pillow(xy);
+        let rx = snow_pillow(xy + vec2<f32>(0.03, 0.0));
+        let ry = snow_pillow(xy + vec2<f32>(0.0, 0.03));
+        let roll = vec2<f32>(rx - r0, ry - r0) / 0.03 * 0.05 * (1.0 - smoothstep(25.0, 50.0, dist));
         sn = normalize(sn - vec3<f32>(roll, 0.0));
-        trough = clamp((0.75 - r0) * 1.6, 0.0, 1.0) * (1.0 - smoothstep(25.0, 50.0, dist));
+        trough = clamp((0.8 - r0) * 1.5, 0.0, 1.0) * (1.0 - smoothstep(25.0, 50.0, dist));
     }
     // a fine powder over the lumps, close by (a granular, loose surface
     // rather than a smooth sculpted one, fresh snow), gone before its tile
     // would repeat into a pattern
     if (slot > 0u && dist < 9.0) {
-        let turned = vec2<f32>(xy.x * 0.8 - xy.y * 0.6, xy.x * 0.6 + xy.y * 0.8);
+        let gxy = select(xy, snow_detail_xy, snow_detail_set);
+        let turned = vec2<f32>(gxy.x * 0.8 - gxy.y * 0.6, gxy.x * 0.6 + gxy.y * 0.8);
         let grain_lod = max(log2(footprint / (SNOW_GRAIN_TILE / 512.0)), 0.0);
         let near = (1.0 - smoothstep(3.0, 9.0, dist)) * (1.0 - smoothstep(5.0, 7.5, grain_lod));
         if (near > 0.0) {
@@ -3548,7 +3566,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // somewhere in its cell of 1.7 cm (the whole cell lit drew bright
     // squares up close), no smaller than a pixel and as much light whatever
     // its size (far off: a faint shimmer, not a flicker)
-    let cells = xy * 60.0;
+    let cells = select(xy, snow_detail_xy, snow_detail_set) * 60.0;
     let cell = floor(cells);
     let hash = rain_hash(bitcast<u32>(i32(cell.x)) * 2654435761u ^ bitcast<u32>(i32(cell.y)));
     let g = rain_rand(hash);
@@ -3576,7 +3594,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // (and between the soft rolls a little shaded, the sky reaching less of
     // it: what shows their shape under an overcast sky, where a facing
     // alone barely does)
-    let cavity = (0.93 + 0.07 * height) * (1.0 - 0.08 * trough) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
+    let cavity = (0.93 + 0.07 * height) * (1.0 - 0.16 * trough) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
     // Snow 004's colour (nearly white, a little blue in the hollows) and
     // roughness: the colour against its mean (about 0.93), so the snow
     // keeps its brightness and only varies; the smoother patches a soft
@@ -3627,6 +3645,11 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         let wrap = smoothstep(-0.4, 0.0, nl) * (1.0 - smoothstep(0.0, 0.25, nl)) * 0.5;
         let rim = pow(max(dot(-view, l), 0.0), 4.0) * pow(1.0 - max(dot(sn, view), 0.0), 2.0);
         through = base * blue * sunlit * lifted * (wrap * 0.6 + rim * 0.35);
+        // and seen edge on, powder brighter, sun or not (light scattered
+        // forward through its loose top): the soft white sheen along every
+        // mound's flank, what makes it read as fluffy under cloud
+        let edge_on = pow(1.0 - max(dot(sn, view), 0.0), 4.0);
+        through += base * vec3<f32>(0.92, 0.96, 1.0) * edge_on * 0.12 * (0.35 + 0.65 * max(max(sunlit.r, sunlit.g), sunlit.b));
     }
     var color: vec3<f32>;
     if (is_classic_sky()) {
@@ -4824,18 +4847,28 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             if (kk < keep) { keep = kk; fall = sh.y * fails; fall_dir = normalize(around[k]); }
         }
     }
-    // fresh snow lies in soft billows, not dead flat (a couple of
-    // centimetres over about a metre), none at an edge
+    // fresh snow lies in soft pillows (`snow_pillow`: mounds about 40 cm
+    // across, up to 6 cm), none at an edge; and where a foot or a body
+    // pressed it, the snow pushed aside stands in a soft lip round the
+    // print's rim (a third of the snow's depth), as a trail through
+    // powder leaves a low bank on either side
     var billow = 0.0;
     var billow_slope = vec2<f32>(0.0);
     if (c.y > 0.0) {
-        let k = 1.3;
-        let amp = min(c.y * 0.12, 0.025) * keep;
-        let b0 = snow_noise(xy * k) + 0.5 * snow_noise(xy * k * 2.3 + vec2<f32>(7.1, 3.7));
-        let bx = snow_noise((xy + vec2<f32>(0.05, 0.0)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.05, 0.0)) * k * 2.3 + vec2<f32>(7.1, 3.7));
-        let by = snow_noise((xy + vec2<f32>(0.0, 0.05)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.0, 0.05)) * k * 2.3 + vec2<f32>(7.1, 3.7));
-        billow = (b0 - 0.75) * amp;
-        billow_slope = vec2<f32>(bx - b0, by - b0) / 0.05 * amp;
+        let amp = min(c.y * 0.3, 0.06) * keep;
+        let b0 = snow_pillow(xy);
+        let bx = snow_pillow(xy + vec2<f32>(0.03, 0.0));
+        let by = snow_pillow(xy + vec2<f32>(0.0, 0.03));
+        billow = (b0 - 0.8) * amp;
+        billow_slope = vec2<f32>(bx - b0, by - b0) / 0.03 * amp;
+        if (frame.snow_trail.z > 0.0) {
+            let p = snow_print_at(xy);
+            let rim = smoothstep(0.0, 0.12, p) * (1.0 - smoothstep(0.12, 0.4, p));
+            // (where the grid's cells are fine enough to draw it: out from
+            // my avatar, cells of 8 cm and more caught a print's rim at
+            // some vertices and not others, and the prints stood in spikes)
+            billow += c.y * keep * 0.35 * rim * (1.0 - smoothstep(0.045, 0.085, span));
+        }
     }
     // the facing, from the neighbours a cell away
     var h: array<f32, 4>;
@@ -5036,7 +5069,12 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the feet standing in them show
     let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy);
     // (how deep into a trench: its blue floor and walls)
-    snow_sunk = clamp((in.world.z - at.z) / 0.3, 0.0, 1.0);
+    // (from the print's own depth there, smooth: the march's point, one
+    // jittered step a pixel, shaded each pixel its own, in feathery
+    // streaks along every print's walls)
+    snow_sunk = clamp(snow_pressed(at.xy).x * (in.world.z - 0.008 - in.base) / 0.3, 0.0, 1.0);
+    snow_detail_xy = in.world.xy;
+    snow_detail_set = true;
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
     // (judged on the ground under the point met, carried along the
