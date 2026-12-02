@@ -277,6 +277,9 @@ pub struct Recompile {
     pub objects: Vec<Object>,
     /// Objects to list again (`Listing::Stale`), taken by the app.
     pub relist: Vec<(Uuid, String)>,
+    /// Saves sent for scripts of objects taken out since: the object and
+    /// the script, to log their answer.
+    let_go: HashMap<Uuid, (String, String)>,
     next_id: u64,
     settings: ScriptSettings,
     environment: Environment,
@@ -294,6 +297,7 @@ impl Recompile {
             rows: Vec::new(),
             objects: Vec::new(),
             relist: Vec::new(),
+            let_go: HashMap::new(),
             next_id: 0,
             settings,
             environment: Environment { agent, agent_name },
@@ -368,6 +372,27 @@ impl Recompile {
     /// way is let go: a save already sent is done all the same, and its
     /// answer is no longer the queue's.
     pub fn remove_object(&mut self, id: Uuid) {
+        let object = self.objects.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+        let untouched = self.object_rows(id).filter(|(_, r)| r.outcome.is_none()).count();
+        match self.current.as_ref().filter(|c| self.rows[c.row].target.object == id) {
+            Some(c) => {
+                let script = self.rows[c.row].script.clone();
+                if let Stage::Saving(request) = c.stage {
+                    log::info!(
+                        "recompile: \"{object}\" taken out while \"{script}\" was compiling: its save was sent, its answer is logged when it comes; {} other script(s) not started",
+                        untouched - 1
+                    );
+                    self.let_go.insert(request, (object, script));
+                } else {
+                    log::info!(
+                        "recompile: \"{object}\" taken out while \"{script}\" was at {:?}: nothing was sent for it, it is unchanged; {} other script(s) not started",
+                        self.step_of(c.row),
+                        untouched - 1
+                    );
+                }
+            }
+            None => log::info!("recompile: \"{object}\" taken out; {untouched} script(s) not started"),
+        }
         self.drop_rows(id);
         self.objects.retain(|o| o.id != id);
     }
@@ -474,6 +499,7 @@ impl Recompile {
     /// save), whose answer comes back here and not to the editors.
     pub fn owns(&self, request: Uuid) -> bool {
         self.includes.contains_key(&request)
+            || self.let_go.contains_key(&request)
             || self.current.as_ref().is_some_and(|c| match c.stage {
                 Stage::Experiences(r) | Stage::Loading(r) | Stage::Saving(r) => r == request,
                 Stage::Running | Stage::Processing(_) => false,
@@ -707,6 +733,20 @@ impl Recompile {
 
     /// The save's answer: compiled, or the compiler's errors.
     pub fn saved(&mut self, request: Uuid, result: &Result<ScriptSaved, String>) -> bool {
+        // a script of an object taken out while it compiled
+        if let Some((object, script)) = self.let_go.remove(&request) {
+            match result {
+                Ok(saved) if saved.compiled => {
+                    log::info!("recompile: \"{script}\" of \"{object}\", taken out while compiling: compiled")
+                }
+                Ok(saved) => log::warn!(
+                    "recompile: \"{script}\" of \"{object}\", taken out while compiling: failed: {}",
+                    saved.errors.iter().map(|e| e.trim_end()).collect::<Vec<_>>().join(" | ")
+                ),
+                Err(reason) => log::warn!("recompile: \"{script}\" of \"{object}\", taken out while compiling: not saved: {reason}"),
+            }
+            return true;
+        }
         let Some(current) = self.current.as_ref() else { return false };
         if !matches!(current.stage, Stage::Saving(r) if r == request) {
             return false;
@@ -1033,6 +1073,29 @@ mod tests {
         q.listed(door, vec![]);
         q.poll(now, |_| None);
         assert_eq!(q.rows[0].outcome, Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into())));
+    }
+
+    #[test]
+    fn a_save_sent_for_an_object_taken_out_is_still_answered() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        q.loaded(request, Ok("x".into()), now);
+        let [Need::Save { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        q.remove_object(door);
+        // the answer is still the queue's (logged, not given to an editor)
+        assert!(q.owns(request));
+        assert!(q.saved(request, &saved(false, &["(1, 1) : ERROR : Syntax error"])));
+        assert!(!q.owns(request) && !q.saved(request, &saved(true, &[])), "once");
+        assert!(q.finished());
     }
 
     #[test]
