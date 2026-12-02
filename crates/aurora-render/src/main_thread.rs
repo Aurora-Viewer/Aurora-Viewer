@@ -402,12 +402,23 @@ pub struct Renderer {
 }
 
 /// Whether a device Virtual Desktop's runtime made is kept for the rest of
-/// the process: lost, or its render thread left behind in the driver, which
-/// a lost device is about to follow, or ended by a panic, which may come from
-/// a loss not yet reported (`render_thread::Host`'s drop).
+/// the process, and the log line that says why: lost; its render thread left
+/// behind in the driver, which a lost device is about to follow, or ended by
+/// a panic, which may come from a loss not yet reported (`render_thread::Host`'s
+/// drop); or a panic unwinding through the renderer's drop or its start, which
+/// may come from such a loss too (wgpu's queue on its last wait), the process
+/// ending by it in any case. None: it is let go of.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn keeps_runtime_device(lost: bool, thread_unsure: bool) -> bool {
-    lost || thread_unsure
+fn keeps_runtime_device(lost: bool, thread_unsure: bool, panicking: bool) -> Option<&'static str> {
+    if lost {
+        Some("GPU device lost: the device Virtual Desktop's runtime made is left to the process")
+    } else if thread_unsure {
+        Some("render thread left behind or ended by a panic: the device Virtual Desktop's runtime made is left to the process")
+    } else if panicking {
+        Some("a panic is unwinding the renderer: the device Virtual Desktop's runtime made is left to the process")
+    } else {
+        None
+    }
 }
 
 /// A device made by Virtual Desktop's OpenXR runtime (VDXR), with its Vulkan
@@ -447,14 +458,14 @@ impl RuntimeDevice {
         })
     }
 
-    /// The renderer, or its start, ends: kept if the device is lost, or
-    /// its render thread was left behind or ended by a panic; otherwise these
-    /// references just go.
+    /// The renderer, or its start, ends: kept if the device is lost, its
+    /// render thread was left behind or ended by a panic, or a panic is
+    /// unwinding (`keeps_runtime_device`); otherwise these references just go.
     fn release(self, thread_unsure: bool) {
-        if !keeps_runtime_device(self.lost.get(), thread_unsure) {
+        let Some(why) = keeps_runtime_device(self.lost.get(), thread_unsure, std::thread::panicking()) else {
             return;
-        }
-        log::warn!("GPU device lost: the device Virtual Desktop's runtime made is left to the process");
+        };
+        log::warn!("{why}");
         std::mem::forget(self.device);
         std::mem::forget(self.instance);
         std::mem::forget(self.xr);
@@ -462,8 +473,8 @@ impl RuntimeDevice {
 }
 
 /// `Renderer::new`'s hold on a device of Virtual Desktop's runtime: a start
-/// that fails on a device already marked lost keeps it as the renderer's drop
-/// would. Taken by the renderer once made.
+/// that fails on a device already marked lost, or by a panic, keeps it as the
+/// renderer's drop would. Taken by the renderer once made.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 struct StartHold(Option<RuntimeDevice>);
 
@@ -476,20 +487,40 @@ impl Drop for StartHold {
     }
 }
 
+/// The renderer's drop: once its host is dropped, keeps or lets go of a
+/// device of Virtual Desktop's runtime, after a panic out of that drop too,
+/// which would otherwise destroy it with the renderer's other fields.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+struct AfterHost {
+    runtime: Option<RuntimeDevice>,
+    watch: Option<crate::render_thread::Leave>,
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+impl Drop for AfterHost {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.release(self.watch.as_ref().is_some_and(|w| w.left_behind() || w.panicked()));
+        }
+    }
+}
+
 impl Drop for Renderer {
     /// The render thread leaves first (`Host`'s drop); then a device made
     /// by Virtual Desktop's runtime is kept if lost (`RuntimeDevice`).
     fn drop(&mut self) {
         let watch = self.host.leave_watch();
+        // dropped after the host, or while a panic out of its drop unwinds
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let _after_host = AfterHost {
+            runtime: self.runtime_device.take(),
+            watch,
+        };
+        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+        let _ = watch;
         // SAFETY: taken once, here, and never used again: the renderer is
         // being dropped, and no other field's drop reads the host.
         drop(unsafe { std::mem::ManuallyDrop::take(&mut self.host) });
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some(runtime) = self.runtime_device.take() {
-            runtime.release(watch.is_some_and(|w| w.left_behind() || w.panicked()));
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-        let _ = watch;
     }
 }
 
@@ -2839,16 +2870,20 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 mod tests {
     use super::*;
 
-    /// A device of Virtual Desktop's runtime is kept once lost, or once its
-    /// render thread was left behind in the driver or ended by a panic; a
-    /// renderer closed normally lets it go (#5440).
+    /// A device of Virtual Desktop's runtime is kept once lost, once its
+    /// render thread was left behind in the driver or ended by a panic, or
+    /// while a panic unwinds; a renderer closed normally lets it go (#5440).
+    /// Only a lost device's line says it was lost: the crash report files
+    /// a log naming one under "GPU device lost".
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     #[test]
     fn a_runtime_device_is_kept_when_lost_or_left_behind() {
-        assert!(keeps_runtime_device(true, false));
-        assert!(keeps_runtime_device(false, true));
-        assert!(keeps_runtime_device(true, true));
-        assert!(!keeps_runtime_device(false, false));
+        assert!(keeps_runtime_device(false, false, false).is_none());
+        for (lost, thread_unsure, panicking) in [(true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+            let why = keeps_runtime_device(lost, thread_unsure, panicking).expect("kept");
+            assert!(why.ends_with("the device Virtual Desktop's runtime made is left to the process"));
+            assert_eq!(why.to_lowercase().contains("device lost"), lost, "{why}");
+        }
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
