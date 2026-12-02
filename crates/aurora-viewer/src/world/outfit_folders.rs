@@ -7,6 +7,9 @@
 //   newview/llwearableitemslist.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -414,17 +417,20 @@ fn fits(inv: &Inventory, id: Uuid, level: usize, read: bool) -> bool {
 /// applies it to a plain folder already in My Outfits, which it then moves
 /// as it is: no folder in it, and 1 to WearFolderLimit items, each one
 /// can_move_to_outfit takes (wearables, objects, attachments, gestures,
-/// textures and snapshots, read from the item itself, a link included, and
-/// no coalesced object). Old-style outfits and small groups of wearables.
-fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
+/// textures and snapshots, and no coalesced object). A link is read as what
+/// it points to, a broken one as itself
+/// (LLViewerInventoryItem::getInventoryType and getFlags). Old-style
+/// outfits and small groups of wearables.
+pub fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
     inv.folders.get(&id).is_some_and(|f| {
         f.info.type_default == FT_NONE
             && !f.library
             && f.children.is_empty()
             && (1..=super::outfit_paste::WEAR_FOLDER_LIMIT).contains(&f.items.len())
             && f.items.iter().all(|item| {
-                inv.items
-                    .get(item)
+                let target = actions::original(inv, *item).and_then(|o| inv.items.get(&o));
+                target
+                    .or_else(|| inv.items.get(item))
                     .is_some_and(|it| matches!(it.inv_type, 0 | 6 | 15 | 17 | 18 | 20) && !super::appearance::coalesced(it))
             })
             && container(inv, f.info.parent)
@@ -439,9 +445,11 @@ fn moves_as_outfit(inv: &Inventory, id: Uuid) -> bool {
 /// stays where it is, as in Firestorm.
 ///
 /// Aurora difference: an outfit moves whatever it holds, where Firestorm's
-/// drag refuses one with a folder or more than WearFolderLimit items in
-/// it: Aurora lists an outfit's folders (`contents_folders`), and refusing
-/// would strand such an outfit where it is.
+/// drag refuses one with a folder, more than WearFolderLimit items, or an
+/// item can_move_to_outfit refuses (a notecard, a landmark, a folder link,
+/// a coalesced object): Aurora lists an outfit's folders
+/// (`contents_folders`), and refusing would strand such an outfit where it
+/// is.
 pub fn movable(inv: &Inventory, id: Uuid) -> bool {
     in_my_outfits(inv, id) || (is_group(inv, id) && group_fits(inv, id)) || moves_as_outfit(inv, id)
 }
@@ -1122,6 +1130,36 @@ mod tests {
         assert!(few.folders[&spring].items.contains(&id(790)));
         assert!(is_group(&few, spring) && !group_fits(&few, spring));
         assert!(can_move(&few, spring, club));
+        // a cut and paste moves it the same way (Firestorm's paste makes a
+        // new outfit of it, as of a cut outfit)
+        assert!(paste_moves(&few, spring, club));
+        // a link is read as what it points to: one to a coalesced object
+        // is refused, as can_move_to_outfit refuses the object
+        let mut linked = demo();
+        let object = |n: u128, flags: u32, parent: Uuid| aurora_net::inventory::InvItem {
+            id: id(n),
+            parent,
+            name: format!("object {n}"),
+            asset_type: 6,
+            inv_type: 6,
+            flags,
+            ..Default::default()
+        };
+        let link = |n: u128, to: u128| aurora_net::inventory::InvItem {
+            id: id(n),
+            parent: spring,
+            name: format!("link {n}"),
+            asset_type: 24,
+            inv_type: 6,
+            asset_id: id(to),
+            ..Default::default()
+        };
+        let coalesced = crate::ui::inventory::OBJECT_HAS_MULTIPLE_ITEMS;
+        linked.add_items(vec![object(791, 0, club), object(792, coalesced, club), link(793, 791)]);
+        assert!(linked.folders[&spring].items.contains(&id(793)));
+        assert!(can_move(&linked, spring, id(742)), "a link to an object");
+        linked.add_items(vec![link(794, 792)]);
+        assert!(!can_move(&linked, spring, id(742)), "a link to a coalesced object");
         // a notecard is not something an outfit holds
         let mut note = demo();
         add_item(&mut note, 790, spring, 7);
@@ -1131,6 +1169,7 @@ mod tests {
         let mut old_style = demo();
         old_style.folders.get_mut(&spring).expect("Spring").items.extend(&wearables[..4]);
         assert!(!is_group(&old_style, spring) && can_move(&old_style, spring, club));
+        assert!(paste_moves(&old_style, spring, club));
 
         // an old-style outfit below a group is not a group
         let mut old = demo();

@@ -27,8 +27,10 @@
 //!   its layer or point (wearItemOnAvatar with replace).
 //! - Into My Outfits or one of its groups: a folder of wearables becomes a
 //!   new outfit linking its items; a folder of folders comes as a group; a
-//!   cut outfit or group moves there (the Legacy Viewer makes a new outfit
-//!   of a cut outfit too, and leaves the old one).
+//!   cut outfit or group moves there, and so does a cut folder of My
+//!   Outfits that a drag moves as it is (`outfit_folders::moves_as_outfit`;
+//!   Firestorm makes a new outfit of a cut outfit too, and leaves the old
+//!   one).
 
 use super::appearance::{FT_MY_OUTFITS, FT_OUTFIT, coalesced, cof, folder_links};
 use super::inventory::{Inventory, actions};
@@ -231,7 +233,10 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
         } else {
             outfit_folders::group_fits_read(inv, id)
         };
-        if movable && (outfit_folder(inv, id) || group) {
+        // A cut folder that a drag would move as it is (an old-style outfit,
+        // a few wearables) moves too, where Firestorm's paste makes a new
+        // outfit of it and leaves it, as it does of a cut outfit.
+        if movable && (outfit_folder(inv, id) || group || outfit_folders::moves_as_outfit(inv, id)) {
             if f.info.parent != to {
                 change.operations.push(Operation::Patch {
                     id,

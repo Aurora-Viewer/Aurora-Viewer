@@ -15626,6 +15626,7 @@ ui-appearance-folders-delete-confirm = { $count ->
    *[other] フォルダ「{ $name }」とその{ $count }件のアウトフィットをゴミ箱に移動してもよろしいですか？
     }
 ui-appearance-folders-holds-current = このフォルダには着用中のアウトフィットが入っています。
+ui-appearance-folders-cannot-move = 移動できるのは、アウトフィットとフォルダだけを含み、その数が255以下で、4階層以内のフォルダのみです。
 ui-appearance-folders-move = フォルダに移動
 ui-appearance-folders-other = その他のアウトフィット
 ui-appearance-folders-empty = 空のフォルダ
