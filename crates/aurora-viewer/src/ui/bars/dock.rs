@@ -136,7 +136,20 @@ pub fn geometry_styled(
     // centred-gap probe only: 0 when a lone "+N" should shove instead
     centred_gap: impl Fn(f32, f32, f32) -> f32,
 ) -> Geometry {
-    geometry_fixed(screen, chat_width, style, natural, thumbs, centred_gap, &[], &[], false, &[], true, None)
+    geometry_fixed(
+        screen,
+        chat_width,
+        style,
+        natural,
+        thumbs,
+        centred_gap,
+        &[],
+        &[],
+        false,
+        &[],
+        true,
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -256,8 +269,7 @@ fn geometry_fixed(
             // separator goes through align_blocks / distribute instead, so
             // capping the strip would only hide faces without keeping the
             // dock put.
-            let screen_centred =
-                style.align == Align::Center && !sizing::any_aligned(scopes) && !stretch.iter().any(|flag| *flag);
+            let screen_centred = style.align == Align::Center && !sizing::any_aligned(scopes) && !stretch.iter().any(|flag| *flag);
             let thumbs_w = if screen_centred {
                 let centred = (left + ((right - left - width) / 2.0).round()).max(start);
                 let gap = (centred - start - AFTER_CHAT).max(0.0);
@@ -968,7 +980,10 @@ mod tests {
     #[test]
     fn thumbnails_after_the_chat_block_do_not_move_the_dock() {
         let screen = screen(1920.0);
-        let scopes = [sizing::test_block(0..1, Some(Align::Start)), sizing::test_block(2..5, Some(Align::Center))];
+        let scopes = [
+            sizing::test_block(0..1, Some(Align::Start)),
+            sizing::test_block(2..5, Some(Align::Center)),
+        ];
         let layout = |thumbs: f32, after: Option<usize>| {
             geometry_fixed(
                 screen,
