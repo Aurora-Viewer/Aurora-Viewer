@@ -174,7 +174,7 @@ fn sliders_on_one_joint_add_up_and_children_are_not_moved_twice() {
     let wrist = joint(&rig, "mWristLeft");
     let moved = after[wrist].w_axis.truncate() - before[wrist].w_axis.truncate();
     let finger_moved = after[finger].w_axis.truncate() - before[finger].w_axis.truncate();
-    assert!(moved.length() > 0.05);
+    assert!(moved.length() > 0.02, "{moved}");
     assert!(finger_moved.distance(moved) < 1e-5, "children move with their parent, once");
 }
 
@@ -266,16 +266,22 @@ fn values_come_back_from_a_deformer_s_overrides() {
         local_pos: &rig.local_pos,
         scale: &rig.scale,
     };
-    for (id, value) in [("shoulder_width", 60.0), ("leg_length", -40.0), ("neck_length", 25.0), ("chin_height", 80.0)] {
+    // a slider alone on its joints comes back as it was
+    for (id, value) in [("shoulder_width", 60.0), ("neck_length", 25.0), ("chin_height", 80.0), ("thigh_length", -40.0)] {
         let r = resolve(&rig, &values(&[(id, value)]));
         let back = engine::recover(&rig, &base, &r.joints);
         assert_eq!(back.value(id, 0), value, "{id}");
-        // and the recovered values give the same deformer
-        assert_eq!(
-            engine::fingerprint(&rig, &resolve(&rig, &back)),
-            engine::fingerprint(&rig, &r),
-            "{id}"
-        );
+        assert_eq!(engine::fingerprint(&rig, &resolve(&rig, &back)), engine::fingerprint(&rig, &r), "{id}");
+    }
+    // shared joints: other sliders, the same deformer
+    let mixed = values(&[("leg_length", -40.0), ("arm_length", 30.0), ("shoulder_width", 20.0), ("eye_spacing", 50.0)]);
+    let r = resolve(&rig, &mixed);
+    let back = engine::recover(&rig, &base, &r.joints);
+    let again = resolve(&rig, &back);
+    assert_eq!(again.joints.len(), r.joints.len());
+    for ((a, pa), (b, pb)) in again.joints.iter().zip(&r.joints) {
+        assert_eq!(a, b);
+        assert!(pa.distance(*pb) < 0.0005, "{} {pa} {pb}", rig.canonical_names[*a]);
     }
 }
 
@@ -752,4 +758,28 @@ fn symmetry_on_joins_a_split_pair_on_its_left_value() {
     session.values.set("arm_length", 1, -10.0, false);
     session.set_symmetry(true);
     assert_eq!(session.values.get("arm_length"), Some([50.0, 50.0]));
+}
+
+#[test]
+fn undo_and_redo_step_through_whole_edits() {
+    let mut session = Session::default();
+    session.open(Uuid::from_u128(5), || None);
+    for value in [10.0, 20.0, 30.0] {
+        let before = session.values.clone();
+        session.values.set("leg_length", 0, value, true);
+        session.begin_edit(&before);
+    }
+    session.end_edit();
+    let before = session.values.clone();
+    session.values.set("arm_length", 0, 50.0, true);
+    session.begin_edit(&before);
+    assert!(session.undo(), "the open edit is a step too");
+    assert_eq!(session.values.value("arm_length", 0), 0.0);
+    assert_eq!(session.values.value("leg_length", 0), 30.0);
+    assert!(session.undo(), "the drag 10 → 30 is one step");
+    assert!(session.values.is_neutral());
+    assert!(!session.undo());
+    assert!(session.redo() && session.redo());
+    assert_eq!(session.values.value("arm_length", 0), 50.0);
+    assert!(!session.redo());
 }

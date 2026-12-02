@@ -62,6 +62,10 @@ pub struct Session {
     pub pending: Option<(Uuid, Values, bool)>,
     /// A Save As name waiting for the deformer steps.
     pub save_as: Option<Option<String>>,
+    /// Undo / redo of the Advanced values, one step per drag or edit.
+    undo: Vec<Values>,
+    redo: Vec<Values>,
+    edit_base: Option<Values>,
     /// Frames into `AURORA_DEMO_DEFORM` (app/deform.rs).
     pub demo_step: u32,
     computed_key: u64,
@@ -113,6 +117,44 @@ impl Session {
         self.status = None;
         self.computed_key = 0;
         self.computed = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.edit_base = None;
+    }
+
+    /// A change of the values began from `before` (one undo step per edit).
+    pub fn begin_edit(&mut self, before: &Values) {
+        if self.edit_base.is_none() {
+            self.edit_base = Some(before.clone());
+        }
+    }
+
+    /// The edit ended (pointer released, field left): it becomes a step.
+    pub fn end_edit(&mut self) {
+        if let Some(before) = self.edit_base.take()
+            && before != self.values
+        {
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+
+    pub fn undo(&mut self) -> bool {
+        self.end_edit();
+        let Some(previous) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(&mut self.values, previous));
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.end_edit();
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(&mut self.values, next));
+        true
     }
 
     /// Closing without saving: the values of the last save come back.

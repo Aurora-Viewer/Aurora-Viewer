@@ -169,9 +169,15 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                 i.key_pressed(egui::Key::Escape),
             )
         });
-        let busy = st.draft.as_ref().is_some_and(|d| d.pending.is_some());
+        let busy = st.draft.as_ref().is_some_and(|d| d.pending.is_some()) || st.deform.saver.busy();
+        // on the Advanced tab, undo / redo step through its own values
+        let advanced = st.deform.advanced_tab && st.deform.active;
+        if advanced && modify && !busy && ((undo && st.deform.undo()) || (redo && st.deform.redo())) {
+            changed = true;
+        }
         if let Some((d, h)) = st.studio_parts()
             && !busy
+            && !advanced
         {
             if modify && undo && h.undo(d) {
                 changed = true;
@@ -1270,12 +1276,21 @@ fn action_bar(
     let busy = busy || st.deform.saver.busy();
     let save_allowed = modify && dirty && !busy;
     let h = Vec2::new(0.0, 32.0);
-    if widgets::icon_button_sized(ui, p, "arrow-back-up", aurora_i18n::tr!("shape-studio-undo"), can_undo, 32.0)
+    let advanced = st.deform.advanced_tab && st.deform.active;
+    let undo = widgets::icon_button_sized(ui, p, "arrow-back-up", aurora_i18n::tr!("shape-studio-undo"), can_undo || (advanced && modify && !busy), 32.0);
+    if undo && advanced && modify && !busy {
+        changed |= st.deform.undo();
+    } else if undo
+        && can_undo
         && let Some((d, hi)) = st.studio_parts()
     {
         changed |= hi.undo(d);
     }
-    if widgets::icon_button_sized(ui, p, "arrow-forward-up", aurora_i18n::tr!("shape-studio-redo"), can_redo, 32.0)
+    let redo = widgets::icon_button_sized(ui, p, "arrow-forward-up", aurora_i18n::tr!("shape-studio-redo"), can_redo || (advanced && modify && !busy), 32.0);
+    if redo && advanced && modify && !busy {
+        changed |= st.deform.redo();
+    } else if redo
+        && can_redo
         && let Some((d, hi)) = st.studio_parts()
     {
         changed |= hi.redo(d);

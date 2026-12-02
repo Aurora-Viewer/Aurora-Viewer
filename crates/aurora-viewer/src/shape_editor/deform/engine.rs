@@ -192,46 +192,44 @@ pub fn fingerprint(rig: &Rig, resolved: &Resolved) -> String {
 }
 
 /// Advanced values recovered from a deformer's overrides (a worn Aurora
-/// deformer on a PC without the local record): each joint's offset from the
-/// shape is projected on the first slider that moves that joint alone along
-/// that axis. Not exact when several sliders shared a joint; the overrides
-/// themselves, and so the look, stay exact.
+/// deformer on a PC without the local record). The most specific sliders
+/// (fewest joints) go first; each takes the least-squares share of what is
+/// left of the offsets over its joints, which is then taken away, so no
+/// offset is counted twice. When several sliders shared a joint the values
+/// may land on other sliders than were used, but they make the same
+/// deformer: the look stays exact.
 pub fn recover(rig: &Rig, base: &Base, overrides: &[(usize, Vec3)]) -> Values {
-    let mut values = Values::default();
-    let mut used = std::collections::HashSet::new();
-    for slider in catalog::SLIDERS {
-        let sides: &[(usize, bool)] = if slider.sided { &[(0, false), (1, true)] } else { &[(0, false)] };
-        for &(side, mirrored) in sides {
-            // a slider recovers only joints no earlier slider claimed
-            let Some(effect) = slider.effects.first() else { continue };
-            let name = if mirrored {
-                match catalog::mirror(effect.joint) {
-                    Some(n) => n,
-                    None => continue,
-                }
-            } else {
-                effect.joint.to_owned()
-            };
-            let Some(&joint) = rig.names.get(&name) else { continue };
-            let key = (joint, effect.axis);
-            if used.contains(&key) {
-                continue;
-            }
-            let Some((_, position)) = overrides.iter().find(|(j, _)| *j == joint) else { continue };
-            let mut one = Values::default();
-            one.set(slider.id, side, 100.0, false);
-            let unit = offsets(rig, base, &one)[joint];
-            let actual = *position - base.local_pos[joint];
-            if unit.length_squared() < 1e-12 {
-                continue;
-            }
-            let v = (actual.dot(unit) / unit.length_squared() * 100.0).clamp(-100.0, 100.0);
-            if v.abs() >= 0.5 {
-                values.set(slider.id, side, v.round(), false);
-                used.insert(key);
-            }
+    let mut residual = vec![Vec3::ZERO; rig.len()];
+    for (joint, position) in overrides {
+        if let Some(r) = residual.get_mut(*joint) {
+            *r = *position - base.local_pos.get(*joint).copied().unwrap_or(rig.local_pos[*joint]);
         }
     }
-    // a symmetric pair stays symmetric
+    let mut order: Vec<_> = catalog::SLIDERS.iter().collect();
+    order.sort_by_key(|s| s.effects.len());
+    let mut values = Values::default();
+    for slider in order {
+        let sides: &[usize] = if slider.sided { &[0, 1] } else { &[0] };
+        for &side in sides {
+            let mut one = Values::default();
+            one.set(slider.id, side, 100.0, false);
+            let unit = offsets(rig, base, &one);
+            let (dot, norm) = unit
+                .iter()
+                .zip(&residual)
+                .fold((0.0, 0.0), |(d, n), (u, r)| (d + u.dot(*r), n + u.length_squared()));
+            if norm < 1e-12 {
+                continue;
+            }
+            let v = (dot / norm * 100.0).clamp(-100.0, 100.0).round();
+            if v.abs() < 1.0 {
+                continue;
+            }
+            for (r, u) in residual.iter_mut().zip(&unit) {
+                *r -= *u * (v / 100.0);
+            }
+            values.set(slider.id, side, v, false);
+        }
+    }
     values
 }

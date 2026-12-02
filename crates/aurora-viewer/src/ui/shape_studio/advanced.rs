@@ -41,6 +41,19 @@ pub fn tabs(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat) -> bool {
 
 /// The Advanced sliders of `cat`. Returns true when a value changed.
 pub fn list(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: bool) -> bool {
+    let before = st.deform.values.clone();
+    let changed = list_inner(ui, p, st, cat, modify);
+    // one undo step per drag or field edit (Ctrl+Z / Ctrl+Y in the Studio)
+    if st.deform.values != before {
+        st.deform.begin_edit(&before);
+    }
+    if !ui.input(|i| i.pointer.any_down()) && !st.editing {
+        st.deform.end_edit();
+    }
+    changed
+}
+
+fn list_inner(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: bool) -> bool {
     let mut changed = false;
     let busy = st.deform.saver.busy() || st.draft.as_ref().is_some_and(|d| d.pending.is_some());
     let enabled = modify && !busy;
