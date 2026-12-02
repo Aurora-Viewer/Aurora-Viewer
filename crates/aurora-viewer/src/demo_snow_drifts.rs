@@ -7,7 +7,9 @@
 //! alone, with no walls under it: the ground under it stays bare.
 //! `AURORA_DEMO_SNOW_DRIFTS=above`: the camera high over the wall and the
 //! roof, looking down (with `AURORA_RAIN_DEBUG=snow`, the deeper the snow,
-//! the brighter its green).
+//! the brighter its green). `ridge`: from the south, looking up at the
+//! ridge (`ridge-high`: from as high as it, along it) (with `AURORA_DEMO_POS`, my avatar nearer or farther: deep snow's
+//! cells coarser with the distance).
 
 use super::*;
 
@@ -51,6 +53,20 @@ pub fn view(frame: u64) -> Option<(Vec3, Vec3)> {
     if std::env::var("AURORA_DEMO_SNOW_DRIFTS").is_ok_and(|v| v.trim() == "above") {
         let at = Vec3::new(131.0, 134.0, floor_at(131.0, 134.0));
         return Some((at + Vec3::new(0.0, -1.0, 11.0), at));
+    }
+    if std::env::var("AURORA_DEMO_SNOW_DRIFTS").is_ok_and(|v| v.trim() == "ridge") {
+        // from the south, a little under the ridge, looking up the south
+        // plane at it (with AURORA_DEMO_POS, my avatar nearer or farther:
+        // deep snow's cells there finer or coarser)
+        let (x, y) = RIDGE;
+        let at = Vec3::new(x, y, floor_at(x, y) + RIDGE_UP);
+        return Some((at + Vec3::new(-1.5, -4.5, -0.6), at));
+    }
+    if std::env::var("AURORA_DEMO_SNOW_DRIFTS").is_ok_and(|v| v.trim() == "ridge-high") {
+        // the same, from as high as the ridge, along it
+        let (x, y) = RIDGE;
+        let at = Vec3::new(x, y, floor_at(x, y) + RIDGE_UP);
+        return Some((at + Vec3::new(-5.0, -2.0, 0.3), at + Vec3::new(1.0, 0.0, 0.0)));
     }
     let at = Vec3::new(131.0, 133.5, floor_at(131.0, 133.5) + 0.5);
     Some((at + Vec3::new(5.0, -7.0, 2.5), at))

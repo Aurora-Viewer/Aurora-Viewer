@@ -4512,7 +4512,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // sinks into the ground there, its height with it, rather than end in
     // a slab cut along its triangles (teeth, and slivers along their edges)
     let ground = snow_mesh_ground(xy);
-    let fade = edge * smoothstep(0.55, 0.85, ground.z);
+    // Deep, it stands only to about 30° (gone by 32°): on a steeper roof the
+    // triangles' check (35°) passed and failed along the slope, and the snow
+    // stood in floating strips. Real snow that deep slides off it; the flat
+    // cover stays.
+    let fade = edge * smoothstep(0.55, 0.85, ground.z) * smoothstep(0.848, 0.906, ground.z);
     let cell = s;
     let c = snow_mesh_top(xy, fade);
     out.base = c.x;
@@ -4569,10 +4573,41 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             if (b_drop && edge_at[r] < to_edge) { to_edge = edge_at[r]; edge_dir = dirs[axis * 2 + 1]; }
         }
     }
+    // The grid's own neighbours (one cell away, along both axes and the
+    // diagonal its cells are split on): where any of them cannot hold deep
+    // snow (none to stand on, a jump either way, a surface too narrow for
+    // it: `snow_mesh_triangle_whole` drops the triangles there), this
+    // vertex is on the outline of what is drawn and stands at nothing.
+    // Standing higher, the last triangles ended in mid-air along their
+    // zigzag: teeth along a ledge, and a hole with a cliff round a post,
+    // a narrow ledge or a slope at the limit (the fixed heights put the
+    // outline at nothing only where it dropped away)
+    // And two cells away: a vertex there is a cell from the outline, and
+    // the snow rises from it over two cells at least (a lone vertex inside
+    // an outline at nothing stood as a pyramid: a pile's 50 cm over a cell
+    // of 30 cm, out from the camera)
+    let around = array<vec2<f32>, 6>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0));
+    for (var ring = 1; ring <= 2; ring++) {
+        let far = f32(ring) * cell;
+        for (var k = 0; k < 6; k++) {
+            let at = xy + around[k] * far;
+            let t = snow_mesh_top(at, fade);
+            let jump = abs(t.x - c.x) > 0.1 + 0.7 * far * length(around[k]);
+            // (beyond a cell: where it stands at nothing, too)
+            let flat = ring > 1 && t.y < 0.005;
+            let edge = f32(ring - 1) * cell;
+            if ((t.x < -1e8 || jump || flat || !snow_mesh_supported(at)) && edge < to_edge) {
+                to_edge = edge;
+                edge_dir = normalize(around[k]);
+            }
+        }
+    }
     // the shoulder: as wide as the snow is deep (fluffy: wider, a pillow),
     // round on top and down to nothing at the edge (1 - (1 - u)^2)
     let fluffy = snow_fluffy();
-    let shoulder = select(clamp(1.2 * c.y, 0.06, 0.3), clamp(1.6 * c.y, 0.08, 0.35), fluffy);
+    // (and two cells and a half at least: a slope, not a step, however
+    // coarse the cells)
+    let shoulder = max(select(clamp(1.2 * c.y, 0.06, 0.3), clamp(1.6 * c.y, 0.08, 0.35), fluffy), 2.5 * cell);
     let u = clamp(to_edge / shoulder, 0.0, 1.0);
     let keep = 1.0 - (1.0 - u) * (1.0 - u);
     // how fast it falls toward the edge (m/m), for its facing
