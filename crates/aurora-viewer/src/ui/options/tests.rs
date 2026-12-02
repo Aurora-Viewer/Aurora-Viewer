@@ -2853,6 +2853,14 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
 fn the_chat_page_leads_to_the_conversations_style() {
     let mut s = Settings::default();
     let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // The new row itself answers the search (the page already had other
+    // rows naming "compact", so the page's hit count alone proves nothing).
+    let row = format!(
+        "{} {}",
+        aurora_i18n::tr!("ui-options-chat-people-look"),
+        aurora_i18n::tr!("ui-options-chat-people-look-hint")
+    );
+    assert!(cx::found(&row, &cx::words(query)), "{row}");
     assert!(counts(&mut s, query).hits(Page::Chat) >= 3, "the link and the two compact rows");
 
     let mut frames = Frames::new();
