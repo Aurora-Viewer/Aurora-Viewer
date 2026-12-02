@@ -5043,6 +5043,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
+| `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
@@ -5160,6 +5161,11 @@ both open states and the selection count. Capture at frame 620.
   (never the settings): the trail, the lying snow and the wet ground must
   go at once, not melt away (`AURORA_SNOW_LYING` no longer holds it).
   Capture before and after that frame (`=500`: frames 450 and 650).
+  `AURORA_DEMO_FALLING_OFF=<frame>` presses the same trail, then turns
+  only the Falling card off at that frame, for that run only, and drops
+  `AURORA_SNOW_LYING`'s floor with it: the snow must stay and melt slowly
+  (the same for about 5 minutes, nearly bare after 15), not go at once.
+  Capture some minutes apart.
   `AURORA_RAIN_DEBUG=1` colours the
   ground by its wetness memory: yellow, outside the memory; red, only
   assumed open (seen beyond the shelter map); green, wet; blue, dry under
