@@ -250,8 +250,8 @@ pub struct ToolbarSettings {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shortcuts: std::collections::BTreeMap<String, crate::keybinds::Binding>,
     /// The inventory items' buttons, by their command, and each item's own
-    /// name as last seen (`items.rs`): a button that still shows it follows
-    /// the item's renaming.
+    /// name when it was dropped (`items.rs`): what a button whose name is
+    /// emptied in "Edit button…" shows again.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub item_names: std::collections::BTreeMap<String, String>,
     /// Explicit menu placements; commands absent here follow their native menu.
@@ -932,6 +932,8 @@ pub struct ToolbarUi {
     load_back: Option<history::Load>,
     /// The inventory drag the bars follow (`items::carry_item`).
     item_carry: items::Carry,
+    /// An item the bars refuse was let go on them (`items::refuse_item`).
+    item_refused: bool,
 }
 
 impl ToolbarUi {

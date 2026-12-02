@@ -16969,6 +16969,5 @@ ao-cycle-off = オフ
 ao-switches-every = { $time }ごとに切り替え
 ao-tile-swimming = 水泳
 ao-tile-water-walk = 水上歩行
-toolbar-item-unavailable = インベントリのアイテムが見つからないか、ごみ箱にあります。
 toolbar-item-source = インベントリのアイテム：{ $name }
-toolbar-item-loading = インベントリを読み込み中です。
+toolbar-item-restricted = ボタンにできるのは、すべての権限（コピー、修正、再販・譲渡）を持つランドマークまたは環境だけです。

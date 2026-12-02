@@ -107,7 +107,10 @@ impl Refusal {
     }
 }
 
-fn function_key(key: &str) -> bool {
+/// F1 to F24, by the key's name: the only keys a shortcut may be alone or
+/// with Shift, and so the only such presses the app lets through while a
+/// text field has the keyboard (`toolbar_function_key`, app.rs).
+pub(crate) fn function_key(key: &str) -> bool {
     key.strip_prefix('F')
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=24).contains(&n))
@@ -460,7 +463,7 @@ pub enum Fallback {
     /// (`drawers::INTERFACE_PREFIX`), applied as its click does.
     Interface(String),
     /// An inventory item's button (`items`), which does what its click does.
-    Item(uuid::Uuid),
+    Item(super::items::Kind),
 }
 
 pub fn fallback(ctx: &egui::Context, settings: &mut ToolbarSettings) -> Fallback {
@@ -511,7 +514,7 @@ fn fallback_one(ctx: &egui::Context, settings: &mut ToolbarSettings, key: String
         return Fallback::Interface(interface.to_owned());
     }
     if super::items::is_item(&key) {
-        return super::items::item(&key).map_or(Fallback::None, Fallback::Item);
+        return super::items::target(&key).map_or(Fallback::None, Fallback::Item);
     }
     super::commands::request(ctx, &key);
     ctx.request_repaint();

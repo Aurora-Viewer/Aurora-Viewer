@@ -201,7 +201,7 @@ pub enum BarAction {
     TeleportLandmark(uuid::Uuid),
     /// A click on an inventory item's button (`toolbar::items`): what the
     /// item does, a landmark's teleport or an environment for the agent.
-    InventoryItem(uuid::Uuid),
+    InventoryItem(super::toolbar::items::Kind),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -4288,9 +4288,7 @@ pub(crate) fn toolbar_row(
         // fs_when_not_sitting), its own ground lock included; Edit
         // particles' without an object of ours selected
         // (LLEnableEditParticleSource), and Stand up's while standing
-        // (enable_standup_self); an inventory item's, while its item is not
-        // in the inventory logged in (`toolbar::items`)
-        let no_item = !super::toolbar::items::usable(ui.ctx(), &b.command);
+        // (enable_standup_self)
         let no_pack = b.command == "avatar" && !toolbar.avatar_welcome;
         let no_guide = b.command == "destinations" && !toolbar.destinations;
         let usable = !(b.command == "photo_roll" && toolbar.photo_roll_empty)
@@ -4299,7 +4297,6 @@ pub(crate) fn toolbar_row(
             && !(b.command == "pose_stand" && row.seated)
             && !(b.command == "edit_particles" && !toolbar.edit_particles)
             && !(b.command == "stand_up" && !row.seated)
-            && !no_item
             && (!b.command.starts_with(super::toolbar::commands::PREFIX) || super::toolbar::commands::available(ui.ctx(), &b.command));
         let tip = if badge {
             aurora_i18n::tr!(
@@ -4334,12 +4331,6 @@ pub(crate) fn toolbar_row(
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("avatar-welcome-unavailable"))
         } else if no_guide {
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("destinations-unavailable"))
-        } else if no_item {
-            format!(
-                "{}\n{}",
-                super::toolbar::label(b),
-                super::toolbar::items::unusable_tip(ui.ctx(), &b.command)
-            )
         } else if !usable {
             match b.command.as_str() {
                 "edit_particles" => format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("particle-editor-menu-tip")),
@@ -4495,8 +4486,8 @@ pub(crate) fn toolbar_row(
                 location_popup::toggle(ui.ctx());
                 continue;
             }
-            if let Some(item) = super::toolbar::items::item(&b.command) {
-                *action = BarAction::InventoryItem(item);
+            if let Some(kind) = super::toolbar::items::target(&b.command) {
+                *action = BarAction::InventoryItem(kind);
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);

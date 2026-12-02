@@ -1,6 +1,7 @@
 //! Portable toolbar presentation and its Aurora/Legacy base; no live viewer data.
-//! An inventory item's button (`items`) goes with it, by its item's id and
-//! name: in another account's inventory it stands dimmed.
+//! An inventory item's button (`items`) goes with it, by its asset's id and
+//! the name it was dropped with: only an asset held with full permissions
+//! makes one, so the id is free to travel.
 //! Versioned notecard text is fully validated before replacing a toolbar.
 use std::collections::{BTreeMap, HashSet};
 
@@ -253,7 +254,7 @@ fn valid(toolbar: &ToolbarSettings) -> bool {
         || !toolbar
             .item_names
             .iter()
-            .all(|(key, name)| id(key) && super::items::item(key).is_some() && caption(name))
+            .all(|(key, name)| id(key) && super::items::target(key).is_some() && caption(name))
         || !toolbar
             .appearance
             .iter()
@@ -470,7 +471,7 @@ mod tests {
                 .separators
                 .insert(gap, structure::SeparatorStyle { size: 48.0, stretch: true });
             // an inventory item's button, named by "Edit button…"
-            let item = super::super::items::command(uuid::Uuid::from_u128(0x17e4));
+            let item = super::super::items::command(super::super::items::Kind::Landmark(uuid::Uuid::from_u128(0x17e4)));
             toolbar.top.push(ToolButton {
                 command: item.clone(),
                 icon: "Inv_Landmark".into(),

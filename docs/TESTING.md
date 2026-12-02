@@ -6709,7 +6709,7 @@ both open states and the selection count. Capture at frame 620.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
-| `AURORA_DEMO_ITEM_BUTTONS=1\|drag` | Inventory items as toolbar buttons: a landmark, a renamed environment and a button whose item is missing on the bottom bar; `drag` drops a landmark from the inventory onto it. |
+| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|refuse` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `refuse` one the bars do not take. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
@@ -6858,19 +6858,24 @@ settings must use the shared theme, and narrow windows must keep their tiles cle
 of the scrollbar.
 
 `AURORA_DEMO_ITEM_BUTTONS` (inventory items as toolbar buttons, `ui/toolbar/items.rs`):
-`1` ends the bottom bar with three buttons once the demo inventory is read: the
-demo's first landmark under its own name, the Settings folder's "My purple sky"
-named "Environment" by "Edit button…", and a landmark that is not in the inventory
-(dimmed, its tip saying why). A click on the first teleports there, a click on the
-second applies the sky to the avatar alone; "Edit button…" names them and gives
-them a shortcut; the right click removes them. `drag` carries the first landmark
-from the middle of the view (frame 700) to the end of the bottom bar (720), where
-the bar shows its place, and lets go of it (760): its button stands there. The
-bars of the run are the demo's own, kept until it ends and never saved: drag other
+`1` ends the bottom bar with two buttons once the demo inventory is read: the
+demo's first landmark under its own name and the Settings folder's "My purple sky"
+named "Environment" by "Edit button…". A click on the first teleports there, a
+click on the second applies the sky to the avatar alone; "Edit button…" names them
+and gives them a shortcut (a function key alone works too, a text field having
+the keyboard or not); the right click removes them. `drag` carries the first
+landmark from the middle of the view (frame 700) to the end of the bottom bar
+(720), where the bar shows its place, and lets go of it (760): its button stands
+there. `refuse` carries the same landmark with its modify right taken away, onto
+the bar's last button: the cursor says no, no button is made, and a notice in the
+chat says that only an item held with full permissions becomes one. The bars of
+the run are the demo's own, kept until it ends and never saved: drag other
 landmarks and environments from the inventory window onto a bar, a block, a drawer
 or another button's face (held there, it makes a drawer of the two); a notecard, a
 folder, several entries or a right-button drag make no button, and locked bars
-take none. Near a bar, the landmark dropped makes its button, not a portal.
+take none. Near a bar, the landmark dropped makes its button, not a portal. A
+button names its asset, not its item: it keeps working once its item is deleted,
+and on an account that never had it.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three

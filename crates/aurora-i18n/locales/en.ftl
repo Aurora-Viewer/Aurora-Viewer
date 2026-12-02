@@ -17177,6 +17177,5 @@ ao-cycle-off = Off
 ao-switches-every = Switches every { $time }
 ao-tile-swimming = Swimming
 ao-tile-water-walk = Walk on water
-toolbar-item-unavailable = Its inventory item is missing or in the Trash.
 toolbar-item-source = Inventory item: { $name }
-toolbar-item-loading = The inventory is still loading.
+toolbar-item-restricted = Only a landmark or an environment you hold with full permissions (copy, modify, transfer) can become a button.

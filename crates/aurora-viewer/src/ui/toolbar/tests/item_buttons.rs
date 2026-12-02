@@ -4,31 +4,33 @@
 use super::*;
 use crate::ui::toolbar::items;
 
+/// The inventory entry dragged.
 fn item() -> uuid::Uuid {
     uuid::Uuid::from_u128(0x17e4)
 }
 
+/// What its button does: a teleport to its landmark.
+fn kind() -> items::Kind {
+    items::Kind::Landmark(uuid::Uuid::from_u128(0xa55e7))
+}
+
 fn item_button() -> ToolButton {
     ToolButton {
-        command: items::command(item()),
+        command: items::command(kind()),
         icon: "Inv_Landmark".into(),
         tooltip: "Home".into(),
     }
 }
 
-/// What the app says of the item's button: its item there or not, RLVa
-/// refusing its teleport or not.
-fn publish(bench: &Bench, usable: bool, locked: bool) {
+/// What the app says of the items' buttons: RLVa refusing the teleports to
+/// a landmark or not.
+fn publish(bench: &Bench, locked: bool) {
     items::publish(
         &bench.ctx,
-        std::collections::BTreeMap::from([(
-            items::command(item()),
-            items::Live {
-                usable,
-                locked,
-                loading: false,
-            },
-        )]),
+        items::Locks {
+            landmarks: locked,
+            environments: false,
+        },
     );
 }
 
@@ -38,30 +40,27 @@ fn click(bench: &mut Bench, pos: egui::Pos2) {
 }
 
 #[test]
-fn a_click_on_an_items_button_asks_for_its_item_when_it_is_there_and_allowed() {
+fn a_click_on_an_items_button_asks_for_what_it_does_unless_rlva_locks_it() {
     for islands in [false, true] {
         let mut bench = Bench {
             islands,
             ..Default::default()
         };
-        let key = items::command(item());
+        let key = items::command(kind());
         bench.settings.buttons = Some(vec![button("inventory"), item_button()]);
         bench.settings.sanitize();
         assert_eq!(bench.settings.item_names.get(&key).map(String::as_str), Some("Home"));
         bench.frame(vec![]);
         bench.frame(vec![]);
         let pos = bench.pos(&key);
-        // its item is not in the inventory logged in: the button does nothing
-        click(&mut bench, pos);
-        assert!(matches!(bench.action, bars::BarAction::None), "islands {islands}");
-        publish(&bench, true, false);
+        // it stands on its own: no inventory is asked
         click(&mut bench, pos);
         assert!(
-            matches!(bench.action, bars::BarAction::InventoryItem(id) if id == item()),
+            matches!(bench.action, bars::BarAction::InventoryItem(what) if what == kind()),
             "islands {islands}"
         );
         // RLVa refuses the landmark's teleport
-        publish(&bench, true, true);
+        publish(&bench, true);
         click(&mut bench, pos);
         assert!(matches!(bench.action, bars::BarAction::None), "islands {islands}");
         assert_eq!(bench.saves, 0, "a click edits nothing");
@@ -75,7 +74,7 @@ fn an_item_dragged_from_the_inventory_lands_on_a_bar_as_a_button() {
             islands,
             ..Default::default()
         };
-        let key = items::command(item());
+        let key = items::command(kind());
         bench.settings.buttons = Some(vec![button("inventory"), button("people")]);
         bench.frame(vec![]);
         bench.frame(vec![]);
@@ -127,14 +126,14 @@ fn locked_bars_leave_an_inventory_drag_alone() {
     assert!(!ToolbarUi::dragging(&bench.ctx) && !items::claims(&bench.ctx));
     bench.pointer(target, false, false);
     assert_eq!(bench.saves, 0);
-    assert!(items::placed(&bench.settings, &items::command(item())).is_none());
+    assert!(items::placed(&bench.settings, &items::command(kind())).is_none());
 }
 
 #[test]
 fn an_items_shortcut_clicks_its_button_or_is_handed_to_the_app() {
     let mut bench = Bench::default();
     let layout = layout();
-    let key = items::command(item());
+    let key = items::command(kind());
     bench.settings.buttons = Some(vec![button("inventory"), item_button()]);
     bench.settings.sanitize();
     let binding = crate::keybinds::Binding {
@@ -144,7 +143,6 @@ fn an_items_shortcut_clicks_its_button_or_is_handed_to_the_app() {
         alt: true,
     };
     bench.settings.shortcuts.insert(key.clone(), binding.clone());
-    publish(&bench, true, false);
     bench.frame(vec![]);
     bench.frame(vec![]);
     assert_eq!(shortcuts::target(&bench.settings, &layout, &binding), Some(key.clone()));
@@ -152,7 +150,7 @@ fn an_items_shortcut_clicks_its_button_or_is_handed_to_the_app() {
     // drawn, its button takes it as a click
     shortcuts::press(&bench.ctx, key.clone());
     bench.frame(vec![]);
-    assert!(matches!(bench.action, bars::BarAction::InventoryItem(id) if id == item()));
+    assert!(matches!(bench.action, bars::BarAction::InventoryItem(what) if what == kind()));
     assert_eq!(shortcuts::fallback(&bench.ctx, &mut bench.settings), shortcuts::Fallback::None);
     // in a closed drawer, the frame hands it to the app
     let drawer = drawers::create(&mut bench.settings, Bar::Bottom, &layout);
@@ -170,6 +168,6 @@ fn an_items_shortcut_clicks_its_button_or_is_handed_to_the_app() {
     assert!(matches!(bench.action, bars::BarAction::None));
     assert_eq!(
         shortcuts::fallback(&bench.ctx, &mut bench.settings),
-        shortcuts::Fallback::Item(item())
+        shortcuts::Fallback::Item(kind())
     );
 }

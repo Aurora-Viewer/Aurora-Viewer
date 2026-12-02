@@ -146,9 +146,11 @@ orientation and hiding live in `block_profiles` until it becomes a drawer).
 drawers and blocks: the keys refused at capture, the target of a press, and the
 click it gives the drawn button (or the menu's way when it is not drawn).
 `ui/toolbar/items.rs` makes buttons of inventory items (a landmark, an environment): the command
-`item:<item id>`, the item's name kept beside the button's (`ToolbarSettings::item_names`, to follow a
-rename until the button gets a name of its own), each button's state of the frame (item there, RLVa,
-inventory still loading) published for the bars, and the inventory drag handed to the bars' own drop
+`item:<kind>:<asset id>`, which stands on its own in every account the bars are shared with, so only an
+item held with full permissions makes one (`items::offer`: `Offer::Button`, or `Offer::Restricted` for
+the item refused where it is let go); the item's name as it was dropped kept beside the button's
+(`ToolbarSettings::item_names`, the name an emptied "Edit button…" field returns to), what RLVa locks
+published for the bars (`items::Locks`), and the inventory drag handed to the bars' own drop
 path as a button of their catalogue (`ToolbarUi::carried` / `released_on`) once the pointer has left the
 window it started in; the bars' claim of that drop makes the world's drop handlers yield
 (`items::claims`). `app/toolbar_items.rs` feeds it before the bars are drawn and runs the click

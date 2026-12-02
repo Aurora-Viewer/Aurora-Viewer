@@ -1,16 +1,17 @@
 //! Inventory items standing on the bars as buttons (`ui::toolbar::items`):
 //! what the app gives the bars each frame, and what a click does.
 //!
-//! `AURORA_DEMO_ITEM_BUTTONS=1|drag` (offline demo): the run's own bars, kept
-//! until it ends and never saved. `1` ends the bottom bar with the demo's
-//! first landmark, the Settings folder's "My purple sky" named by "Edit
-//! button…" and a landmark that is not in the inventory. `drag` carries the
-//! first landmark from the middle of the view (frame 700) to the end of the
-//! bottom bar (720) and lets go of it there (760).
+//! `AURORA_DEMO_ITEM_BUTTONS=1|drag|refuse` (offline demo): the run's own
+//! bars, kept until it ends and never saved. `1` ends the bottom bar with
+//! the demo's first landmark and the Settings folder's "My purple sky",
+//! named by "Edit button…". `drag` carries the first landmark from the
+//! middle of the view (frame 700) to the end of the bottom bar (720) and
+//! lets go of it there (760). `refuse` does the same with a landmark the
+//! agent may not modify, over the bar's last button: no button, the cursor
+//! and a notice say why.
 
 use super::*;
-use crate::ui::toolbar::items::{self, Kind};
-use uuid::Uuid;
+use crate::ui::toolbar::items::{self, Kind, Offer};
 
 fn demo_mode() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
@@ -53,18 +54,18 @@ pub(super) fn demo_toolbar(
     bars.compose_top();
     bars.locked = false;
     let mut buttons = bars.buttons(layout).to_vec();
-    if mode != "drag" {
-        let landmark = items::button(inv, crate::demo::place::landmark_ids(0).0)?;
-        let mut sky = items::button(inv, crate::demo::env::editor_item())?;
-        let missing = ui::skin::ToolButton {
-            command: items::command(Uuid::from_u128(0x0A77_0BAD)),
-            icon: landmark.icon.clone(),
-            tooltip: aurora_i18n::tr!("common-landmark").into(),
+    if mode != "drag" && mode != "refuse" {
+        // (the demo's inventory is read a little after the first frames)
+        let Some(Offer::Button(landmark)) = items::offer(inv, crate::demo::place::landmark_ids(0).0) else {
+            return None;
+        };
+        let Some(Offer::Button(mut sky)) = items::offer(inv, crate::demo::env::editor_item()) else {
+            return None;
         };
         // named by "Edit button…": its item keeps its own name
         let name = std::mem::replace(&mut sky.tooltip, aurora_i18n::tr!("common-environment").into());
         bars.item_names.insert(sky.command.clone(), name);
-        buttons.extend([landmark, sky, missing]);
+        buttons.extend([landmark, sky]);
     }
     bars.buttons = Some(buttons);
     bars.sanitize();
@@ -81,41 +82,59 @@ pub(super) fn demo_keep(ctx: &egui::Context, bars: &ui::toolbar::ToolbarSettings
 }
 
 /// Before the bars are drawn: the inventory item a drag carries towards
-/// them, the names of the items that have a button, and what each of these
-/// buttons is now. Whether a button took its item's new name, to be saved.
+/// them, to make a button or to be refused (`Offer::Restricted`), and what
+/// RLVa locks of the items' buttons.
 pub(super) fn frame(
     ctx: &egui::Context,
     bars: &mut ui::toolbar::ToolbarUi,
-    settings: &mut ui::toolbar::ToolbarSettings,
+    settings: &ui::toolbar::ToolbarSettings,
     world: &crate::world::World,
-) -> bool {
+) {
     let inv = &world.inventory;
     // one entry held by the left button: a right-button drag asks its own
     // question where it is let go, a selection has no single button
-    let cargo = ui::inventory::drag::carried_ids(ctx)
+    let offer = ui::inventory::drag::carried_ids(ctx)
         .filter(|ids| ids.len() == 1 && !ui::inventory::drag::right_drag(ctx))
-        .and_then(|ids| {
-            let button = items::button(inv, ids[0])?;
-            // the item has its button already: that one moves, as it is
-            let button = items::placed(settings, &button.command).cloned().unwrap_or(button);
-            Some((ids[0], button))
-        });
+        .and_then(|ids| Some((ids[0], items::offer(inv, ids[0])?)));
+    let (cargo, restricted) = match offer {
+        // the asset has its button already: that one moves, as it is
+        Some((id, Offer::Button(button))) => (
+            Some((id, items::placed(settings, &button.command).cloned().unwrap_or(button))),
+            None,
+        ),
+        Some((id, Offer::Restricted)) => (None, Some(id)),
+        None => (None, None),
+    };
     bars.carry_item(ctx, cargo, settings.locked);
-    let renamed = items::sync_names(settings, inv);
-    items::publish(ctx, items::live(settings, inv, world.rlva_can_teleport_landmark()));
-    renamed
+    if let Some(id) = restricted {
+        bars.refuse_item(ctx, id, settings);
+    }
+    items::publish(
+        ctx,
+        items::Locks {
+            landmarks: !world.rlva_can_teleport_landmark(),
+            environments: world.eep.rlva_locked,
+        },
+    );
 }
 
 impl App {
-    /// `AURORA_DEMO_ITEM_BUTTONS=drag`: the landmark carried without a
-    /// press, the pointer moved and the button let go.
+    /// `AURORA_DEMO_ITEM_BUTTONS=drag|refuse`: the landmark carried without
+    /// a press, the pointer moved and the button let go.
     pub(super) fn toolbar_item_demo_input(&mut self, raw: &mut egui::RawInput) {
-        if demo_mode() != Some("drag") || !(700..=760).contains(&self.frame_count) {
+        let refuse = demo_mode() == Some("refuse");
+        if !(refuse || demo_mode() == Some("drag")) || !(700..=760).contains(&self.frame_count) {
             return;
         }
         let ctx = self.egui_ctx.clone();
         if self.frame_count == 700 {
-            ui::inventory::drag::demo_carry(&ctx, vec![crate::demo::place::landmark_ids(0).0]);
+            let landmark = crate::demo::place::landmark_ids(0).0;
+            if refuse && let Some(mut item) = self.world.inventory.items.get(&landmark).cloned() {
+                // the scenario's own restriction: its landmark, no modify
+                item.owner_mask &= !crate::world::inventory::actions::MODIFY;
+                self.world.inventory.add_items(vec![item]);
+            }
+            ui::inventory::drag::demo_carry(&ctx, vec![landmark]);
         }
         // the end of the bottom bar: after its last button drawn
         let end = demo_bars(&ctx).and_then(|bars| {
@@ -125,7 +144,11 @@ impl App {
                 .rev()
                 .filter_map(|button| ctx.read_response(ui::bars::tool_button_id(&button.command)))
                 .find(|response| response.rect.is_positive())
-                .map(|response| response.rect.right_center() - egui::vec2(3.0, 0.0))
+                .map(|response| {
+                    // refused: held on the last button itself
+                    let back = if refuse { 12.0 } else { 3.0 };
+                    response.rect.right_center() - egui::vec2(back, 0.0)
+                })
         });
         let pos = match end {
             Some(end) if self.frame_count >= 720 => end,
@@ -145,19 +168,30 @@ impl App {
 
     /// A click on an inventory item's button, or its shortcut: a landmark
     /// teleports there as a favourite does (RLVa asked by the teleport), an
-    /// environment becomes the agent's own as the inventory's "Apply only to
-    /// myself". Nothing for an item that is no longer there.
-    pub(super) fn toolbar_item_clicked(&mut self, item: Uuid) {
-        match items::action(&self.world.inventory, item) {
-            Some(Kind::Landmark(asset)) => {
+    /// environment becomes the agent's own. The button is the viewer's own
+    /// control, kept by the bars whatever became of the item: under
+    /// `@setenv` it is refused as the environment windows' picks are
+    /// (`request_local`), not let through as the inventory entry's "Apply
+    /// only to myself" (`request_local_item`).
+    pub(super) fn toolbar_item_clicked(&mut self, kind: Kind) {
+        match kind {
+            Kind::Landmark(asset) => {
                 self.request_user_teleport(
                     NetCommand::TeleportLandmark(asset),
                     aurora_i18n::tr!("common-landmark").into(),
                     false,
                 );
             }
-            Some(Kind::Environment(asset, kind)) => self.world.eep.request_local_item(asset, kind),
-            None => {}
+            Kind::Environment(asset, kind) => self.world.eep.request_local(asset, kind),
         }
+    }
+
+    /// An item the bars refuse was let go on them (`Offer::Restricted`,
+    /// `ToolbarUi::take_item_refused`).
+    pub(super) fn toolbar_item_refused(&mut self) {
+        self.world.system_notice(
+            aurora_i18n::tr!("toolbar-item-restricted"),
+            crate::world::notice_topics::Topic::Items,
+        );
     }
 }
