@@ -603,14 +603,17 @@ pub fn on_grid_date(sink: GridDateSink) {
     let _ = GRID_DATE_SINK.set(sink);
 }
 
-/// Whether a reply of status `status` on an event queue URL tells the
-/// grid's clock. Over TLS any reply does: the simulator's own endpoint,
-/// checked against its certificate (sim_tls.rs), answered it, its "no
-/// event" 502 included. Over plain HTTP (some OpenSim grids) only a 2xx,
-/// which a proxy passes on with the simulator's `Date`: a proxy's own 502
-/// would carry the proxy's clock.
-fn tells_grid_time(https: bool, status: u16) -> bool {
-    https || (200..300).contains(&status)
+/// Whether a reply from the event queue at `url` tells the grid's clock:
+/// on Second Life only, over TLS to one of Linden Lab's hosts. That is the
+/// simulator's own endpoint, checked against Linden Lab's authority
+/// (sim_tls.rs), whose clock is the grid's; any status counts, its "no
+/// event" 502 included (LLEventPollImpl, indra/newview/lleventpoll.cpp).
+/// Elsewhere (OpenSim, hypergrid) each region may run on a machine with a
+/// clock of its own, or behind a proxy answering with its own: the login's
+/// reading stays, as in Firestorm, and the Chat Service history that needs
+/// the exact clock exists on Second Life only.
+fn tells_grid_time(url: &reqwest::Url) -> bool {
+    url.scheme() == "https" && url.host_str().is_some_and(crate::sim_tls::is_linden_host)
 }
 
 /// Passes the `Date` of an event queue reply to the sink (`on_grid_date`).
@@ -618,7 +621,7 @@ fn grid_date(resp: &reqwest::Response, received: std::time::SystemTime) {
     let Some(sink) = GRID_DATE_SINK.get() else {
         return;
     };
-    if !tells_grid_time(resp.url().scheme() == "https", resp.status().as_u16()) {
+    if !tells_grid_time(resp.url()) {
         return;
     }
     if let Some(date) = resp.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok()) {
@@ -917,8 +920,8 @@ mod tests {
     }
 
     /// The `Date` of the event queue's replies reaches the viewer's clock
-    /// (#4233); a reply without one, or a proxy's error over plain HTTP,
-    /// tells nothing.
+    /// (#4233) from Linden Lab's simulators only, over TLS: another host
+    /// (an OpenSim region, a proxy) tells nothing.
     #[tokio::test]
     async fn the_event_queue_hands_on_the_grids_date() {
         static DATES: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
@@ -946,10 +949,15 @@ mod tests {
         let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
         event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
         server.await.expect("server");
-        // plain HTTP: the 200 only, not the 502 nor the 404
-        assert_eq!(*DATES.lock(), ["Sun, 06 Nov 1994 08:49:20 GMT"]);
-        assert!(tells_grid_time(true, 502) && tells_grid_time(true, 200) && tells_grid_time(false, 204));
-        assert!(!tells_grid_time(false, 502) && !tells_grid_time(false, 404));
+        // a host that is not one of Linden Lab's (here a local one, as an
+        // OpenSim region's) tells nothing, whatever its status
+        assert!(DATES.lock().is_empty(), "{:?}", DATES.lock());
+        let url = |u: &str| reqwest::Url::parse(u).expect("URL");
+        assert!(tells_grid_time(&url("https://simhost-0a1b2c3d.agni.secondlife.io:12043/cap/abc")));
+        assert!(tells_grid_time(&url("https://sim.aditi.lindenlab.com:12043/cap/abc")));
+        assert!(!tells_grid_time(&url("http://simhost-0a1b2c3d.agni.secondlife.io:12043/cap/abc")));
+        assert!(!tells_grid_time(&url("https://region.opensim.example:9000/CAPS/EQG/abc")));
+        assert!(!tells_grid_time(&url("https://notsecondlife.io/cap/abc")));
     }
 
     #[tokio::test]
