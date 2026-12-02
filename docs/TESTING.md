@@ -5037,6 +5037,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_LYING=<0..1>` | Snow held at least this deep on the ground |
 | `AURORA_SNOW_AFTER=<s>` | `AURORA_SNOW` starts this many seconds after the weather is first drawn, `AURORA_RAIN` falling until then |
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
+| `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up; `ridge`, `ridge-high`: its ridge from below and from its height (with `AURORA_DEMO_POS`) |
