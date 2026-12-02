@@ -614,12 +614,39 @@ fn automation_title(title: &str) -> bool {
 /// A demo viewer of an automated test that the harness ended from outside
 /// (`Stop-Process`, `Process.Kill`: `TerminateProcess` leaves 0xFFFFFFFF, and
 /// `taskkill /F` 1) is no crash: its report would only be a window for each
-/// test run. Only with no record of the viewer's own ([`own_record`]): a
-/// crash's exception code, a panic, a GPU stall or a freeze stay reported.
+/// test run. Only when nothing says the viewer itself had a problem
+/// ([`healthy_until_ended`]): a crash's exception code, a panic, a GPU stall,
+/// a freeze or a window that never answered stay reported.
 /// A viewer that is not an automated test keeps its report, whoever ended it.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
-    matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && !own_record(dir)
+    matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
+}
+
+/// The same viewer found by a later start with no watcher left to say how it
+/// ended (a harness that ends the whole process tree, `taskkill /T`, or a job
+/// object, takes the watcher along; Linux has none): a session of an
+/// automated test that was healthy until its end was ended from outside.
+fn left_by_test_harness(dir: &Path) -> bool {
+    dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
+}
+
+/// No sign that the viewer had a problem before it ended: no record of its
+/// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
+/// viewer that never showed a window is a startup hang, not a test's end),
+/// it never stopped answering for 5 s or more, even if it answered again
+/// (`answered_at`: the freeze's stacks are gone, the report still tells it),
+/// and no GPU loss was recovered from (`gpu-recoveries.txt`). A missing or
+/// unreadable `alive.txt` is no proof of health: the session is reported.
+fn healthy_until_ended(dir: &Path) -> bool {
+    if own_record(dir) || std::fs::metadata(dir.join("gpu-recoveries.txt")).is_ok_and(|m| m.len() > 0) {
+        return false;
+    }
+    let Ok(alive) = read_limited(&dir.join("alive.txt"), MAX_TRACE) else {
+        return false;
+    };
+    let has = |key: &str| alive.lines().any(|line| line.starts_with(key));
+    has("responsive=") && !has("answered_at=")
 }
 
 /// Whether the session holds a record of its own end: the `failed` marker
@@ -696,11 +723,13 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
         if native::is_alive(record.pid, record.process_started) {
             continue;
         }
-        if !should_report(&dir, 0) {
+        if !should_report(&dir, 0) || left_by_test_harness(&dir) {
             // Nothing to report (a normal close with no crash trace after
-            // it, or a system shutdown), and no watcher removed it: none
-            // outlives the viewer on Linux, and on Windows it could not
-            // start. Nobody else will ever clean it.
+            // it, a system shutdown, or an automated test's viewer the
+            // harness ended together with its watcher), and no watcher
+            // removed it: none outlives the viewer on Linux, and on Windows
+            // it could not start or was ended with the viewer. Nobody else
+            // will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
@@ -1197,6 +1226,37 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// An automated test's viewer ended together with its watcher (nobody saw
+    /// its exit code) is cleared by the next launch, not reported; one with a
+    /// record of its own, and a viewer that is not a test, are reported.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn the_next_launch_clears_a_test_viewer_ended_from_outside_but_reports_its_crash() {
+        let root = scratch_root();
+        let session = |markers: &[&str], alive: &str| {
+            let dir = test_session(&root, std::process::id(), 1, markers);
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            dir
+        };
+        let killed = session(&[AUTOMATION], ALIVE_HEALTHY);
+        let crashed = session(&[AUTOMATION, "failed"], ALIVE_HEALTHY);
+        let traced = session(&[AUTOMATION], ALIVE_HEALTHY);
+        std::fs::write(traced.join("native.txt"), "Native signal 11 (SIGSEGV)\n").unwrap();
+        let stalled = session(&[AUTOMATION], ALIVE_HEALTHY);
+        std::fs::write(stalled.join("gpu-stall.txt"), "6 s\n").unwrap();
+        let never_shown = session(&[AUTOMATION], "tick=100\n");
+        let froze = session(&[AUTOMATION], "tick=100\nresponsive=100\nanswered_at=99\nanswered_after_s=7\n");
+        let not_a_test = session(&[], ALIVE_HEALTHY);
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        shown.sort();
+        let mut reported = vec![crashed, traced, stalled, never_shown, froze, not_a_test];
+        reported.sort();
+        assert_eq!(shown, reported);
+        assert!(!killed.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A crash in the exit that follows the `normal` marker (a graphics
     /// driver's own exit handlers, on Linux): the next launch reports it
     /// instead of deleting it. The traces every session opens empty, a
@@ -1340,6 +1400,10 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The `alive.txt` of a viewer whose window answered, never froze and
+    /// never lost its GPU (what the sessions of a test harness' kills held).
+    const ALIVE_HEALTHY: &str = "tick=100\nresponsive=100\nscreen=world\n";
+
     #[test]
     fn only_a_forced_end_of_an_automated_test_viewer_is_kept_from_the_reports() {
         let dir = std::env::temp_dir().join(format!("aurora-crash-test-{}", uuid::Uuid::new_v4()));
@@ -1356,6 +1420,25 @@ mod tests {
         for name in ["panic.txt", "native.txt", "oom.txt"] {
             std::fs::write(dir.join(name), []).unwrap();
         }
+        // no sign of life yet (alive.txt), or a window that never answered:
+        // not proof that the viewer was healthy, so reported
+        for code in [1, 0xFFFF_FFFF] {
+            assert!(!killed_by_test_harness(&dir, code), "no alive.txt");
+        }
+        std::fs::write(dir.join("alive.txt"), "tick=100\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "window never answered");
+        // a window that stopped answering for 5 s, then answered again
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=100\nresponsive=100\nanswered_at=99\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze it came out of");
+        std::fs::write(dir.join("alive.txt"), ALIVE_HEALTHY).unwrap();
+        // a GPU loss it recovered from
+        std::fs::write(dir.join("gpu-recoveries.txt"), "1 900 same\n").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "recovered GPU loss");
+        std::fs::remove_file(dir.join("gpu-recoveries.txt")).unwrap();
         // Stop-Process / Process.Kill (0xFFFFFFFF), taskkill /F (1)
         for code in [1, 0xFFFF_FFFF] {
             assert!(killed_by_test_harness(&dir, code), "{code:#X}");

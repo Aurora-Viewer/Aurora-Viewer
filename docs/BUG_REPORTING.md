@@ -105,7 +105,10 @@ What each part tells the one who fixes it:
   not restore the previous version is still reported. Nor is an offline demo
   viewer of an automated test (title tagged `[AUTOMATION - DO NOT TOUCH]`)
   that the test harness stopped from outside (exit code 0xFFFFFFFF or 1) with
-  no trace of its own; a crash of such a viewer is reported.
+  no sign of a problem of its own: it was healthy until then (its window
+  answered, it never froze or lost its GPU), also when the watcher was ended
+  with it and the next launch finds the session. A crash, a freeze, a GPU
+  loss or a window that never answered in such a viewer is reported.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
