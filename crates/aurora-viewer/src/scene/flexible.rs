@@ -130,11 +130,11 @@ pub(super) struct State {
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
-    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<Vec3> {
+    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<glam::DVec3> {
         let o = world.objects.get(idx)?;
-        let (pos, rot, _) = Self::object_transform(world, idx, now, 0)?;
+        let (pos, rot, _) = super::anchors::edit_transform(world, idx, now)?;
         Some(if o.is_flexible() {
-            pos - rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)
+            pos - (rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)).as_dvec3()
         } else {
             pos
         })

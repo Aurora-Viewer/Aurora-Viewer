@@ -1057,7 +1057,7 @@ fn finish_encoder(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
 /// The relative view is then its rotation alone; the translation of `view`
 /// (minus the rotated eye, rounded to those same steps) is left out.
 /// Otherwise the translation left is computed in double precision.
-fn eye_view_proj(proj: Mat4, view: Mat4, eye: Vec3, exact: bool) -> Mat4 {
+pub fn eye_view_proj(proj: Mat4, view: Mat4, eye: Vec3, exact: bool) -> Mat4 {
     let relative = if exact {
         Mat4::from_mat3(glam::Mat3::from_mat4(view))
     } else {
@@ -8961,6 +8961,12 @@ impl Backend {
         &self.msaa_supported
     }
 
+    /// This renderer's pipeline cache, for the render thread's scope
+    /// (`render_thread::Host::new`, #5387).
+    pub(crate) fn pipeline_cache(&self) -> crate::pipeline_cache::Captured {
+        crate::pipeline_cache::capture(&self.device)
+    }
+
     /// Whether the device can draw the blended faces in the exact order of
     /// their fragments (`RiggedBlendDepth::Exact`): it tests the depth
     /// before the shader that files them.
@@ -9108,7 +9114,11 @@ impl Backend {
             self.impostors.layout.clone(),
         ];
         let format = self.config.format;
+        // this renderer's cache, kept by the worker: one that outlives it (a
+        // lost device, `Backend::drop`) never takes the next renderer's (#5387)
+        let cache = crate::pipeline_cache::capture(&device);
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let scene = Self::make_pipelines(
                 &device,
@@ -9384,7 +9394,10 @@ impl Backend {
         };
         let started = std::time::Instant::now();
         let (tx, done) = std::sync::mpsc::sync_channel(1);
+        // this renderer's cache, as for `start_pipeline_build`
+        let cache = crate::pipeline_cache::capture(&self.device);
         let spawned = std::thread::Builder::new().name("aurora-ray-tracer".into()).spawn(move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
             // (refused when ray tracing was turned off meanwhile: dropped)
             let _ = tx.send(make());
         });
