@@ -15223,8 +15223,11 @@ impl App {
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
-        let per_drawn = shown_per_drawn(ui::perf::fg_rates());
-        let paced_by_vsync = gfx.renderer.vsync() && cap >= monitor_hz - 0.5;
+        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
+        // the mode the window presents in, not the setting: Windows' DLSS
+        // frame generation presents in the vsync-off mode whatever it says
+        let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
         let drawn = drawn_cap(cap, per_drawn);
         let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
@@ -15251,7 +15254,7 @@ impl App {
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
-        let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
+        let held_to = match (vsync, cap >= 1.0) {
             (true, true) => cap.min(monitor_hz),
             (true, false) => monitor_hz,
             (false, _) => cap,
@@ -27975,14 +27978,20 @@ fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
 /// generated for each real frame (DLSS's or FSR's), more with DLSS's
-/// multi-frame generation. From the frames shown and drawn a second that
-/// the counters read (`ui::perf::fg_rates`), rounded: the generators make a
-/// whole number of frames for each one drawn.
-fn shown_per_drawn(fg_rates: Option<(f32, f32)>) -> f32 {
-    match fg_rates {
-        Some((shown, drawn)) if drawn > 0.0 && shown.is_finite() => (shown / drawn).round().clamp(1.0, 8.0),
-        _ => 1.0,
-    }
+/// multi-frame generation. As measured over the last second
+/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
+/// number of frames for each one drawn. (The first second of a start is not
+/// measured yet: the frames drawn then are not divided.)
+fn shown_per_drawn(measured: Option<f32>) -> f32 {
+    measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
+}
+
+/// The window presents under vertical sync: the mode the backend reported
+/// with its last frame (Fifo or FifoRelaxed), or the setting before the
+/// first.
+fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bool) -> bool {
+    use aurora_render::wgpu::PresentMode as M;
+    mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
 }
 
 /// The rate the frame limiter holds the drawn frames to for a cap on the
@@ -27991,9 +28000,10 @@ fn shown_per_drawn(fg_rates: Option<(f32, f32)>) -> f32 {
 /// draws a half (a third, a quarter) of it. The generators space the frames
 /// they show by the drawn frames' interval (frame_gen_present.rs, sl-ngx's
 /// presenter, Streamline), so a slower drawn rate stays evenly paced.
+/// A cap stays a cap: at least 1 drawn a second.
 fn drawn_cap(shown_cap: f32, per_drawn: f32) -> f32 {
     if shown_cap >= 1.0 {
-        shown_cap / per_drawn.max(1.0)
+        (shown_cap / per_drawn.max(1.0)).max(1.0)
     } else {
         shown_cap
     }
@@ -28225,7 +28235,7 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, shown_per_drawn,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -28876,16 +28886,32 @@ mod tests {
         assert_eq!(shown_per_drawn(None), 1.0);
         assert_eq!(drawn_cap(shown, shown_per_drawn(None)), 90.0);
         // one generated for each drawn (DLSS's or FSR's): half drawn
-        assert_eq!(shown_per_drawn(Some((178.0, 90.0))), 2.0);
-        assert_eq!(drawn_cap(shown, shown_per_drawn(Some((90.0, 45.0)))), 45.0);
+        assert_eq!(shown_per_drawn(Some(1.97)), 2.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(2.0))), 45.0);
         // DLSS's multi-frame generation, 4x
-        assert_eq!(drawn_cap(shown, shown_per_drawn(Some((88.0, 22.0)))), 22.5);
-        // no cap stays none; nothing drawn yet counts as no generation
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(4.0))), 22.5);
+        // no cap stays none, a low one stays a cap
         assert_eq!(drawn_cap(0.0, 2.0), 0.0);
-        assert_eq!(shown_per_drawn(Some((60.0, 0.0))), 1.0);
+        assert_eq!(drawn_cap(1.0, 2.0), 1.0);
+        assert_eq!(drawn_cap(2.0, 4.0), 1.0);
+        assert_eq!(shown_per_drawn(Some(f32::NAN)), 1.0);
         // the background, out-of-world and process caps are frames shown too
         assert_eq!(drawn_cap(frame_cap(&capped, false, false, true, 144.0, false, None), 2.0), 7.5);
         assert_eq!(drawn_cap(frame_cap(&capped, true, false, true, 144.0, false, Some(60)), 2.0), 30.0);
+    }
+
+    #[test]
+    fn vsync_pacing_follows_the_mode_presented() {
+        use aurora_render::wgpu::PresentMode as M;
+        assert!(presents_in_vsync(Some(M::Fifo), false), "forced Fifo (Linux DLSS frame generation)");
+        assert!(presents_in_vsync(Some(M::FifoRelaxed), false));
+        assert!(
+            !presents_in_vsync(Some(M::Immediate), true),
+            "Windows frame generation: vsync-off mode"
+        );
+        assert!(!presents_in_vsync(Some(M::Mailbox), true));
+        assert!(presents_in_vsync(None, true), "before the first frame: the setting");
+        assert!(!presents_in_vsync(None, false));
     }
 
     #[test]

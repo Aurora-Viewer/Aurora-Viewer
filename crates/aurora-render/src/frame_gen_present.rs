@@ -10,7 +10,9 @@
 //! the generated one at once, it shows when the GPU is through the frame;
 //! then, half the mean frame interval after that, the real one. Its copy is
 //! queued behind whatever the render thread submitted meanwhile (the next
-//! frame): how late it shows is measured (`late`), the cost of one queue.
+//! frame): how late it shows is measured (`late`), the cost of one queue
+//! (on the second queue, without vertical sync only: under Fifo the copy's
+//! time would count the wait for a swapchain image).
 //! Under vertical sync (Fifo) each shows at the refresh after its present:
 //! drawn at half the refresh rate, the two land a refresh apart, as when
 //! they were presented back to back; drawn slower (the viewer's frame rate
