@@ -2015,6 +2015,20 @@ fn reflect_late_mask() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_REFLECT_LATE_MASK").is_ok_and(|v| v.trim() == "1"))
 }
 
+/// AURORA_SKIP_UNUSED_MAPS=0: evaluate all four material maps and run the
+/// screen/RT blend lookups on fullbright blended faces, as before (A/B).
+fn skip_unused_maps() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_SKIP_UNUSED_MAPS").as_deref().map(str::trim) != Ok("0"))
+}
+
+/// AURORA_BLEND_CUT_SINGLE_PASS=1: run `blend_once` and `blend_cut` inside
+/// one render pass with the previous 3-cut schedule, as before (A/B).
+fn blend_cut_single_pass() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_BLEND_CUT_SINGLE_PASS").as_deref().map(str::trim) == Ok("1"))
+}
+
 /// AURORA_MSAA_PREPASS: what the scene pass starts from with MSAA.
 #[derive(Clone, Copy, PartialEq)]
 enum MsaaPrepass {
@@ -6548,13 +6562,18 @@ impl Backend {
                 })
             })
         };
+        let skip_maps = if skip_unused_maps() { 1.0 } else { 0.0 };
         let blend_pipe = |label: &'static str, early: bool, depth_write: bool, clip: f64, depth_compare| {
             sided_pipe(PipeDesc {
                 blend: Some(suppress),
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write,
                 depth_compare,
-                constants: &[("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }), ("WATER_CLIP", clip)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", clip),
+                    ("SKIP_UNUSED_MAPS", skip_maps),
+                ],
                 ..base(label, "vs_main", "fs_blend")
             })
         };
@@ -6685,7 +6704,7 @@ impl Backend {
             samples: 1,
             depth_write: false,
             depth_compare: static_compare,
-            constants: &[("WATER_CLIP", 1.0)],
+            constants: &[("WATER_CLIP", 1.0), ("SKIP_UNUSED_MAPS", skip_maps)],
             ..base("blend once", "vs_main", "fs_blend_once")
         });
         let blend_cut = batch.add(
@@ -15921,52 +15940,116 @@ impl Backend {
                 t.depth_ss_tex.size(),
             );
             {
-                let haze = |view| {
+                let haze = |view, first: bool| {
                     Some(wgpu::RenderPassColorAttachment {
                         view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            load: if first {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })
                 };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("scene b blend once"),
-                    color_attachments: &[haze(&order.haze), haze(&order.range)],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &order.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: None,
-                    }),
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.b);
-                pass.set_bind_group(3, &order.write, &[]);
                 // the faces come nearest first: between runs of them, the cut
-                // of each pixel goes into the depth, and what lies under it
-                // in the next runs is left out before its shader
+                // of each pixel goes into the depth in its own pass so storage
+                // writes to `blend_front` and depth writes to `order.depth`
+                // are properly synchronized before the next run's early-Z test
                 let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
-                let mut from = 0u32;
-                for to in crate::blend_exact::runs(bn) {
-                    if from > 0 {
-                        pass.set_pipeline(&self.pipelines.blend_cut);
-                        pass.draw(0..3, 0..1);
-                        calls.set(calls.get() + 1);
+                if blend_cut_single_pass() {
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("scene b blend once"),
+                        color_attachments: &[haze(&order.haze, true), haze(&order.range, true)],
+                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                            view: &order.depth,
+                            depth_ops: Some(wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Discard,
+                            }),
+                            stencil_ops: None,
+                        }),
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    bind_mesh(&mut pass, &self.groups.b);
+                    pass.set_bind_group(3, &order.write, &[]);
+                    let mut from = 0u32;
+                    for to in crate::blend_exact::runs_legacy(bn) {
+                        if from > 0 {
+                            pass.set_pipeline(&self.pipelines.blend_cut);
+                            pass.draw(0..3, 0..1);
+                            calls.set(calls.get() + 1);
+                        }
+                        draw_sided(
+                            &mut pass,
+                            &self.pipelines.blend_once,
+                            (b0 + u64::from(from) * stride, to - from),
+                            from,
+                        );
+                        from = to;
                     }
-                    draw_sided(
-                        &mut pass,
-                        &self.pipelines.blend_once,
-                        (b0 + u64::from(from) * stride, to - from),
-                        from,
-                    );
-                    from = to;
+                } else {
+                    let run_ends = crate::blend_exact::runs(bn);
+                    let mut from = 0u32;
+                    for (run_idx, to) in run_ends.iter().copied().enumerate() {
+                        let first = run_idx == 0;
+                        let last = run_idx + 1 == run_ends.len();
+                        if !first {
+                            let mut cut_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("scene b blend cut"),
+                                color_attachments: &[haze(&order.haze, false), haze(&order.range, false)],
+                                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                    view: &order.depth,
+                                    depth_ops: Some(wgpu::Operations {
+                                        load: wgpu::LoadOp::Load,
+                                        store: wgpu::StoreOp::Store,
+                                    }),
+                                    stencil_ops: None,
+                                }),
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            bind_mesh(&mut cut_pass, &self.groups.b);
+                            cut_pass.set_bind_group(3, &order.write, &[]);
+                            cut_pass.set_pipeline(&self.pipelines.blend_cut);
+                            cut_pass.draw(0..3, 0..1);
+                            calls.set(calls.get() + 1);
+                        }
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("scene b blend once"),
+                            color_attachments: &[haze(&order.haze, first), haze(&order.range, first)],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &order.depth,
+                                depth_ops: Some(wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: if last {
+                                        wgpu::StoreOp::Discard
+                                    } else {
+                                        wgpu::StoreOp::Store
+                                    },
+                                }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                        bind_mesh(&mut pass, &self.groups.b);
+                        pass.set_bind_group(3, &order.write, &[]);
+                        draw_sided(
+                            &mut pass,
+                            &self.pipelines.blend_once,
+                            (b0 + u64::from(from) * stride, to - from),
+                            from,
+                        );
+                        from = to;
+                    }
                 }
             }
             order.count_pool(&mut encoder);

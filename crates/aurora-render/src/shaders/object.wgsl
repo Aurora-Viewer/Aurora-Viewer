@@ -57,6 +57,9 @@ override WORLD_LEFT_PICK: bool = false;
 // AURORA_REFLECT_LATE_MASK=1: fs_reflect lights a fragment before its
 // clip plane and alpha mask, as before (A/B only).
 override REFLECT_LATE_MASK: bool = false;
+// AURORA_SKIP_UNUSED_MAPS=0: always sample all four material maps and run
+// screen/RT blend lookups on fullbright blended faces, as before (A/B only).
+override SKIP_UNUSED_MAPS: bool = true;
 
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
@@ -1192,12 +1195,31 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     portal_clip(records[in.record], in.world_pos);
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
+    let fullbright_blend = SKIP_UNUSED_MAPS
+        && (rec.flags.x & (FLAG_ALPHA_BLEND | FLAG_FULLBRIGHT)) == (FLAG_ALPHA_BLEND | FLAG_FULLBRIGHT)
+        && (frame.light_mode.z & 0xffu) == 0u;
+    let dx_n = dpdx(in.uv_n);
+    let dy_n = dpdy(in.uv_n);
+    let dx_s = dpdx(in.uv_s);
+    let dy_s = dpdy(in.uv_s);
+    let dx_e = dpdx(in.uv_e);
+    let dy_e = dpdy(in.uv_e);
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
-    // each map with its own transform (legacy and PBR materials)
-    let nrm_s = sample_tex(rec.tex.y, in.uv_n);
-    let mr_s = sample_tex(rec.tex.z, in.uv_s);
-    let em_s = sample_tex(rec.tex.w, in.uv_e);
+    // each map with its own transform (legacy and PBR materials):
+    // skip default white/flat slots and unused maps on fullbright blended faces
+    var nrm_s = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+    if (!SKIP_UNUSED_MAPS || (!fullbright_blend && rec.tex.y != 1u)) {
+        nrm_s = blend_sample(rec.tex.y, in.uv_n, dx_n, dy_n);
+    }
+    var mr_s = vec4<f32>(1.0);
+    if (!SKIP_UNUSED_MAPS || (!fullbright_blend && rec.tex.z != 0u)) {
+        mr_s = blend_sample(rec.tex.z, in.uv_s, dx_s, dy_s);
+    }
+    var em_s = vec4<f32>(1.0);
+    if (!SKIP_UNUSED_MAPS || (rec.tex.w != 0u && any(rec.emissive.rgb != vec3<f32>(0.0)))) {
+        em_s = blend_sample(rec.tex.w, in.uv_e, dx_e, dy_e);
+    }
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -1210,7 +1232,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     }
     m.geo_n = n;
     m.n = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);
-    if (rec.tex.y == 1u) {
+    if (fullbright_blend || rec.tex.y == 1u) {
         m.n = n;
     }
     m.occlusion = normal_map_occlusion(n, m.n, in.world_pos, 1.0 / in.clip.w);
@@ -1822,7 +1844,8 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
-    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u
+        && (!SKIP_UNUSED_MAPS || (rec.flags.x & FLAG_FULLBRIGHT) == 0u || (frame.light_mode.z & 0xffu) != 0u)) {
         let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
         let share = blend_screen_share(coverage);
