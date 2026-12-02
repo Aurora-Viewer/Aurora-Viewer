@@ -128,6 +128,12 @@ Two viewers open on the same PC write the same catalogue: before each
 write, the records another account added since are read back and kept, and
 what this session deleted stays deleted.
 
+A file that cannot be read (one written by a newer version, a damaged
+one) is copied aside as `<name>.unreadable.json` before the Wardrobe starts
+again from an empty one, so that the next save never loses it; a read that
+another program blocks for a moment is tried again first. The account file
+is written whole, so a change made before it is read waits for the read.
+
 The demo keeps both in memory, like the saved searches.
 
 ## 4. Categories and subtypes
@@ -525,15 +531,18 @@ when one of them or the shape changes; every card of one framing and size
 shares one drawing of the GPU preview pass, with no readback. "Show my
 look on worn items" in the Wardrobe's menu turns it off.
 
-**The look is kept.** Once a look has not changed for 4 seconds, each
-worn item's framing is drawn once more offscreen at 512 pixels, read back
+**The look is kept.** Once a look has not changed for 4 seconds, counted
+from the last change of what is worn and from the Wardrobe's opening too,
+and the app found it still current after that, each worn item's framing is drawn once more offscreen at 512 pixels, read back
 without waiting for the GPU (`aurora_render::preview::capture`, like a
 film frame) and saved as a PNG in the account's `wardrobe-pictures`
 folder, one item at a time; nothing is uploaded. The item shows it once it
 is taken off, after a picture or texture the user chose and before its
-inventory image (`Binding::auto_picture`). A new look replaces the file;
-an item whose picture the user chose is not captured. The demo keeps them
-in memory.
+inventory image (`Binding::auto_picture`). The file is named by its
+pixels: the same look kept again (at each login, or by two items of one
+framing) is one file, written once. A file is deleted once no item names
+it and no undo can bring it back. An item whose picture or texture the
+user chose is not captured. The demo keeps them in memory.
 
 **Show in Wardrobe**: in the list's menu of an item that is in the
 Wardrobe, and in the world's menu of a worn object that is. The window
@@ -672,7 +681,14 @@ Left for later, each a ⬜ line of `TASKS.md`:
   composer.
 - The Wardrobe cards and the creator tool, switched off by
   `world::wardrobe::CARDS` (top of this page): switched back on once the
-  team decides to ship them.
+  team decides to ship them. A card is Aurora's own data in a notecard,
+  which AGENTS.md section 2 ("No data of our own in shared places")
+  forbids as it stands: the team decides first.
+- Per-frame costs left with very large inventories: the grid's cells
+  rebuilt for every card in the filter, the "Unsorted" dialog's list, the
+  passes of Wearing now.
+- A store's logo file left on disk when the store sheet is cancelled or
+  the logo replaced.
 - The Wardrobe's fields in the saved smart searches
   (`ui/inventory/smart.rs`): category, subtype, kit, store, pack, event,
   has a HUD.
