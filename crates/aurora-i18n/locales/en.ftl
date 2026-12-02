@@ -15809,6 +15809,7 @@ ui-appearance-folders-delete-confirm = { $count ->
    *[other] Move the folder "{ $name }" and its { $count } outfits to trash?
     }
 ui-appearance-folders-holds-current = This folder holds the outfit you are wearing.
+ui-appearance-folders-cannot-move = A folder of outfits moves only when it holds nothing but outfits and folders: at most 255 of them, and at most four levels of folders.
 ui-appearance-folders-move = Move to folder
 ui-appearance-folders-other = Other outfits
 ui-appearance-folders-empty = Empty folder

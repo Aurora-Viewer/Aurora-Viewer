@@ -203,45 +203,53 @@ pub(super) fn new_folder_item(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, s
 /// `ids` checked, those that cannot take them greyed; then a new folder
 /// that takes them at once.
 pub(super) fn move_menu(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut AppearanceUi, ids: &[Uuid], actions: &mut Vec<Action>) {
-    let movable = !ids.is_empty() && ids.iter().all(|id| folders::in_my_outfits(inv, *id) || folders::is_group(inv, *id));
-    menu::submenu(
-        ui,
-        p,
-        "folder-filled",
-        aurora_i18n::tr!("ui-appearance-folders-move"),
-        movable,
-        |ui| {
-            let parents: Vec<_> = ids.iter().filter_map(|id| inv.folders.get(id).map(|f| f.info.parent)).collect();
-            // Keep the popup within the viewport, leaving its New folder action
-            // outside the scrolling list even for wardrobes with many groups.
-            egui::ScrollArea::vertical()
-                .id_salt("outfit_move_targets")
-                .max_height((ui.ctx().content_rect().height() * 0.6).min(440.0))
-                .show(ui, |ui| {
-                    for (target, depth) in folders::targets(inv) {
-                        let name = if depth == 0 {
-                            aurora_i18n::tr!("common-my-outfits").to_string()
-                        } else {
-                            inv.folders.get(&target).map(|f| f.info.name.clone()).unwrap_or_default()
-                        };
-                        let label = format!("{}{name}", menu_indent(depth));
-                        let here = parents.iter().all(|p| *p == target);
-                        let allowed = ids.iter().all(|id| folders::can_move(inv, *id, target));
-                        if menu::check(ui, p, "folder-filled", &label, here, allowed && !here)
-                            && let Ok(change) = folders::move_into(inv, ids, target)
-                        {
-                            actions.push(Action::Folders(change));
+    // The group rule walks what a group holds: once per selected entry, not
+    // once per target.
+    let movable = !ids.is_empty() && ids.iter().all(|id| folders::movable(inv, *id));
+    let row = ui.add_enabled_ui(movable, |ui| {
+        menu::submenu_heading(
+            ui,
+            p,
+            "folder-filled",
+            aurora_i18n::tr!("ui-appearance-folders-move"),
+            movable,
+            |ui| {
+                let parents: Vec<_> = ids.iter().filter_map(|id| inv.folders.get(id).map(|f| f.info.parent)).collect();
+                // Keep the popup within the viewport, leaving its New folder action
+                // outside the scrolling list even for wardrobes with many groups.
+                egui::ScrollArea::vertical()
+                    .id_salt("outfit_move_targets")
+                    .max_height((ui.ctx().content_rect().height() * 0.6).min(440.0))
+                    .show(ui, |ui| {
+                        for (target, depth) in folders::targets(inv) {
+                            let name = if depth == 0 {
+                                aurora_i18n::tr!("common-my-outfits").to_string()
+                            } else {
+                                inv.folders.get(&target).map(|f| f.info.name.clone()).unwrap_or_default()
+                            };
+                            let label = format!("{}{name}", menu_indent(depth));
+                            let here = parents.iter().all(|p| *p == target);
+                            let allowed = ids.iter().all(|id| folders::can_go(inv, *id, target));
+                            if menu::check(ui, p, "folder-filled", &label, here, allowed && !here)
+                                && let Ok(change) = folders::move_into(inv, ids, target)
+                            {
+                                actions.push(Action::Folders(change));
+                            }
                         }
-                    }
-                });
-            menu::separator(ui, p);
-            if let Some(my) = folders::my_outfits(inv)
-                && menu::item(ui, p, "folder-filled", aurora_i18n::tr!("ui-appearance-folders-new"))
-            {
-                st.begin_new_folder(my, ids.to_vec());
-            }
-        },
-    );
+                    });
+                menu::separator(ui, p);
+                if let Some(my) = folders::my_outfits(inv)
+                    && menu::item(ui, p, "folder-filled", aurora_i18n::tr!("ui-appearance-folders-new"))
+                {
+                    st.begin_new_folder(my, ids.to_vec());
+                }
+            },
+        )
+    });
+    if !movable && !ids.is_empty() {
+        row.response
+            .on_disabled_hover_text(aurora_i18n::tr!("ui-appearance-folders-cannot-move"));
+    }
 }
 
 /// The New, Rename and Delete dialogs of the groups.

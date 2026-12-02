@@ -15817,6 +15817,7 @@ ui-appearance-folders-delete-confirm = { $count ->
    *[other] { "Déplacer le dossier « " }{ $name }{ " » et ses " }{ $count }{ " tenues dans la corbeille ?" }
     }
 ui-appearance-folders-holds-current = Ce dossier contient la tenue que vous portez.
+ui-appearance-folders-cannot-move = Un dossier de tenues ne se déplace que s'il ne contient que des tenues et des dossiers, 255 au plus et sur quatre niveaux au plus.
 ui-appearance-folders-move = Déplacer vers un dossier
 ui-appearance-folders-other = Autres tenues
 ui-appearance-folders-empty = Dossier vide
