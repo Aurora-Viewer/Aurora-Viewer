@@ -500,7 +500,14 @@ impl Recompile {
         }
         loop {
             let Some(current) = self.current.as_mut() else {
-                let Some(row) = self.rows.iter().position(|r| r.outcome.is_none()) else {
+                // an object being listed again waits: its rows are about
+                // to be replaced or found again
+                let listing = |object: Uuid| {
+                    self.objects
+                        .iter()
+                        .any(|o| o.id == object && matches!(o.listing, Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_)))
+                };
+                let Some(row) = self.rows.iter().position(|r| r.outcome.is_none() && !listing(r.target.object)) else {
                     break;
                 };
                 self.start(row, now);
