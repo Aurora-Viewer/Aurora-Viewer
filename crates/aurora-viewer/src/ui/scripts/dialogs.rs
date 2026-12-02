@@ -832,6 +832,13 @@ impl Preferences {
         .on_hover_text(aurora_i18n::tr!("script-preferences-deprecations-hint"));
         crate::ui::widgets::switch_labeled(ui, p, &mut settings.arguments, aurora_i18n::tr!("script-preferences-arguments"))
             .on_hover_text(aurora_i18n::tr!("script-preferences-arguments-hint"));
+        crate::ui::widgets::switch_labeled(
+            ui,
+            p,
+            &mut settings.help_follows_cursor,
+            aurora_i18n::tr!("script-preferences-docs-follow"),
+        )
+        .on_hover_text(aurora_i18n::tr!("script-preferences-docs-follow-hint"));
     }
 
     /// The preprocessor and the dialect it lowers to LSL.
@@ -1008,13 +1015,15 @@ impl Preferences {
     }
 
     /// The room the reader dragged: the tree's width, the dock's height and
-    /// its tabs' order, and the way back from them.
+    /// its tabs' order, the documentation pane's width, and the way back
+    /// from them.
     fn layout(&mut self, ui: &mut egui::Ui, p: &Palette, settings: &mut ScriptSettings) {
         crate::ui::widgets::section_header(ui, p, "layout-filled", aurora_i18n::tr!("script-preferences-layout").as_ref());
         if flat_button(ui, p, aurora_i18n::tr!("script-preferences-reset-layout")).clicked() {
             settings.tree_width = 0;
             settings.dock_height = 0;
             settings.dock_tabs.clear();
+            settings.docs_width = 0;
         }
         ui.label(
             RichText::new(aurora_i18n::tr!("script-preferences-reset-layout-hint"))

@@ -386,6 +386,11 @@ impl App {
         if self.frame_count == 300 && matches!(mode.as_str(), "optimize" | "optimizations") {
             self.script_editors.demo_optimizations();
         }
+        // AURORA_DEMO_SCRIPTS=docs: the documentation pane at the right of
+        // the source, open on a function of the catalogue
+        if self.frame_count == 300 && mode == "docs" {
+            self.script_editors.demo_docs();
+        }
         if self.frame_count == 300 && matches!(mode.as_str(), "linkset" | "split") {
             // what the region reports of the object's scripts, for the bar:
             // the demo's bridge has no endpoint here, so it gives the figure
@@ -512,6 +517,7 @@ impl App {
                     | "lints"
                     | "lua-lints"
                     | "split"
+                    | "docs"
                     | "outline"
                     | "search-linkset"
                     | "console"

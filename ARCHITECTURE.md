@@ -3318,7 +3318,9 @@ files of `language.syntax*`, read on the runtime's blocking threads.
 read the script's id from.
 
 `ui/scripts/view.rs` composes the menus, the toolbar, the line gutter, the
-six-tab dock (including the Optimizations table with script size and per-pass effects) and the
+six-tab dock (including the Optimizations table with script size and per-pass effects),
+the documentation pane (`ui/scripts/docs.rs`: the region's or bundled
+reference, searched and followed from the caret, never fetched) and the
 clickable diagnostics. `editing.rs` shares the native cursor and history
 between the commands and typing; `dialogs.rs` carries search/replace, the
 preferences and the keyword help.

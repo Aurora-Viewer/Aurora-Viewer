@@ -57,6 +57,7 @@ mod crumbs;
 mod debug;
 mod demo;
 mod dialogs;
+mod docs;
 pub(crate) mod editing;
 mod experiences;
 mod files;
@@ -696,6 +697,13 @@ pub struct Editors {
     /// Whether a window's Search tab looks in every script of its object, by
     /// the window's root.
     search_object: std::collections::HashMap<Uuid, bool>,
+    /// What each window's documentation pane holds, by its root (the
+    /// script's item for a window of its own): the tabs the reader opened.
+    docs: std::collections::HashMap<Uuid, docs::Docs>,
+    /// Whether the documentation pane stands at the right of the source, by
+    /// the window's root: shut until Help > Documentation or its toggle
+    /// opens it.
+    docs_open: std::collections::HashMap<Uuid, bool>,
     /// The scripts read for an object-wide search or check, no document
     /// opened, by the script; and the request being served, by its id.
     read: std::collections::HashMap<ScriptTarget, ReadText>,
@@ -1937,6 +1945,8 @@ impl Editors {
         {
             let folded = self.problems_folded.entry(key).or_insert(false);
             let dock_tab = self.dock_tabs.entry(key).or_default();
+            let docs = self.docs.entry(key).or_default();
+            let docs_open = self.docs_open.entry(key).or_insert(false);
             let e = &mut self.documents[index];
             focus::claim(
                 ctx,
@@ -1982,6 +1992,7 @@ impl Editors {
                     &mut *outline_filter,
                     None,
                     true,
+                    view::DocsDock { open: docs_open, docs },
                 );
             });
         }
@@ -2208,6 +2219,8 @@ impl Editors {
             self.problems_all.remove(&root);
             self.console_all.remove(&root);
             self.console_filter.remove(&root);
+            self.docs.remove(&root);
+            self.docs_open.remove(&root);
             return;
         }
         // a script opened or raised from anywhere comes to the front
@@ -2323,6 +2336,9 @@ impl Editors {
         let outline_filter = self.outline_filter.entry(root).or_default();
         // the dock folds to its header, remembered for this window
         let folded = self.problems_folded.entry(root).or_insert(false);
+        // the documentation pane at the right of the source, remembered too
+        let docs = self.docs.entry(root).or_default();
+        let docs_open = self.docs_open.entry(root).or_insert(false);
         // and shows the diagnostics, the outline or the window's scripts found
         // by a word, as last chosen there
         let dock_tab = self.dock_tabs.entry(root).or_default();
@@ -2550,7 +2566,7 @@ impl Editors {
                 view::run(command, e, ctx, source_id, settings, &mut self.panels, actions);
             }
             if let Some(e) = self.documents.get_mut(active_index) {
-                view::toolbar(ui, p, e, source_id, settings, &mut self.panels, actions, Some(save_all));
+                view::toolbar(ui, p, e, source_id, settings, &mut self.panels, actions, Some(save_all), docs_open);
             }
             // a popup under them, over the source, for the script that opened
             // Find: no row of the window is taken from the text
@@ -2811,6 +2827,11 @@ impl Editors {
                                         ratio,
                                         stats,
                                         false,
+                                        actions,
+                                        view::DocsDock {
+                                            open: &mut *docs_open,
+                                            docs: &mut *docs,
+                                        },
                                     );
                                     clicked_problem = dock;
                                     if let Some(target) = focus {
@@ -2846,6 +2867,10 @@ impl Editors {
                                         &mut *outline_filter,
                                         stats,
                                         false,
+                                        view::DocsDock {
+                                            open: &mut *docs_open,
+                                            docs: &mut *docs,
+                                        },
                                     );
                                 }
                             }
