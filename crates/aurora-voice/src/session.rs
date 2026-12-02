@@ -44,10 +44,11 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceCandidate,
-    RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription, Registry,
-    SettingEngineBuilder, StatsSelector, register_default_interceptors,
+    RTCIceConnectionState, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceErrorEvent, RTCPeerConnectionIceEvent,
+    RTCPeerConnectionState, RTCSessionDescription, Registry, SettingEngineBuilder, StatsSelector, register_default_interceptors,
 };
 
+use crate::ice_report::{self, End, IceView};
 use crate::link_stats::{self, ArrivalLag, LinkStats, RtcpView, STATS_PERIOD};
 use crate::protocol::{self, AUDIO_TRACK_ID, DATA_CHANNEL_LABEL, LocalCandidate, STREAM_ID};
 use crate::receive_gain::{GainRamp, ReceiveGain};
@@ -342,6 +343,17 @@ struct Handler {
 impl PeerConnectionEventHandler for Handler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         self.candidates.lock().push(to_local_candidate(&event.candidate));
+    }
+
+    async fn on_ice_candidate_error(&self, event: RTCPeerConnectionIceErrorEvent) {
+        // The STUN server that gives our public address did not answer, or
+        // refused: no server-reflexive candidate from it. The local address
+        // of the event is left out of the log (crate::ice_report).
+        log::info!("voice: STUN {}: error {} {}", event.url, event.error_code, event.error_text);
+    }
+
+    async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
+        log::info!("voice: ICE {state}");
     }
 
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
@@ -693,6 +705,7 @@ async fn connect_once(
     let pc = match new_peer_connection(params, handler.clone()).await {
         Ok(pc) => pc,
         Err(e) => {
+            log::warn!("voice: WebRTC setup failed: {e}");
             shared.set_status(VoiceStatus::Error(format!("WebRTC setup failed: {e}")));
             return Outcome::Retry;
         }
@@ -778,8 +791,9 @@ async fn negotiate_and_run(
         return fail(format!("cannot set local description: {e}"));
     }
     if tokio::time::timeout(GATHER_TIMEOUT, handler.gathered.notified()).await.is_err() {
-        log::debug!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
+        log::info!("voice: ICE gathering not complete after {GATHER_TIMEOUT:?}, sending offer anyway");
     }
+    log::info!("voice: offer with {}", ice_report::offered_kinds(&handler.candidates.lock()));
     let offer_sdp = match pc.local_description().await {
         Some(d) => protocol::mangle_offer_sdp(&d.sdp),
         None => return fail("no local description".into()),
@@ -937,9 +951,12 @@ async fn session_loop(
                 }
             },
             ev = ev_rx.recv() => match ev {
-                None => return Outcome::Retry,
+                None => {
+                    log::warn!("voice: the peer connection's events ended");
+                    return Outcome::Retry;
+                }
                 Some(Event::State(s)) => {
-                    log::debug!("voice: peer connection state {s}");
+                    log::info!("voice: peer connection {s}");
                     match s {
                         RTCPeerConnectionState::Connected => {
                             connected = true;
@@ -949,6 +966,7 @@ async fn session_loop(
                             disconnected_since.get_or_insert_with(Instant::now);
                         }
                         RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => {
+                            log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
                             shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                             return Outcome::Retry;
                         }
@@ -1029,16 +1047,26 @@ async fn session_loop(
                 if let Some(since) = disconnected_since
                     && since.elapsed() > DISCONNECT_RENEGOTIATE_DELAY
                 {
+                    log_end(pc, if connected { End::Lost } else { End::Failed }, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection lost".into()));
                     return Outcome::Retry;
                 }
                 if !connected && started.elapsed() > CONNECT_TIMEOUT {
+                    log_end(pc, End::TimedOut, started).await;
                     shared.set_status(VoiceStatus::Error("voice connection timed out".into()));
                     return Outcome::Retry;
                 }
             }
         }
     }
+}
+
+/// Logs why a connection ends, from webrtc's statistics before the close
+/// (crate::ice_report): the status the user sees says only "lost" or
+/// "timed out", and the warning is what a log or the Dev Toolbox's J3 shows.
+async fn log_end(pc: &Arc<dyn PeerConnection>, end: End, started: Instant) {
+    let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+    log::warn!("{}", IceView::from_report(&report).line(end, started.elapsed()));
 }
 
 #[cfg(test)]
