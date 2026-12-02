@@ -1112,8 +1112,8 @@ pub struct Scene {
     /// Build tools: selected mesh / sculpted objects drawn as wireframes
     /// (object index -> root color).
     pub selection_wire: HashMap<usize, bool>,
-    /// Selected prims drawn with the photo isolation halo, including invisible faces.
-    pub selection_contours: HashSet<usize>,
+    /// Outlined prims, including invisible faces (object index -> root color).
+    pub selection_contours: HashMap<usize, bool>,
     /// Four cached levels held only for the mesh currently being inspected.
     inspected_mesh: Option<Uuid>,
     /// Temporary build-tool overrides, never saved or sent to the simulator.
@@ -1751,19 +1751,19 @@ impl Scene {
 
     /// Either object highlight needs records even for fully transparent faces.
     /// Switching styles reuses those records, still hidden in ordinary passes.
-    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashSet<usize>) {
+    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>) {
         if self.selection_wire == wire && self.selection_contours == contours {
             return;
         }
         let removed = self
             .selection_wire
             .keys()
-            .chain(&self.selection_contours)
-            .filter(|&idx| !wire.contains_key(idx) && !contours.contains(idx));
+            .chain(self.selection_contours.keys())
+            .filter(|&idx| !wire.contains_key(idx) && !contours.contains_key(idx));
         let added = wire
             .keys()
-            .chain(&contours)
-            .filter(|&idx| !self.selection_wire.contains_key(idx) && !self.selection_contours.contains(idx));
+            .chain(contours.keys())
+            .filter(|&idx| !self.selection_wire.contains_key(idx) && !self.selection_contours.contains_key(idx));
         for &idx in removed.chain(added) {
             if world
                 .objects
@@ -4470,7 +4470,7 @@ impl Scene {
         };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
-        let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains(&idx);
+        let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains_key(&idx);
         // a Linden plant: its species texture, alpha-tested at 0.5, whatever
         // its texture entry says
         let plant = plants::plant_face(o);
@@ -4502,6 +4502,7 @@ impl Scene {
             let mut rec = te_record_base(model, &tf);
             // the OIT tie-break: the object's id and this face
             rec.identity[0] = aurora_render::oit_tie(*o.full_id.as_bytes(), fi as u32);
+            rec.identity[1] = idx as u32 + 1;
             // Linden plants cut at 0.5, not the 0.33 of other faces without a
             // material (LLDrawPoolTree, setMinimumAlpha(0.5))
             if plant.is_some() {
@@ -5526,7 +5527,7 @@ impl Scene {
                         || bits & list_index::SPECIAL != 0
                         || debug
                         || selection.contains_key(&i)
-                        || self.selection_contours.contains(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5547,7 +5548,7 @@ impl Scene {
                         || g.special
                         || debug
                         || selection.contains_key(&i)
-                        || self.selection_contours.contains(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5614,6 +5615,8 @@ impl Scene {
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
+            select_outline_root: Vec<DrawCmd>,
+            select_outline_child: Vec<DrawCmd>,
             select_faces: Vec<DrawCmd>,
             select_pattern: Vec<DrawCmd>,
             part_faces: Vec<DrawCmd>,
@@ -5645,6 +5648,8 @@ impl Scene {
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
+            select_outline_root: Vec::new(),
+            select_outline_child: Vec::new(),
             select_faces: Vec::new(),
             select_pattern: Vec::new(),
             part_faces: Vec::new(),
@@ -5777,7 +5782,7 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
-            let contour = selection_contours.contains(&idx);
+            let contour = selection_contours.get(&idx);
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
             for f in &g.faces {
@@ -5823,7 +5828,12 @@ impl Scene {
                         Some(false) => l.select_child.push(cmd),
                         None => {}
                     }
-                    if contour || (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
+                    match contour {
+                        Some(true) => l.select_outline_root.push(cmd),
+                        Some(false) => l.select_outline_child.push(cmd),
+                        None => {}
+                    }
+                    if (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
                         l.select_faces.push(cmd);
                     }
                     if face_pattern::has_face(pattern_faces, idx, f.te_index) {
@@ -5980,6 +5990,8 @@ impl Scene {
             a.debug_yellow.append(&mut b.debug_yellow);
             a.select_root.append(&mut b.select_root);
             a.select_child.append(&mut b.select_child);
+            a.select_outline_root.append(&mut b.select_outline_root);
+            a.select_outline_child.append(&mut b.select_outline_child);
             a.select_faces.append(&mut b.select_faces);
             a.select_pattern.append(&mut b.select_pattern);
             a.part_faces.append(&mut b.part_faces);
@@ -6084,6 +6096,8 @@ impl Scene {
         self.lists.debug_yellow = result.debug_yellow;
         self.lists.select_root = result.select_root;
         self.lists.select_child = result.select_child;
+        self.lists.select_outline_root = result.select_outline_root;
+        self.lists.select_outline_child = result.select_outline_child;
         if gpu_mode {
             self.lists.gpu = Some(GpuCullView {
                 first_person: self.agent_idx.and_then(|own| self.first_person.map(|show| (own as u32, show))),

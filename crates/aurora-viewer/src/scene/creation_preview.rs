@@ -227,7 +227,7 @@ mod tests {
             !world.objects.get(idx).unwrap().render.needs_records,
             "Steady selection must not rebuild each frame"
         );
-        let contours = std::collections::HashSet::from([idx]);
+        let contours = HashMap::from([(idx, true)]);
         scene.set_object_selection(&mut world, HashMap::new(), contours.clone());
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
@@ -250,6 +250,11 @@ mod tests {
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "A steady contour reuses its records"
+        );
+        scene.set_object_selection(&mut world, HashMap::new(), [(idx, false)].into());
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "Changing the outline color reuses the same prim identity"
         );
     }
 

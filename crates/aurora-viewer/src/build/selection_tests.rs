@@ -175,7 +175,7 @@ fn selection_mesh_limit_counts_linksets_and_switches_back_at_the_limit() {
     assert_eq!(tool.detailed_highlights, [(root, true), (child, false)]);
 
     tool.click_select(&mut world, &settings, Some(other), true);
-    let all = HashSet::from([root, child, other]);
+    let all = HashMap::from([(root, true), (child, false), (other, true)]);
     let highlights = tool.prepare_highlights(&world, &settings, false);
     assert_eq!(highlights.contours, all);
     assert!(highlights.wire.is_empty() && highlights.flexible.is_empty() && tool.detailed_highlights.is_empty());
@@ -192,12 +192,18 @@ fn selection_mesh_limit_counts_linksets_and_switches_back_at_the_limit() {
 
     settings.selection_mesh_linkset_limit = 0;
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, HashSet::from([child]));
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
     assert!(tool.detailed_highlights.is_empty());
     assert!(tool.prepare_highlights(&world, &settings, true).contours.is_empty());
     let key = world.objects.get(root).unwrap().key;
     world.land.highlight.insert((key.region, key.local_id));
-    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, HashSet::from([child]));
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
     assert_eq!(tool.detailed_highlights, [(root, true)]);
     settings.show_highlight = false;
     assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());

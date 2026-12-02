@@ -371,7 +371,9 @@ pub struct DrawRecord {
     /// x: the face's identity for the order-independent transparency
     /// ([`oit_tie`]: the object's full id and the face's index hashed, the
     /// same on every launch; the stochastic masks are seeded by it and the
-    /// triangle, oit_stochastic.rs). y, z, w: spare.
+    /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
+    /// shared by all its faces in the selection outline (zero is background).
+    /// z, w: spare.
     pub identity: [u32; 4],
 }
 
@@ -796,6 +798,12 @@ pub struct DrawLists {
     /// in yellow, other prims of the linkset in blue.
     pub select_root: Vec<DrawCmd>,
     pub select_child: Vec<DrawCmd>,
+    /// Build selection outlines. All faces of a prim share its record identity
+    /// and use the colour of its root or child role.
+    pub select_outline_root: Vec<DrawCmd>,
+    pub select_outline_child: Vec<DrawCmd>,
+    pub hud_select_outline_root: Vec<DrawCmd>,
+    pub hud_select_outline_child: Vec<DrawCmd>,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
     pub select_faces: Vec<DrawCmd>,
     pub hud_select_faces: Vec<DrawCmd>,
@@ -881,6 +889,10 @@ impl DrawLists {
         self.land_overlay.clear();
         self.select_root.clear();
         self.select_child.clear();
+        self.select_outline_root.clear();
+        self.select_outline_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -943,6 +955,10 @@ impl DrawLists {
         self.land_overlay.clone_from(&src.land_overlay);
         self.select_root.clone_from(&src.select_root);
         self.select_child.clone_from(&src.select_child);
+        self.select_outline_root.clone_from(&src.select_outline_root);
+        self.select_outline_child.clone_from(&src.select_outline_child);
+        self.hud_select_outline_root.clone_from(&src.hud_select_outline_root);
+        self.hud_select_outline_child.clone_from(&src.hud_select_outline_child);
         self.select_faces.clone_from(&src.select_faces);
         self.hud_select_faces.clone_from(&src.hud_select_faces);
         self.select_pattern.clone_from(&src.select_pattern);
@@ -1007,6 +1023,10 @@ impl DrawLists {
         self.land_overlay.clear();
         self.select_root.clear();
         self.select_child.clear();
+        self.select_outline_root.clear();
+        self.select_outline_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -2997,6 +3017,10 @@ mod tests {
         scene.blend_depth = 1;
         scene.glow.push(cmd(4));
         scene.select_root.push(cmd(5));
+        scene.select_outline_root.push(cmd(32));
+        scene.select_outline_child.push(cmd(33));
+        scene.hud_select_outline_root.push(cmd(34));
+        scene.hud_select_outline_child.push(cmd(35));
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -3052,6 +3076,10 @@ mod tests {
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
         assert_eq!(packet.select_faces[0].record, 6);
+        assert_eq!(packet.select_outline_root[0].record, 32);
+        assert_eq!(packet.select_outline_child[0].record, 33);
+        assert_eq!(packet.hud_select_outline_root[0].record, 34);
+        assert_eq!(packet.hud_select_outline_child[0].record, 35);
         assert_eq!(packet.hud_select_faces[0].record, 22);
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
@@ -3076,6 +3104,8 @@ mod tests {
         assert_eq!(packet.creation_preview[0].record, 25);
         assert!(scene.hud_debug_blue.is_empty());
         assert!(scene.select_faces.is_empty());
+        assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
+        assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());
         assert!(scene.hud_select_faces.is_empty());
         assert!(scene.select_pattern.is_empty());
         assert!(scene.hud_select_pattern.is_empty());

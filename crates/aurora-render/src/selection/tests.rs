@@ -1,5 +1,165 @@
 use super::*;
 
+/// Render labeled, depth-tested patches through the real prim mask and composition.
+#[test]
+#[ignore = "requires a Vulkan device"]
+fn prim_outlines_follow_labels_holes_and_visible_depth() {
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: crate::BACKENDS,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("Vulkan adapter");
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+    let outline = PrimOutlines::new(&device, wgpu::TextureFormat::Rgba8Unorm, [64, 64]);
+    let size = wgpu::Extent3d {
+        width: 64,
+        height: 64,
+        depth_or_array_layers: 1,
+    };
+    let texture = |format, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let depth = texture(
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let source_depth = depth.create_view(&Default::default());
+    let output = texture(
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
+    );
+    let target = output.create_view(&Default::default());
+    let layout = wgpu::TexelCopyBufferLayout {
+        offset: 0,
+        bytes_per_row: Some(256),
+        rows_per_image: Some(64),
+    };
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: crate::readback::readback_size(64 * 64 * 4),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("selected prim test patches"),
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+            struct Vertex { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) id: u32 }
+            @vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) id: u32) -> Vertex {
+                let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+                let z = select(select(0.5, 0.2, id == 7u), 0.8, (id & 0x80000000u) != 0u);
+                return Vertex(vec4<f32>(p * 2.0 - 1.0, z, 1.0), id);
+            }
+            @fragment fn fs(v: Vertex) -> @location(0) u32 { return v.id; }
+        "#
+            .into(),
+        ),
+    });
+    let labels = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            buffers: &[],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::TextureFormat::R32Uint.into())],
+        }),
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    let background = [29u8, 41, 71, 255];
+    let material = background.repeat(64 * 64);
+    for scale in [1.0, 1.5, 3.0] {
+        queue.write_texture(output.as_image_copy(), &material, layout, size);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &source_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.35),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        }
+        {
+            let mut pass = outline.begin_mask(&mut encoder, &source_depth);
+            pass.set_pipeline(&labels);
+            let mut patch = |id, x, y, w, h| {
+                pass.set_scissor_rect(x, y, w, h);
+                pass.draw(0..3, id..id + 1);
+            };
+            const CHILD: u32 = 0x8000_0003;
+            patch(1, 3, 8, 9, 28);
+            patch(1, 12, 8, 9, 28); // another material on the same prim
+            patch(2, 21, 8, 14, 8);
+            patch(2, 21, 25, 14, 11);
+            patch(2, 21, 16, 3, 9);
+            patch(2, 31, 16, 4, 9); // four patches around a hole
+            patch(CHILD, 35, 8, 19, 28);
+            patch(CHILD, 61, 16, 1, 1);
+            patch(7, 3, 48, 7, 7); // behind the opaque scene
+            patch(CHILD, 43, 44, 9, 10);
+            patch(8, 43, 44, 9, 10); // farther selected prim submitted last
+        }
+        outline.encode(&queue, &mut encoder, &target, scale, None);
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+        let bytes = readback.get_mapped_range(..).expect("mapped pixels");
+        let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
+        let root = |p: &[u8]| p[0] > 200 && p[1] > 200 && p[2] < 30;
+        let child = |p: &[u8]| p[0] < 120 && p[1] > 90 && p[2] > 170;
+        assert_eq!(pixel(12, 22), background, "no seam between material faces");
+        assert!(root(pixel(20, 12)) && root(pixel(21, 12)), "two touching roots");
+        assert!(root(pixel(34, 12)) && child(pixel(35, 12)), "a root touching its child");
+        assert!(root(pixel(24, 20)), "inner edge of the hole");
+        assert_eq!(pixel(27, 20), background, "the middle of the hole stays clear");
+        assert!(child(pixel(61, 16)) && child(pixel(60, 16)), "isolated one-pixel prim");
+        assert_eq!(pixel(3, 51), background, "occluded by the original scene depth");
+        assert!(child(pixel(43, 49)), "the front selected prim owns the visible contour");
+        drop(bytes);
+        readback.unmap();
+    }
+}
+
 /// Exercise both actual GPU passes on a ring and disconnected islands:
 /// coverage interiors stay byte-identical after the pulse, including holes.
 #[test]

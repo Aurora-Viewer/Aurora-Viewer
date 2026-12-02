@@ -86,6 +86,8 @@ impl Scene {
         self.lists.hud_debug_blue.clear();
         self.hud_own.clear();
         self.lists.hud_select_faces.clear();
+        self.lists.hud_select_outline_root.clear();
+        self.lists.hud_select_outline_child.clear();
         self.lists.hud_select_pattern.clear();
         if !visible {
             return;
@@ -133,7 +135,7 @@ impl Scene {
                     Some((blend_order::FaceDepth::new(model, Vec3::ZERO, Vec3::X), geom))
                 })
                 .flatten();
-            let contour = self.selection_contours.contains(&idx);
+            let contour = self.selection_contours.get(&idx);
             let give_target = self.give_marks.1.contains(&idx);
             for (face_order, face) in g.faces.iter().enumerate() {
                 // LLDrawPoolAlpha::renderDebugAlpha also runs in the HUD pass.
@@ -147,10 +149,12 @@ impl Scene {
                         _ => {}
                     }
                 }
-                if contour
-                    || (give_target && face.pass != Pass::Hidden)
-                    || super::face_pattern::has_face(&self.selection_faces, idx, face.te_index)
-                {
+                match contour {
+                    Some(true) => self.lists.hud_select_outline_root.push(face.cmd),
+                    Some(false) => self.lists.hud_select_outline_child.push(face.cmd),
+                    None => {}
+                }
+                if (give_target && face.pass != Pass::Hidden) || super::face_pattern::has_face(&self.selection_faces, idx, face.te_index) {
                     self.lists.hud_select_faces.push(face.cmd);
                 }
                 if super::face_pattern::has_face(&self.pattern_faces, idx, face.te_index) {
@@ -359,14 +363,19 @@ mod tests {
         scene.gpu[other].faces[0].cmd.record = 99;
         scene.index_objects();
         scene.set_face_selection(&mut world, [(idx, 1 << 2)].into());
-        scene.set_object_selection(&mut world, Default::default(), [idx].into());
+        scene.set_object_selection(&mut world, Default::default(), [(idx, true), (other, false)].into());
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
         assert!(scene.lists.hud_opaque.iter().any(|cmd| cmd.record == 99));
-        assert!(scene.lists.hud_select_faces.iter().all(|cmd| cmd.record != 99));
-        assert_eq!(scene.lists.hud_select_faces.len(), count);
+        assert!(scene.lists.hud_select_outline_root.iter().all(|cmd| cmd.record != 99));
+        assert_eq!(scene.lists.hud_select_outline_root.len(), count);
+        assert_eq!(scene.lists.hud_select_outline_child.len(), 1);
+        assert_eq!(scene.lists.hud_select_outline_child[0].record, 99);
+        assert_eq!(scene.lists.hud_select_faces.len(), 1);
+        assert_eq!(scene.lists.hud_select_faces[0].record, 12);
         assert!(scene.lists.hud_select_pattern.is_empty());
         scene.set_object_selection(&mut world, Default::default(), Default::default());
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
+        assert!(scene.lists.hud_select_outline_root.is_empty() && scene.lists.hud_select_outline_child.is_empty());
         let remaining: Vec<_> = scene.lists.hud_select_faces.iter().map(|cmd| cmd.record).collect();
         assert_eq!(remaining, [12]);
     }

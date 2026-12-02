@@ -1440,7 +1440,8 @@ pub fn root_of(world: &World, mut idx: usize) -> usize {
 pub struct ObjectHighlights {
     pub wire: HashMap<usize, bool>,
     pub flexible: HashSet<usize>,
-    pub contours: HashSet<usize>,
+    /// Object index to root (true) or child (false), also in Edit linked mode.
+    pub contours: HashMap<usize, bool>,
 }
 
 /// The three spaces a selection lives in (ESelectType of llselectmgr.h):
@@ -3475,8 +3476,8 @@ impl BuildTool {
         }
     }
 
-    /// Aurora switches large selections to the photo isolation contour. Count roots before
-    /// expanding linksets so editing several parts of one object still uses a single slot.
+    /// Count roots before expanding linksets so editing several parts of one
+    /// object still uses a single slot. Each outlined prim keeps its role.
     pub fn prepare_highlights(&mut self, world: &World, s: &BuildSettings, bare: bool) -> ObjectHighlights {
         self.detailed_highlights.clear();
         let mut highlights = ObjectHighlights::default();
@@ -3488,7 +3489,7 @@ impl BuildTool {
             let contours_only = self.selection.len() > limit && self.selected_roots(world).nth(limit).is_some();
             let selected = highlighted_of(world, &self.selection, self.selection_linked);
             if contours_only {
-                highlights.contours.extend(selected.into_iter().map(|(i, _)| i));
+                highlights.contours.extend(selected);
             } else {
                 self.detailed_highlights = selected;
             }
@@ -3498,7 +3499,7 @@ impl BuildTool {
                 .filter(|_| pipette.pipette)
                 .and_then(|id| world.objects.index_of_uuid(&id));
             for p in self.replacement_highlight(world).into_iter().chain(sampled.map(|i| (i, true))) {
-                if !highlights.contours.contains(&p.0) && !self.detailed_highlights.iter().any(|q| q.0 == p.0) {
+                if !highlights.contours.contains_key(&p.0) && !self.detailed_highlights.iter().any(|q| q.0 == p.0) {
                     self.detailed_highlights.push(p);
                 }
             }
@@ -3509,7 +3510,7 @@ impl BuildTool {
             self.detailed_highlights.extend(
                 land_highlighted(world)
                     .into_iter()
-                    .filter(|p| !highlights.contours.contains(&p.0) && seen.insert(p.0)),
+                    .filter(|p| !highlights.contours.contains_key(&p.0) && seen.insert(p.0)),
             );
         }
         for &(idx, root) in &self.detailed_highlights {

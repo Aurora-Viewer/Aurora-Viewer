@@ -1353,6 +1353,8 @@ struct Pipelines {
     physics_wire: Option<wgpu::RenderPipeline>,
     select_child_wire: Option<wgpu::RenderPipeline>,
     selection_mask: wgpu::RenderPipeline,
+    prim_outline_root: wgpu::RenderPipeline,
+    prim_outline_child: wgpu::RenderPipeline,
     /// The face-select pattern over the selected HUD faces (selection.rs).
     selection_pattern: wgpu::RenderPipeline,
     /// The face-select pattern over the selected world faces, blended into
@@ -2302,6 +2304,10 @@ pub(crate) struct Backend {
     previews: crate::preview::Cache,
     selection: Option<crate::selection::Overlay>,
     hud_selection: Option<crate::selection::Overlay>,
+    prim_outlines: Option<crate::selection::PrimOutlines>,
+    hud_prim_outlines: Option<crate::selection::PrimOutlines>,
+    prim_outlines_idle: u32,
+    hud_prim_outlines_idle: u32,
     /// The poser's hovered part (`part_faces`), as the selection's halo.
     part: Option<crate::selection::Overlay>,
     /// LiveMesh's Fit lab clipping map (fit_clip.rs), while it is on.
@@ -2506,10 +2512,10 @@ pub(crate) struct Backend {
     part_pick_px: Option<([u32; 2], [u32; 2])>,
     part_lit: bool,
     /// Frames since a part was last lit: its overlay images go after
-    /// `PART_IDLE_FRAMES`.
+    /// `OVERLAY_IDLE_FRAMES`.
     part_idle: u32,
     /// Frames without the Fit lab's map: its images go after
-    /// `PART_IDLE_FRAMES`, so a garment out of view a moment keeps them.
+    /// `OVERLAY_IDLE_FRAMES`, so a garment out of view a moment keeps them.
     fit_idle: u32,
     /// This frame draws the Fit lab's map: it has its parameters and faces.
     fit_lit: bool,
@@ -3053,30 +3059,29 @@ const PART_TINT: f32 = 0.4;
 /// around the body rather than a line (a game's hover outline on a
 /// character).
 const PART_HALO: f32 = 1.25;
-/// Frames without a lit part before its overlay images are freed (about
-/// 4 s at 60 fps).
-const PART_IDLE_FRAMES: u32 = 240;
-/// The part passes' depth test against the scene's (`post_depth`): with an
+/// Frames an unused outline or posed-part target is retained (about 4 s at 60 fps).
+const OVERLAY_IDLE_FRAMES: u32 = 240;
+/// Overlay depth tests against the scene's (`post_depth`): with an
 /// upscaler, that depth is the nearest render pixel's at the display's size,
 /// a little in front of a slanted surface's own pixels, which would fail one
 /// in two (a hatched tint, holes in the pick); a bias that grows with the
 /// slope covers that gap, the constant one the selection's.
-const PART_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+const OVERLAY_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
     constant: 1,
     slope_scale: 2.0,
     clamp: 0.0,
 };
 
-// Both passes resolve nearest subject coverage in a private copy of scene
-// depth. Keep these states shared: otherwise mask and pick can disagree.
-fn part_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mask: wgpu::ColorWrites) -> PipeDesc<'_> {
+// Outlines and posed-part masks and picks resolve the nearest surface
+// in a private copy of scene depth.
+fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mask: wgpu::ColorWrites) -> PipeDesc<'_> {
     PipeDesc {
         cull: None, // the fragments retain each material's sidedness
         samples: 1,
         format: Some(format),
         depth_write: true,
         write_mask,
-        depth_bias: PART_DEPTH_BIAS,
+        depth_bias: OVERLAY_DEPTH_BIAS,
         ..base
     }
 }
@@ -4647,6 +4652,8 @@ struct Ranges {
     physics_shapes: (u64, u32),
     select_child: (u64, u32),
     select_faces: (u64, u32),
+    select_outline_root: (u64, u32),
+    select_outline_child: (u64, u32),
     select_pattern: (u64, u32),
     part_faces: (u64, u32),
     fit_garment: (u64, u32),
@@ -5613,6 +5620,10 @@ impl Backend {
             cube_keep: false,
             cube_step: None,
             hud_selection: None,
+            prim_outlines: None,
+            hud_prim_outlines: None,
+            prim_outlines_idle: 0,
+            hud_prim_outlines_idle: 0,
             part: None,
             fit_clip: None,
             part_depth: None,
@@ -6827,6 +6838,15 @@ impl Backend {
             },
             ..base("selected face coverage", "vs_main", "fs_selection_mask")
         });
+        let outline_ids = |label, fs| {
+            pipe(overlay_depth_desc(
+                base(label, "vs_main", fs),
+                wgpu::TextureFormat::R32Uint,
+                wgpu::ColorWrites::RED,
+            ))
+        };
+        let prim_outline_root = outline_ids("selected root prim ID", "fs_prim_outline_root");
+        let prim_outline_child = outline_ids("selected child prim ID", "fs_prim_outline_child");
         // The face-select pattern (LLPipeline::renderSelectedFaces) of the
         // world's faces: blended into the HDR scene like the debug overlays,
         // before exposure, tone mapping and gamma, as LL's renderHighlights
@@ -6859,12 +6879,12 @@ impl Backend {
         });
         // The poser's hovered part: the subject's skinned faces kept where
         // their weights are the part's joints (`vs_part_mask`)
-        let part_mask = pipe(part_desc(
+        let part_mask = pipe(overlay_depth_desc(
             base("poser part coverage", "vs_part_mask", "fs_part_mask"),
             wgpu::TextureFormat::Rg8Unorm,
             wgpu::ColorWrites::RED | wgpu::ColorWrites::GREEN,
         ));
-        let part_pick = pipe(part_desc(
+        let part_pick = pipe(overlay_depth_desc(
             base("poser part pick", "vs_part_pick", "fs_part_pick"),
             crate::part_pick::FORMAT,
             wgpu::ColorWrites::RED,
@@ -6887,7 +6907,7 @@ impl Backend {
             format: Some(wgpu::TextureFormat::R8Unorm),
             depth_write: false,
             write_mask: wgpu::ColorWrites::RED,
-            depth_bias: PART_DEPTH_BIAS,
+            depth_bias: OVERLAY_DEPTH_BIAS,
             ..base("fit lab body coverage", "vs_part_mask", "fs_fit_body")
         });
         let ssr_pipes = ssr.then(|| {
@@ -7374,6 +7394,8 @@ impl Backend {
             select_root_wire: select_root_wire.resolve(&mut done),
             select_child_wire: select_child_wire.resolve(&mut done),
             selection_mask: selection_mask.resolve(&mut done),
+            prim_outline_root: prim_outline_root.resolve(&mut done),
+            prim_outline_child: prim_outline_child.resolve(&mut done),
             selection_pattern: selection_pattern.resolve(&mut done),
             selection_pattern_hdr: selection_pattern_hdr.resolve(&mut done),
             part_mask: part_mask.resolve(&mut done),
@@ -8676,6 +8698,8 @@ impl Backend {
         self.rlva_scaled = None;
         self.selection = None;
         self.hud_selection = None;
+        self.prim_outlines = None;
+        self.hud_prim_outlines = None;
         self.fit_clip = None;
         if let Some(dof) = &mut self.dof {
             dof.release();
@@ -11815,6 +11839,35 @@ impl Backend {
         // swapchain cannot be sampled or copied, and preserves scene captures.
         let surface_view = self.ui_blur.as_ref().map_or_else(|| present_view.clone(), |blur| blur.view.clone());
 
+        for (outlines, idle, needed, size) in [
+            (
+                &mut self.prim_outlines,
+                &mut self.prim_outlines_idle,
+                !lists.select_outline_root.is_empty() || !lists.select_outline_child.is_empty(),
+                [post_size.0, post_size.1],
+            ),
+            (
+                &mut self.hud_prim_outlines,
+                &mut self.hud_prim_outlines_idle,
+                !lists.hud_select_outline_root.is_empty() || !lists.hud_select_outline_child.is_empty(),
+                [self.config.width, self.config.height],
+            ),
+        ] {
+            if !needed {
+                *idle = idle.saturating_add(1);
+                if *idle > OVERLAY_IDLE_FRAMES {
+                    *outlines = None;
+                }
+                continue;
+            }
+            *idle = 0;
+            if outlines.as_ref().is_none_or(|o| o.size != size) {
+                let format = self.config.format;
+                *outlines = extra(&mut self.oom, &self.device, self.lost.get(), "selected prim outlines", |device| {
+                    crate::selection::PrimOutlines::new(device, format, size)
+                });
+            }
+        }
         if !lists.select_faces.is_empty() {
             let size = [post_size.0, post_size.1];
             if self.selection.as_ref().is_none_or(|selection| selection.size != size) {
@@ -11855,7 +11908,7 @@ impl Backend {
         }
         // the part's overlay images go the same way once no part is lit
         self.part_idle = if self.part_lit { 0 } else { self.part_idle.saturating_add(1) };
-        if self.part_idle > PART_IDLE_FRAMES {
+        if self.part_idle > OVERLAY_IDLE_FRAMES {
             self.part = None;
             if self.part_pick_px.is_none() {
                 self.part_depth = None;
@@ -11918,7 +11971,7 @@ impl Backend {
             }
             None => {
                 self.fit_idle = self.fit_idle.saturating_add(1);
-                if self.fit_idle > PART_IDLE_FRAMES {
+                if self.fit_idle > OVERLAY_IDLE_FRAMES {
                     self.fit_clip = None;
                 }
             }
@@ -12484,7 +12537,7 @@ impl Backend {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: DEPTH_FORMAT,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 });
                 self.hud_depth = Some((self.config.width, self.config.height, depth.create_view(&Default::default())));
@@ -13050,6 +13103,8 @@ impl Backend {
         let hud_debug_red_range = push(cpu, &lists.hud_debug_red);
         let hud_debug_blue_range = push(cpu, &lists.hud_debug_blue);
         let hud_select_faces_range = push(cpu, &lists.hud_select_faces);
+        let hud_outline_root = push(cpu, &lists.hud_select_outline_root);
+        let hud_outline_child = push(cpu, &lists.hud_select_outline_child);
         let hud_select_pattern_range = push(cpu, &lists.hud_select_pattern);
         rg.debug_red = push(cpu, &lists.debug_red);
         rg.land_overlay = push(cpu, &lists.land_overlay);
@@ -13061,6 +13116,8 @@ impl Backend {
         rg.physics_shapes = push(cpu, &lists.physics_shapes);
         rg.select_child = push(cpu, &lists.select_child);
         rg.select_faces = push(cpu, &lists.select_faces);
+        rg.select_outline_root = push(cpu, &lists.select_outline_root);
+        rg.select_outline_child = push(cpu, &lists.select_outline_child);
         rg.select_pattern = push(cpu, &lists.select_pattern);
         rg.part_faces = push(cpu, &lists.part_faces);
         rg.fit_garment = push(cpu, &lists.fit_garment);
@@ -16223,12 +16280,13 @@ impl Backend {
         // outline refused by a full video memory is not): the frame's last
         // timestamp goes to whichever pass really ends it
         let draws_selection = rg.select_faces.1 > 0 && self.selection.is_some();
+        let draws_prim_outlines = (rg.select_outline_root.1 > 0 || rg.select_outline_child.1 > 0) && self.prim_outlines.is_some();
         let draws_part = rg.part_faces.1 > 0 && self.part_lit && self.part.is_some() && self.part_depth.is_some();
         let draws_fit = self.fit_lit && rg.fit_garment.1 > 0 && rg.fit_body.1 > 0 && self.fit_clip.is_some();
         // ---- post (tonemap) to the swapchain
         {
             let ts = match (&self.timer, timer_slot) {
-                (Some(t), Some(_)) if !draw_huds && !draws_selection && !draws_part && !draws_fit => {
+                (Some(t), Some(_)) if !draw_huds && !draws_selection && !draws_prim_outlines && !draws_part && !draws_fit => {
                     Some(wgpu::RenderPassTimestampWrites {
                         query_set: &t.query_set,
                         beginning_of_pass_write_index: None,
@@ -16305,6 +16363,42 @@ impl Backend {
             calls.set(calls.get() + 1);
         }
 
+        let draw_prim_outlines = |encoder: &mut wgpu::CommandEncoder,
+                                  outlines: &crate::selection::PrimOutlines,
+                                  depth: &wgpu::TextureView,
+                                  target: &wgpu::TextureView,
+                                  group: &wgpu::BindGroup,
+                                  root,
+                                  child,
+                                  last: bool| {
+            let mut pass = outlines.begin_mask(encoder, depth);
+            bind_mesh(&mut pass, group);
+            draw(&mut pass, &self.pipelines.prim_outline_root, root);
+            draw(&mut pass, &self.pipelines.prim_outline_child, child);
+            drop(pass);
+            let timestamps = match (&self.timer, timer_slot) {
+                (Some(t), Some(_)) if last => Some(wgpu::RenderPassTimestampWrites {
+                    query_set: &t.query_set,
+                    beginning_of_pass_write_index: None,
+                    end_of_pass_write_index: Some(1),
+                }),
+                _ => None,
+            };
+            outlines.encode(&self.queue, encoder, target, f.selection_scale, timestamps);
+            calls.set(calls.get() + 1);
+        };
+        if draws_prim_outlines && let Some(outlines) = &self.prim_outlines {
+            draw_prim_outlines(
+                &mut encoder,
+                outlines,
+                post_depth,
+                scene_target,
+                &self.groups.b,
+                rg.select_outline_root,
+                rg.select_outline_child,
+                !draw_huds && !draws_selection && !draws_part && !draws_fit,
+            );
+        }
         if rg.select_faces.1 > 0
             && let Some(selection) = &self.selection
         {
@@ -16750,6 +16844,7 @@ impl Backend {
                 .encode(&self.device, &mut encoder, source, width, height, format, tag);
         }
         let draws_hud_selection = draw_huds && hud_select_faces_range.1 > 0 && self.hud_selection.is_some();
+        let draws_hud_outlines = draw_huds && (hud_outline_root.1 > 0 || hud_outline_child.1 > 0) && self.hud_prim_outlines.is_some();
         // HUDs retain their original texture colors and never inherit world
         // depth, fog, shadows, exposure or post effects (render_hud_attachments).
         if draw_huds && let Some((_, _, depth)) = &self.hud_depth {
@@ -16773,7 +16868,7 @@ impl Backend {
                     stencil_ops: None,
                 }),
                 timestamp_writes: match (&self.timer, timer_slot) {
-                    (Some(t), Some(_)) if !draws_hud_selection => Some(wgpu::RenderPassTimestampWrites {
+                    (Some(t), Some(_)) if !draws_hud_selection && !draws_hud_outlines => Some(wgpu::RenderPassTimestampWrites {
                         query_set: &t.query_set,
                         beginning_of_pass_write_index: None,
                         end_of_pass_write_index: Some(1),
@@ -16802,6 +16897,18 @@ impl Backend {
             draw(&mut pass, &self.pipelines.selection_pattern, hud_select_pattern_range);
             drop(pass);
             calls.set(calls.get() + 1);
+        }
+        if draws_hud_outlines && let (Some(outlines), Some((_, _, depth))) = (&self.hud_prim_outlines, &self.hud_depth) {
+            draw_prim_outlines(
+                &mut encoder,
+                outlines,
+                depth,
+                &surface_view,
+                &self.groups.refl[5],
+                hud_outline_root,
+                hud_outline_child,
+                !draws_hud_selection,
+            );
         }
         if draws_hud_selection && let (Some(selection), Some((_, _, depth))) = (&self.hud_selection, &self.hud_depth) {
             let mut pass = selection.begin_mask(&mut encoder, depth);

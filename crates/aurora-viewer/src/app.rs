@@ -13094,7 +13094,7 @@ impl App {
                 // like a child prim of a selection (it cannot be selected)
                 let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
                 for (idx, current) in menu.chain(self.inspect_outline()) {
-                    if !highlights.contours.contains(&idx) {
+                    if !highlights.contours.contains_key(&idx) {
                         highlights.wire.entry(idx).or_insert(current);
                     }
                 }

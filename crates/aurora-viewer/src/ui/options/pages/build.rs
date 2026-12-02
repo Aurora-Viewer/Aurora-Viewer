@@ -87,7 +87,7 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("ui-options-build-editing"), |cx| {
         cx.keywords("selection highlight wireframe mesh silhouette outline linkset").slider(
             tr!("ui-options-build-selection-mesh-limit"),
-            tr!("ui-options-build-selection-mesh-limit-hint"),
+            tr!("ui-options-build-selection-prim-outlines-hint"),
             &field!(build.selection_mesh_linkset_limit),
             0..=crate::build::MAX_SELECTION_MESH_LINKSETS,
             "",
