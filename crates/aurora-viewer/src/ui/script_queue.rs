@@ -411,6 +411,10 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
         });
     });
     header.body(|ui| {
+        // the scripts close together under their object; the objects keep
+        // the window's spacing between them
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().interact_size.y = SCRIPT_ROW;
         for (i, row) in rows {
             ui.push_id(row.id, |ui| script_row(ui, p, r, i, row, events));
         }
@@ -468,8 +472,14 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
             );
         }
     }
-    ui.add_space(2.0);
+    if !errors.is_empty() || !warnings.is_empty() {
+        ui.add_space(4.0);
+    }
 }
+
+/// The height of a script's row under its object: its 20 px buttons with a
+/// point above and below.
+const SCRIPT_ROW: f32 = 22.0;
 
 #[cfg(test)]
 mod tests {
@@ -539,15 +549,53 @@ mod tests {
 
     #[test]
     fn the_recompile_tree_keeps_its_size() {
-        crate::ui::widgets::steady_tests::assert_window_steady(
+        let close = aurora_i18n::tr!("common-close");
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
             &[Vec2::new(540.0, 460.0), Vec2::new(300.0, 260.0)],
-            aurora_i18n::tr!("common-close"),
+            &[(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (1.0, 1.4), (1.0, 2.0)],
             recompile,
             |(queue, r), ctx, p| {
                 show(ctx, p, 0, queue, Some(r), true);
             },
+            |_, _, case, window, texts| {
+                // the footer is the bottom-most: Close by its label or, too
+                // narrow for the labels, the footer's buttons by their icons
+                // alone, whose labels are drawn empty (an "x" of the tree may
+                // be scrolled out of sight, clipped but still painted)
+                let bottom = texts
+                    .iter()
+                    .filter(|t| t.source == close || t.source.is_empty())
+                    .map(|t| t.rect.bottom())
+                    .fold(f32::NEG_INFINITY, f32::max);
+                assert!(bottom.is_finite(), "{case}: Close is drawn");
+                assert!(bottom <= window.bottom(), "{case}: Close at {bottom} in {window:?}");
+            },
         );
+    }
+
+    /// Wide, the footer's buttons say what they do; too narrow for that,
+    /// they keep their icons alone.
+    #[test]
+    fn a_narrow_window_keeps_the_footer_icons_alone() {
+        let close = aurora_i18n::tr!("common-close");
+        let copy = aurora_i18n::tr!("script-queue-copy-report");
+        for (size, labels) in [(Vec2::new(540.0, 460.0), true), (Vec2::new(300.0, 260.0), false)] {
+            crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+                "script_queue",
+                &[size],
+                &[(1.0, 1.0)],
+                recompile,
+                |(queue, r), ctx, p| {
+                    show(ctx, p, 0, queue, Some(r), true);
+                },
+                |_, _, case, _, texts| {
+                    let drawn = |text: &str| texts.iter().any(|t| t.source == text);
+                    assert_eq!(drawn(close), labels, "{case}: Close by its label");
+                    assert_eq!(drawn(copy), labels, "{case}: Copy report by its label");
+                },
+            );
+        }
     }
 
     #[test]
