@@ -12190,10 +12190,15 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 **`AURORA_DEMO_WEARABLE=<type>[:mode]`** opens the shared editor on a worn
 skin, hair, eyes, shirt, pants, shoes, socks, jacket, gloves, undershirt,
 underpants, skirt, alpha, tattoo or universal item. Optional modes are
-`readonly`, `nocopy`, `dirty` (the unsaved-changes dialog), `preview` (a real
+`readonly` (no Modify: greyed controls, the name a title instead of a field),
+`nocopy`, `dirty` (the unsaved-changes dialog), `preview` (a real
 local texture/mask change), `save-as`,
 `save` (a changed asset saved through the normal offline acknowledgement at
-frame 650), `drag` (an inventory texture carried over the first texture row
+frame 650), `rename` (a new name typed in the name field at the top: Save
+lights up, closing asks to save), `rename-save` (the same, saved at frame 650:
+capture after frame 760, the field then shows the new name the inventory item
+got back, and the asset keeps its old name, as Firestorm's saveWearable),
+`drag` (an inventory texture carried over the first texture row
 from frame 700, without a press: capture at frame 712 for the violet outline)
 and `drop` (the same, released there at frame 720: the swatch, the avatar
 preview and Save follow; capture after frame 900). The texture of these modes

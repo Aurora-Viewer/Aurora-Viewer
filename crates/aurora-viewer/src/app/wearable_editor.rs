@@ -119,7 +119,7 @@ impl App {
             && self.frame_count == 650
             && std::env::var("AURORA_DEMO_WEARABLE").is_ok_and(|mode| {
                 mode.split_once(':')
-                    .is_some_and(|(_, mode)| matches!(mode, "save" | "local-save" | "local-save-shape"))
+                    .is_some_and(|(_, mode)| matches!(mode, "save" | "rename-save" | "local-save" | "local-save-shape"))
             })
             && let Some(command) = self.wearable_ui.save(&self.world, None)
         {
@@ -280,6 +280,11 @@ impl App {
         }
         if variant == "save-as" {
             self.wearable_ui.copy_name = Some(aurora_i18n::tr!("wearable-demo-copy").into());
+        }
+        if matches!(variant, "rename" | "rename-save") {
+            // typed in the name field; an inventory name, in English when
+            // the translation is not plain ASCII
+            self.wearable_ui.name = Some(crate::text_validation::default_name("wearable-demo-renamed").into());
         }
         if variant == "dirty" {
             self.wearable_ui.close_confirmation = true;
