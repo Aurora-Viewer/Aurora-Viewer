@@ -4405,7 +4405,38 @@ fn snow_mesh_top(xy: vec2<f32>, fade: f32) -> vec3<f32> {
 // How deep the footprints' map is pressed at `xy` (0..1, none outside it),
 // read softly as the shading reads it (`snow_pressed`).
 fn snow_print_at(xy: vec2<f32>) -> f32 {
-    return snow_pressed(xy).x;
+    return snow_pressed_smooth(xy);
+}
+
+// How deep the footprints' map is pressed at `xy`, read as a cubic B-spline
+// (four bilinear taps, as `snow_pressed`'s): a trail across the map's 3 cm
+// texels at an angle, its walls traced by `snow_mesh_carve`, came out as a
+// staircase of them seen close and low (the taps' tent kept their corners).
+fn snow_pressed_smooth(xy: vec2<f32>) -> f32 {
+    let extent = frame.snow_trail.z;
+    if (extent <= 0.0) { return 0.0; }
+    let uv = (xy - frame.snow_trail.xy) / extent;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return 0.0; }
+    let size = f32(textureDimensions(snow_trail).x);
+    let p = uv * size - vec2<f32>(0.5);
+    let i = floor(p);
+    let f = p - i;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    let w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    let w3 = f3 / 6.0;
+    let g0 = w0 + w1;
+    let g1 = w2 + w3;
+    // each pair of texels in one bilinear tap, at the weights' balance
+    let h0 = (i - vec2<f32>(0.5) + w1 / g0) / size;
+    let h1 = (i + vec2<f32>(1.5) + w3 / g1) / size;
+    let a = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h0.x, h0.y), 0.0).r;
+    let b = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h0.y), 0.0).r;
+    let c = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h0.x, h1.y), 0.0).r;
+    let d = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h1.y), 0.0).r;
+    return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
 }
 
 // `snow_mesh_carve`'s march: a step every SNOW_CARVE_STEP m along the
@@ -4416,9 +4447,12 @@ fn snow_print_at(xy: vec2<f32>) -> f32 {
 // seen low, the view stepped over a print's rim and its walls came out in
 // layers, a saw along each.
 const SNOW_CARVE_STEP: f32 = 0.015;
-const SNOW_CARVE_STEPS: i32 = 64;
+// (2 m and up to 96 steps: looking down a slope along a trail, the view
+// sinks below the snow's top slowly, and over 1 m it met no floor: the
+// trench was drawn nearly full from uphill)
+const SNOW_CARVE_STEPS: i32 = 96;
 const SNOW_CARVE_REFINE: i32 = 4;
-const SNOW_CARVE_REACH: f32 = 1.0;
+const SNOW_CARVE_REACH: f32 = 2.0;
 
 // Where the view meets deep snow's surface with the footprints pressed into
 // it, from where it meets the grid's top (`top`, the snow whole there, over
