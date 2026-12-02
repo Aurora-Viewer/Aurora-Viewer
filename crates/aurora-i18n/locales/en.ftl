@@ -3634,6 +3634,8 @@ ui-options-chat-thumbnails-chat-bar = Beside the chat bar
 ui-options-chat-thumbnails-top-right = Top right
 ui-options-chat-thumbnails-flash = Flash the thumbnails for new messages
 ui-options-chat-thumbnails-flash-hint = The thumbnail of a conversation that receives a message flashes, then keeps a mark until the conversation is read.
+ui-options-chat-thumbnails-scroll = Scroll the thumbnails with arrows
+ui-options-chat-thumbnails-scroll-hint = When more conversations are open than fit, two arrows scroll through their thumbnails, and buttons in the middle of the bottom bar stay in place. Off: a "+N" square lists the others, and the thumbnails push the buttons aside.
 ui-chat-thumbnails-more = { $n ->
     [one] { $n } more conversation
    *[other] { $n } more conversations
@@ -11020,6 +11022,11 @@ build-compact-probes = Select reflection probes
 build-compact-owned-only = Select only my objects
 build-compact-movable-only = Select only movable
 build-compact-surrounding = Select by surrounding
+build-show-detailed-selection = Show detailed selection
+build-occlude-selection = Occlude selection
+build-show-detailed-selection-tip = Show the mesh edges of each selected prim. Turn off to show only its outline.
+build-occlude-selection-tip = Hide selection lines behind opaque objects, including other selected prims.
+build-selection-wireframe-unavailable = This graphics device supports selection outlines only.
 build-options-menu = Options
 build-options-locked-only = Select only locked objects
 build-options-copyable-only = Select only copyable objects

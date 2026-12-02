@@ -1314,6 +1314,12 @@ pub struct Settings {
     /// A thumbnail flashes when its conversation receives a message, then
     /// keeps a mark until it is read (on).
     pub chat_thumbnails_flash: bool,
+    /// Arrows scroll the thumbnails that do not fit, beside the chat bar
+    /// and at the top right, and beside the chat bar they keep to the gap
+    /// before a screen-centred dock, so that it stays put (#3552); off, a
+    /// "+N" slot lists them, they take the room they need and the dock
+    /// moves right.
+    pub chat_thumbnails_scroll: bool,
     /// Flash the taskbar button when a message, an offer or a mention
     /// arrives while the window is not in front (FSFlashOnMessage; on here,
     /// off in the Legacy Viewer: the point of #680 is not to miss them).
@@ -2929,6 +2935,7 @@ impl Default for Settings {
             unread_ims_in_window_title: false,
             chat_thumbnails: ChatThumbnails::ChatBar,
             chat_thumbnails_flash: true,
+            chat_thumbnails_scroll: false,
             flash_on_message: true,
             flash_on_object_im: true,
             flash_on_script_dialog: false,
@@ -4938,6 +4945,35 @@ mod tests {
         let repaired = invalid.sanitized();
         assert_eq!(repaired.avatar_rotate_threshold_slow, 60.0);
         assert_eq!(repaired.avatar_rotate_threshold_fast, 2.0);
+    }
+
+    #[test]
+    fn selection_detail_and_occlusion_persist_independently() {
+        let load = |build| {
+            let document = serde_json::json!({ "build": build });
+            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+        };
+        for build in [
+            serde_json::json!({}),
+            serde_json::json!({"selection_mesh_linkset_limit": 0}),
+            serde_json::json!({"selection_mesh_linkset_limit": 20}),
+        ] {
+            let settings = load(build);
+            assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        }
+        let mut settings = Settings::default();
+        assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        for detailed in [false, true] {
+            for occluded in [false, true] {
+                settings.build.show_detailed_selection = detailed;
+                settings.build.occlude_selection = occluded;
+                let saved = serde_json::to_value(settings.to_saved()).unwrap();
+                assert!(saved["build"].get("selection_mesh_linkset_limit").is_none());
+                let restored = load(saved["build"].clone());
+                assert_eq!(restored.build.show_detailed_selection, detailed);
+                assert_eq!(restored.build.occlude_selection, occluded);
+            }
+        }
     }
 
     #[test]

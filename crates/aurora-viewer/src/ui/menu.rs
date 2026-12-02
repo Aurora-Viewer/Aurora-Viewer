@@ -1204,6 +1204,24 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
     clicked && enabled
 }
 
+/// Check entry that closes the menu only when it turns on, and leaves it
+/// open, redrawn with the new state, when it turns off ("Interface locked":
+/// unlocking shows the rows the lock hid, human request, 2026-11-29).
+pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
+    let response = row(ui, p, icon, label, true, End::Check(checked), false);
+    if checked {
+        // a menu that closes on any click stays open for this row
+        let key = keep_open_id(ui.layer_id());
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+    }
+    let clicked = response.clicked();
+    if clicked && !checked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked
+}
+
 /// Check entry that leaves the menu open (several options in a row, like
 /// the blocked properties of a block list entry).
 pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) -> bool {

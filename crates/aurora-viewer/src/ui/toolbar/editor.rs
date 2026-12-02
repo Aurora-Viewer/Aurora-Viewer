@@ -1609,6 +1609,24 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
     if let Some(target) = mode.strip_prefix("contexts-") {
         let repeated = target.starts_with("repeat-");
         let target = target.trim_start_matches("repeat-");
+        // "Customize interface" clicked in the right click opened at 400
+        let customize = target.starts_with("customize-");
+        let target = target.trim_start_matches("customize-");
+        if customize
+            && matches!(frame, 450 | 451)
+            && let Some(rect) = ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique("toolbar_context_customize_row")))
+        {
+            let pos = rect.center();
+            return vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 450,
+                    modifiers: Default::default(),
+                },
+            ];
+        }
         let icons = target.starts_with("icons-");
         let target = target.trim_start_matches("icons-");
         let editing = target.starts_with("edit-");

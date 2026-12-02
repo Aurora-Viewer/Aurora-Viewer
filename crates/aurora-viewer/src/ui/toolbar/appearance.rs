@@ -292,8 +292,11 @@ impl ToolbarUi {
             return;
         }
         menu::context_menu_of_button(response, p, |ui| {
-            super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-            self.edit_button_item(ui, p, button, &button.command, locked);
+            // locked, its settings are gone (human request, 2026-11-29)
+            if !locked {
+                super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+                self.edit_button_item(ui, p, button, &button.command, locked);
+            }
             super::native_context::start_group(ui, p);
             self.interface_edit_menu(ui, p, Some(&button.command));
         });
@@ -302,7 +305,7 @@ impl ToolbarUi {
     /// "Edit button…": its window, the same for every button, a menu row's
     /// and an interface's included (human request, 2026-11-26).
     pub(super) fn edit_button_item(&mut self, ui: &mut egui::Ui, p: &Palette, button: &ToolButton, key: &str, locked: bool) {
-        if menu::item_if(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit"), !locked) {
+        if !locked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit")) {
             self.appearance_editor.select_as(button, key);
         }
     }
@@ -341,8 +344,11 @@ impl ToolbarUi {
         // its toolbar button, then its settings, as any button's
         menu::popup_at(ctx, egui::Id::unique("toolbar_menu_row_context"), context.pos, &mut open, p, |ui| {
             super::menu_membership_item(ui, p, &context.button.command, settings);
-            super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-            self.edit_button_item(ui, p, &context.button, &key, settings.locked);
+            // locked, its settings are gone (human request, 2026-11-29)
+            if !settings.locked {
+                super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+                self.edit_button_item(ui, p, &context.button, &key, false);
+            }
             super::native_context::start_group(ui, p);
             self.interface_edit_menu(ui, p, Some(&context.button.command));
         });

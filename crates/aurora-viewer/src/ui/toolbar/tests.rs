@@ -1527,12 +1527,23 @@ fn favorites_left_grid_and_normal_customization_menu_stay_separate_on_every_bar(
                 appearance.y < customize.y,
                 "its settings precede customization: {bar:?}, islands={islands}"
             );
-            // the block's settings between (human request, 2026-11-25)
+            // the block's type between (human request, 2026-11-25); its
+            // editor and removal wait for "Customize interface" (human
+            // request, 2026-11-29)
             let floating = bench.text(aurora_i18n::tr!("toolbar-block-kind-floating"));
-            let edit = bench.text(aurora_i18n::tr!("toolbar-block-edit"));
-            assert!(appearance.y < floating.y && floating.y < edit.y && edit.y < customize.y);
-            let remove = bench.text(aurora_i18n::tr!("toolbar-block-remove"));
-            assert!(edit.y < remove.y && remove.y < customize.y, "the block's removal ends its settings");
+            assert!(appearance.y < floating.y && floating.y < customize.y);
+            let shapes = bench.frame(vec![]).shapes;
+            let shown = |wanted: &str| {
+                fn has(shape: &egui::Shape, wanted: &str) -> bool {
+                    match shape {
+                        egui::Shape::Text(t) => t.galley.text() == wanted,
+                        egui::Shape::Vec(v) => v.iter().any(|s| has(s, wanted)),
+                        _ => false,
+                    }
+                }
+                shapes.iter().any(|s| has(&s.shape, wanted))
+            };
+            assert!(!shown(aurora_i18n::tr!("toolbar-block-edit")) && !shown(aurora_i18n::tr!("toolbar-block-remove")));
             bench.pointer(customize, true, false);
             bench.pointer(customize, false, false);
             assert!(bench.state.open);

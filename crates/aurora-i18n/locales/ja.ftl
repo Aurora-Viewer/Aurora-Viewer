@@ -3568,6 +3568,8 @@ ui-options-chat-thumbnails-chat-bar = チャットバーの横
 ui-options-chat-thumbnails-top-right = 右上
 ui-options-chat-thumbnails-flash = 新着メッセージでサムネイルを点滅
 ui-options-chat-thumbnails-flash-hint = メッセージを受信した会話のサムネイルを点滅させ、既読になるまでマークを残します。
+ui-options-chat-thumbnails-scroll = サムネイルを矢印でスクロール
+ui-options-chat-thumbnails-scroll-hint = 開いている会話が収まりきらないとき、2 つの矢印でサムネイルをスクロールします。下部のバーの中央にあるボタンは動きません。オフの場合、「+N」のマスが残りを一覧表示し、サムネイルがボタンを押しのけます。
 ui-chat-thumbnails-more = { $n ->
     [one] ほか{ $n }件の会話
    *[other] ほか{ $n }件の会話
@@ -10895,6 +10897,11 @@ build-compact-probes = 反射プローブを選択する
 build-compact-owned-only = 自分のオブジェクトだけを選択する
 build-compact-movable-only = 移動可能なものだけ選択
 build-compact-surrounding = 囲んで選択する
+build-show-detailed-selection = 選択のメッシュを詳細表示
+build-occlude-selection = 遮られた選択部分を隠す
+build-show-detailed-selection-tip = 選択した各プリムのメッシュの辺を表示します。オフにすると輪郭だけを表示します。
+build-occlude-selection-tip = 他の選択中のプリムを含め、不透明なオブジェクトの後ろにある選択線を隠します。
+build-selection-wireframe-unavailable = このグラフィックスデバイスでは選択の輪郭のみ表示できます。
 build-options-menu = オプション
 build-options-locked-only = ロックされたオブジェクトだけを選択する
 build-options-copyable-only = コピー可能なオブジェクトだけを選択する
