@@ -3382,31 +3382,48 @@ fn fs_land_overlay(in: VsOut) -> @location(0) vec4<f32> {
 
 // Selection coverage is a separate mask (the halo and the pulse). Keep
 // masked texture holes but retain invisible faces for editing their TE.
-fn selection_coverage(in: VsOut) {
+fn selection_coverage(in: VsOut, keep_invisible: bool) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u) {
         let alpha = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
-        if (rec.base_color.a >= 0.004 && alpha < rec.params.w) { discard; }
+        if ((!keep_invisible || rec.base_color.a >= 0.004) && alpha < rec.params.w) { discard; }
     }
 }
 
 @fragment
 fn fs_selection_mask(in: VsOut) -> @location(0) vec4<f32> {
-    selection_coverage(in);
+    selection_coverage(in, true);
     return vec4<f32>(1.0, 0.0, 0.0, 1.0);
 }
 
+fn prim_outline_coverage(in: VsOut, front: bool, keep_invisible: bool) {
+    if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
+    selection_coverage(in, keep_invisible);
+}
+
 @fragment
-fn fs_prim_outline_root(in: VsOut) -> @location(0) u32 {
-    selection_coverage(in);
+fn fs_prim_outline_root(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+    prim_outline_coverage(in, front, false);
     return records[in.record].identity.y;
 }
 
 @fragment
-fn fs_prim_outline_child(in: VsOut) -> @location(0) u32 {
-    selection_coverage(in);
+fn fs_prim_outline_child(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) u32 {
+    prim_outline_coverage(in, front, false);
     return records[in.record].identity.y | 0x80000000u;
+}
+
+@fragment
+fn fs_prim_outline_transparent_root(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+    prim_outline_coverage(in, front, true);
+    return vec4<u32>(1u);
+}
+
+@fragment
+fn fs_prim_outline_transparent_child(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<u32> {
+    prim_outline_coverage(in, front, true);
+    return vec4<u32>(2u);
 }
 
 // ------------------------------------------------- face-select pattern

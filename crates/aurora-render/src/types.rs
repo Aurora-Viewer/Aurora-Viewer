@@ -529,6 +529,59 @@ impl DrawCmd {
     }
 }
 
+/// One selected prim whose coverage must survive overlap with other prims.
+#[derive(Debug, Clone)]
+pub struct OutlinePrim {
+    /// Face commands in the enclosing `OutlinePrims::draws`.
+    pub draws: std::ops::Range<usize>,
+    /// Bounding sphere in world or HUD coordinates. A zero radius requires
+    /// the full viewport because the geometry has no reliable static bound.
+    pub bounds: [f32; 4],
+    pub root: bool,
+}
+
+/// Faces are contiguous per prim, with no allocation per selected object.
+#[derive(Debug, Default)]
+pub struct OutlinePrims {
+    pub prims: Vec<OutlinePrim>,
+    pub draws: Vec<DrawCmd>,
+}
+
+impl OutlinePrims {
+    pub fn push(&mut self, root: bool, bounds: [f32; 4], draws: impl IntoIterator<Item = DrawCmd>) {
+        let start = self.draws.len();
+        self.draws.extend(draws);
+        if self.draws.len() > start {
+            self.prims.push(OutlinePrim {
+                draws: start..self.draws.len(),
+                bounds,
+                root,
+            });
+        }
+    }
+
+    /// Join the lists from two independent scene workers.
+    pub fn append(&mut self, other: &mut Self) {
+        let offset = self.draws.len();
+        for prim in &mut other.prims {
+            prim.draws.start += offset;
+            prim.draws.end += offset;
+        }
+        self.draws.append(&mut other.draws);
+        self.prims.append(&mut other.prims);
+    }
+
+    pub fn clear(&mut self) {
+        self.prims.clear();
+        self.draws.clear();
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        self.prims.clone_from(&src.prims);
+        self.draws.clone_from(&src.draws);
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(crate) struct DrawIndexedIndirect {
@@ -804,6 +857,10 @@ pub struct DrawLists {
     pub select_outline_child: Vec<DrawCmd>,
     pub hud_select_outline_root: Vec<DrawCmd>,
     pub hud_select_outline_child: Vec<DrawCmd>,
+    /// Prims with a blended, hidden or zero-alpha masked face keep all their
+    /// faces together to retain their silhouette when another prim overlaps it.
+    pub select_outline_prims: OutlinePrims,
+    pub hud_select_outline_prims: OutlinePrims,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
     pub select_faces: Vec<DrawCmd>,
     pub hud_select_faces: Vec<DrawCmd>,
@@ -893,6 +950,8 @@ impl DrawLists {
         self.select_outline_child.clear();
         self.hud_select_outline_root.clear();
         self.hud_select_outline_child.clear();
+        self.select_outline_prims.clear();
+        self.hud_select_outline_prims.clear();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -959,6 +1018,8 @@ impl DrawLists {
         self.select_outline_child.clone_from(&src.select_outline_child);
         self.hud_select_outline_root.clone_from(&src.hud_select_outline_root);
         self.hud_select_outline_child.clone_from(&src.hud_select_outline_child);
+        self.select_outline_prims.copy_from(&src.select_outline_prims);
+        self.hud_select_outline_prims.copy_from(&src.hud_select_outline_prims);
         self.select_faces.clone_from(&src.select_faces);
         self.hud_select_faces.clone_from(&src.hud_select_faces);
         self.select_pattern.clone_from(&src.select_pattern);
@@ -1027,6 +1088,8 @@ impl DrawLists {
         self.select_outline_child.clear();
         self.hud_select_outline_root.clear();
         self.hud_select_outline_child.clear();
+        self.select_outline_prims.clear();
+        self.hud_select_outline_prims.clear();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -2991,6 +3054,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parallel_outline_lists_rebase_each_prim_onto_its_faces() {
+        let mut left = OutlinePrims::default();
+        let mut right = OutlinePrims::default();
+        left.push(true, [1.0; 4], [cmd(1), cmd(2)]);
+        right.push(false, [0.0; 4], []);
+        right.push(false, [2.0; 4], [cmd(3)]);
+        right.push(true, [3.0; 4], [cmd(4), cmd(5)]);
+        left.append(&mut right);
+        assert!(right.prims.is_empty() && right.draws.is_empty());
+        assert_eq!(left.prims.len(), 3);
+        for (prim, (faces, root, bounds)) in left.prims.iter().zip([
+            (vec![1, 2], true, [1.0; 4]),
+            (vec![3], false, [2.0; 4]),
+            (vec![4, 5], true, [3.0; 4]),
+        ]) {
+            assert_eq!(left.draws[prim.draws.clone()].iter().map(|c| c.record).collect::<Vec<_>>(), faces);
+            assert_eq!((prim.root, prim.bounds), (root, bounds));
+        }
+    }
+
     /// The lists of a frame packet: a full copy of the scene's lists, which
     /// the main thread rebuilds for the next frame while the render thread
     /// still reads the copy.
@@ -3021,6 +3105,8 @@ mod tests {
         scene.select_outline_child.push(cmd(33));
         scene.hud_select_outline_root.push(cmd(34));
         scene.hud_select_outline_child.push(cmd(35));
+        scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
+        scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -3080,6 +3166,10 @@ mod tests {
         assert_eq!(packet.select_outline_child[0].record, 33);
         assert_eq!(packet.hud_select_outline_root[0].record, 34);
         assert_eq!(packet.hud_select_outline_child[0].record, 35);
+        assert!(packet.select_outline_prims.prims[0].root);
+        assert_eq!(packet.select_outline_prims.draws[0].record, 36);
+        assert!(!packet.hud_select_outline_prims.prims[0].root);
+        assert_eq!(packet.hud_select_outline_prims.draws[0].record, 37);
         assert_eq!(packet.hud_select_faces[0].record, 22);
         assert_eq!(packet.select_pattern[0].record, 30);
         assert_eq!(packet.hud_select_pattern[0].record, 31);
@@ -3106,6 +3196,8 @@ mod tests {
         assert!(scene.select_faces.is_empty());
         assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
         assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.select_outline_prims.draws.is_empty());
+        assert!(scene.hud_select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.draws.is_empty());
         assert!(scene.hud_select_faces.is_empty());
         assert!(scene.select_pattern.is_empty());
         assert!(scene.hud_select_pattern.is_empty());

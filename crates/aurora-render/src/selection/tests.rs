@@ -61,39 +61,64 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
                 return Vertex(vec4<f32>(p * 2.0 - 1.0, z, 1.0), id);
             }
             @fragment fn fs(v: Vertex) -> @location(0) u32 { return v.id; }
+            @fragment fn fs_transparent(v: Vertex) -> @location(0) vec4<u32> {
+                return vec4<u32>(select(1u, 2u, (v.id & 0x80000000u) != 0u));
+            }
         "#
             .into(),
         ),
     });
-    let labels = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-        label: None,
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs"),
-            buffers: &[],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::TextureFormat::R32Uint.into())],
-        }),
-        primitive: Default::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    });
+    let mask_pipeline = |entry_point, format, write_mask, depth_write| {
+        device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(depth_write),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let labels = mask_pipeline("fs", wgpu::TextureFormat::R32Uint, wgpu::ColorWrites::ALL, true);
     let background = [29u8, 41, 71, 255];
     let material = background.repeat(64 * 64);
+    let root = |p: &[u8]| p[0] > 200 && p[1] > 200 && p[2] < 30;
+    let child = |p: &[u8]| p[0] < 120 && p[1] > 90 && p[2] > 170;
+    let read = |mut encoder: wgpu::CommandEncoder| {
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("readback"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
+        let pixels = readback.get_mapped_range(..).expect("mapped pixels").to_vec();
+        readback.unmap();
+        pixels
+    };
     for scale in [1.0, 1.5, 3.0] {
         queue.write_texture(output.as_image_copy(), &material, layout, size);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -135,18 +160,8 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
             patch(8, 43, 44, 9, 10); // farther selected prim submitted last
         }
         outline.encode(&queue, &mut encoder, &target, scale, None);
-        encoder.copy_texture_to_buffer(
-            output.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &readback, layout },
-            size,
-        );
-        queue.submit([encoder.finish()]);
-        readback.map_async(wgpu::MapMode::Read, .., |result| result.expect("readback"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
-        let bytes = readback.get_mapped_range(..).expect("mapped pixels");
+        let bytes = read(encoder);
         let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
-        let root = |p: &[u8]| p[0] > 200 && p[1] > 200 && p[2] < 30;
-        let child = |p: &[u8]| p[0] < 120 && p[1] > 90 && p[2] > 170;
         assert_eq!(pixel(12, 22), background, "no seam between material faces");
         assert!(root(pixel(20, 12)) && root(pixel(21, 12)), "two touching roots");
         assert!(root(pixel(34, 12)) && child(pixel(35, 12)), "a root touching its child");
@@ -155,9 +170,60 @@ fn prim_outlines_follow_labels_holes_and_visible_depth() {
         assert!(child(pixel(61, 16)) && child(pixel(60, 16)), "isolated one-pixel prim");
         assert_eq!(pixel(3, 51), background, "occluded by the original scene depth");
         assert!(child(pixel(43, 49)), "the front selected prim owns the visible contour");
-        drop(bytes);
-        readback.unmap();
     }
+
+    // See the selected opaque furniture through four selected transparent panes.
+    // Each pane owns a separate channel, including both material faces of pane 2.
+    let glass = PrimOutlines::new_transparent(&device, wgpu::TextureFormat::Rgba8Unorm, [64, 64]);
+    let channels = [
+        wgpu::ColorWrites::RED,
+        wgpu::ColorWrites::GREEN,
+        wgpu::ColorWrites::BLUE,
+        wgpu::ColorWrites::ALPHA,
+    ]
+    .map(|mask| mask_pipeline("fs_transparent", wgpu::TextureFormat::Rgba8Uint, mask, false));
+    queue.write_texture(output.as_image_copy(), &material, layout, size);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = outline.begin_mask(&mut encoder, &source_depth);
+        pass.set_pipeline(&labels);
+        pass.set_scissor_rect(25, 24, 12, 9);
+        pass.draw(0..3, 1..2);
+    }
+    outline.encode(&queue, &mut encoder, &target, 1.0, None);
+    {
+        let mut pass = glass.begin_transparent(&mut encoder, &source_depth);
+        let mut patch = |channel: usize, id: u32, x, y, w, h| {
+            pass.set_pipeline(&channels[channel]);
+            pass.set_scissor_rect(x, y, w, h);
+            pass.draw(0..3, id..id + 1);
+        };
+        const CHILD: u32 = 0x8000_0003;
+        patch(0, CHILD, 8, 8, 47, 44); // nearest pane submitted first
+        patch(1, 2, 12, 12, 15, 35);
+        patch(1, 2, 27, 12, 24, 35); // same pane, second material
+        patch(2, CHILD, 16, 16, 31, 26);
+        patch(3, 4, 20, 20, 23, 17);
+        patch(2, 7, 10, 54, 14, 5); // behind the opaque scene at reverse depth 0.35
+        patch(1, 2, 58, 6, 4, 8); // outside the composition region
+    }
+    glass.encode_region(&queue, &mut encoder, &target, 1.0, None, [4, 4, 52, 56]);
+    let bytes = read(encoder);
+    let pixel = |x: usize, y: usize| &bytes[(y * 64 + x) * 4..(y * 64 + x + 1) * 4];
+    assert!(
+        child(pixel(8, 28)) && root(pixel(12, 28)),
+        "front panes retain their respective colors"
+    );
+    assert!(child(pixel(16, 28)) && root(pixel(20, 28)), "nested panes remain distinguishable");
+    assert!(root(pixel(25, 28)), "furniture outline survives all four transparent panes");
+    assert_eq!(
+        pixel(27, 14),
+        background,
+        "adjoining materials of one pane produce no internal line"
+    );
+    assert_eq!(pixel(30, 28), background, "materials stay visible inside overlapping panes");
+    assert_eq!(pixel(10, 56), background, "opaque scene geometry hides the pane behind it");
+    assert_eq!(pixel(58, 10), background, "composition respects the supplied region");
 }
 
 /// Exercise both actual GPU passes on a ring and disconnected islands:

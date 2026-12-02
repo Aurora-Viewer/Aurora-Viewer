@@ -144,7 +144,7 @@ use crate::world::terrain::{self, CHUNK_CELLS, Composition};
 use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
-use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, Renderer, ShadowCaster, flags};
+use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
 use avatar::AvatarLibrary;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use jobs::{AlphaKind, JobResult, Jobs};
@@ -571,6 +571,37 @@ impl ObjGpu {
             self.posed_sphere.unwrap_or((self.center, 2.5))
         } else {
             self.wide.unwrap_or((self.center, self.radius))
+        }
+    }
+
+    fn collect_outline(&self, root: bool, solid: &mut Vec<DrawCmd>, prims: &mut OutlinePrims, draws: impl Iterator<Item = DrawCmd>) {
+        if self.faces.iter().any(|f| {
+            matches!(f.pass, Pass::Blend | Pass::Hidden) || (matches!(f.pass, Pass::Mask | Pass::MaskTwoSided) && f.te_alpha < 0.004)
+        }) {
+            // Posed or shader-deformed geometry can extend beyond its CPU
+            // culling sphere. Let such a prim have its own viewport.
+            let bounds = if self.rigged
+                || self.is_avatar
+                || self.anchor.is_some()
+                || matches!(
+                    self.geom,
+                    Some(GeomKey::Flexible { .. } | GeomKey::Tree { .. } | GeomKey::Grass { .. })
+                ) {
+                [0.0; 4]
+            } else {
+                // A rezzed, previously skinned mesh may undo a bind transform
+                // that shears the model. sqrt(3) times the longest column is
+                // an upper bound on the stretch of any such transform.
+                let radius = if matches!(self.geom, Some(GeomKey::Mesh { .. })) {
+                    self.radius * 3.0_f32.sqrt()
+                } else {
+                    self.radius
+                };
+                self.center.extend(radius).to_array()
+            };
+            prims.push(root, bounds, draws);
+        } else {
+            solid.extend(draws);
         }
     }
 
@@ -5617,6 +5648,7 @@ impl Scene {
             select_child: Vec<DrawCmd>,
             select_outline_root: Vec<DrawCmd>,
             select_outline_child: Vec<DrawCmd>,
+            select_outline_prims: OutlinePrims,
             select_faces: Vec<DrawCmd>,
             select_pattern: Vec<DrawCmd>,
             part_faces: Vec<DrawCmd>,
@@ -5650,6 +5682,7 @@ impl Scene {
             select_child: Vec::new(),
             select_outline_root: Vec::new(),
             select_outline_child: Vec::new(),
+            select_outline_prims: OutlinePrims::default(),
             select_faces: Vec::new(),
             select_pattern: Vec::new(),
             part_faces: Vec::new(),
@@ -5782,12 +5815,26 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
-            let contour = selection_contours.get(&idx);
+            let face_in_view =
+                |f: &FaceDraw| in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+            if in_view && let Some(&root) = selection_contours.get(&idx) {
+                let solid = if root {
+                    &mut l.select_outline_root
+                } else {
+                    &mut l.select_outline_child
+                };
+                g.collect_outline(
+                    root,
+                    solid,
+                    &mut l.select_outline_prims,
+                    g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, sr)),
+                );
+            }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
-                let in_view = in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+                let in_view = face_in_view(f);
                 let cmd = f.cmd.with_bounds(sc, sr);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
@@ -5826,11 +5873,6 @@ impl Scene {
                     match wire {
                         Some(true) => l.select_root.push(cmd),
                         Some(false) => l.select_child.push(cmd),
-                        None => {}
-                    }
-                    match contour {
-                        Some(true) => l.select_outline_root.push(cmd),
-                        Some(false) => l.select_outline_child.push(cmd),
                         None => {}
                     }
                     if (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
@@ -5992,6 +6034,7 @@ impl Scene {
             a.select_child.append(&mut b.select_child);
             a.select_outline_root.append(&mut b.select_outline_root);
             a.select_outline_child.append(&mut b.select_outline_child);
+            a.select_outline_prims.append(&mut b.select_outline_prims);
             a.select_faces.append(&mut b.select_faces);
             a.select_pattern.append(&mut b.select_pattern);
             a.part_faces.append(&mut b.part_faces);
@@ -6098,6 +6141,7 @@ impl Scene {
         self.lists.select_child = result.select_child;
         self.lists.select_outline_root = result.select_outline_root;
         self.lists.select_outline_child = result.select_outline_child;
+        self.lists.select_outline_prims = result.select_outline_prims;
         if gpu_mode {
             self.lists.gpu = Some(GpuCullView {
                 first_person: self.agent_idx.and_then(|own| self.first_person.map(|show| (own as u32, show))),
@@ -8606,6 +8650,31 @@ mod tests {
             system: None,
             layer: None,
             first_person_hidden: false,
+        }
+    }
+
+    #[test]
+    fn zero_alpha_gltf_mask_keeps_an_independent_outline_while_opaque_keeps_its_solid_outline() {
+        for two_sided in [false, true] {
+            for (pbr_alpha, independent) in [(0, false), (2, true)] {
+                let mut face = FaceDraw {
+                    pbr_alpha: Some(pbr_alpha),
+                    te_alpha: 0.0,
+                    two_sided,
+                    ..test_face(Pass::Opaque, false)
+                };
+                face.pass = classify(&face, AlphaKind::Opaque);
+                let g = ObjGpu {
+                    faces: vec![face],
+                    ..Default::default()
+                };
+                let mut solid = Vec::new();
+                let mut prims = OutlinePrims::default();
+                g.collect_outline(false, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
+                assert_eq!(prims.prims.len(), usize::from(independent));
+                assert_eq!(prims.draws.len(), usize::from(independent));
+                assert_eq!(solid.len(), usize::from(!independent));
+            }
         }
     }
 

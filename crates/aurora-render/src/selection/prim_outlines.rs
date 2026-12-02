@@ -6,7 +6,7 @@ use crate::pipeline_cache::CachedPipelines;
 pub(crate) struct PrimOutlines {
     pub size: [u32; 2],
     ids: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    depth: Option<wgpu::TextureView>,
     parameters: wgpu::Buffer,
     group: wgpu::BindGroup,
     composite: wgpu::RenderPipeline,
@@ -15,6 +15,14 @@ pub(crate) struct PrimOutlines {
 
 impl PrimOutlines {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> Self {
+        Self::make(device, format, size, false)
+    }
+
+    pub fn new_transparent(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> Self {
+        Self::make(device, format, size, true)
+    }
+
+    fn make(device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2], transparent: bool) -> Self {
         let target = |label, format, usage| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -35,14 +43,20 @@ impl PrimOutlines {
         };
         let ids = target(
             "selected prim IDs",
-            wgpu::TextureFormat::R32Uint,
+            if transparent {
+                wgpu::TextureFormat::Rgba8Uint
+            } else {
+                wgpu::TextureFormat::R32Uint
+            },
             wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let depth = target(
-            "selected prim depth",
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::COPY_DST,
-        );
+        let depth = (!transparent).then(|| {
+            target(
+                "selected prim depth",
+                wgpu::TextureFormat::Depth32Float,
+                wgpu::TextureUsages::COPY_DST,
+            )
+        });
         let parameters = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("selected prim outline parameters"),
             size: 16,
@@ -64,7 +78,7 @@ impl PrimOutlines {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_outline"),
+                entry_point: Some(if transparent { "fs_transparent_outlines" } else { "fs_outline" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -111,13 +125,23 @@ impl PrimOutlines {
     }
 
     pub fn begin_mask<'a>(&self, encoder: &'a mut wgpu::CommandEncoder, source_depth: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
-        // The scene occludes the selection. Depth writes then resolve the
-        // nearest of overlapping selected transparent faces in either order.
+        // Resolve opaque prim IDs against the scene, without modifying its depth.
+        let depth = self.depth.as_ref().expect("opaque outline depth");
         encoder.copy_texture_to_texture(
             source_depth.texture().as_image_copy(),
-            self.depth.texture().as_image_copy(),
-            self.depth.texture().size(),
+            depth.texture().as_image_copy(),
+            depth.texture().size(),
         );
+        self.mask_pass(encoder, depth, true)
+    }
+
+    pub fn begin_transparent<'a>(&self, encoder: &'a mut wgpu::CommandEncoder, source_depth: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
+        // Each channel contains screen-disjoint prims. Faces of one prim all
+        // write the same label, so no selected surface has to hide another.
+        self.mask_pass(encoder, source_depth, false)
+    }
+
+    fn mask_pass<'a>(&self, encoder: &'a mut wgpu::CommandEncoder, depth: &wgpu::TextureView, write_depth: bool) -> wgpu::RenderPass<'a> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("selected prim IDs"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -130,8 +154,8 @@ impl PrimOutlines {
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.depth,
-                depth_ops: Some(wgpu::Operations {
+                view: depth,
+                depth_ops: write_depth.then_some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Discard,
                 }),
@@ -151,8 +175,34 @@ impl PrimOutlines {
         scale: f32,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
+        self.encode_region(queue, encoder, target, scale, timestamps, [0, 0, self.size[0], self.size[1]]);
+    }
+
+    pub fn encode_region(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        scale: f32,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        scissor: [u32; 4],
+    ) {
+        self.update(queue, scale);
+        self.composite(encoder, target, timestamps, scissor);
+    }
+
+    pub fn update(&self, queue: &wgpu::Queue, scale: f32) {
         let [r, g, b] = self.child_color;
         queue.write_buffer(&self.parameters, 0, bytemuck::bytes_of(&[r, g, b, scale.clamp(0.75, 3.0)]));
+    }
+
+    pub fn composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
+        scissor: [u32; 4],
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("selected prim outlines"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -170,6 +220,7 @@ impl PrimOutlines {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.composite);
+        pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
         pass.set_bind_group(0, &self.group, &[]);
         pass.draw(0..3, 0..1);
     }

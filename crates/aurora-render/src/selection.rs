@@ -28,6 +28,7 @@
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
+pub(crate) mod outline_batches;
 mod prim_outlines;
 pub(crate) use prim_outlines::PrimOutlines;
 #[cfg(test)]

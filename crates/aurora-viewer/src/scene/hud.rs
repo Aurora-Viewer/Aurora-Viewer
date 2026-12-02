@@ -88,6 +88,7 @@ impl Scene {
         self.lists.hud_select_faces.clear();
         self.lists.hud_select_outline_root.clear();
         self.lists.hud_select_outline_child.clear();
+        self.lists.hud_select_outline_prims.clear();
         self.lists.hud_select_pattern.clear();
         if !visible {
             return;
@@ -135,7 +136,14 @@ impl Scene {
                     Some((blend_order::FaceDepth::new(model, Vec3::ZERO, Vec3::X), geom))
                 })
                 .flatten();
-            let contour = self.selection_contours.get(&idx);
+            if let Some(&root) = self.selection_contours.get(&idx) {
+                let solid = if root {
+                    &mut self.lists.hud_select_outline_root
+                } else {
+                    &mut self.lists.hud_select_outline_child
+                };
+                g.collect_outline(root, solid, &mut self.lists.hud_select_outline_prims, g.faces.iter().map(|f| f.cmd));
+            }
             let give_target = self.give_marks.1.contains(&idx);
             for (face_order, face) in g.faces.iter().enumerate() {
                 // LLDrawPoolAlpha::renderDebugAlpha also runs in the HUD pass.
@@ -148,11 +156,6 @@ impl Scene {
                         Pass::Mask | Pass::MaskTwoSided => self.lists.hud_debug_red.push(face.cmd),
                         _ => {}
                     }
-                }
-                match contour {
-                    Some(true) => self.lists.hud_select_outline_root.push(face.cmd),
-                    Some(false) => self.lists.hud_select_outline_child.push(face.cmd),
-                    None => {}
                 }
                 if (give_target && face.pass != Pass::Hidden) || super::face_pattern::has_face(&self.selection_faces, idx, face.te_index) {
                     self.lists.hud_select_faces.push(face.cmd);
@@ -356,26 +359,50 @@ mod tests {
     #[test]
     fn hud_selection_contour_uses_every_face_once_and_preserves_face_picks() {
         let (mut world, mut scene, idx) = layered_hud();
-        let count = scene.gpu[idx].faces.len(); // Includes a fully transparent face.
+        // The root has opaque, masked, blended and fully transparent faces.
+        scene.gpu[idx].faces[0].pass = Pass::Opaque;
+        let expected: Vec<_> = scene.gpu[idx].faces.iter().map(|f| f.cmd.record).collect();
         let other = world.objects.index_of_uuid(&crate::demo::action_id(971)).unwrap();
         scene.gpu[other].hud = true;
         scene.gpu[other].owner_avatar = scene.gpu[idx].owner_avatar;
         scene.gpu[other].faces[0].cmd.record = 99;
+        scene.gpu[other].faces[0].pass = Pass::MaskTwoSided;
         scene.index_objects();
         scene.set_face_selection(&mut world, [(idx, 1 << 2)].into());
         scene.set_object_selection(&mut world, Default::default(), [(idx, true), (other, false)].into());
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
         assert!(scene.lists.hud_opaque.iter().any(|cmd| cmd.record == 99));
-        assert!(scene.lists.hud_select_outline_root.iter().all(|cmd| cmd.record != 99));
-        assert_eq!(scene.lists.hud_select_outline_root.len(), count);
+        assert!(scene.lists.hud_select_outline_root.is_empty());
         assert_eq!(scene.lists.hud_select_outline_child.len(), 1);
         assert_eq!(scene.lists.hud_select_outline_child[0].record, 99);
+        let mixed = &scene.lists.hud_select_outline_prims;
+        assert_eq!(mixed.prims.len(), 1);
+        assert!(mixed.prims[0].root);
+        assert_eq!(mixed.prims[0].draws, 0..expected.len());
+        assert!(mixed.prims[0].bounds[3] >= scene.gpu[idx].radius);
+        assert_eq!(mixed.draws.iter().map(|c| c.record).collect::<Vec<_>>(), expected);
         assert_eq!(scene.lists.hud_select_faces.len(), 1);
         assert_eq!(scene.lists.hud_select_faces[0].record, 12);
         assert!(scene.lists.hud_select_pattern.is_empty());
+        // A streamed material becoming hidden moves the entire child out of
+        // the shared mask, including its previously masked face.
+        let mut hidden = scene.gpu[other].faces[0];
+        hidden.pass = Pass::Hidden;
+        hidden.cmd.record = 100;
+        scene.gpu[other].faces.push(hidden);
+        scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
+        let mixed = &scene.lists.hud_select_outline_prims;
+        let child = mixed.prims.iter().find(|p| !p.root).unwrap();
+        assert_eq!(mixed.prims.len(), 2);
+        assert_eq!(
+            mixed.draws[child.draws.clone()].iter().map(|c| c.record).collect::<Vec<_>>(),
+            [99, 100]
+        );
+        assert!(scene.lists.hud_select_outline_child.is_empty());
         scene.set_object_selection(&mut world, Default::default(), Default::default());
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
         assert!(scene.lists.hud_select_outline_root.is_empty() && scene.lists.hud_select_outline_child.is_empty());
+        assert!(scene.lists.hud_select_outline_prims.prims.is_empty() && scene.lists.hud_select_outline_prims.draws.is_empty());
         let remaining: Vec<_> = scene.lists.hud_select_faces.iter().map(|cmd| cmd.record).collect();
         assert_eq!(remaining, [12]);
     }
