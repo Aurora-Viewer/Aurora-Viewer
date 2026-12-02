@@ -15229,8 +15229,15 @@ impl App {
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
-        let paced_by_vsync = gfx.renderer.vsync() && cap >= monitor_hz - 0.5;
-        let target = (cap >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / cap));
+        // the cap counts the frames shown; with frame generation the loop
+        // draws fewer (`drawn_cap`)
+        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
+        // the mode the window presents in, not the setting: Windows' DLSS
+        // frame generation presents in the vsync-off mode whatever it says
+        let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
+        let drawn = drawn_cap(cap, per_drawn);
+        let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
         // Autotune's frame time: the frame's work and the GPU's, without the
@@ -15255,11 +15262,13 @@ impl App {
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
-        let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
+        let held_to = match (vsync, cap >= 1.0) {
             (true, true) => cap.min(monitor_hz),
             (true, false) => monitor_hz,
             (false, _) => cap,
         };
+        // (the drawn frames': with frame generation, a part of the shown)
+        let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
         // the graph's frame time: from one end of the limiter to the next,
         // the pace the frames really leave at. `dt` starts after the input
@@ -27947,16 +27956,22 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
-    frame_cap_paced(
-        s,
-        aurora_render::dlss_fg_running(),
-        focused,
-        headset_engaged,
-        in_world,
-        monitor_hz,
-        timed,
-        fps_limit,
-    )
+    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
+    // must not throttle simulation while the headset is presenting.
+    if headset_engaged {
+        return fps_limit.map_or(0.0, |limit| limit as f32);
+    }
+    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    if let Some(limit) = fps_limit {
+        cap = cap.min(limit as f32);
+    }
+    if !focused && s.background_fps_cap && !timed {
+        cap = cap.min(s.background_fps_limit as f32);
+    }
+    if !in_world {
+        cap = cap.min(monitor_hz);
+    }
+    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// DLSS frame generation runs only while the viewer is in front (its window
@@ -27969,42 +27984,37 @@ fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
     in_front || timed
 }
 
-/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
-#[allow(clippy::too_many_arguments)]
-fn frame_cap_paced(
-    s: &Settings,
-    fg_paced: bool,
-    focused: bool,
-    headset_engaged: bool,
-    in_world: bool,
-    monitor_hz: f32,
-    timed: bool,
-    fps_limit: Option<u32>,
-) -> f32 {
-    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
-    // must not throttle simulation while the headset is presenting.
-    if headset_engaged {
-        return fps_limit.map_or(0.0, |limit| limit as f32);
-    }
-    // DLSS frame generation presents two frames for each drawn, under
-    // Fifo: the screen paces them, and the user's limit would only break
-    // the pairs (aurora-render dlss_fg.rs). The background, test and
-    // out-of-world limits still apply.
-    let mut cap = if s.fps_cap && !fg_paced {
-        s.fps_limit as f32
+/// Frames shown per frame drawn: 1 without frame generation, 2 with one
+/// generated for each real frame (DLSS's or FSR's), more with DLSS's
+/// multi-frame generation. As measured over the last second
+/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
+/// number of frames for each one drawn. (The first second of a start is not
+/// measured yet: the frames drawn then are not divided.)
+fn shown_per_drawn(measured: Option<f32>) -> f32 {
+    measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
+}
+
+/// The window presents under vertical sync: the mode the backend reported
+/// with its last frame (Fifo or FifoRelaxed), or the setting before the
+/// first.
+fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bool) -> bool {
+    use aurora_render::wgpu::PresentMode as M;
+    mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
+}
+
+/// The rate the frame limiter holds the drawn frames to for a cap on the
+/// frames shown (0 = none): the user's frame rate limit counts what the
+/// screen shows, as the top bar does, so with frame generation the viewer
+/// draws a half (a third, a quarter) of it. The generators space the frames
+/// they show by the drawn frames' interval (frame_gen_present.rs, sl-ngx's
+/// presenter, Streamline), so a slower drawn rate stays evenly paced.
+/// A cap stays a cap: at least 1 drawn a second.
+fn drawn_cap(shown_cap: f32, per_drawn: f32) -> f32 {
+    if shown_cap >= 1.0 {
+        (shown_cap / per_drawn.max(1.0)).max(1.0)
     } else {
-        f32::INFINITY
-    };
-    if let Some(limit) = fps_limit {
-        cap = cap.min(limit as f32);
+        shown_cap
     }
-    if !focused && s.background_fps_cap && !timed {
-        cap = cap.min(s.background_fps_limit as f32);
-    }
-    if !in_world {
-        cap = cap.min(monitor_hz);
-    }
-    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// Zero explicitly disables the user cap for reproducible uncapped tests;
@@ -28232,8 +28242,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
-        frame_generation_allowed, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -28869,7 +28879,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_generation_sets_the_user_cap_aside() {
+    fn frame_generation_keeps_the_user_cap_on_the_frames_shown() {
         let capped = Settings {
             fps_cap: true,
             fps_limit: 90,
@@ -28877,13 +28887,39 @@ mod tests {
             background_fps_limit: 15,
             ..Settings::default()
         };
-        // in front, in world: the screen paces the pairs, no cap
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
-        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
-        // the background, out-of-world and process caps stay
-        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
+        // the cap is the frames shown, frame generation or not
+        let shown = frame_cap(&capped, true, false, true, 144.0, false, None);
+        assert_eq!(shown, 90.0);
+        // none known to be generated: drawn as shown
+        assert_eq!(shown_per_drawn(None), 1.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(None)), 90.0);
+        // one generated for each drawn (DLSS's or FSR's): half drawn
+        assert_eq!(shown_per_drawn(Some(1.97)), 2.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(2.0))), 45.0);
+        // DLSS's multi-frame generation, 4x
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(4.0))), 22.5);
+        // no cap stays none, a low one stays a cap
+        assert_eq!(drawn_cap(0.0, 2.0), 0.0);
+        assert_eq!(drawn_cap(1.0, 2.0), 1.0);
+        assert_eq!(drawn_cap(2.0, 4.0), 1.0);
+        assert_eq!(shown_per_drawn(Some(f32::NAN)), 1.0);
+        // the background, out-of-world and process caps are frames shown too
+        assert_eq!(drawn_cap(frame_cap(&capped, false, false, true, 144.0, false, None), 2.0), 7.5);
+        assert_eq!(drawn_cap(frame_cap(&capped, true, false, true, 144.0, false, Some(60)), 2.0), 30.0);
+    }
+
+    #[test]
+    fn vsync_pacing_follows_the_mode_presented() {
+        use aurora_render::wgpu::PresentMode as M;
+        assert!(presents_in_vsync(Some(M::Fifo), false), "forced Fifo (Linux DLSS frame generation)");
+        assert!(presents_in_vsync(Some(M::FifoRelaxed), false));
+        assert!(
+            !presents_in_vsync(Some(M::Immediate), true),
+            "Windows frame generation: vsync-off mode"
+        );
+        assert!(!presents_in_vsync(Some(M::Mailbox), true));
+        assert!(presents_in_vsync(None, true), "before the first frame: the setting");
+        assert!(!presents_in_vsync(None, false));
     }
 
     #[test]
