@@ -2611,6 +2611,10 @@ pub enum NetCommand {
         item: Box<crate::inventory::InvItem>,
         data: Vec<u8>,
         copy_name: Option<String>,
+        /// The item's new name, saved in place with the asset
+        /// (LLAgentWearables::saveWearable's `new_name`): the update of the
+        /// item that names the new asset carries it. Never with `copy_name`.
+        rename: Option<String>,
     },
     CreateInventoryWearable {
         parent: Uuid,
