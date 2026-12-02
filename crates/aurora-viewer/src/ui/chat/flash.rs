@@ -177,6 +177,8 @@ fn beat(start: Option<f64>, now: f64, still: bool) -> (f32, bool) {
 /// over or off): what a pulsing or glowing entry with no flash of its own
 /// wears (the nearby chat's).
 pub(super) const MARK_REST: f32 = BUTTON * REST;
+/// The same at the top of a rise.
+pub(super) const MARK_PEAK: f32 = BUTTON * PEAK;
 
 /// The Conversations button's flash (FSNotifyIMFlash): LLButton::setFlashing
 /// as FSFloaterIMContainer::checkFlashing calls it for the "chat" command

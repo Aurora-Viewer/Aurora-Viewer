@@ -630,12 +630,20 @@ const PULSE: f32 = 0.7;
 /// The pulse at rest, until the conversation is read: ink at 0.12, with no
 /// edge, which reads as a box round the entry.
 pub(super) const PULSE_REST: f32 = 0.12;
-/// The grey glow round an unread entry's picture, against the same: ink up
-/// to 0.88, at 0.31 at rest.
-const GLOW: f32 = 2.6;
+/// The grey glow round an unread entry's picture: its ink at rest, and at
+/// the top of a rise (kept low, the glow being wide).
+const GLOW_REST: f32 = 0.31;
+const GLOW_PEAK: f32 = 0.7;
 /// How far the glow reaches past the picture before it fades, in points:
 /// wide enough to be seen at rest.
 const GLOW_SPREAD: u8 = 4;
+
+/// The glow's ink for a mark's strength, from its rest to its peak.
+fn glow_ink(grey: f32) -> f32 {
+    use super::flash::{MARK_PEAK, MARK_REST};
+    let rise = ((grey - MARK_REST) / (MARK_PEAK - MARK_REST)).clamp(0.0, 1.0);
+    GLOW_REST + (GLOW_PEAK - GLOW_REST) * rise
+}
 
 /// AURORA_DEMO_UNREAD_MARK=tick|pulse|glow: how the column marks an
 /// unread conversation for the run, the settings left alone.
@@ -1021,7 +1029,7 @@ fn entry(
             offset: [0, 0],
             blur: 10,
             spread: GLOW_SPREAD,
-            color: p.ink.gamma_multiply((GLOW * grey).min(1.0)),
+            color: p.ink.gamma_multiply(glow_ink(grey)),
         };
         ui.painter().add(glow.as_shape(pic, PIC * 0.5));
     }
@@ -1349,6 +1357,16 @@ pub(super) fn square_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_glow_runs_from_its_rest_to_its_peak() {
+        use super::super::flash::{MARK_PEAK, MARK_REST};
+        assert!((glow_ink(MARK_REST) - GLOW_REST).abs() < 1e-6, "at rest");
+        assert!((glow_ink(MARK_PEAK) - GLOW_PEAK).abs() < 1e-6, "at the top of a rise");
+        let half = glow_ink((MARK_REST + MARK_PEAK) * 0.5);
+        assert!(half > GLOW_REST && half < GLOW_PEAK, "on the way: {half}");
+        assert!((glow_ink(0.0) - GLOW_REST).abs() < 1e-6, "never below the rest");
+    }
 
     fn membership(id: Uuid, insignia: Uuid) -> aurora_net::GroupMembership {
         aurora_net::GroupMembership {
