@@ -3244,8 +3244,16 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // diagonal). The map still tells what stands over it (`open`), and a
     // surface over the terrain (a floor, a roof) is judged by the map.
     let terrain = rain_terrain(world.xy);
-    if (terrain > -1e8 && abs(world.z - terrain) < 0.1 && abs(surface - terrain) < 0.35) {
-        return depth * snow_gate_sloped(world.z - terrain, rise) * open;
+    if (terrain > -1e8) {
+        // (and where it bends, a fold or a crest, its half-metre heights read
+        // smoothly differ from the terrain drawn, in larger flat triangles,
+        // by up to its bend: still blue dashes along a hill's folds)
+        let around = rain_terrain(world.xy + vec2<f32>(0.5, 0.0)) + rain_terrain(world.xy - vec2<f32>(0.5, 0.0))
+            + rain_terrain(world.xy + vec2<f32>(0.0, 0.5)) + rain_terrain(world.xy - vec2<f32>(0.0, 0.5));
+        let bend = select(min(abs(around * 0.25 - terrain) * 2.0, 0.25), 0.0, around < -1e8);
+        if (abs(world.z - terrain) < 0.1 + bend && abs(surface - terrain) < 0.35 + bend) {
+            return depth * snow_gate_sloped(world.z - terrain, rise + bend) * open;
+        }
     }
     let plane_fit = rain_shelter_fit(st.xy);
     let one_plane = hi - lo < 0.1 || (plane_fit.h > -1e8 && shelter_planar(plane_fit, s0, vec4<f32>(h00, h10, h01, h11)));
