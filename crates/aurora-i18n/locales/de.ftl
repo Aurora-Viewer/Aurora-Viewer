@@ -11375,7 +11375,6 @@ ui-context-do-not-show-again = Nicht mehr anzeigen
 ui-options-confirm-teleports = Teleports bestätigen
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Vor dem Teleportieren zu einer Landmarke, einem Verlaufseintrag oder einem Teleport-Link nachfragen
 ui-options-confirm-inventory-delete = Löschen von Inventarobjekten bestätigen
-ui-options-confirm-inventory-delete-help = Fragen Sie nach, bevor Objekte in den Papierkorb verschoben werden. Beim dauerhaften Löschen aus dem Papierkorb wird immer nachgefragt.
 ui-options-warn-hypergrid-suitcase = Vor zurückgelassenen getragenen Objekten warnen
 ui-options-warn-hypergrid-suitcase-help = Nennt vor einem Hypergrid-Teleport die getragenen Objekte, die sich nicht in „Mein Koffer“ befinden: Das andere Grid kann sie nicht laden
 ui-hypergrid-suitcase-title = Ein Teil dessen, was Sie tragen, bleibt hier

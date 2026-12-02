@@ -11259,7 +11259,6 @@ ui-context-do-not-show-again = Ikke vis igjen
 ui-options-confirm-teleports = Bekreft teleporter
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Spør før teleportering til et landemerke, en historikkoppføring eller en teleportlenke
 ui-options-confirm-inventory-delete = Bekreft sletting av gjenstander i beholdningen
-ui-options-confirm-inventory-delete-help = Spør før gjenstander flyttes til papirkurven. Permanent sletting fra papirkurven spør alltid.
 ui-options-warn-hypergrid-suitcase = Advar om gjenstander du har på deg som blir igjen
 ui-options-warn-hypergrid-suitcase-help = Før en Hypergrid-teleport vises gjenstandene du har på deg som ikke ligger i My Suitcase: det andre gridet kan ikke laste dem inn
 ui-hypergrid-suitcase-title = Noe av det du har på deg, blir igjen her

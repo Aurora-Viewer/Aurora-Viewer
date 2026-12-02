@@ -11621,7 +11621,6 @@ ui-context-do-not-show-again = Больше не показывать
 ui-options-confirm-teleports = Подтверждать телепорты
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Спрашивать перед телепортом по закладке, записи истории или ссылке
 ui-options-confirm-inventory-delete = Подтверждать удаление предметов инвентаря
-ui-options-confirm-inventory-delete-help = Спрашивать перед перемещением в корзину. Окончательное удаление из корзины всегда требует подтверждения.
 ui-options-warn-hypergrid-suitcase = Предупреждать о надетых предметах, которые останутся здесь
 ui-options-warn-hypergrid-suitcase-help = Перед телепортом через Hypergrid перечислить надетые предметы вне папки My Suitcase. Другой грид не сможет их загрузить.
 ui-hypergrid-suitcase-title = Некоторые надетые предметы останутся здесь
