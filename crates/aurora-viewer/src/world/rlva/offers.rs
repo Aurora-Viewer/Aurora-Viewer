@@ -492,6 +492,7 @@ impl crate::world::World {
         if !enabled {
             for (id, im) in self.rlva.offers.ordinary_offers() {
                 self.received_items.offer(&im, id);
+                self.purchases.offer(&im, id, Instant::now());
             }
         }
         self.rlva.configure(enabled);
@@ -539,6 +540,7 @@ impl crate::world::World {
         if !self.rlva.preferences.allow_shared_offers {
             for (id, im) in self.rlva.offers.ordinary_offers() {
                 self.received_items.offer(&im, id);
+                self.purchases.offer(&im, id, Instant::now());
             }
         }
         for notice in std::mem::take(&mut self.rlva.offers.notices) {
