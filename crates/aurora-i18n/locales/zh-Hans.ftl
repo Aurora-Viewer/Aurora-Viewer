@@ -11228,7 +11228,6 @@ ui-context-do-not-show-again = 不再显示
 ui-options-confirm-teleports = 确认瞬间传送
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = 瞬间传送到地标、历史记录或瞬间传送链接前询问
 ui-options-confirm-inventory-delete = 确认删除库存项目
-ui-options-confirm-inventory-delete-help = 把项目移到垃圾桶前先询问。从垃圾桶永久删除时始终询问。
 ui-options-warn-hypergrid-suitcase = 提醒未携带的已穿戴物件
 ui-options-warn-hypergrid-suitcase-help = 在进行 Hypergrid 跨服务器瞬间传送前，列出未放入“我的行李箱”的已穿戴物件：因为其他服务器将无法加载它们
 ui-hypergrid-suitcase-title = 您穿戴的部分物件会留在这里

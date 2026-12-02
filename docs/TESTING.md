@@ -2853,7 +2853,11 @@ scripts); `contents-move-plain` shows the case without scripts.
 `contents-move-many` selects every item and drops them together on the
 inventory: the copyable one goes at once, the two no-copy ones share one
 warning that lists them. Screenshot
-at 670. The user's warning choices still apply. `contents-ready` opens both
+at 670. The user's warning choices still apply. `contents-delete` (#5411)
+selects two items at 260 and presses Delete at 270: the DeleteItems question
+("Delete the 2 selected items?", permanent, "Do not show again") opens and
+nothing leaves the object until Delete is pressed in it (with Preferences'
+"Confirm deleting inventory items" off, the items go at once). `contents-ready` opens both
 windows to test the drag by hand: copyable script and non-copyable texture.
 While holding the mouse button, the native cursor keeps a copy or move
 badge over an accepted inventory target (including while motionless), and

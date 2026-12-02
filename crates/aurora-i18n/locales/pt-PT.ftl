@@ -11313,7 +11313,6 @@ ui-context-do-not-show-again = Não mostrar novamente
 ui-options-confirm-teleports = Confirmar os teleportes
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Perguntar antes de teleportar para uma landmark, uma entrada do histórico ou uma ligação de teleporte
 ui-options-confirm-inventory-delete = Confirmar a eliminação de itens do inventário
-ui-options-confirm-inventory-delete-help = Perguntar antes de mover itens para o Lixo. As eliminações definitivas a partir do Lixo perguntam sempre.
 ui-options-warn-hypergrid-suitcase = Avisar sobre itens vestidos deixados para trás
 ui-options-warn-hypergrid-suitcase-help = Antes de um teleporte Hypergrid, indicar os itens vestidos que não estão em A minha mala: o outro grid não os consegue carregar
 ui-hypergrid-suitcase-title = Parte do que veste fica aqui

@@ -222,6 +222,48 @@ impl ContentsCopies {
 }
 
 impl App {
+    /// Removes items listed in the Open window (asked or confirmed): only
+    /// those still listed, from an object still editable.
+    fn remove_open_contents(&mut self, object: uuid::Uuid, ids: &[uuid::Uuid]) {
+        let Some(idx) = self.world.objects.index_of_uuid(&object) else {
+            return;
+        };
+        if !self.build.contents_editable(&self.world, idx) {
+            return;
+        }
+        let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
+            return;
+        };
+        let Some(Ok(items)) = &mut c.result else { return };
+        let listed: Vec<uuid::Uuid> = ids.iter().filter(|id| items.iter().any(|item| item.id == **id)).copied().collect();
+        for id in &listed {
+            self.build.remove_item(&self.world, idx, *id);
+        }
+        items.retain(|item| !listed.contains(&item.id));
+        self.flush_build();
+    }
+
+    /// The DeleteItems dialog of an object's contents, whichever window
+    /// asked it, drawn each frame (the Open window lives without the build
+    /// floater). "Do not show again" turns the inventory's confirmation off,
+    /// as the shared ignore box does in Firestorm.
+    pub(super) fn contents_delete_dialog(&mut self, ctx: &egui::Context) {
+        self.build.confirm_contents_delete = self.settings.inventory.confirm_delete;
+        let Some(delete) = crate::build::ui::contents_delete::show(ctx, &self.palette, &mut self.build) else {
+            return;
+        };
+        if delete.dont_ask {
+            self.settings.inventory.confirm_delete = false;
+            self.settings.save();
+        }
+        if delete.open_window {
+            self.remove_open_contents(delete.object, &delete.items);
+        } else {
+            crate::build::ui::contents_delete::delete_now(&mut self.build, &self.world, delete.object, &delete.items);
+            self.flush_build();
+        }
+    }
+
     pub(super) fn apply_contents_action(&mut self, action: ui::object_actions::ContentsAction) {
         use ui::object_actions::ContentsAction;
         match action {
@@ -243,11 +285,20 @@ impl App {
                 if !ids.iter().all(|id| items.iter().any(|item| item.id == *id)) {
                     return;
                 }
-                for id in &ids {
-                    self.build.remove_item(&self.world, idx, *id);
+                // the DeleteItems question first, as in Build › Contents
+                // (build::ui::contents_delete)
+                let name = match &ids[..] {
+                    [one] => items
+                        .iter()
+                        .find(|item| item.id == *one)
+                        .map(|item| item.name.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let delete = crate::build::ui::contents_delete::ContentsDelete::new(object, ids, name, true);
+                if let Some(now) = crate::build::ui::contents_delete::ask(&mut self.build, delete) {
+                    self.remove_open_contents(now.object, &now.items);
                 }
-                items.retain(|item| !ids.contains(&item.id));
-                self.flush_build();
             }
             ContentsAction::Drop(object, ids, ctrl) => {
                 let Some(idx) = self.world.objects.index_of_uuid(&object) else {
