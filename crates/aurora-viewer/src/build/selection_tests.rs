@@ -2510,6 +2510,53 @@ fn rlva_rectangles_follow_fartouch_and_select_nothing_under_interact() {
 }
 
 #[test]
+fn large_selections_keep_face_counts_and_follow_mesh_arrival_and_shape_changes() {
+    let (mut world, mut tool, _) = fixture();
+    let handle = world.main_region.unwrap();
+    let prim = cycle_update(99614);
+    let mesh = uuid::Uuid::from_u128(52);
+    let objects = (0..1030)
+        .map(|n| {
+            let mut object = prim.clone();
+            object.local_id = 980_000 + n;
+            object.full_id = uuid::Uuid::from_u128(u128::from(object.local_id));
+            object.parent_id = 0;
+            if n == 0 {
+                object.volume.sculpt = Some(aurora_prim::params::SculptParams {
+                    texture: mesh,
+                    sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+                });
+            }
+            object
+        })
+        .collect();
+    world.apply(NetEvent::ObjectUpdates { handle, objects });
+    tool.selection = (980_000..981_030).map(|local_id| ObjKey { region: handle, local_id }).collect();
+    let first = world.objects.index_of(&tool.selection[0]).unwrap();
+    let second = world.objects.index_of(&tool.selection[1]).unwrap();
+
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert_eq!(tool.face_counts.len(), 1029);
+    assert!(!tool.face_count_known(&world, first));
+    assert_eq!(tool.num_faces(&world, second), 6);
+    for count in [2, 4, 4] {
+        tool.refresh_selection_face_counts(&world, |id| (*id == mesh).then_some(count));
+        assert_eq!(tool.num_faces(&world, first), count);
+        assert_eq!(tool.face_counts.len(), 1030);
+    }
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert!(!tool.face_count_known(&world, first), "a rejected LOD revokes its previous count");
+    assert_eq!(tool.num_faces(&world, first), 8);
+
+    world.objects.get_mut(second).unwrap().volume.profile.hollow = 0.5;
+    tool.selection.truncate(2);
+    tool.refresh_selection_face_counts(&world, |_| Some(4));
+    assert_eq!(tool.num_faces(&world, second), 7);
+    assert_eq!(tool.face_counts.len(), 2);
+    assert_eq!(tool.face_count_shapes.len(), 2);
+}
+
+#[test]
 fn a_prim_is_counted_again_when_a_hollow_gives_it_a_seventh_face() {
     let (mut world, mut tool, mut settings) = fixture();
     let idx = object(&world, 99614);

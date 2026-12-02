@@ -1587,7 +1587,14 @@ pub fn edit_parent(world: &World, idx: usize, now: Instant) -> Option<(Vec3, Qua
 /// Editable linkset, excluding seated avatars and everything they wear.
 /// LLViewerObject::addThisAndNonJointChildren (indra/newview/llviewerobject.cpp).
 pub fn family(world: &World, root: usize) -> Vec<usize> {
-    let mut out = vec![root];
+    let mut out = Vec::new();
+    family_into(world, root, &mut out);
+    out
+}
+
+fn family_into(world: &World, root: usize, out: &mut Vec<usize>) {
+    out.clear();
+    out.push(root);
     let mut i = 0;
     while i < out.len() && out.len() < 4096 {
         if let Some(o) = world.objects.get(out[i])
@@ -1604,7 +1611,6 @@ pub fn family(world: &World, root: usize) -> Vec<usize> {
         }
         i += 1;
     }
-    out
 }
 
 /// UI points a press may wander and still be a click, with or without
@@ -1631,8 +1637,9 @@ fn rect_deselect(mods: Mods) -> bool {
 /// Object indices of a selection with their highlight (true = root color):
 /// whole linksets, or the selected prims with "Edit linked".
 pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<(usize, bool)> {
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(selection.len());
+    let mut seen = crate::fast_hash::FastSet::default();
+    let mut members = Vec::new();
     for key in selection {
         let Some(idx) = world.objects.index_of(key) else {
             continue;
@@ -1642,10 +1649,10 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
             out.push((idx, root));
         } else {
             let root = root_of(world, idx);
-            if !seen.contains(&root) {
-                for p in family(world, root).into_iter().filter(|&p| seen.insert(p)) {
-                    out.push((p, p == root));
-                }
+            if seen.insert(root) {
+                out.push((root, true));
+                family_into(world, root, &mut members);
+                out.extend(members[1..].iter().copied().filter(|&p| seen.insert(p)).map(|p| (p, false)));
             }
         }
     }
@@ -1656,35 +1663,25 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
 /// Rotating region coordinates loses the small corner offsets of an
 /// attachment high above the ground (#2137).
 pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<Bounds> {
-    selection_bounds(world, selection, linked, now).map(|(bounds, _)| bounds)
+    selection_bounds(world, selection, linked, now).map(|(bounds, _, _)| bounds)
 }
 
-fn selection_bounds(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<(Bounds, glam::DVec3)> {
-    let prims = highlighted_of(world, selection, linked);
-    if prims.is_empty() {
-        return None;
-    }
+fn selection_bounds(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<(Bounds, glam::DVec3, usize)> {
     let primary = world.objects.index_of(selection.first()?)?;
-
     let (origin, rot, _) = crate::scene::anchors::edit_transform(world, primary, now)?;
+    let prims = highlighted_of(world, selection, linked);
+    let count = prims.len();
     let inv = rot.inverse();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (idx, _) in prims {
         let Some((p, r, _)) = crate::scene::anchors::edit_transform(world, idx, now) else {
             continue;
         };
-        let offset = (p - origin).as_vec3();
-        let h = world.visual_scale(idx) * 0.5;
-        for c in 0..8 {
-            let s = Vec3::new(
-                if c & 1 != 0 { 1.0 } else { -1.0 },
-                if c & 2 != 0 { 1.0 } else { -1.0 },
-                if c & 4 != 0 { 1.0 } else { -1.0 },
-            );
-            let q = inv * (offset + r * (h * s));
-            lo = lo.min(q);
-            hi = hi.max(q);
-        }
+        let center = inv * (p - origin).as_vec3();
+        // The three projected half axes give the extremes of all eight corners.
+        let half = glam::Mat3::from_quat(inv * r).abs() * (world.visual_scale(idx).abs() * 0.5);
+        lo = lo.min(center - half);
+        hi = hi.max(center + half);
     }
     if lo.x > hi.x {
         return None;
@@ -1697,6 +1694,7 @@ fn selection_bounds(world: &World, selection: &[ObjKey], linked: bool, now: Inst
             half: (hi - lo) * 0.5,
         },
         center,
+        count,
     ))
 }
 
@@ -2132,7 +2130,7 @@ impl BuildTool {
     }
 
     fn selected_roots<'a>(&'a self, world: &'a World) -> impl Iterator<Item = usize> + 'a {
-        let mut seen = HashSet::new();
+        let mut seen = crate::fast_hash::FastSet::default();
         self.selection.iter().filter_map(move |key| {
             let root = root_of(world, world.objects.index_of(key)?);
             seen.insert(root).then_some(root)
