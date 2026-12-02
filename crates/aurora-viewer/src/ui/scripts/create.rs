@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelcontents.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "What will you create?" page of a linkset window: the tab a reader gets
 //! when they ask for a new script, before it exists. It offers the two
 //! languages the grid knows, with what tells them apart, and the choice
@@ -345,7 +356,7 @@ mod tests {
                 chosen,
                 chosen_at: 0.0,
             };
-            let output = ctx.run_ui(
+            let output = crate::ui::login::test_output(ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 600.0))),
                     ..Default::default()
@@ -353,7 +364,7 @@ mod tests {
                 |ui| {
                     let _ = page(ui, &p, &draft);
                 },
-            );
+            ));
             output
                 .shapes
                 .iter()
@@ -373,10 +384,10 @@ mod tests {
         let lines = lines(Lang::Lsl);
         let mut wide = 0.0;
         let mut narrow = 0.0;
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
             wide = height_of(ui, &p, 320.0, &lines);
             narrow = height_of(ui, &p, 150.0, &lines);
-        });
+        }));
         assert!(narrow >= wide, "narrow {narrow} against wide {wide}");
     }
 

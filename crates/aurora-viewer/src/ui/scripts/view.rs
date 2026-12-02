@@ -1513,7 +1513,7 @@ fn table_none(ui: &mut egui::Ui, p: &Palette, text: &str) {
 }
 
 /// The keys of one of the editor's own commands, as the menus write them
-/// ("Ctrl+S", or "âŒ˜S" on a Mac): the modifiers of the platform, then the key.
+/// ("Ctrl+S", or "\u{2318}S" on a Mac): the modifiers of the platform, then the key.
 /// A control of the status bar: no face and no border, the bar's own text at
 /// the size of the rest, its words brighter under the pointer.
 fn plain_face(ui: &mut egui::Ui, p: &Palette) {
@@ -3717,7 +3717,7 @@ fn source(
         let first = e.tools.first_visible;
         let items = &e.analysis(Some(ui.input(|i| i.time))).outline;
         super::outline::enclosing(items, first).map(|(state, inner)| match state {
-            Some(state) => format!("{} â€º {}", state.name, inner.name),
+            Some(state) => format!("{} \u{203a} {}", state.name, inner.name),
             None => inner.name.clone(),
         })
     } else {
@@ -4491,9 +4491,9 @@ pub(super) fn crumbs_row(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id,
             if plan.from > 0 {
                 chevron(ui, p);
                 let dropped = &path[..plan.from];
-                let tip = dropped.iter().map(|step| step.text.as_str()).collect::<Vec<_>>().join(" â€º ");
+                let tip = dropped.iter().map(|step| step.text.as_str()).collect::<Vec<_>>().join(" \u{203a} ");
                 let mut folded = None;
-                let _ = bar_dropdown(ui, p, "â€¦", CRUMB_FOLD, |ui| {
+                let _ = bar_dropdown(ui, p, "\u{2026}", CRUMB_FOLD, |ui| {
                     for step in dropped {
                         if menu::item(ui, p, "corner-down-right", &step.text) {
                             folded = Some(step.line);
@@ -5004,9 +5004,9 @@ mod tests {
         let entry = super::reference::get("llSetPrimitiveParams", Lang::Lsl).expect("a deprecated call");
         let want = aurora_i18n::tr!("script-deprecated-use", name = "llSetLinkPrimitiveParamsFast");
         let drawn = |show: bool| {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let output = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
                 hover_docs(ui, &p, entry, show, false);
-            });
+            }));
             output
                 .shapes
                 .iter()
@@ -5031,9 +5031,9 @@ mod tests {
         let entry = super::reference::get("llListen", Lang::Lsl).expect("a call");
         let want = "Specific prim name or agent legacy name to filter by";
         let drawn = |show: bool| {
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let output = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
                 hover_docs(ui, &p, entry, false, show);
-            });
+            }));
             output
                 .shapes
                 .iter()
