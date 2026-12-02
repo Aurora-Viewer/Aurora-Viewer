@@ -820,7 +820,13 @@ impl PlacesUi {
                 Some(n),
                 self.aurora.source == Source::Folder(f.id),
                 f.depth,
-                branch.then_some(!collapsed),
+                // every folder keeps the caret's room, so that siblings
+                // line up whether they have sub-folders or not (#4769)
+                if branch {
+                    widgets::RailCaret::Branch { open: !collapsed }
+                } else {
+                    widgets::RailCaret::Leaf
+                },
             );
             if caret.is_some_and(|c| c.clicked()) {
                 if collapsed {

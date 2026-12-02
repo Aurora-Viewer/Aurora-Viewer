@@ -201,3 +201,24 @@ fn labels_are_centred_on_their_icons_with_every_font() {
     }
     assert!(failures.is_empty(), "{} off:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// #4769: a folder of the Places rail without sub-folders keeps the
+/// caret's room, so its icon lines up with a sibling that has one; a flat
+/// rail keeps no room.
+#[test]
+fn rail_tree_folders_line_up_with_or_without_a_caret() {
+    use super::{RailCaret, rail_indent};
+    for depth in [0, 1, 3] {
+        let (_, leaf) = rail_indent(0.0, 240.0, depth, RailCaret::Leaf, true);
+        for open in [false, true] {
+            let (caret, branch) = rail_indent(0.0, 240.0, depth, RailCaret::Branch { open }, true);
+            assert_eq!(leaf, branch, "depth {depth}");
+            assert!(branch > caret, "the caret comes before the icon");
+        }
+        // one level deeper is further right, whatever has a caret
+        let (_, deeper) = rail_indent(0.0, 240.0, depth + 1, RailCaret::Leaf, true);
+        assert!(deeper > leaf);
+    }
+    let (flat, icon) = rail_indent(0.0, 240.0, 0, RailCaret::None, false);
+    assert_eq!(flat, icon);
+}
