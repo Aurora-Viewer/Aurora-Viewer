@@ -853,6 +853,8 @@ pub struct App {
     build_demo: crate::build::demo_sim::DemoSim,
     /// AURORA_DEMO_RT_WALK (app/double_click.rs).
     rt_walk_demo: double_click::RtWalkDemo,
+    /// AURORA_DEMO_RT_DRESS (app/double_click.rs).
+    rt_dress_demo: double_click::RtDressDemo,
     /// Cursor position in physical pixels.
     cursor_pos: (f32, f32),
     /// Last walk-key press (for double-tap running) and the active temporary run.
@@ -2369,6 +2371,7 @@ impl App {
             cursor_shown: Default::default(),
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
+            rt_dress_demo: Default::default(),
             cursor_pos: (0.0, 0.0),
             last_tap: None,
             temp_run: None,
@@ -16017,6 +16020,7 @@ impl App {
         if self.demo {
             self.demo_double_click_steps();
             self.demo_rt_walk_steps();
+            self.demo_rt_dress_steps();
             self.demo_avatar_travel_steps();
         }
         self.demo_hud_drag_steps();

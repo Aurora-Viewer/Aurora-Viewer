@@ -5023,6 +5023,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SATIN=1\|room` | Satin PBR metal from a roughness of 0.15 to 0.55 and a frame of thin dark bars (blurred ray-traced reflections); `room`: inside the closed room of `AURORA_DEMO_PROBE_ROOM` |
 | `AURORA_DEMO_PBR_EMISSIVE=1\|sided` | Emissive PBR spheres or transparent single-/double-sided faces |
 | `AURORA_DEMO_RT_WALK=1` | Our avatar, heavy and in a hat, walks: its ray-traced shadow follows it |
+| `AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]` | Our avatar puts on dense rigged pieces one after the other, as a heavy avatar loads: the ray tracer's levels made anew for it |
 | `AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]` | Ray tracing turned on at these frames, as Preferences would: no long frame |
 | `AURORA_DEMO_PBR_MIXED=1` | One cube with white PBR metal on every face but 4, which keeps a red legacy texture (#4467) |
 | `AURORA_DEMO_BOUNCE=1` | A white floor and box between a red and a green wall (GTAO's indirect light) |
@@ -5412,6 +5413,25 @@ both open states and the selection count. Capture at frame 620.
   hat took the frame's budget and the same run said 239 of them, 5.33 m.
   With `AURORA_PROFILE=1`, the `rt shadows:` line gives the same for every
   skeleton (`… left waiting at most, … m behind at most`).
+- **`AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]`**: with
+  `AURORA_DEMO_ANIMESH=1`, `AURORA_DEMO_ANIMESH_TRIS=315000` and the ray
+  tracing on (`AURORA_GRAPHICS_PRESET=deluxe`, `AURORA_RT_SHADOWS=1`,
+  `AURORA_RT_LIGHTS=1`, `AURORA_RT_GI=1`), from frame 700 our avatar, the
+  nearest skeleton to the camera, puts on `pieces` copies of the rigged
+  demo mesh (12 by default, about 315,000 triangles each), one every
+  `frames` frames (8 by default), as a heavy avatar's pieces arrive one
+  after the other on the grid (a dense fur bodysuit, then its tail…).
+  240 frames after the last one the log says `demo rt dress: 12 pieces put
+  on, one every 8 frames; the ray tracer made 1 avatar levels anew from
+  the first one on, 3.79 million triangles built from scratch`: each level
+  made anew is an allocation and a build from scratch on the render
+  thread. With `AURORA_RT_SETTLE=0` (each new face set has its level at
+  once, as before) the same run made 12 levels, 24.68 million triangles.
+  Before the avatar's replaced levels were held for a few frames
+  (rt_shadows.rs `Poser::retired`), that run lost the GPU device at its
+  second piece, three runs in three (`GPU device lost … a fault in the work
+  of that frame`): watch for that line. With `AURORA_PROFILE=1`, the
+  `rt shadows: a slow build` lines give each slow frame's levels.
 - **`AURORA_DEMO_RT_SWITCH=<frame>[:<frame>]`**: the sun's ray-traced
   shadows turned on at the first frame, as Preferences › Graphics would
   (leave `AURORA_RT_SHADOWS` unset: the setting is off in the demo), then at
@@ -14223,6 +14243,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
+| `AURORA_RT_SETTLE=0` | An avatar's new faces have their traced level at once instead of once they settle, as before, to measure the difference; the picture once settled is the same |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |

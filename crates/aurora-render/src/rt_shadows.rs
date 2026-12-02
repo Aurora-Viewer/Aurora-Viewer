@@ -266,6 +266,10 @@ pub struct Faces {
     /// shadow is.
     pub waiting: u32,
     pub behind: f32,
+    /// The skeletons whose level is made anew this frame (a first level, or
+    /// one for other faces: an allocation and a build from scratch on the
+    /// render thread), and their triangles.
+    pub made: (u64, u64),
     /// The times the world's origin changed since the start (a border
     /// crossing, a teleport): every place the frames before it knew is
     /// elsewhere now (the probes of the global illumination start again).
@@ -294,6 +298,14 @@ const SETTLE_FRAMES: u32 = 30;
 /// Frames a skeleton whose faces keep changing keeps a level of other faces
 /// at most: past it, the level is made for its faces of the moment.
 const SETTLE_MOST: u32 = 120;
+
+/// Whether new face sets settle ([`SETTLE_FRAMES`]): `AURORA_RT_SETTLE=0`
+/// makes each one's level at once, as before, to measure the difference
+/// (`AURORA_DEMO_RT_DRESS`). The picture once settled is the same.
+fn settling() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_RT_SETTLE").map_or(true, |v| v.trim() != "0"))
+}
 /// How far from its joint a vertex is taken to be when a joint turns (m).
 const JOINT_REACH: f32 = 1.0;
 
@@ -1136,6 +1148,8 @@ pub(crate) struct PoseTracker {
     far: f32,
     /// `Faces::spent`.
     spent: [u64; 3],
+    /// `Faces::made`, added up since the start.
+    made: (u64, u64),
 }
 
 /// A skeleton's faces, and the pose its bottom level was last built in: a
@@ -1723,12 +1737,19 @@ pub(crate) fn gather(
         }
     }
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, &mut tracker.skeletons, out);
+    tracker.made = (tracker.made.0 + out.made.0, tracker.made.1 + out.made.1);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
     out.spent = tracker.spent;
 }
 
 impl PoseTracker {
+    /// The skeletons' levels made anew since the start, and their
+    /// triangles ([`Faces::made`]).
+    pub(crate) fn made(&self) -> (u64, u64) {
+        self.made
+    }
+
     /// How far the avatar of the palette that starts at `base` stands from
     /// where its levels that wait were built (m): 0 when none waits,
     /// infinite when one was never built.
@@ -1839,7 +1860,8 @@ fn choose_rebuilds(
         // stands in for it
         s.quiet = s.quiet.saturating_add(1);
         s.stale = if s.built { 0 } else { s.stale.saturating_add(1) };
-        if !s.built
+        if settling()
+            && !s.built
             && s.level
             && s.quiet <= SETTLE_FRAMES
             && s.stale <= SETTLE_MOST
@@ -1915,7 +1937,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.behind) = (0, 0.0);
+    (out.waiting, out.behind, out.made) = (0, 0.0, (0, 0));
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -1935,6 +1957,9 @@ fn choose_rebuilds(
         let first = out.posed.len() as u32;
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
+            if !s.built {
+                out.made = (out.made.0 + 1, out.made.1 + s.vertices as u64 / 3);
+            }
             s.built = true;
             (s.level, s.stale) = (true, 0);
             s.built_ids.clear();
@@ -2164,6 +2189,15 @@ struct Poser {
     /// The skeletons' levels made (allocated) this frame, and their posed
     /// vertices, for the profile's log ([`Built`]).
     made: (usize, u64),
+    /// The skeletons' levels let go of, with the frame each was, held
+    /// [`RETIRE_FRAMES`] before their release as the placed faces' are.
+    /// wgpu keeps a bottom level alive through the top levels built from
+    /// it, not through the frames that trace them: a level dropped at once
+    /// when another took its place was freed at the next build of the top
+    /// level, while the frames still on the graphics card traced it, a
+    /// fault of the card and the device lost (`AURORA_DEMO_RT_DRESS` with
+    /// `AURORA_RT_SETTLE=0`, three runs in three).
+    retired: VecDeque<(u64, wgpu::Blas)>,
 }
 
 /// A skeleton's bottom level: a geometry per face, so a hit's geometry index
@@ -3315,6 +3349,7 @@ impl Poser {
             ceiling: posed_ceiling(&device.limits()),
             heavy: 0,
             made: (0, 0),
+            retired: VecDeque::new(),
         }
     }
 
@@ -3444,6 +3479,9 @@ impl Poser {
     ) -> (usize, usize) {
         let frame = self.frame;
         self.made = (0, 0);
+        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) {
+            self.retired.pop_front();
+        }
         // a level made for each skeleton built with faces its level was
         // not made for
         for &(g, _) in &self.offsets {
@@ -3467,12 +3505,12 @@ impl Poser {
                 // refused (rt_levels.rs): the skeleton is not traced, nor
                 // its level of other faces built from these, and it is
                 // posed again for a later try
-                self.levels.remove(&group.key);
+                self.retired.extend(self.levels.remove(&group.key).map(|l| (frame, l.blas)));
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
             self.made = (self.made.0 + 1, self.made.1 + group.vertices as u64);
-            self.levels.insert(
+            let before = self.levels.insert(
                 group.key,
                 Level {
                     blas,
@@ -3482,13 +3520,15 @@ impl Poser {
                     used: frame,
                 },
             );
+            self.retired.extend(before.map(|l| (frame, l.blas)));
         }
         for group in &faces.groups {
             if let Some(level) = self.levels.get_mut(&group.key) {
                 level.used = frame;
             }
         }
-        self.levels.retain(|_, l| l.used == frame);
+        let gone = self.levels.extract_if(|_, l| l.used != frame);
+        self.retired.extend(gone.map(|(_, l)| (frame, l.blas)));
         let placed: Vec<(u32, [f32; 12])> = faces
             .groups
             .iter()
@@ -3508,7 +3548,7 @@ impl Poser {
                 // not built, are made again with the skeletons posed again
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
-                    self.levels.remove(&key);
+                    self.retired.extend(self.levels.remove(&key).map(|l| (frame, l.blas)));
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
@@ -3617,7 +3657,8 @@ impl Poser {
 
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
     fn start_afresh(&mut self) {
-        self.levels.clear();
+        let frame = self.frame;
+        self.retired.extend(self.levels.drain().map(|(_, l)| (frame, l.blas)));
         self.tlas = None;
         self.placed.clear();
         self.movers = 0;

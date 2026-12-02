@@ -1100,6 +1100,12 @@ impl Renderer {
         self.rt_waiting
     }
 
+    /// The skeletons' ray-traced levels made anew since the start (a first
+    /// level, or one for faces that changed) and their triangles.
+    pub fn rt_levels_made(&self) -> (u64, u64) {
+        self.rt_poses.made()
+    }
+
     /// The same distance for one avatar, the one whose palette starts at
     /// matrix `base`: 0 when its levels are those of last frame's pose.
     pub fn rt_avatar_behind(&self, base: u32) -> f32 {
