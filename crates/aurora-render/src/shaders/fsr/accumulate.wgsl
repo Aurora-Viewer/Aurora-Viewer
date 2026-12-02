@@ -1,3 +1,7 @@
+// Ported from the AMD FidelityFX SDK 1.1.4.
+// Copyright (C) 2024 Advanced Micro Devices, Inc. MIT License:
+// shaders/fsr/LICENSE-FidelityFX.txt.
+
 // FSR 3.1 luma instability (ffx_fsr3upscaler_luma_instability.h), the
 // accumulation (ffx_fsr3upscaler_accumulate.h, _upsample.h, _reproject.h)
 // and RCAS (ffx_fsr3upscaler_rcas.h, fsr1/ffx_fsr1.h FsrRcasF).

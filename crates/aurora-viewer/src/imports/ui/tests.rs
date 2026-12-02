@@ -855,7 +855,7 @@ fn sound_split_and_amplification_controls_fit_inside_the_first_opened_window() {
         "Track.wav".into(),
         Ok(Source::Sound(Arc::new(Sound {
             source_channels: 1,
-            source_bits: 16,
+            source_bits: Some(16),
             mono: vec![0.8; 44100 * 6],
         }))),
         Default::default(),

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfocusmgr.cpp,
+//   llui/llfocusmgr.h, llui/llfolderview.cpp, llui/llfolderview.h,
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/llsearcheditor.cpp,
+//   llui/llsearcheditor.h, newview/lltexturectrl.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The tabs, filter pills and search box of the redrawn windows (group
 //! profile, About Land, People): first written for one window each, shared
 //! here once a second window needed them.
@@ -401,7 +415,8 @@ pub fn search_text_edit_with_margin(
 /// into it, whose drag selects nothing else. A second click, into the field
 /// that holds the keyboard, places the caret, and its drag selects.
 /// Port of LLLineEditor's `mSelectAllonFocusReceived`
-/// (indra/llui/lllineeditor.cpp: `setFocus` selects all, `handleMouseDown`
+/// (indra/llui/lllineeditor.cpp, originally LGPL 2.1: `setFocus` selects all,
+/// `handleMouseDown`
 /// skips the caret placement and the mouse capture while the field does not
 /// hold the keyboard),
 /// which the Legacy Viewer's search and filter fields set

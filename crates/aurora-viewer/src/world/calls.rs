@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/floater_incoming_call.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llimprocessing.cpp, newview/llimview.cpp,
+//   llmessage/llinstantmessage.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llnearbyvoicemoderation.cpp,
+//   newview/llnearbyvoicemoderation.h, newview/llviewermessage.cpp,
+//   newview/llvoicechannel.cpp, newview/llvoicechannel.h,
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h,
+//   newview/llvoicewebrtc.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Voice calls outside the spatial channel: with a resident (P2P), a group
 //! or an ad-hoc conference. Port of LLVoiceChannel / LLVoiceChannelGroup
 //! (indra/newview/llvoicechannel.cpp), LLIMMgr::startCall / endCall,
