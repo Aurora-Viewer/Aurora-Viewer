@@ -306,6 +306,7 @@ fn settling() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_RT_SETTLE").map_or(true, |v| v.trim() != "0"))
 }
+
 /// How far from its joint a vertex is taken to be when a joint turns (m).
 const JOINT_REACH: f32 = 1.0;
 
