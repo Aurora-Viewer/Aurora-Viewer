@@ -3,8 +3,7 @@
 //! (docs/WARDROBE.md, section 5). Parsed against this grammar and nothing
 //! else: unknown keys and clauses are ignored, every value is capped, no
 //! link is followed. Aurora's own format; the notecard that carries it is
-//! decoded by `aurora_net::inventory::notecard` (LLNotecard,
-//! indra/llinventory/llnotecard.cpp).
+//! decoded by `aurora_net::inventory::notecard`.
 
 use super::categories::{self, MAX_CATEGORIES, MAX_SUBTYPES, OTHER, Tag};
 use std::cmp::Ordering;

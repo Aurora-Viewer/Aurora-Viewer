@@ -1,8 +1,7 @@
 //! Which HUDs belong to a Wardrobe item (docs/WARDROBE.md, section 8). Five
 //! rules in order, the first that finds something wins; the user's links
-//! and exclusions then correct the result. HUDs are added, never worn in
-//! place of another (LLAppearanceMgr::wearItemOnAvatar with replace false,
-//! indra/newview/llappearancemgr.cpp): that part is the caller's.
+//! and exclusions then correct the result. Wearing them is the caller's
+//! (`ui/inventory/wardrobe.rs`, `wear_huds`).
 
 use super::categories::ASSET_OBJECT;
 use super::matching::{fold, hud_stem, is_link, names_hud};

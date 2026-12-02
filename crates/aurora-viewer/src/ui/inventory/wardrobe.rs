@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Wardrobe mode of Aurora's inventory window (docs/WARDROBE.md,
 //! section 10): a rail of categories, cards with a picture, filter chips,
 //! Browse by, a search with scopes, the selection bar, Quick Look and Try
@@ -305,7 +319,8 @@ pub(super) fn fit_text(fit: &Fit) -> String {
 
 /// Whether the inventory's rules let `tile` be worn or taken off now: the
 /// same conditions as the Wear and Take off rows of its menu
-/// (`context_catalog.rs`, LLWearableBridge / LLObjectBridge::buildContextMenu).
+/// (`context_catalog.rs`, LLWearableBridge / LLObjectBridge::buildContextMenu,
+/// indra/newview/llinventorybridge.cpp).
 pub(super) fn can_wear(inv: &Inventory, facts: &Facts, item: Uuid) -> bool {
     !facts.appearance_busy
         && !facts.worn.contains(&item)
