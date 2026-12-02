@@ -64,6 +64,11 @@ impl Graphics {
     pub fn binding(&self) -> (xr::Instance, xr::SystemId) {
         (self.xr.clone(), self.system)
     }
+    /// Virtual Desktop's runtime (VDXR) is for Windows: never this one, so a
+    /// lost device here is destroyed as before (main_thread.rs `RuntimeDevice`).
+    pub(crate) fn virtual_desktop(&self) -> bool {
+        false
+    }
     pub fn open(&self, adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
         // SAFETY: Read-only identity check while the adapter and runtime remain live.
         let raw = unsafe { adapter.as_hal::<hal::api::Metal>() }.ok_or("Not a Metal adapter")?;
