@@ -633,6 +633,9 @@ pub(super) const PULSE_REST: f32 = 0.12;
 /// The grey glow round an unread entry's picture, against the same: ink up
 /// to 0.88, at 0.31 at rest.
 const GLOW: f32 = 2.6;
+/// How far the glow reaches past the picture before it fades, in points:
+/// wide enough to be seen at rest.
+const GLOW_SPREAD: u8 = 4;
 
 /// AURORA_DEMO_UNREAD_MARK=tick|pulse|glow: how the column marks an
 /// unread conversation for the run, the settings left alone.
@@ -1017,7 +1020,7 @@ fn entry(
         let glow = egui::Shadow {
             offset: [0, 0],
             blur: 10,
-            spread: 2,
+            spread: GLOW_SPREAD,
             color: p.ink.gamma_multiply((GLOW * grey).min(1.0)),
         };
         ui.painter().add(glow.as_shape(pic, PIC * 0.5));
