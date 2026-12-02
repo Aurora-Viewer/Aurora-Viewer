@@ -56,7 +56,7 @@ pub fn show(
     let mut events = Vec::new();
     let done = queue.done && recompile.is_none_or(Recompile::finished);
     let size = if recompile.is_some() {
-        Vec2::new(680.0, 460.0)
+        Vec2::new(540.0, 460.0)
     } else {
         Vec2::new(300.0, 400.0)
     };
@@ -91,16 +91,7 @@ pub fn show(
                     if widgets::action_button_if(ui, p, "external-link-filled", label, widgets::ActionKind::Flat, size, failed).clicked() {
                         events.push(QueueEvent::OpenFailed);
                     }
-                    let label = aurora_i18n::tr!("script-queue-retry-failed");
-                    if widgets::action_button_if(ui, p, "refresh", label, widgets::ActionKind::Flat, size, retry && done).clicked() {
-                        events.push(QueueEvent::RetryFailed);
-                    }
-                    ui.separator();
-                    let chosen = target_choice(ui, r.target, lua_scripts);
-                    let label = aurora_i18n::tr!("script-queue-recompile-all");
-                    if widgets::action_button_if(ui, p, "file-code-filled", label, widgets::ActionKind::Flat, size, done).clicked() {
-                        events.push(QueueEvent::Recompile(chosen));
-                    }
+                    recompile_button(ui, p, r, retry, done, lua_scripts, &mut events);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = aurora_i18n::tr!("common-close");
@@ -114,37 +105,75 @@ pub fn show(
     (open && !close, events)
 }
 
-/// The target the Recompile button uses: the recompile's own until another
-/// is chosen, kept with the target it was chosen beside (a recompile started
-/// again from the menu shows its own). The editor's choices,
-/// in its order (`compile_target`); the Lua targets need a region with SLua.
-fn target_choice(ui: &mut egui::Ui, current: CompileTarget, lua_scripts: bool) -> CompileTarget {
+/// Recompile and its target, one split button: the face runs the
+/// failures again ("Recompile failed") while there are some and the target
+/// is the one they ran with; otherwise it runs every script for the chosen
+/// target ("Recompile (Mono)"). The chevron's menu picks the target, kept
+/// with the target it was chosen beside (a recompile started again from the
+/// right-click menu shows its own). The Lua targets are listed where the
+/// region runs SLua.
+fn recompile_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    r: &Recompile,
+    retry: bool,
+    done: bool,
+    lua_scripts: bool,
+    events: &mut Vec<QueueEvent>,
+) {
     let id = egui::Id::unique("script_queue_recompile_target");
+    let current = r.target;
     let mut chosen = ui
         .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id))
         .filter(|(beside, _)| *beside == current)
         .map_or(current, |(_, chosen)| chosen);
-    if !lua_scripts && matches!(chosen, CompileTarget::LslLuau | CompileTarget::Luau) {
+    let lua = |t: CompileTarget| matches!(t, CompileTarget::LslLuau | CompileTarget::Luau);
+    if !lua_scripts && lua(chosen) {
         chosen = CompileTarget::Mono;
     }
-    let label = |t: CompileTarget| match t {
+    let failed_only = retry && chosen == current;
+    let label = if failed_only {
+        aurora_i18n::tr!("script-queue-retry-failed").to_string()
+    } else {
+        let short = match chosen {
+            CompileTarget::Mono => aurora_i18n::tr!("script-queue-target-mono"),
+            CompileTarget::Lsl2 => aurora_i18n::tr!("script-queue-target-lsl2"),
+            CompileTarget::LslLuau => aurora_i18n::tr!("script-queue-target-lsl-luau"),
+            CompileTarget::Luau => aurora_i18n::tr!("script-queue-target-luau"),
+        };
+        aurora_i18n::tr!("script-queue-recompile-for", target = short.to_string()).to_string()
+    };
+    let open_id = id.with("open");
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let (face, arrow) = widgets::split_action_button(ui, p, "script_queue_recompile", "refresh", &label, done, open, 26.0);
+    if face.clicked() {
+        events.push(if failed_only {
+            QueueEvent::RetryFailed
+        } else {
+            QueueEvent::Recompile(chosen)
+        });
+    }
+    let arrow = arrow.on_hover_text(aurora_i18n::tr!("script-queue-recompile-target-hint"));
+    let full = |t: CompileTarget| match t {
         CompileTarget::Mono => aurora_i18n::tr!("script-target-mono"),
         CompileTarget::Lsl2 => aurora_i18n::tr!("script-target-lsl2"),
         CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
         CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
     };
-    egui::ComboBox::from_id_salt("script_queue_recompile_target")
-        .selected_text(label(chosen))
-        .show_ui(ui, |ui| {
-            for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
-                let lua = matches!(t, CompileTarget::LslLuau | CompileTarget::Luau);
-                ui.add_enabled_ui(!lua || lua_scripts, |ui| ui.selectable_value(&mut chosen, t, label(t)));
+    let still_open = crate::ui::menu::dropdown(&arrow, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
+            if lua(t) && !lua_scripts {
+                continue;
             }
-        })
-        .response
-        .on_hover_text(aurora_i18n::tr!("script-queue-recompile-target-hint"));
-    ui.data_mut(|d| d.insert_temp(id, (current, chosen)));
-    chosen
+            if crate::ui::menu::check(ui, p, "file-code-filled", full(t), chosen == t, true) {
+                chosen = t;
+            }
+        }
+    });
+    ui.data_mut(|d| {
+        d.insert_temp(id, (current, chosen));
+        d.insert_temp(open_id, still_open);
+    });
 }
 
 /// Forget the chosen target once the window is closed.

@@ -4835,6 +4835,74 @@ pub fn action_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &st
     resp
 }
 
+/// A button with a menu beside it: its face runs `label`, the chevron past
+/// a thin divider opens the menu (lit while `open`). `id` keeps both parts
+/// the same while the label changes. The face is greyed when not `enabled`;
+/// the chevron always opens. Returns the face's response and the chevron's.
+pub fn split_action_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id: &str,
+    icon: &str,
+    label: &str,
+    enabled: bool,
+    open: bool,
+    height: f32,
+) -> (egui::Response, egui::Response) {
+    const ICON: f32 = 15.0;
+    const GAP: f32 = 7.0;
+    const CHEVRON: f32 = 13.0;
+    const ARROW: f32 = 26.0;
+    let ink = if enabled { p.ink } else { p.muted_dim };
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    let content = ICON + GAP + galley.size().x;
+    let face_w = content + 22.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(face_w + ARROW, height), Sense::hover());
+    let face_rect = egui::Rect::from_min_size(rect.min, Vec2::new(face_w, height));
+    let arrow_rect = egui::Rect::from_min_max(egui::pos2(face_rect.max.x, rect.min.y), rect.max);
+    let face_sense = if enabled { Sense::click() } else { Sense::hover() };
+    let face = ui.interact(face_rect, ui.scope_id().with((id, "face")), face_sense);
+    let arrow = ui.interact(arrow_rect, ui.scope_id().with((id, "menu")), Sense::click());
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, p.raised);
+    let lit = |hot: bool| p.raised.lerp_to_gamma(p.ink, if hot { 0.16 } else { 0.0 });
+    let face_hot = enabled && (face.hovered() || face.has_focus());
+    if face_hot {
+        let left = egui::CornerRadius { nw: radius.nw, sw: radius.sw, ne: 0, se: 0 };
+        ui.painter().rect_filled(face_rect, left, lit(true));
+    }
+    let arrow_hot = arrow.hovered() || arrow.has_focus();
+    let right = egui::CornerRadius { nw: 0, sw: 0, ne: radius.ne, se: radius.se };
+    if open {
+        ui.painter().rect_filled(arrow_rect, right, p.violet.gamma_multiply(0.28));
+    } else if arrow_hot {
+        ui.painter().rect_filled(arrow_rect, right, lit(true));
+    }
+    let x = face_rect.max.x;
+    ui.painter().line_segment(
+        [egui::pos2(x, rect.min.y + 6.0), egui::pos2(x, rect.max.y - 6.0)],
+        Stroke::new(1.0, p.ink.gamma_multiply(0.18)),
+    );
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let left = face_rect.center().x - content / 2.0;
+    if let Some(texture) = super::icons::global(icon) {
+        let r = egui::Rect::from_center_size(egui::pos2(left + ICON / 2.0, rect.center().y), Vec2::splat(ICON));
+        ui.painter().image(texture.id(), r, uv, ink);
+    }
+    let text = row_text_origin(ui.painter(), &galley, left + ICON + GAP, rect.center().y);
+    ui.painter().galley(text, galley, ink);
+    if let Some(texture) = super::icons::global("chevron-down") {
+        let r = egui::Rect::from_center_size(arrow_rect.center(), Vec2::splat(CHEVRON));
+        ui.painter().image(texture.id(), r, uv, p.ink);
+    }
+    if face_hot || arrow_hot {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    face.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    (face, arrow)
+}
+
 /// A thin countdown bar (3 px): the track of `progress`, filled with
 /// `color` from the left, gliding to its value like `progress`.
 pub fn countdown_bar(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, color: Color32) {
