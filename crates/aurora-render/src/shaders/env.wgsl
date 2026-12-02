@@ -3601,6 +3601,18 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     let above = select(0.45, 0.28, b.w > 0.0);
     // (a drag, b.w < 0: a foot's)
     if (surface > -1e8 && (b.x - surface > above || b.x - surface < -0.5)) { out.depth = 0.0; }
+    // A body part pressed at least down to its own underside: deep snow
+    // stands its full height over the ground the avatar lies on, and
+    // pressed only by its weight (30 to 60 %) the snow left over a lying
+    // arm buried it, a snow angel's forearm gone under a ridge with its hand
+    // out past it. Held over the snow it still presses by its weight alone.
+    if (b.w > 0.0 && surface > -1e8 && out.depth > 0.0) {
+        let stands = snow_memory_depth(a.xy) * SNOW_DEEP_TOP * 0.8;
+        if (stands > 0.01) {
+            let down = clamp((surface + stands - b.x) / stands, 0.0, 1.0);
+            out.depth = max(out.depth, down * exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0));
+        }
+    }
     let corners = array<vec2<f32>, 6>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
         vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
