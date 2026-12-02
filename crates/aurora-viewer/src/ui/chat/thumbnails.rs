@@ -281,11 +281,7 @@ fn arrow_width(size: f32) -> f32 {
     const FS: f32 = 12.0;
     let pitch = size + GAP;
     let pair_min = 2.0 * FS + 2.0 * GAP;
-    if pitch >= pair_min {
-        (pitch - 2.0 * GAP) / 2.0
-    } else {
-        FS
-    }
+    if pitch >= pair_min { (pitch - 2.0 * GAP) / 2.0 } else { FS }
 }
 
 /// How many thumbnails fit in `room` once both scroll arrows take their
@@ -558,11 +554,7 @@ fn row(
         // row wider than that (Legacy 22), spread the leftover into both
         // arrows so › sits at the block's edge (finding 40).
         let base_aw = arrow_width(slot.size);
-        let drawn = pad * 2.0
-            + 2.0 * base_aw
-            + 2.0 * GAP
-            + count as f32 * slot.size
-            + count.saturating_sub(1) as f32 * GAP;
+        let drawn = pad * 2.0 + 2.0 * base_aw + 2.0 * GAP + count as f32 * slot.size + count.saturating_sub(1) as f32 * GAP;
         let aw = base_aw + (along - drawn).max(0.0) / 2.0;
         let content_left = slot.rect.left() + pad + aw + GAP;
         let square = |at: usize| {
