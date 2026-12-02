@@ -2298,7 +2298,6 @@ world-mod-voice-moderation-failed = Nie można zmienić wyciszenia głosu w pobl
 world-mod-voice-moderation-all-failed = Nie można zmienić głosu w pobliżu dla wszystkich rezydentów.
 world-mod-voice-muted-by-moderator = Moderator wyciszył czat głosowy. Osoby w tym miejscu nie usłyszą wypowiedzi.
 world-mod-voice-unmuted-by-moderator = Czat głosowy jest teraz słyszalny dla osób w tym miejscu.
-build-ui-texture-aligns-the-available-texture-layers = Wyrównuje dostępne warstwy tekstury
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchronizuje klatki z częstotliwością odświeżania monitora (bez rozrywania obrazu, nieco większe opóźnienie). Domyślnie wyłączone
 common-align = Wyrównaj
 build-ui-texture-align-planar-faces = Wyrównaj płaskie strony

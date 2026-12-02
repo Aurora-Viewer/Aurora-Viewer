@@ -2297,7 +2297,6 @@ world-mod-voice-moderation-failed = Не вдалося змінити вимк�
 world-mod-voice-moderation-all-failed = Не вдалося змінити голос поблизу для всіх мешканців.
 world-mod-voice-muted-by-moderator = Модератор вимкнув ваш голосовий чат. Люди в цьому місці не почують вас, якщо ви говоритимете.
 world-mod-voice-unmuted-by-moderator = Тепер люди в цьому місці чують ваш голосовий чат.
-build-ui-texture-aligns-the-available-texture-layers = Вирівнює доступні шари текстури
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Синхронізує кадри з частотою оновлення монітора (без розривів, трохи більша затримка). За замовчуванням вимкнено
 common-align = Вирівняти
 build-ui-texture-align-planar-faces = Вирівняти пласкі грані
