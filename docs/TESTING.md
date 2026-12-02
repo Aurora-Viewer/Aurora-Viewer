@@ -9568,9 +9568,11 @@ failure. Grid validation and any paid upload are performed by the human.
   Unread conversations in the list left alone. `tick`: a short tick at the
   entry's left edge; `outline`: the thumbnails' violet wash and outline,
   no tick. With `AURORA_DEMO_CONV=aurora:group:collapsed` and
-  `AURORA_DEMO_FLASH=1`, Tess's entry in the rail of pictures is unread
-  from the 10th second: with `outline` it flashes eight times, then keeps
-  the faint outlined mark until her conversation is opened.
+  `AURORA_DEMO_FLASH=1`, the entry in the rail of pictures that receives
+  the demo's "Are you there?" messages (it reads "Nova ♪" in this scene)
+  is unread from the 10th second: with `outline` it flashes eight times
+  with each message, then keeps the faint outlined mark until that
+  conversation is opened.
   `AURORA_DEMO_OPTIONS=chat:unread-mark` opens Preferences on its row
   (shown in the Aurora and Compact styles only).
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
