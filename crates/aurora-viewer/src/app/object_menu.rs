@@ -54,6 +54,8 @@ pub(super) struct ObjectMenu {
     /// A recompile's scripts, one at a time (with `queue`, whose listing
     /// feeds it).
     pub(super) recompile: Option<crate::build::recompile::Recompile>,
+    /// Scripts of the recompile to open once their object is listed again.
+    pub(super) opening: Vec<super::recompile::Opening>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
     pub particle_owner: Option<Uuid>,
     pub particle_only: bool,
@@ -762,8 +764,10 @@ impl App {
                 // closing stops the queue, as the coroutine of a closed floater
                 self.object_menu.queue = None;
                 self.object_menu.recompile = None;
+                self.object_menu.opening.clear();
             }
             self.recompile_events(events);
+            self.recompile_opening();
             self.flush_build();
         }
     }

@@ -7186,6 +7186,7 @@ script-queue-copy = コピー
 script-queue-copy-report = レポートをコピー
 script-queue-open = スクリプトを開く
 script-queue-open-failed = 失敗したものを開く
+script-queue-open-gone = このスクリプトはもうオブジェクトの中にありません。もう一度再コンパイルして、スクリプトを一覧し直してください。
 script-queue-retry-failed = 失敗したものを再コンパイル
 ui-context-recompile-scripts = スクリプトを再コンパイル
 ui-context-recompile-mono = LSL スクリプト (Mono)

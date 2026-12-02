@@ -129,6 +129,11 @@ impl Session<'_> {
             self.sim_for_handle(handle)
         };
         let Some(sim) = sim.filter(|_| self.script_transfers.pending.len() < MAX_TRANSFERS) else {
+            if sim.is_none() {
+                log::warn!("script load: no simulator for the region of object {} ({handle:?})", target.object);
+            } else {
+                log::warn!("script load: {MAX_TRANSFERS} transfers already under way, item {} refused", target.item);
+            }
             emit(
                 self.sh,
                 NetEvent::ScriptLoaded {
@@ -257,6 +262,12 @@ impl Session<'_> {
             let result = if b.status == 0 {
                 t.data.info(b.size)
             } else {
+                log::warn!(
+                    "script load: the simulator refused item {} of object {} (status {})",
+                    t.target.item,
+                    t.target.object,
+                    b.status
+                );
                 Err(transfer_error(b.status))
             };
             (b.transfer_id, b.channel_type, result)
@@ -270,9 +281,10 @@ impl Session<'_> {
         } else if pkt.id == TransferAbort::ID {
             let m: TransferAbort = pkt.decode()?;
             let b = m.transfer_info;
-            if !self.script_transfers.pending.get(&b.transfer_id).is_some_and(|t| t.sim == from) {
+            let Some(t) = self.script_transfers.pending.get(&b.transfer_id).filter(|t| t.sim == from) else {
                 return Ok(false);
-            }
+            };
+            log::warn!("script load: the simulator aborted item {} of object {}", t.target.item, t.target.object);
             (b.transfer_id, b.channel_type, Err(aurora_i18n::tr!("script-load-failed").into()))
         } else {
             return Ok(false);

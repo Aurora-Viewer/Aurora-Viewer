@@ -210,13 +210,106 @@ impl App {
         }
     }
 
-    /// Opens a script of the recompile, with its compile errors.
+    /// Opens a script of the recompile, with its compile errors. A
+    /// script in an object waits for a fresh listing of the object's
+    /// contents: the row's item is from the listing the recompile started
+    /// from, and an item listed since under another id would be asked for
+    /// by an id the simulator no longer knows (no text, no experience, no
+    /// running state).
     fn recompile_open(&mut self, row: usize) {
-        let Some(r) = self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(row)) else {
+        let Some(target) = self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(row)).map(|r| r.target) else {
             return;
         };
-        let target = r.target;
-        let errors = match &r.outcome {
+        if target.object.is_nil() {
+            self.recompile_open_now(row, target);
+            return;
+        }
+        let Some(idx) = self.world.objects.index_of_uuid(&target.object) else {
+            log::warn!("recompile: object {} of a script to open is gone", target.object);
+            self.world.system_notice(
+                aurora_i18n::tr!("script-queue-open-gone"),
+                crate::world::notice_topics::Topic::Items,
+            );
+            return;
+        };
+        self.build.request_contents(&self.world, idx, true);
+        let asked = self.build.contents.objects.get(&target.object).and_then(|i| i.requested);
+        self.object_menu.opening.retain(|o| o.row != row);
+        self.object_menu.opening.push(Opening {
+            row,
+            asked,
+            since: Instant::now(),
+        });
+    }
+
+    /// The scripts waiting for their object's contents, opened once the
+    /// listing asked for has come.
+    pub(super) fn recompile_opening(&mut self) {
+        if self.object_menu.opening.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for o in std::mem::take(&mut self.object_menu.opening) {
+            let Some(row) = self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(o.row)) else {
+                continue;
+            };
+            let (target, name) = (row.target, row.script.clone());
+            let listing = self
+                .build
+                .contents
+                .objects
+                .get(&target.object)
+                .filter(|i| !i.loading && i.requested.is_some() && i.requested >= o.asked)
+                .map(|i| {
+                    i.items
+                        .iter()
+                        .filter(|it| it.asset_type == 10)
+                        .map(|it| (it.item_id, it.name.clone()))
+                        .collect::<Vec<_>>()
+                });
+            let Some(scripts) = listing else {
+                if now.duration_since(o.since) < OPEN_WAIT {
+                    self.object_menu.opening.push(o);
+                } else {
+                    log::warn!(
+                        "recompile: no fresh contents of object {} within {} s; opening the script as listed before",
+                        target.object,
+                        OPEN_WAIT.as_secs()
+                    );
+                    self.recompile_open_now(o.row, target);
+                }
+                continue;
+            };
+            let found = crate::build::recompile::find_again(target.item, &name, scripts.iter().map(|(id, n)| (*id, n.as_str())));
+            match found {
+                Some(item) => {
+                    let found = ScriptTarget { object: target.object, item };
+                    if item != target.item {
+                        log::info!(
+                            "recompile: \"{name}\" of object {} is listed under another item now ({} was {})",
+                            target.object,
+                            item,
+                            target.item
+                        );
+                        if let Some(row) = self.object_menu.recompile.as_mut().and_then(|r| r.rows.get_mut(o.row)) {
+                            row.target = found;
+                        }
+                    }
+                    self.recompile_open_now(o.row, found);
+                }
+                None => {
+                    log::warn!("recompile: \"{name}\" is no longer in object {}", target.object);
+                    self.world.system_notice(
+                        aurora_i18n::tr!("script-queue-open-gone"),
+                        crate::world::notice_topics::Topic::Items,
+                    );
+                }
+            }
+        }
+    }
+
+    fn recompile_open_now(&mut self, row: usize, target: ScriptTarget) {
+        let errors = match self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(row)).and_then(|r| r.outcome.as_ref()) {
             Some(Outcome::Failed { errors, .. }) => Some(errors.clone()),
             _ => None,
         };
@@ -225,4 +318,17 @@ impl App {
             self.script_editors.report_errors(target, errors);
         }
     }
+}
+
+/// How long Open waits for an object's contents before opening the script
+/// as listed before.
+const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A script of the recompile to open once its object's contents are
+/// listed again: the listing asked for when the button was pressed (an
+/// answer to it, or to a request already under way, is fresh enough).
+pub(super) struct Opening {
+    row: usize,
+    asked: Option<Instant>,
+    since: Instant,
 }

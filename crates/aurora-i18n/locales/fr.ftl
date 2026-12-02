@@ -7288,6 +7288,7 @@ script-queue-copy = Copier
 script-queue-copy-report = Copier le rapport
 script-queue-open = Ouvrir le script
 script-queue-open-failed = Ouvrir les échecs
+script-queue-open-gone = Ce script n'est plus dans l'objet. Relancez la recompilation pour lister à nouveau ses scripts.
 script-queue-retry-failed = Recompiler les échecs
 ui-context-recompile-scripts = Recompiler les scripts
 ui-context-recompile-mono = Scripts LSL (Mono)

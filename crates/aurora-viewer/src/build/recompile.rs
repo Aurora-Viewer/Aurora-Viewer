@@ -569,9 +569,42 @@ fn allowed_experience(result: &ScriptExperiences) -> Result<Uuid, Outcome> {
     Err(Outcome::Skipped(Skip::Experience(name)))
 }
 
+/// The script a row names, in a fresh listing of its object's contents:
+/// the same item when it is still there, else the one script of the same
+/// name (an item the simulator listed under another id since). None when
+/// it is gone, or when several scripts share the name and none is the
+/// item: which one was compiled cannot be told.
+pub fn find_again<'a>(item: Uuid, name: &str, scripts: impl IntoIterator<Item = (Uuid, &'a str)>) -> Option<Uuid> {
+    let mut named = None;
+    let mut several = false;
+    for (id, script) in scripts {
+        if id == item {
+            return Some(id);
+        }
+        if script == name {
+            several |= named.is_some();
+            named = Some(id);
+        }
+    }
+    named.filter(|_| !several)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_is_found_again_by_its_item_then_by_its_one_name() {
+        let (a, b, c) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        // still listed: that item, even beside another of its name
+        assert_eq!(find_again(a, "Door", [(b, "Door"), (a, "Door")]), Some(a));
+        // listed again under another id: the one script of its name
+        assert_eq!(find_again(a, "Door", [(c, "Lamp"), (b, "Door")]), Some(b));
+        // two of that name and neither the item: no guess
+        assert_eq!(find_again(a, "Door", [(b, "Door"), (c, "Door")]), None);
+        // gone
+        assert_eq!(find_again(a, "Door", [(c, "Lamp")]), None);
+    }
     use aurora_net::scripts::experiences::ScriptExperience;
 
     const SLUA: u32 = 1;
