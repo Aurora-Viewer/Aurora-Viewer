@@ -19,22 +19,27 @@ use super::*;
 /// region change before them would clear it), and the camera set on it.
 const PRESS_FRAME: u64 = 300;
 
+/// The frame the variable `name` gives, read once.
+fn frame_of(cell: &std::sync::OnceLock<Option<u64>>, name: &str) -> Option<u64> {
+    *cell.get_or_init(|| std::env::var(name).ok().and_then(|v| v.trim().parse().ok()))
+}
+
 /// The frame footprints turn off, if the scenario is on.
 fn off_frame() -> Option<u64> {
     static F: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var("AURORA_DEMO_FOOTPRINTS_OFF").ok().and_then(|v| v.trim().parse().ok()))
+    frame_of(&F, "AURORA_DEMO_FOOTPRINTS_OFF")
 }
 
 /// The frame the whole weather turns off, if that scenario is on.
 fn weather_off_frame() -> Option<u64> {
     static F: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var("AURORA_DEMO_WEATHER_OFF").ok().and_then(|v| v.trim().parse().ok()))
+    frame_of(&F, "AURORA_DEMO_WEATHER_OFF")
 }
 
 /// The frame the Falling card turns off, if that scenario is on.
 fn falling_off_frame() -> Option<u64> {
     static F: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *F.get_or_init(|| std::env::var("AURORA_DEMO_FALLING_OFF").ok().and_then(|v| v.trim().parse().ok()))
+    frame_of(&F, "AURORA_DEMO_FALLING_OFF")
 }
 
 /// The Falling card is off by that scenario: `AURORA_SNOW_LYING`'s floor is
