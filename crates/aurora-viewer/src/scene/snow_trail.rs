@@ -92,6 +92,11 @@ struct Foot {
     time: f32,
     /// The lowest the foot has been lately (its sole on the ground).
     low: f32,
+    /// The lowest it has been lately over the ground under it (an
+    /// animation's soles sit a little over or under it), while that ground
+    /// is known (`grounded`).
+    over: f32,
+    grounded: bool,
     /// Where it was last frame.
     at: Vec3,
     /// Where it pressed its last print, and how hard.
@@ -141,21 +146,47 @@ impl Foot {
     /// 3 m/s), which a test for a foot at rest misses; a planted foot makes
     /// one print, a sliding one drags it a little, as in real snow. Whether
     /// it stands on the snow at all is the renderer's (the stamps' heights).
-    fn advance(&mut self, at: Vec3, time: f32) -> Step {
+    ///
+    /// `ground`: the height of what is under the foot (terrain or a prim),
+    /// if found. The foot is measured over it: measured against the lowest
+    /// it had been, which rose only 25 cm/s, a foot walking up a hill (about
+    /// 1 m/s up a 20° slope) was never down and left no print, until it
+    /// walked back down. Without it, the lowest height it reached alone.
+    fn advance(&mut self, at: Vec3, ground: Option<f32>, time: f32) -> Step {
         let dt = time - self.time;
         self.time = time;
         // a jump of more than a few metres since the last frame (a teleport
         // within the region, a sit far away): the ground is found again
         let moved = self.at.distance(at);
         self.at = at;
-        if !(0.0..0.5).contains(&dt) || moved > JUMP {
-            self.low = at.z;
+        let fresh = !(0.0..0.5).contains(&dt) || moved > JUMP;
+        let over = match ground {
+            Some(g) => {
+                let rel = at.z - g;
+                if fresh || !self.grounded {
+                    self.over = rel;
+                }
+                // the lowest over it, rising slowly as before (a foot
+                // animated a little higher than it stood before)
+                self.over = (self.over + dt * 0.25).min(rel);
+                self.low = g + self.over;
+                rel - self.over
+            }
+            None => {
+                if fresh || self.grounded {
+                    self.low = at.z;
+                }
+                // the ground's height follows the lowest the foot reaches,
+                // rising slowly (a step up a stair is soon the new ground)
+                self.low = (self.low + dt * 0.25).min(at.z);
+                at.z - self.low
+            }
+        };
+        self.grounded = ground.is_some();
+        if fresh {
             return Step::None;
         }
-        // the ground's height follows the lowest the foot reaches, rising
-        // slowly (a step up a stair is soon the new ground)
-        self.low = (self.low + dt * 0.25).min(at.z);
-        foot_press(at.z - self.low).map_or(Step::None, Step::Down)
+        foot_press(over).map_or(Step::None, Step::Down)
     }
 }
 
@@ -348,14 +379,19 @@ impl SnowTrails {
                 let at = m.w_axis.truncate() - Vec3::Z * half_height;
                 let key = (o.full_id, k as u8);
                 seen.insert(key);
+                // what it stands on: from a little above the sole (an
+                // animation's sole sinks into it), up to 1.5 m down
+                let ground = scene.ground_below(world, at + Vec3::Z * 0.3, 1.8);
                 let foot = scene.snow_trails.feet.entry(key).or_insert(Foot {
                     time,
                     low: at.z,
+                    over: 0.0,
+                    grounded: false,
                     at,
                     last_print: None,
                     dragging: false,
                 });
-                let step = foot.advance(at, time);
+                let step = foot.advance(at, ground, time);
                 if step == Step::None {
                     foot.dragging = false;
                 }
@@ -622,6 +658,8 @@ mod tests {
         let mut foot = Foot {
             time: 0.0,
             low: 0.0,
+            over: 0.0,
+            grounded: false,
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
@@ -630,7 +668,7 @@ mod tests {
         // standing: down every frame (the same print)
         for _ in 0..10 {
             t += 0.016;
-            assert_eq!(foot.advance(Vec3::ZERO, t), Step::Down(FOOT_PRESS));
+            assert_eq!(foot.advance(Vec3::ZERO, None, t), Step::Down(FOOT_PRESS));
         }
         // a step: lifted 15 cm mid-swing (scuffing on its way up and down,
         // `SCUFF`), sliding as it lands
@@ -639,7 +677,7 @@ mod tests {
         for i in 0..25 {
             t += 0.016;
             let lift = (i as f32 / 25.0 * std::f32::consts::PI).sin() * 0.15;
-            match foot.advance(Vec3::new(i as f32 * 0.05, 0.0, lift), t) {
+            match foot.advance(Vec3::new(i as f32 * 0.05, 0.0, lift), None, t) {
                 Step::Down(_) => down += 1,
                 Step::None => up += 1,
             }
@@ -648,7 +686,69 @@ mod tests {
         assert!(up > 6 && down > 2, "{up} up, {down} down");
         // a long pause (a frame skipped by a hidden window): no print then
         t += 2.0;
-        assert_eq!(foot.advance(Vec3::new(5.0, 0.0, 3.0), t), Step::None);
+        assert_eq!(foot.advance(Vec3::new(5.0, 0.0, 3.0), None, t), Step::None);
+    }
+
+    #[test]
+    fn a_foot_walking_up_a_hill_still_presses() {
+        let mut foot = Foot {
+            time: 0.0,
+            low: 0.0,
+            over: 0.0,
+            grounded: false,
+            at: Vec3::ZERO,
+            last_print: None,
+            dragging: false,
+        };
+        // up a 20° slope at 3 m/s: the ground under the foot rises about
+        // 1.1 m/s; each step lifts the foot 15 cm, a third of the time down
+        let (mut t, mut down, mut up) = (0.0, 0, 0);
+        for i in 1..200 {
+            t += 0.016;
+            let x = i as f32 * 0.048;
+            let ground = x * 0.364;
+            let phase = (i % 30) as f32 / 30.0;
+            let lift = if phase < 0.35 {
+                0.0
+            } else {
+                ((phase - 0.35) / 0.65 * std::f32::consts::PI).sin() * 0.15
+            };
+            match foot.advance(Vec3::new(x, 0.0, ground + lift), Some(ground), t) {
+                Step::Down(_) => down += 1,
+                Step::None => up += 1,
+            }
+        }
+        // (scuffing just over it counts as down: lifted, it is up)
+        assert!(down > 60 && up > 30, "{down} down, {up} up");
+        // the body's ground follows the hill
+        assert!((foot.low - foot.at.z).abs() < 0.2, "{} {}", foot.low, foot.at.z);
+        // measured against the lowest it had been (no ground known), it
+        // pressed hardly past its first step: the ground rose faster
+        let mut blind = Foot {
+            time: 0.0,
+            low: 0.0,
+            over: 0.0,
+            grounded: false,
+            at: Vec3::ZERO,
+            last_print: None,
+            dragging: false,
+        };
+        let mut blind_down = 0;
+        let mut t = 0.0;
+        for i in 1..200 {
+            t += 0.016;
+            let x = i as f32 * 0.048;
+            let phase = (i % 30) as f32 / 30.0;
+            let lift = if phase < 0.35 {
+                0.0
+            } else {
+                ((phase - 0.35) / 0.65 * std::f32::consts::PI).sin() * 0.15
+            };
+            if blind.advance(Vec3::new(x, 0.0, x * 0.364 + lift), None, t) != Step::None {
+                blind_down += 1;
+            }
+        }
+        assert!(blind_down < down / 3, "{blind_down} {down}");
     }
 
     #[test]
@@ -656,14 +756,16 @@ mod tests {
         let mut foot = Foot {
             time: 0.0,
             low: 0.0,
+            over: 0.0,
+            grounded: false,
             at: Vec3::ZERO,
             last_print: None,
             dragging: false,
         };
         // teleported 50 m away onto ground 20 m higher, without a pause:
         // down from the next frame (not after a minute of the low rising)
-        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.016), Step::None);
-        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), 0.032), Step::Down(FOOT_PRESS));
+        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), None, 0.016), Step::None);
+        assert_eq!(foot.advance(Vec3::new(50.0, 0.0, 20.0), None, 0.032), Step::Down(FOOT_PRESS));
     }
 
     #[test]

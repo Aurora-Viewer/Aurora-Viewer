@@ -4560,18 +4560,32 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // or a ledge's edge, a kerb) the snow rounds down to nothing at the edge
     // itself, over a shoulder about as wide as the snow is deep. The edge
     // is looked for 3, 6, 15 and 30 cm away (and one cell away: the grid's
-    // own neighbour, its cells up to 30 cm wide out from the camera, must
-    // not be across a jump either), each side on its own; it lies halfway
-    // from the last place found whole. Three fixed heights at 6, 15 and
-    // 30 cm stood the snow in terraces, its facing level on each: a block
-    // with its corners cut, not a rounded edge
+    // own neighbour must not be across a jump either), each side on its
+    // own; it lies halfway from the last place found whole. Three fixed
+    // heights at 6, 15 and 30 cm stood the snow in terraces, its facing
+    // level on each: a block with its corners cut, not a rounded edge.
+    // Every test fades over a band about its limit (a jump, a narrow
+    // surface, a ridge), and the cell it measures by grows with the level's
+    // own morph to the next level's cell (`span`): a yes or no, and a cell
+    // doubling where the levels meet, made the snow near an edge pop as my
+    // avatar walked and a vertex crossed a limit
+    let d_me = abs(gv * s - me);
+    let grow = select(smoothstep(SNOW_MESH_MORPH_FROM, SNOW_MESH_MORPH_TO, max(d_me.x, d_me.y) / half), 0.0, last);
+    let span = cell * (1.0 + grow);
+    let fluffy = snow_fluffy();
+    // the shoulder: as wide as the snow is deep (fluffy: wider, a pillow),
+    // and two cells and a half at least (a slope, not a step, however
+    // coarse the cells)
+    let shoulder = max(select(clamp(1.2 * c.y, 0.06, 0.3), clamp(1.6 * c.y, 0.08, 0.35), fluffy), 2.5 * span);
+    // how much of it stands (the lowest any edge allows), how fast it falls
+    // there (m/m, of its height) and which way
+    var keep = 1.0;
+    var fall = 0.0;
+    var fall_dir = vec2<f32>(0.0);
     let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
-    let away = array<f32, 5>(0.03, 0.06, 0.15, 0.3, cell);
+    let away = array<f32, 5>(0.03, 0.06, 0.15, 0.3, span);
     // where the edge is taken to be, found at each of those
-    let edge_at = array<f32, 5>(0.0, 0.045, 0.105, 0.225, 0.5 * cell);
-    // the nearest edge and which way it lies
-    var to_edge = 1e9;
-    var edge_dir = vec2<f32>(0.0);
+    let edge_at = array<f32, 5>(0.0, 0.045, 0.105, 0.225, 0.5 * span);
     for (var axis = 0; axis < 2; axis++) {
         for (var r = 0; r < 5; r++) {
             let a = snow_mesh_top(xy + dirs[axis * 2] * away[r], fade);
@@ -4583,53 +4597,47 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             // away: a ledge's or a roof's edge. Beside a step up, a wall,
             // or the ground under a roof's eave, the snow stands whole
             // against it, and piles there (`snow_pile`)
-            let bent = -(a.x + b.x - 2.0 * c.x) > 0.1;
+            let bent = smoothstep(0.08, 0.13, -(a.x + b.x - 2.0 * c.x));
             let reach_r = 0.1 + 0.7 * away[r];
-            let a_drop = a.x < -1e8 || c.x - a.x > reach_r || (bent && a.x <= b.x);
-            let b_drop = b.x < -1e8 || c.x - b.x > reach_r || (bent && b.x < a.x);
-            if (a_drop && edge_at[r] < to_edge) { to_edge = edge_at[r]; edge_dir = dirs[axis * 2]; }
-            if (b_drop && edge_at[r] < to_edge) { to_edge = edge_at[r]; edge_dir = dirs[axis * 2 + 1]; }
+            let a_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - a.x), bent * select(0.0, 1.0, a.x <= b.x)), 1.0, a.x < -1e8);
+            let b_drop = select(max(smoothstep(reach_r * 0.8, reach_r * 1.25, c.x - b.x), bent * select(0.0, 1.0, b.x < a.x)), 1.0, b.x < -1e8);
+            let sh = snow_shoulder(edge_at[r], shoulder);
+            let ka = mix(1.0, sh.x, a_drop);
+            if (ka < keep) { keep = ka; fall = sh.y * a_drop; fall_dir = dirs[axis * 2]; }
+            let kb = mix(1.0, sh.x, b_drop);
+            if (kb < keep) { keep = kb; fall = sh.y * b_drop; fall_dir = dirs[axis * 2 + 1]; }
         }
     }
-    // The grid's own neighbours (one cell away, along both axes and the
-    // diagonal its cells are split on): where any of them cannot hold deep
-    // snow (none to stand on, a jump either way, a surface too narrow for
-    // it: `snow_mesh_triangle_whole` drops the triangles there), this
+    // The grid's own neighbours (a cell away, along both axes and the
+    // diagonal its cells are split on): where one cannot hold deep snow
+    // (none to stand on, a jump either way, a surface too narrow or a
+    // ridge: `snow_mesh_triangle_whole` drops the triangles there), this
     // vertex is on the outline of what is drawn and stands at nothing.
     // Standing higher, the last triangles ended in mid-air along their
-    // zigzag: teeth along a ledge, and a hole with a cliff round a post,
-    // a narrow ledge or a slope at the limit (the fixed heights put the
-    // outline at nothing only where it dropped away)
-    // And two cells away: a vertex there is a cell from the outline, and
-    // the snow rises from it over two cells at least (a lone vertex inside
-    // an outline at nothing stood as a pyramid: a pile's 50 cm over a cell
-    // of 30 cm, out from the camera)
+    // zigzag: teeth along a ledge, a hole with a cliff round a post. And
+    // two cells away: a vertex there is a cell from the outline, and the
+    // snow rises from it over two cells at least (a lone vertex inside an
+    // outline at nothing stood as a pyramid: a pile's 50 cm over a cell of
+    // 30 cm)
     let around = array<vec2<f32>, 6>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0));
     for (var ring = 1; ring <= 2; ring++) {
-        let far = f32(ring) * cell;
+        let far = f32(ring) * span;
+        let sh = snow_shoulder(f32(ring - 1) * span, shoulder);
         for (var k = 0; k < 6; k++) {
             let at = xy + around[k] * far;
             let t = snow_mesh_top(at, fade);
-            let jump = abs(t.x - c.x) > 0.1 + 0.7 * far * length(around[k]);
-            // (beyond a cell: where it stands at nothing, too)
-            let flat = ring > 1 && t.y < 0.005;
-            let edge = f32(ring - 1) * cell;
-            if ((t.x < -1e8 || jump || flat || !snow_mesh_supported(at)) && edge < to_edge) {
-                to_edge = edge;
-                edge_dir = normalize(around[k]);
+            var fails = 1.0;
+            if (t.x > -1e8) {
+                let limit = 0.1 + 0.7 * far * length(around[k]);
+                let jump = smoothstep(limit * 0.8, limit * 1.25, abs(t.x - c.x));
+                // (beyond a cell: where it stands at nothing, too)
+                let flat = select(0.0, 1.0 - smoothstep(0.003, 0.02, t.y), ring > 1);
+                fails = max(max(jump, flat), 1.0 - snow_mesh_support(at));
             }
+            let kk = mix(1.0, sh.x, fails);
+            if (kk < keep) { keep = kk; fall = sh.y * fails; fall_dir = normalize(around[k]); }
         }
     }
-    // the shoulder: as wide as the snow is deep (fluffy: wider, a pillow),
-    // round on top and down to nothing at the edge (1 - (1 - u)^2)
-    let fluffy = snow_fluffy();
-    // (and two cells and a half at least: a slope, not a step, however
-    // coarse the cells)
-    let shoulder = max(select(clamp(1.2 * c.y, 0.06, 0.3), clamp(1.6 * c.y, 0.08, 0.35), fluffy), 2.5 * cell);
-    let u = clamp(to_edge / shoulder, 0.0, 1.0);
-    let keep = 1.0 - (1.0 - u) * (1.0 - u);
-    // how fast it falls toward the edge (m/m), for its facing
-    let fall = c.y * 2.0 * (1.0 - u) / shoulder;
     // fluffy: fresh snow lies in soft billows, not dead flat (a couple of
     // centimetres over about a metre), none at an edge
     var billow = 0.0;
@@ -4643,16 +4651,16 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         billow = (b0 - 0.75) * amp;
         billow_slope = vec2<f32>(bx - b0, by - b0) / 0.05 * amp;
     }
-    // the facing, from the neighbours one cell away
+    // the facing, from the neighbours a cell away
     var h: array<f32, 4>;
     for (var k = 0; k < 4; k++) {
-        let t = snow_mesh_top(xy + dirs[k] * cell, fade);
-        h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * cell);
+        let t = snow_mesh_top(xy + dirs[k] * span, fade);
+        h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * span);
     }
     let top = c.x + c.y * keep + billow;
     // (with the shoulder's fall toward the edge and the billows' slope: a
     // rounded edge lit as one, not level as the snow's top)
-    let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * cell) + edge_dir * fall * keep_tilt(c.y) - billow_slope;
+    let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * span) + fall_dir * fall * c.y * keep_tilt(c.y) - billow_slope;
     let nrm = normalize(vec3<f32>(slope, 1.0));
     // 8 mm above the surface where only a dusting lies: no fighting with it
     out.world = vec3<f32>(xy, top + 0.008);
@@ -4660,6 +4668,14 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     out.n = nrm;
     out.valid = select(0.0, 1.0, whole);
     return out;
+}
+
+// Deep snow's shoulder at `edge` m from where it stops, over `shoulder` m:
+// x how much of its height stands (round on top, down to nothing at the
+// edge: 1 - (1 - u)^2), y how fast that falls toward the edge (per m).
+fn snow_shoulder(edge: f32, shoulder: f32) -> vec2<f32> {
+    let u = clamp(edge / shoulder, 0.0, 1.0);
+    return vec2<f32>(1.0 - (1.0 - u) * (1.0 - u), 2.0 * (1.0 - u) / shoulder);
 }
 
 // How much of the shoulder's fall tilts deep snow's facing: none where it
@@ -4724,28 +4740,40 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
 // texels across (about 60 cm) goes with it. Real snow does not stack deep
 // on a rail either: it slides off.
 fn snow_mesh_supported(xy: vec2<f32>) -> bool {
+    return snow_mesh_support(xy) >= 0.5;
+}
+
+// `snow_mesh_supported` as an amount (0..1), each of its limits faded over
+// a band about it (`vs_snow_mesh` lowers the snow by it, without a pop as
+// a vertex crosses a limit).
+fn snow_mesh_support(xy: vec2<f32>) -> f32 {
     let st = rain_shelter_texel(xy, frame.camera_pos.z);
-    if (st.z < 0.5) { return false; }
+    if (st.z < 0.5) { return 0.0; }
     let c = vec2<i32>(floor(st.xy));
     let h = rain_shelter_height_at(c);
-    if (h < -1e8) { return false; }
+    if (h < -1e8) { return 0.0; }
     // a texel's side (m): the map's projection is orthographic, seen down
     let texel = 2.0 / max(abs(rain_shelter_vp()[0].x) * rain_shelter_tile().z, 1e-6);
     let allow = 0.1 + 0.7 * texel;
     let dirs = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
-    var held = 0;
-    var below: array<bool, 4>;
+    var held = 0.0;
+    var below: array<f32, 4>;
     for (var k = 0; k < 4; k++) {
         let n = rain_shelter_height_at(c + dirs[k]);
-        if (n > -1e8 && abs(n - h) <= allow) { held += 1; }
-        below[k] = n < -1e8 || h - n > 0.03;
+        if (n > -1e8) {
+            held += 1.0 - smoothstep(allow * 0.8, allow * 1.2, abs(n - h));
+            below[k] = smoothstep(0.02, 0.04, h - n);
+        } else {
+            below[k] = 1.0;
+        }
     }
     // nor on a peak: a ridge falls away on both sides (its neighbours only
     // a few centimetres lower each, held by the rule above), and the snow
     // stood on it in a strip along it once the slopes either side, too
     // steep, held none. A slope falls on one side only.
-    if ((below[0] && below[1]) || (below[2] && below[3])) { return false; }
-    return held >= 3;
+    let peak = max(min(below[0], below[1]), min(below[2], below[3]));
+    // (three of four held: whole; two: none)
+    return smoothstep(2.0, 3.0, held) * (1.0 - peak);
 }
 
 // How deep the snow lies (0..1) before deep snow's surface stands: where
