@@ -36,7 +36,9 @@
 //! entry of the list (`flash.rs`: eight soft rises with the Conversations
 //! button's mark, then a faint mark until it is read), where the Legacy
 //! Viewer flashes its IM well only. When more conversations are open than
-//! fit, left and right scroll arrows step through them in list order when
+//! fit, a "+N" slot lists the rest; with Preferences › Chat › "Scroll the
+//! thumbnails with arrows" (off by default),
+//! left and right scroll arrows step through them in list order when
 //! both arrows and one square fit (LLChicletPanel's
 //! `chicklet_left_scroll_button` / `chicklet_right_scroll_button`, #3552);
 //! otherwise a "+N" slot lists the rest with unread kept in sight (a lone
@@ -68,6 +70,12 @@ pub struct Thumbnails {
     place: ChatThumbnails,
     flash: bool,
     still: bool,
+    /// Preferences › Chat › "Scroll the thumbnails with arrows" is off
+    /// (its default): the conversations that do not fit go to the "+N"
+    /// slot, the strip takes the room it needs and the dock stands after
+    /// it, as before #3552. With the option on, the arrows scroll them and
+    /// a screen-centred dock stays put.
+    plus_n: bool,
     /// The conversations and their unread counts, in the list's order.
     items: Vec<(Uuid, usize)>,
     /// Index of the first thumbnail shown when the row scrolls
@@ -123,7 +131,8 @@ impl Slot {
 impl Thumbnails {
     /// The thumbnails beside the chat bar: the room they take, a row of
     /// `size` squares with `pad` at each end, at most `room` (0: none).
-    /// Overflow: arrows when both fit with one square, else as many squares
+    /// Overflow without the option to scroll (`plus_n`): the squares that
+    /// fit, the last one "+N". With it: arrows when both fit with one square, else as many squares
     /// as fit (the last may be "+N", a lone "+N" included). Overflow width
     /// is never below a plain row, so one more conversation does not shrink
     /// the strip and pull the dock left.
@@ -138,7 +147,26 @@ impl Thumbnails {
         if self.items.len() <= plain {
             return row_width(self.items.len(), size, pad);
         }
+        if self.plus_n {
+            return row_width(plain, size, pad);
+        }
         overflow_width(room, size, pad, plain)
+    }
+
+    /// What the dock's centred-gap probe gets: `centred_gap_width` with the
+    /// option to scroll the thumbnails, 0 without it (off by default), so
+    /// that the strip takes `bar_width` and the dock moves after it.
+    pub fn dock_gap_width(&self, size: f32, pad: f32, room: f32) -> f32 {
+        if self.plus_n {
+            0.0
+        } else {
+            self.centred_gap_width(size, pad, room)
+        }
+    }
+
+    /// Is the option to scroll the thumbnails with arrows on (`prepare`)?
+    pub fn scrolls(&self) -> bool {
+        !self.plus_n
     }
 
     /// Width for the centred-gap probe only (#3552): like `bar_width`, but
@@ -187,7 +215,8 @@ impl Thumbnails {
 }
 
 /// The width of a row of `n` thumbnails of `size` with `pad` at each end,
-/// within `room` (0: none): the top bars' room for them. Overflow matches
+/// within `room` (0: none): the top bars' room for them with the option to
+/// scroll (`top_room`). Overflow matches
 /// the bottom strip: arrows when they fit, else as many squares as fit
 /// (a lone "+N" included).
 pub fn top_width(n: usize, size: f32, pad: f32, room: f32) -> f32 {
@@ -202,6 +231,19 @@ pub fn top_width(n: usize, size: f32, pad: f32, room: f32) -> f32 {
         return row_width(n, size, pad);
     }
     overflow_width(room, size, pad, plain)
+}
+
+/// The top bars' room for `n` thumbnails: `top_width` with the option to
+/// scroll them (`scroll`), else as many squares as fit, the last one the
+/// "+N" slot when there are more.
+pub fn top_room(scroll: bool, n: usize, size: f32, pad: f32, room: f32) -> f32 {
+    if scroll {
+        return top_width(n, size, pad, room);
+    }
+    match fit(room, size, pad).min(n) {
+        0 => 0.0,
+        n => row_width(n, size, pad),
+    }
 }
 
 fn top_id() -> egui::Id {
@@ -355,13 +397,24 @@ pub fn demo_place() -> Option<ChatThumbnails> {
     }
 }
 
+/// AURORA_DEMO_THUMBNAILS_SCROLL=on|off: whether the thumbnails scroll with
+/// arrows for the run, the settings left alone.
+pub fn demo_scroll() -> Option<bool> {
+    match std::env::var("AURORA_DEMO_THUMBNAILS_SCROLL").ok()?.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// The conversations of this frame and the settings, before the bars
 /// (they reserve the thumbnails' room).
-pub fn prepare(st: &mut ChatUi, world: &World, place: ChatThumbnails, flash: bool, still: bool) {
+pub fn prepare(st: &mut ChatUi, world: &World, place: ChatThumbnails, flash: bool, still: bool, scroll: bool) {
     let t = &mut st.thumbnails;
     t.place = place;
     t.flash = flash;
     t.still = still;
+    t.plus_n = !scroll;
     t.slot = None;
     let before: Vec<Uuid> = t.items.iter().map(|(id, _)| *id).collect();
     t.items = if place == ChatThumbnails::Off {
@@ -384,6 +437,12 @@ pub fn prepare(st: &mut ChatUi, world: &World, place: ChatThumbnails, flash: boo
         t.scroll_into = None;
     } else {
         t.scroll = t.scroll.min(t.items.len() - 1);
+    }
+    // no arrows: nothing is scrolled, and turning the option on starts
+    // from the first conversation
+    if t.plus_n {
+        t.scroll = 0;
+        t.scroll_into = None;
     }
 }
 
@@ -466,6 +525,8 @@ pub fn show(
             }
             let width = if t.items.len() <= plain {
                 row_width(t.items.len(), size, pad)
+            } else if t.plus_n {
+                row_width(plain, size, pad)
             } else {
                 overflow_width(room, size, pad, plain)
             };
@@ -503,7 +564,12 @@ pub fn show(
                 }),
         );
         // counters and the arrow unread badge lift above the squares
-        let lift = (slot.size * 0.4).round().max(8.0) + 2.0;
+        // (without the arrows, the counters' overhang alone)
+        let lift = if st.thumbnails.plus_n {
+            8.0
+        } else {
+            (slot.size * 0.4).round().max(8.0) + 2.0
+        };
         child.set_clip_rect(slot.rect.expand(lift).intersect(slot.clip.unwrap_or(Rect::EVERYTHING)));
         if editing {
             crate::ui::toolbar::edit_mode::preview(&mut child);
@@ -532,7 +598,11 @@ fn row(
     let pad = slot.padding();
     let along = if slot.vertical { slot.rect.height() } else { slot.rect.width() };
     let plain = fit(along, slot.size, pad);
-    let scrolled = if slot.vertical { 0 } else { scroll_capacity(along, slot.size, pad) };
+    let scrolled = if slot.vertical || st.thumbnails.plus_n {
+        0
+    } else {
+        scroll_capacity(along, slot.size, pad)
+    };
     // what is unread in a conversation on screen is being read
     let items: Vec<(Uuid, usize)> = st
         .thumbnails
@@ -621,7 +691,13 @@ fn row(
         }
     } else {
         st.thumbnails.scroll_into = None;
-        let (in_sight, rest) = arrange(&items, plain.max(1).min(items.len().max(1)));
+        // (without the option, the squares that fit, as before #3552)
+        let fits = if st.thumbnails.plus_n {
+            plain
+        } else {
+            plain.max(1).min(items.len().max(1))
+        };
+        let (in_sight, rest) = arrange(&items, fits);
         let square = |at: usize| slot.square(at);
         for (at, &i) in in_sight.iter().enumerate() {
             let (id, unread) = items[i];
@@ -940,6 +1016,41 @@ mod tests {
                 assert_eq!(scrolled, plain - 1, "size={size} plain={plain}");
             }
         }
+    }
+
+    /// The option to scroll the thumbnails is off by default: the strip,
+    /// the top bars and the dock's probe then answer as before #3552 (a
+    /// row of the squares that fit, the last one the "+N" slot), whatever
+    /// the room.
+    #[test]
+    fn without_the_option_to_scroll_the_strip_is_the_plus_n_row() {
+        assert!(!crate::settings::Settings::default().chat_thumbnails_scroll);
+        let mut t = Thumbnails {
+            place: ChatThumbnails::ChatBar,
+            items: items(&[0; 8]),
+            plus_n: true,
+            ..Default::default()
+        };
+        assert!(!t.scrolls());
+        for (size, pad) in [(28.0, 4.0), (22.0, 0.0), (30.0, 3.0)] {
+            for room in (0..600).step_by(7).map(|room| room as f32) {
+                let row = match fit(room, size, pad) {
+                    0 => 0.0,
+                    n => row_width(n.min(8), size, pad),
+                };
+                assert_eq!(t.bar_width(size, pad, room), row, "size {size}, room {room}");
+                assert_eq!(top_room(false, 8, size, pad, room), row, "size {size}, room {room}");
+                assert_eq!(t.dock_gap_width(size, pad, room), 0.0);
+                assert_eq!(top_room(true, 8, size, pad, room), top_width(8, size, pad, room));
+            }
+        }
+        // with the option, the arrows' widths and the probe of #3552
+        t.plus_n = false;
+        assert!(t.scrolls());
+        assert!(t.centred_gap_width(28.0, 4.0, 150.0) > 0.0);
+        assert_eq!(t.dock_gap_width(28.0, 4.0, 150.0), t.centred_gap_width(28.0, 4.0, 150.0));
+        let room = scroll_row_width(2, 22.0, 0.0) + 40.0;
+        assert_eq!(t.bar_width(22.0, 0.0, room), overflow_width(room, 22.0, 0.0, fit(room, 22.0, 0.0)));
     }
 
     #[test]

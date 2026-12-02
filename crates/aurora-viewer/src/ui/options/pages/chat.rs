@@ -356,6 +356,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(chat_thumbnails_flash),
                     );
                 });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
+                    );
+                });
                 conversation_rows(cx);
             });
             link_previews(cx);

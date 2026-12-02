@@ -7374,6 +7374,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
+| `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
@@ -9474,17 +9475,25 @@ failure. Grid validation and any paid upload are performed by the human.
   the chat field; `top`: an island at the top right of the windows' area;
   `off`: none. One square per open conversation (picture, insignia or
   conference glyph) with the red unread counter; with more conversations
-  than room (`AURORA_DEMO_CONV=many`), left and right scroll arrows step
-  one thumbnail per click, per wheel notch over the strip, or while an
-  arrow is held, when both arrows and one square fit (unread behind an
-  arrow shows above that arrow); else a "+N" slot lists the rest with unread
-  kept in sight (a lone "+N" included in the bar). A screen-centred dock with
-  no aligned block or stretch separator stays put when the gap holds a strip
-  with a face (#3552); when it cannot (no square, or only a lone "+N" in that
-  gap), the strip stays left of the dock. Shipped presets with a start-aligned
-  chat block still move with the strip as on `main`. With
+  than room (`AURORA_DEMO_CONV=many`), a "+N" slot lists the rest with
+  unread kept in sight (a lone "+N" included in the bar), or the arrows of
+  `AURORA_DEMO_THUMBNAILS_SCROLL=on` scroll them. With
   `AURORA_DEMO_FLASH=1`, Tess's thumbnail flashes from the 10th second
   (eight rises, then a faint mark until her conversation is opened).
+- **`AURORA_DEMO_THUMBNAILS_SCROLL=on|off`**: Preferences › Chat › "Scroll
+  the thumbnails with arrows" for the run, the setting left alone (off by
+  default). `off`: as before #3552, a "+N" slot lists the conversations
+  that do not fit, the strip takes the room it needs and the dock stands
+  after it. `on`: left and right scroll arrows step one thumbnail per
+  click, per wheel notch over the strip, or while an arrow is held, when
+  both arrows and one square fit (unread behind an arrow shows above that
+  arrow; else the "+N" slot), beside the chat bar and at the top right;
+  and a screen-centred dock with no aligned block or stretch separator
+  stays put when the gap before it holds a strip with a face (when it
+  cannot, no square or only a lone "+N" in that gap, the strip stays left
+  of the dock). Shipped presets with a start-aligned chat block move with
+  the strip either way. Compare both with `AURORA_DEMO_THUMBNAILS=bar` and
+  `AURORA_DEMO_CONV=many`.
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
   8 seconds ("Are you there? (n)"), while the Conversations window is
   open. With another conversation shown, her entry (the column in

@@ -477,6 +477,9 @@ pub struct StatusInfo<'a> {
     /// The conversations' thumbnails at the top right (#1134): how many,
     /// 0 for none (`thumbnails::reserve_top`).
     pub conversation_thumbnails: usize,
+    /// Preferences › Chat: they scroll with arrows (#3552), else a "+N"
+    /// slot lists those that do not fit.
+    pub conversation_thumbnails_scroll: bool,
     /// The states behind the menu rows of toolbar commands.
     pub toggles: MenuToggles,
 }
@@ -2996,7 +2999,13 @@ pub fn top_bars(
                     // the conversations' thumbnails, left of the balance as
                     // the Legacy Viewer's chiclets (#1134)
                     let size = super::chat::thumbnails::BAR_SIZE;
-                    let w = super::chat::thumbnails::top_width(st.conversation_thumbnails, size, 0.0, ui.available_width() / 3.0);
+                    let w = super::chat::thumbnails::top_room(
+                        st.conversation_thumbnails_scroll,
+                        st.conversation_thumbnails,
+                        size,
+                        0.0,
+                        ui.available_width() / 3.0,
+                    );
                     if w > 0.0 {
                         let (rect, _) = ui.allocate_exact_size(Vec2::new(w, size), egui::Sense::hover());
                         super::chat::thumbnails::reserve_top(ui.ctx(), rect, size, false);

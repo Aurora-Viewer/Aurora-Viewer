@@ -3640,6 +3640,8 @@ ui-options-chat-thumbnails-chat-bar = À côté de la barre de chat
 ui-options-chat-thumbnails-top-right = En haut à droite
 ui-options-chat-thumbnails-flash = Faire clignoter les vignettes à chaque nouveau message
 ui-options-chat-thumbnails-flash-hint = La vignette d'une conversation qui reçoit un message clignote, puis garde une marque jusqu'à la lecture de la conversation.
+ui-options-chat-thumbnails-scroll = Faire défiler les vignettes avec des flèches
+ui-options-chat-thumbnails-scroll-hint = Quand il y a plus de conversations ouvertes que de place, deux flèches font défiler leurs vignettes, et les boutons au milieu de la barre du bas restent en place. Désactivé : une case « +N » liste les autres, et les vignettes poussent les boutons.
 ui-chat-thumbnails-more = { $n ->
     [one] { $n } autre conversation
    *[other] { $n } autres conversations

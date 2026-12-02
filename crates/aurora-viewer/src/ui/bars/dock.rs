@@ -293,10 +293,7 @@ pub fn bottom(
                 .collect()
         },
         |room, button, height| chat.thumbnails.bar_width(thumb(button), (height - thumb(button)) / 2.0, room),
-        |room, button, height| {
-            chat.thumbnails
-                .centred_gap_width(thumb(button), (height - thumb(button)) / 2.0, room)
-        },
+        |room, button, height| chat.thumbnails.dock_gap_width(thumb(button), (height - thumb(button)) / 2.0, room),
         &fixed,
         &crate::ui::toolbar::structure::stretch(&ctx, buttons),
         blocks,
@@ -1627,6 +1624,17 @@ mod tests {
             "thumbs {:?} dock {:?}",
             full.thumbs,
             full.dock
+        );
+        // the option off (the probe answers 0): the strip takes the room
+        // `main` gave it and the dock stands right after it, off centre
+        let moved = geometry_styled(s, 0.0, style, natural, |room, _, _| room, |_, _, _| 0.0);
+        assert!(moved.thumbs.width() > full.thumbs.width(), "{:?} {:?}", moved.thumbs, full.thumbs);
+        assert!(moved.dock.left() > full.dock.left(), "{:?} {:?}", moved.dock, full.dock);
+        assert!(
+            (moved.dock.left() - (moved.thumbs.right() + AFTER_CHAT)).abs() < 0.5,
+            "thumbs {:?} dock {:?}",
+            moved.thumbs,
+            moved.dock
         );
         // start-aligned: thumbnails stay beside the chat, dock after them
         let left = Style {
