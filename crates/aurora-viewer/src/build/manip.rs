@@ -31,7 +31,7 @@ use super::bounds_of;
 use super::draw::{Painter3d, axis_color, fade};
 use super::geom::{Cam, nearest_on_line, ray_plane, round_to, seg_distance, subdivision_level};
 use super::object_snap::{self, Constraint};
-use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, highlighted_of};
+use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, selection_bounds};
 use crate::scene::Scene;
 use crate::world::World;
 use crate::world::objects::ObjKey;
@@ -374,8 +374,7 @@ pub(super) fn frame(
     now: Instant,
     grid_ref: Option<&Bounds>,
 ) -> Option<Frame> {
-    let (bounds, center) = super::selection_bounds(world, sel, linked, now)?;
-    let prims = highlighted_of(world, sel, linked).len();
+    let (bounds, center, prims) = selection_bounds(world, sel, linked, now)?;
     let mut grid = super::grid_of(s, Some(&bounds), grid_ref);
     if grid.world
         && let Some(primary) = sel.first().and_then(|k| world.objects.index_of(k))
@@ -2984,6 +2983,44 @@ mod tests {
             world.apply(ev);
         }
         world
+    }
+
+    #[test]
+    fn selection_bounds_match_eight_corners_for_rotated_linksets_and_linked_parts() {
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let now = Instant::now();
+        for id in [crate::demo::action_id(99620), crate::demo::hud::object(31, false).full_id] {
+            let root = world.objects.index_of_uuid(&id).unwrap();
+            let family = super::super::family(&world, root);
+            assert_eq!(family.len(), 2);
+            let child = family[1];
+            world.objects.get_mut(root).unwrap().rotation = Quat::from_euler(EulerRot::ZYX, 0.63, -0.84, 0.21);
+            let object = world.objects.get_mut(child).unwrap();
+            object.rotation = Quat::from_euler(EulerRot::ZYX, -0.93, 0.42, 0.75);
+            object.scale = Vec3::new(0.13, 1.7, 0.4);
+            for (primary, linked, prims) in [(root, false, family.as_slice()), (child, true, std::slice::from_ref(&child))] {
+                let key = world.objects.get(primary).unwrap().key;
+                let (bounds, _, count) = selection_bounds(&world, &[key], linked, now).unwrap();
+                let (_, rotation, _) = Scene::object_transform(&world, primary, now, 0).unwrap();
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for &idx in prims {
+                    let (p, r, _) = Scene::object_transform(&world, idx, now, 0).unwrap();
+                    let half = world.visual_scale(idx) * 0.5;
+                    for c in 0..8 {
+                        let corner = rotation.inverse() * (p + r * (half * corner_signs(c)));
+                        lo = lo.min(corner);
+                        hi = hi.max(corner);
+                    }
+                }
+                assert_eq!(count, prims.len());
+                assert_eq!(bounds.rotation, rotation);
+                assert!(bounds.center.abs_diff_eq(rotation * ((lo + hi) * 0.5), 1e-4));
+                assert!(bounds.half.abs_diff_eq((hi - lo) * 0.5, 1e-4));
+            }
+        }
     }
 
     #[test]

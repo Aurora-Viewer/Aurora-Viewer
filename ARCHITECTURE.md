@@ -4550,8 +4550,8 @@ region is received through `LayerData` (two DCT patches), interpolated like
 `LLWind`.
 Flexible prims are in the set of active objects, even without network
 movement; origin changes shift their simulation with the world.
-The outline of the selected flexibles is prepared on the same worker from
-the simulated vertices (`build/silhouette.rs`). The move and rotate tools
+Selected flexibles use the same deformed GPU geometry for their wireframe
+or outline as for the prim itself. The move and rotate tools
 use their negative Z anchor; the box and the size handles keep the straight
 dimensions, like `LLManipScale`. Changing the size or the softness remaps
 the existing chain instead of resetting it straight.

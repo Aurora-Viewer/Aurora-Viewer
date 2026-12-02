@@ -4941,6 +4941,35 @@ mod tests {
     }
 
     #[test]
+    fn selection_detail_and_occlusion_persist_independently() {
+        let load = |build| {
+            let document = serde_json::json!({ "build": build });
+            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+        };
+        for build in [
+            serde_json::json!({}),
+            serde_json::json!({"selection_mesh_linkset_limit": 0}),
+            serde_json::json!({"selection_mesh_linkset_limit": 20}),
+        ] {
+            let settings = load(build);
+            assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        }
+        let mut settings = Settings::default();
+        assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        for detailed in [false, true] {
+            for occluded in [false, true] {
+                settings.build.show_detailed_selection = detailed;
+                settings.build.occlude_selection = occluded;
+                let saved = serde_json::to_value(settings.to_saved()).unwrap();
+                assert!(saved["build"].get("selection_mesh_linkset_limit").is_none());
+                let restored = load(saved["build"].clone());
+                assert_eq!(restored.build.show_detailed_selection, detailed);
+                assert_eq!(restored.build.occlude_selection, occluded);
+            }
+        }
+    }
+
+    #[test]
     fn console_max_lines_defaults_persist_and_sanitize() {
         let old: super::Settings = serde_json::from_str("{}").expect("old synthetic settings");
         assert_eq!(old.chat_console_max_lines, 40);

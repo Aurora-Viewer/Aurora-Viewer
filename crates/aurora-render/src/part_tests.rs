@@ -161,7 +161,7 @@ fn check_part_rasterization(instance: wgpu::Instance) {
             &device,
             &module,
             &pipeline_layout,
-            part_desc(
+            overlay_depth_desc(
                 base,
                 if mask {
                     wgpu::TextureFormat::Rg8Unorm

@@ -108,10 +108,10 @@ impl MediaManager {
     /// Number of faces (texture entries) of an object: the prim volume's,
     /// or the mesh asset's submeshes once it is cached (the local mesh's
     /// during a preview).
-    pub fn face_count(&mut self, world: &World, scene: &Scene, idx: usize) -> Option<usize> {
+    pub fn face_count(&self, world: &World, scene: &Scene, idx: usize) -> Option<usize> {
         let volume = world.objects.get(idx)?.visual_volume();
         if volume.is_mesh() {
-            return self.cpu_faces(world, scene, idx).map(|f| f.len().max(1));
+            return scene.meshes.face_count(&volume.sculpt?.texture);
         }
         if volume.is_sculpt() {
             return Some(1);
