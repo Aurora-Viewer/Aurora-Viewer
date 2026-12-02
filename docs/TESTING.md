@@ -14001,7 +14001,7 @@ What the inventory must show with these scenarios:
   turned on at frame 300 and the parcel's station changed at frame 600
   (`AURORA_FPS_LIMIT=60`); the log gives `parcel music: fade in over 3.00 s`,
   then `fade out over 2.00 s` and `fade in` again on the new address, with
-  the Preferences âº Sound fade times.
+  the Preferences › Sound fade times.
   For #1628, use `https://stream.electroradio.fm/320k` and enable the parcel
   radio: music should play and the stream title should update. Stop and
   restart the radio, then check another HTTP/ICY station. The explicit
