@@ -33,9 +33,7 @@ const PERIOD: f64 = 0.5;
 /// Rises and falls (FlashCount).
 const COUNT: f64 = 8.0;
 /// The violet's strength at the top of a rise, and once the flash is over:
-/// below the selected entry's 0.22, which it must not be mistaken for (an
-/// outlined entry goes past it at the button's strength: the outline sets
-/// it apart, and the entry shown is never outlined).
+/// below the selected entry's 0.22, which it must not be mistaken for.
 const PEAK: f32 = 0.17;
 const REST: f32 = 0.06;
 /// The Conversations button's wash, against an entry's.
@@ -82,14 +80,15 @@ impl Flashes {
     /// (a conversation's thumbnail, `thumbnails.rs`): the button's
     /// strength, held at the top of a rise with Reduce motion (`still`).
     pub(super) fn mark(&mut self, id: Uuid, unread: usize, now: f64, still: bool) -> (f32, bool) {
-        self.outline(id, unread, now, true, still)
+        self.unread_mark(id, unread, now, true, still)
     }
 
-    /// `mark` for an entry of the list marked with an outline (Preferences
-    /// › Chat › Unread conversations in the list): the thumbnails' mark,
-    /// which keeps its faint rest without a flash (`on`, Flash unread
-    /// conversations, off), as the outline is what marks it unread.
-    pub(super) fn outline(&mut self, id: Uuid, unread: usize, now: f64, on: bool, still: bool) -> (f32, bool) {
+    /// `mark` for an entry of the list marked by a grey pulse or glow
+    /// (Preferences › Chat › Unread conversations in the list): the
+    /// thumbnails' timing and strength, which keeps its faint rest without
+    /// a flash (`on`, Flash unread conversations, off), as the pulse or
+    /// glow is then what marks it unread.
+    pub(super) fn unread_mark(&mut self, id: Uuid, unread: usize, now: f64, on: bool, still: bool) -> (f32, bool) {
         let Some(start) = self.track(id, unread, now) else {
             return (0.0, false);
         };
@@ -142,10 +141,10 @@ fn hold(start: Option<f64>, now: f64) -> (f32, bool) {
     }
 }
 
-/// The thumbnails' mark at rest (`Flashes::outline` once the flash is
-/// over or off): what an outlined entry with no flash of its own wears
-/// (the nearby chat's).
-pub(super) const OUTLINE_REST: f32 = BUTTON * REST;
+/// The thumbnails' mark at rest (`Flashes::unread_mark` once the flash is
+/// over or off): what a pulsing or glowing entry with no flash of its own
+/// wears (the nearby chat's).
+pub(super) const MARK_REST: f32 = BUTTON * REST;
 
 /// The Conversations button's flash (FSNotifyIMFlash): LLButton::setFlashing
 /// as FSFloaterIMContainer::checkFlashing calls it for the "chat" command
@@ -336,30 +335,30 @@ mod tests {
         assert_eq!(f.wash(A, 1, 0.1, false), (0.0, false));
     }
 
-    /// An outlined entry wears the thumbnails' mark: it flashes at the
-    /// button's strength, held still with Reduce motion, then rests faint;
-    /// with the flash off it rests at once, and it goes once read.
+    /// A pulsing or glowing entry keeps the thumbnails' timing: it flashes
+    /// at the button's strength, held still with Reduce motion, then rests
+    /// faint; with the flash off it rests at once, and it goes once read.
     #[test]
-    fn an_outlined_entry_wears_the_thumbnails_mark() {
+    fn a_pulsing_entry_keeps_the_thumbnails_timing() {
         let mut f = Flashes::default();
         f.begin(0.0);
         f.begin(0.1);
-        assert_eq!(f.outline(A, 1, 0.1, true, false), (OUTLINE_REST, true), "starts at rest");
+        assert_eq!(f.unread_mark(A, 1, 0.1, true, false), (MARK_REST, true), "starts at rest");
         f.begin(0.35);
-        let (top, moving) = f.outline(A, 1, 0.35, true, false);
+        let (top, moving) = f.unread_mark(A, 1, 0.35, true, false);
         assert!(moving && (top - BUTTON * PEAK).abs() < 1e-3, "{top}");
-        assert_eq!(f.outline(A, 1, 0.5, true, true), (BUTTON * PEAK, true), "Reduce motion: held");
+        assert_eq!(f.unread_mark(A, 1, 0.5, true, true), (BUTTON * PEAK, true), "Reduce motion: held");
         // the list drawn on, frame after frame, until the eight rises end
         for t in [0.9, 1.4, 1.9, 2.4, 2.9, 3.4, 3.9, 4.2] {
             f.begin(t);
         }
-        assert_eq!(f.outline(A, 1, 4.2, true, false), (OUTLINE_REST, false), "over: faint");
+        assert_eq!(f.unread_mark(A, 1, 4.2, true, false), (MARK_REST, false), "over: faint");
         let mut f = Flashes::default();
         f.begin(0.0);
         f.begin(0.1);
-        assert_eq!(f.outline(A, 1, 0.35, false, false), (OUTLINE_REST, false), "the flash off");
+        assert_eq!(f.unread_mark(A, 1, 0.35, false, false), (MARK_REST, false), "the flash off");
         f.begin(0.2);
-        assert_eq!(f.outline(A, 0, 0.2, false, false), (0.0, false), "read");
+        assert_eq!(f.unread_mark(A, 0, 0.2, false, false), (0.0, false), "read");
     }
 
     /// A message with the window closed flashes the button eight times,

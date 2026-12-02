@@ -146,9 +146,11 @@ pub enum UnreadMark {
     /// A short tick against the list's left edge.
     #[default]
     Tick,
-    /// The mark of the thumbnails of the open conversations: a violet wash
-    /// and outline (`widgets::attention_mark`), easier to see in the rail.
-    Outline,
+    /// A grey wash behind the whole entry, rising and falling as a message
+    /// arrives, then faint with a soft grey edge until read.
+    Pulse,
+    /// A grey glow round the entry's picture, the same way.
+    Glow,
 }
 
 /// Which way the nearby chat lines over the world stand from the chat bar
@@ -1303,7 +1305,8 @@ pub struct Settings {
     /// Preferences > Chat, on).
     pub flash_unread_conversations: bool,
     /// How the Conversations list marks an unread conversation: a tick at
-    /// its left edge, or the thumbnails' outline (Tick).
+    /// its left edge, a grey pulse behind it or a grey glow round its
+    /// picture (Tick).
     pub conversation_unread_mark: UnreadMark,
     /// The button back to the latest messages over a conversation scrolled
     /// away from its end (`ui/chat/latest.rs`, #558; on). The Legacy Viewer

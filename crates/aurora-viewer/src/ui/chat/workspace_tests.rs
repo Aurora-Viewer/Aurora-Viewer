@@ -505,14 +505,15 @@ fn a_narrow_window_has_a_rail() {
 }
 
 /// How the column marks an unread conversation (Preferences › Chat ›
-/// Unread conversations in the list): a tick against its left edge, or
-/// the thumbnails' outline instead, never both, wide and in the rail.
+/// Unread conversations in the list): a tick against its left edge, a
+/// grey pulse behind the entry with its soft edge, or a grey glow round
+/// its picture, only the one chosen, wide and in the rail.
 #[test]
 fn an_unread_conversation_wears_the_chosen_mark() {
     use crate::settings::UnreadMark;
     let p = crate::theme::Theme::default().palette();
     for rail in [false, true] {
-        for mark in [UnreadMark::Tick, UnreadMark::Outline] {
+        for mark in [UnreadMark::Tick, UnreadMark::Pulse, UnreadMark::Glow] {
             let mut h = Harness::new(ChatStyle::Aurora);
             h.st.unread_mark = mark;
             // Bob's messages unread, the nearby chat shown
@@ -531,10 +532,15 @@ fn an_unread_conversation_wears_the_chosen_mark() {
                 })
             };
             let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
-            let outline = rects().any(|r| r.rect == bob && r.stroke.color == p.violet_light && r.stroke.width > 0.0);
+            // the flash off (the harness's default): the rest, still
+            let rest = super::super::flash::MARK_REST;
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE * rest));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.color == p.ink.gamma_multiply(super::super::sidebar::PULSE_EDGE));
+            let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
             let case = format!("rail={rail} {mark:?}");
             assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
-            assert_eq!(outline, mark == UnreadMark::Outline, "{case}: the outline");
+            assert_eq!(pulse && edge, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
         }
     }
 }

@@ -310,7 +310,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(conversation_unread_mark),
                         &[
                             (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
-                            (UnreadMark::Outline, tr!("ui-options-unread-mark-outline")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
                         ],
                     );
                 });

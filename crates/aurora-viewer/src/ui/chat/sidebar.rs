@@ -21,8 +21,8 @@
 //! with its "+" (start an IM, a group chat, a conference). An entry shows
 //! the picture with the status shape, the name and what happens there (the
 //! last message, a call, someone typing); unread conversations are bold,
-//! counted, and marked at the left edge or outlined like the thumbnails
-//! (Preferences › Chat, `UnreadMark`). Narrow, the column becomes a rail
+//! counted, and marked at the left edge, by a grey pulse behind them or by
+//! a grey glow round their picture (Preferences › Chat, `UnreadMark`). Narrow, the column becomes a rail
 //! of pictures. A call in another conversation keeps its panel at the
 //! bottom (microphone, back to it, hang up).
 
@@ -483,8 +483,10 @@ pub(super) fn show(
                     });
                     let unread = if current { 0 } else { unread };
                     let (flash, moving) = match st.unread_mark {
-                        UnreadMark::Outline => st.flashes.outline(id, unread, now, st.flash_unread, st.thumbnails.still()),
                         UnreadMark::Tick => st.flashes.wash(id, unread, now, st.flash_unread),
+                        UnreadMark::Pulse | UnreadMark::Glow => {
+                            st.flashes.unread_mark(id, unread, now, st.flash_unread, st.thumbnails.still())
+                        }
                     };
                     if moving {
                         ui.ctx().request_repaint();
@@ -622,12 +624,22 @@ pub(super) fn show(
 /// The margin under the list, above the window's bottom or the call panel.
 const LIST_FOOT: f32 = 6.0;
 
-/// AURORA_DEMO_UNREAD_MARK=tick|outline: how the column marks an unread
-/// conversation for the run, the settings left alone.
+/// The grey pulse behind an unread entry, against the thumbnails' strength
+/// (`flash::MARK_REST` at rest, twice the violet's peak at the top of a
+/// rise): ink at 0.06 to 0.17.
+pub(super) const PULSE: f32 = 0.5;
+/// The pulse's edge, the same at rest and while it rises.
+pub(super) const PULSE_EDGE: f32 = 0.22;
+/// The grey glow round an unread entry's picture, against the same.
+const GLOW: f32 = 2.0;
+
+/// AURORA_DEMO_UNREAD_MARK=tick|pulse|glow: how the column marks an
+/// unread conversation for the run, the settings left alone.
 pub(crate) fn demo_unread_mark() -> Option<UnreadMark> {
     match std::env::var("AURORA_DEMO_UNREAD_MARK").ok()?.as_str() {
         "tick" => Some(UnreadMark::Tick),
-        "outline" => Some(UnreadMark::Outline),
+        "pulse" => Some(UnreadMark::Pulse),
+        "glow" => Some(UnreadMark::Glow),
         _ => None,
     }
 }
@@ -979,18 +991,28 @@ fn entry(
         wash(p.raised.gamma_multiply(0.45));
     }
     let unread = e.unread > 0 && !e.current;
-    let outline = unread && mark == UnreadMark::Outline;
-    if e.flash > 0.0 && !e.current && !outline {
+    // a pulse or a glow, grey, in place of the tick and the violet wash,
+    // with the thumbnails' timing; an entry with no flash of its own (the
+    // nearby chat) wears its rest
+    let grey = if unread && mark != UnreadMark::Tick {
+        e.flash.max(super::flash::MARK_REST)
+    } else {
+        0.0
+    };
+    if e.flash > 0.0 && !e.current && mark == UnreadMark::Tick {
         wash(p.violet.gamma_multiply(e.flash));
     }
-    if outline {
-        // the thumbnails' mark (`thumbnails.rs`): the Conversations button's
-        // wash, outlined, flashing with the entry's own flash; an entry
-        // with no flash of its own (the nearby chat) wears its rest
-        let strength = e.flash.max(super::flash::OUTLINE_REST);
-        crate::ui::widgets::attention_mark(ui.painter(), p, rect, radius, strength);
-        face = face.blend(p.violet.gamma_multiply(strength));
-    } else if unread {
+    if mark == UnreadMark::Pulse && grey > 0.0 {
+        wash(p.ink.gamma_multiply(PULSE * grey));
+        // a soft edge that stays at rest, so the faint wash left until the
+        // conversation is read is not taken for the pointer's
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            egui::Stroke::new(1.0, p.ink.gamma_multiply(PULSE_EDGE)),
+            egui::StrokeKind::Inside,
+        );
+    } else if unread && mark == UnreadMark::Tick {
         // the mark of an unread conversation, against the column's edge
         let tick = egui::Rect::from_min_size(egui::pos2(rect.left() - 6.0, rect.center().y - 4.0), egui::vec2(3.0, 8.0));
         ui.painter()
@@ -998,6 +1020,15 @@ fn entry(
     }
     let pic_x = if rail { rect.center().x - PIC * 0.5 } else { rect.left() + 6.0 };
     let pic = egui::Rect::from_min_size(egui::pos2(pic_x, rect.center().y - PIC * 0.5), egui::Vec2::splat(PIC));
+    if mark == UnreadMark::Glow && grey > 0.0 {
+        let glow = egui::Shadow {
+            offset: [0, 0],
+            blur: 10,
+            spread: 2,
+            color: p.ink.gamma_multiply((GLOW * grey).min(1.0)),
+        };
+        ui.painter().add(glow.as_shape(pic, PIC * 0.5));
+    }
     if e.ringing {
         let t = ui.input(|i| i.time) as f32;
         let pulse = (t * 3.0).sin().abs();
