@@ -9572,8 +9572,9 @@ failure. Grid validation and any paid upload are performed by the human.
   `AURORA_DEMO_FLASH=1`, the entry in the rail of pictures that receives
   the demo's "Are you there?" messages (it reads "Nova ♪" in this scene)
   is unread from the 10th second: with `pulse` or `glow` it rises and
-  falls eight times with each message, then stays faint until that
-  conversation is opened.
+  falls three times, slowly (1.6 seconds each), with each message, then
+  stays faint until that conversation is opened. Every unread entry rises
+  and falls on the same beat: a flash waits for the beat's next low.
   `AURORA_DEMO_OPTIONS=chat:unread-mark` opens Preferences on its row
   (shown in the Aurora and Compact styles only).
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every

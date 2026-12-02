@@ -147,7 +147,7 @@ pub enum UnreadMark {
     #[default]
     Tick,
     /// A grey wash behind the whole entry, rising and falling as a message
-    /// arrives, then faint with a soft grey edge until read.
+    /// arrives, then faint with no edge until read.
     Pulse,
     /// A grey glow round the entry's picture, the same way.
     Glow,

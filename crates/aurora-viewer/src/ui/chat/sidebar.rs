@@ -625,13 +625,14 @@ pub(super) fn show(
 const LIST_FOOT: f32 = 6.0;
 
 /// The grey pulse behind an unread entry, against the thumbnails' strength
-/// (twice the violet's peak at the top of a rise): ink up to 0.17.
-const PULSE: f32 = 0.5;
-/// The pulse at rest, until the conversation is read: ink at 0.09, with no
+/// (twice the violet's peak at the top of a rise): ink up to 0.24.
+const PULSE: f32 = 0.7;
+/// The pulse at rest, until the conversation is read: ink at 0.12, with no
 /// edge, which reads as a box round the entry.
-pub(super) const PULSE_REST: f32 = 0.09;
-/// The grey glow round an unread entry's picture, against the same.
-const GLOW: f32 = 2.0;
+pub(super) const PULSE_REST: f32 = 0.12;
+/// The grey glow round an unread entry's picture, against the same: ink up
+/// to 0.88, at 0.31 at rest.
+const GLOW: f32 = 2.6;
 
 /// AURORA_DEMO_UNREAD_MARK=tick|pulse|glow: how the column marks an
 /// unread conversation for the run, the settings left alone.
@@ -992,7 +993,7 @@ fn entry(
     }
     let unread = e.unread > 0 && !e.current;
     // a pulse or a glow, grey, in place of the tick and the violet wash,
-    // with the thumbnails' timing; an entry with no flash of its own (the
+    // on the list's slow beat (`Flashes::unread_mark`); an entry with no flash of its own (the
     // nearby chat) wears its rest
     let grey = if unread && mark != UnreadMark::Tick {
         e.flash.max(super::flash::MARK_REST)
