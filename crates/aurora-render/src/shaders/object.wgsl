@@ -54,6 +54,9 @@
 override ALPHA_TO_COVERAGE: bool = true;
 // Only left-button pipelines enable the world Blend transparency rule.
 override WORLD_LEFT_PICK: bool = false;
+// AURORA_REFLECT_LATE_MASK=1: fs_reflect lights a fragment before its
+// clip plane and alpha mask, as before (A/B only).
+override REFLECT_LATE_MASK: bool = false;
 
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
@@ -754,12 +757,22 @@ fn fs_depth_portal(in: DepthOut) {
     portal_clip(records[in.record], in.world_pos);
 }
 
+// The alpha the prepass tests a masked face with: the one eval_material
+// gives fs_mask (texture alpha times face alpha; an emissive mask's texture
+// alpha is not coverage, so the face alpha alone). Without MSAA, scene pass
+// A draws its masked faces against this depth without writing any, so the
+// two tests must keep the same texels.
+fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
+    let t = sample_tex(rec.tex.x, uv).a;
+    return select(t, 1.0, (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) * rec.base_color.a;
+}
+
 // Depth prepass for alpha-masked faces: alpha test only.
 @fragment
 fn fs_depth_mask(in: VsOut) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
-    let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    let a = prepass_mask_alpha(rec, in.uv);
     if (a < rec.params.w) {
         discard;
     }
@@ -856,7 +869,7 @@ fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) 
 fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
-    let a = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    let a = prepass_mask_alpha(rec, in.uv);
     if (a < rec.params.w) {
         discard;
     }
@@ -2060,11 +2073,27 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if (!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
-    let s = shade(in, facing);
-    let masked = (rec.flags.x & FLAG_ALPHA_MASK) != 0u && s.color.a < rec.params.w;
-    if (reflection_clip(in.world_pos) || masked) {
+    // The clip plane and the alpha mask before the lights, as fs_mask
+    // (#2185): a grass blade's empty texels and what lies beyond the water
+    // plane were lit in full, then thrown away (#3442: the water reflection
+    // took half the frame in a marsh). The mask reads the material's alpha,
+    // which the lighting leaves as it is on a masked face (the glare only
+    // raises a blended one's), so the same texels are kept.
+    if (REFLECT_LATE_MASK) {
+        let late = shade(in, facing);
+        if (reflection_clip(in.world_pos) || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && late.color.a < rec.params.w)) {
+            discard;
+        }
+        return vec4<f32>(late.color.rgb, 1.0);
+    }
+    if (reflection_clip(in.world_pos)) {
         discard;
     }
+    let m = eval_material(in, facing);
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
+        discard;
+    }
+    let s = shade_material(in, m);
     return vec4<f32>(s.color.rgb, 1.0);
 }
 

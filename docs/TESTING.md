@@ -5844,7 +5844,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
-| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696) |
+| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
 | `AURORA_ALPHA_FACE_SORT=0\|1` | World/HUD nonrigged alpha face-depth sorting, on by default; 0 retains object-centre sorting for A/B |
 | `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
@@ -5931,6 +5931,10 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_HOVER=800,350` and `AURORA_DEMO_TOD=5`; compare
   `planes:64:mask` with the `planes:64:blend` control. Use `planes:4:mask`
   for visible holes and edge checks after loading (`AURORA_CAPTURE_FRAMES=1500`).
+  `marsh:<tufts>[:mask|blend]` (1 to 512 tufts) scatters clumps of three
+  crossed cut-out grass cards over a 26 m disc around (64, 128), in the
+  lagoon and on its bank; start at `AURORA_DEMO_POS=70,128` to see the grass
+  and its water reflection from any camera direction (#3442).
 
 - **`AURORA_DEMO_TEXTURES=<n>`**: n small cubes (9000 if the value is
   not a number), each with its own texture, of several sizes (including
@@ -14095,6 +14099,8 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
+| `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
@@ -15843,6 +15849,31 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
+  scene pass A starts from the single-sample prepass, which already holds the
+  depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
+  `fs_mask`, the same `vs_main` and `@invariant` position). By default their
+  pipelines pass only that surface (`Equal`, no write): a layer of grass or
+  hair behind the nearest one, and the empty texels of a layer in front of
+  what shows through it, are rejected before the shader, so each pixel is
+  lit once. `write` restores the old state (`GreaterEqual`, written again:
+  a shader that can discard and writes depth is tested after it runs, so
+  every layer was lit in turn); `test` keeps `GreaterEqual` without the
+  write (the hidden layers are rejected, not the empty texels in front).
+  Compare them on the same scene with `AURORA_PROFILE=1` and the
+  `g_objects` time (`AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at
+  `AURORA_DEMO_POS=70,128`). With MSAA the masked faces write depth in
+  every mode.
+- **`AURORA_REFLECT_LATE_MASK=1`**: `fs_reflect` (the water reflection, the
+  mirror and the probe faces) tests the reflection's clip plane and a masked
+  face's alpha before it lights the fragment, as `fs_mask` does in the main
+  view; before, every empty texel of a grass blade and everything beyond the
+  water plane was lit in full, then discarded (#3442, where the water
+  reflection took about half the frame). The alpha tested is the
+  material's, which the lighting does not change on a masked face, so the
+  image is the same. This variable restores the old order for an A/B
+  (`g_planar` and `g_probe` of `AURORA_PROFILE=1`, the scene of
+  `AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at `AURORA_DEMO_POS=70,128`).
 - **`AURORA_MSAA_PREPASS=0|alt`**: with MSAA, the scene pass has its own
   multisampled depth and cannot reuse that of the single-sample prepass. By
   default, a second prepass fills this depth just before (terrain and
