@@ -148,7 +148,7 @@ pub struct RainGround {
     pub heights: std::sync::Arc<[f32]>,
 }
 
-pub const RAIN_GROUND_SIZE: u32 = 128;
+pub const RAIN_GROUND_SIZE: u32 = 256;
 /// Rain prototype: cells a side of the wetness memory (`fs_rain_wet_update`).
 pub const RAIN_WET_SIZE: u32 = 512;
 
