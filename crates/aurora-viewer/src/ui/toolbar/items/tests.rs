@@ -291,7 +291,7 @@ fn frame(ctx: &egui::Context, at: Option<egui::Pos2>, release: bool) {
             });
         }
     }
-    let _ = ctx.run_ui(
+    let _ = crate::ui::login::test_output(ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
             events,
@@ -304,7 +304,7 @@ fn frame(ctx: &egui::Context, at: Option<egui::Pos2>, release: bool) {
                     ui.allocate_response(egui::vec2(200.0, 200.0), egui::Sense::click_and_drag());
                 });
         },
-    );
+    ));
 }
 
 #[test]
