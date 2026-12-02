@@ -206,7 +206,7 @@ pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
 /// chosen and ready.
 pub use renderer::rr_untraced as dlss_rr_untraced;
-pub use renderer::{CASCADES, RenderError};
+pub use renderer::{CASCADES, RenderError, eye_view_proj};
 
 /// DLSS frame generation can be chosen: Streamline, started on the
 /// device, supports it (Linux's sl-ngx with frame generation, Windows'
@@ -1332,6 +1332,102 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             let body = &body[..body.find('}').unwrap_or(body.len())];
             assert!(body.contains("@invariant @builtin(position) clip: vec4<f32>"), "{name}: {body}");
         }
+    }
+
+    /// The trimmed lines of WGSL function `name` in `src`.
+    fn fn_lines<'a>(src: &'a str, name: &str) -> Vec<&'a str> {
+        let start = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("fn {name} not found"));
+        let body = &src[start..];
+        let end = body.find("\n}").unwrap_or(body.len());
+        body[..end].lines().map(str::trim).collect()
+    }
+
+    fn has_line(lines: &[&str], line: &str, what: &str) {
+        assert!(lines.contains(&line), "{what}: `{line}` not found in\n{}", lines.join("\n"));
+    }
+
+    /// Without MSAA the masked faces of scene pass A pass only the surface
+    /// the depth prepass kept (`Equal`, renderer.rs `MaskDepth`): a texel
+    /// the prepass drops is not drawn at all. So the prepass must keep
+    /// exactly the texels `fs_mask` keeps: the same alpha (texture alpha
+    /// times face alpha, the face alpha alone for an emissive mask), the
+    /// same test against the cutoff, the same texture coordinates. If this
+    /// fails, a change reached one side only: change `prepass_mask_alpha`
+    /// with `eval_material` (or `mask_color`), then update this test.
+    #[test]
+    fn prepass_keeps_the_masked_texels_the_scene_pass_draws() {
+        let src = include_str!("shaders/object.wgsl");
+        // the scene pass: alpha of the material, tested against the cutoff
+        let material = fn_lines(src, "eval_material_base");
+        has_line(&material, "let base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
+        has_line(
+            &material,
+            "m.color = vec4<f32>(srgb_to_linear(base_s.rgb), base_s.a) * rec.base_color;",
+            "eval_material PBR alpha",
+        );
+        has_line(
+            &material,
+            "m.color = vec4<f32>(srgb_to_linear(base_s.rgb * rec.base_color.rgb), base_s.a * rec.base_color.a);",
+            "eval_material legacy alpha",
+        );
+        has_line(
+            &material,
+            "if ((rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) {",
+            "eval_material emissive mask",
+        );
+        has_line(&material, "m.color.a = rec.base_color.a;", "eval_material emissive mask alpha");
+        let color_assignments: Vec<_> = material.iter().filter(|l| l.starts_with("m.color")).collect();
+        assert_eq!(
+            color_assignments.len(),
+            3,
+            "eval_material sets the colour elsewhere: {color_assignments:?}"
+        );
+        let snow = fn_lines(src, "avatar_snow_on");
+        assert!(
+            snow.iter().filter(|l| l.starts_with("m.color")).all(|l| l.ends_with("m.color.a);")),
+            "the snow must keep the material's alpha: {snow:?}"
+        );
+        // (fs_mask_g is the scene pass's shader when the G-buffer is drawn)
+        for entry in ["fs_mask", "fs_mask_g"] {
+            let lines = fn_lines(src, entry);
+            has_line(&lines, "let m = eval_material(in, front);", entry);
+            has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
+        }
+        let mask = fn_lines(src, "mask_color");
+        has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
+        has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
+        has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
+        // the prepass: the same alpha, the same test
+        let alpha = fn_lines(src, "prepass_mask_alpha");
+        has_line(&alpha, "let t = sample_tex(rec.tex.x, uv).a;", "prepass_mask_alpha texel");
+        has_line(
+            &alpha,
+            "return select(t, 1.0, (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) * rec.base_color.a;",
+            "prepass_mask_alpha rule",
+        );
+        for entry in ["fs_depth_mask", "fs_depth_mask_normal"] {
+            let lines = fn_lines(src, entry);
+            has_line(&lines, "let a = prepass_mask_alpha(rec, in.uv);", entry);
+            has_line(&lines, "if (a < rec.params.w) {", entry);
+        }
+        // the same texture coordinates: vs_main (the plain mask prepass and
+        // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
+        // PBR face, animated or not, through te_uv / pbr_uv
+        has_line(
+            &fn_lines(src, "vs_depth_mask_normal"),
+            "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+            "vs_depth_mask_normal uv",
+        );
+        let vs_main = fn_lines(src, "vs_main");
+        has_line(&vs_main, "st = tex_anim_st(st, rec, frame.anim_clock.zw);", "vs_main animation");
+        has_line(&vs_main, "out.uv = vec2<f32>(st.x, 1.0 - st.y);", "vs_main animated legacy uv");
+        has_line(&vs_main, "out.uv = te_uv(st, rec);", "vs_main uv");
+        let diffuse = fn_lines(src, "diffuse_uv");
+        has_line(&diffuse, "let a = tex_anim_st(st, rec, clock);", "diffuse_uv animation");
+        has_line(&diffuse, "return vec2<f32>(a.x, 1.0 - a.y);", "diffuse_uv animated legacy uv");
+        has_line(&diffuse, "return pbr_uv(a, rec.uv_st, rec.params.x);", "diffuse_uv animated PBR uv");
+        has_line(&diffuse, "return te_uv(st, rec);", "diffuse_uv still uv");
+        has_line(&fn_lines(src, "te_uv"), "return pbr_uv(uv, rec.uv_st, rec.params.x);", "te_uv PBR");
     }
 
     #[test]
