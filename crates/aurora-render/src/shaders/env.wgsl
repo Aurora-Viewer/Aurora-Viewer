@@ -3516,11 +3516,18 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         base *= pow(vec3<f32>(hollow), vec3<f32>(0.5, 0.15, -0.2));
         // the shade a little blue (lit by the sky, not the sun): where the
         // sun's shadow or the snow's own facing keeps the sun off
-        let sunned = shade * smoothstep(-0.05, 0.35, nl);
-        base *= mix(vec3<f32>(0.88, 0.94, 1.04), vec3<f32>(1.0), select(sunned, 0.0, frame.sun_dir.w <= 0.0));
+        // (low sun on open snow, its facing toward the sun however
+        // slightly, stays white: a blue that began at a quarter of full
+        // sun tinted a whole field under a low sun)
+        let sunned = shade * smoothstep(-0.15, 0.05, nl);
+        // (no sun at all: overcast while it snows, or night: half of it,
+        // the sky's light only a little blue under cloud)
+        base *= mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.94, 1.04), select(1.0 - sunned, 0.5, frame.sun_dir.w <= 0.0));
         // light wrapped past the terminator, and through the rims seen
         // against the sun
-        let wrap = max((nl + 0.5) / 1.5, 0.0) - max(nl, 0.0);
+        // (only about the terminator itself: the full wrap added a quarter
+        // of the sun's light, blue, to every surface under a low sun)
+        let wrap = smoothstep(-0.4, 0.0, nl) * (1.0 - smoothstep(0.0, 0.25, nl)) * 0.5;
         let rim = pow(max(dot(-view, l), 0.0), 4.0) * pow(1.0 - max(dot(sn, view), 0.0), 2.0);
         through = base * blue * sunlit * lifted * (wrap * 0.6 + rim * 0.35);
     }
