@@ -6797,7 +6797,10 @@ without executing a button action or reopening in the same input frame.
 `contexts-customize-inventory|contexts-customize-balance` click "Customize
 interface" in that right click at frame 450: customization opens and the menu
 closes; the block's split, merge, edit and removal rows are in the next right
-click.
+click. A `locked-` prefix (`contexts-locked-inventory`,
+`contexts-locked-customize-inventory`) starts with the interface locked: the
+menu ends with a ticked Lock interface and Customize interface, and the editor
+it opens says the interface locks again when the window closes.
 
 `AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
 saved bars, whatever the settings say; the demo never shows it otherwise. Its

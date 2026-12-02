@@ -904,6 +904,8 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
         *settings = ToolbarSettings::default();
         settings.compose_top();
         settings.compose_chat(layout);
+        // the same right click with the interface locked
+        settings.locked = mode.starts_with("contexts-locked-");
         if mode.contains("microphone") {
             settings.buttons = Some(vec![crate::ui::bars::top::button("speak", "microphone-filled")]);
             settings.bottom_style = super::BarStyle {
@@ -1598,6 +1600,7 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     }
     if let Some(target) = mode.strip_prefix("contexts-") {
+        let target = target.trim_start_matches("locked-");
         let repeated = target.starts_with("repeat-");
         let target = target.trim_start_matches("repeat-");
         // "Customize interface" clicked in the right click opened at 400
