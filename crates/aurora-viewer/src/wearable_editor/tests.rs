@@ -449,3 +449,210 @@ fn blank_and_transparent_textures_are_allowed_on_tattoo_skin_and_universal_layer
         }
     }
 }
+
+/// The second line of a wearable asset: the name the asset itself carries.
+fn asset_name(data: &[u8]) -> String {
+    String::from_utf8_lossy(data).lines().nth(1).unwrap_or_default().to_owned()
+}
+
+/// LLPanelEditWearable::saveChanges → LLAgentWearables::saveWearable with
+/// `new_name`: the item update carries the new name with the new asset,
+/// whose own name stays the worn wearable's (createCopy without a name).
+#[test]
+fn save_renames_the_item_with_the_new_asset_and_the_asset_keeps_its_name() {
+    for kind in [1, 4, 16] {
+        let (mut world, mut state, id) = fixture(kind);
+        let old = world.inventory.items[&id].name.clone();
+        assert!(!state.unsaved(&world));
+        state.name = Some("  Evening shirt  ".into());
+        assert!(!state.draft.as_ref().expect("draft").dirty(), "the values are untouched");
+        assert!(state.unsaved(&world), "a typed name alone is an unsaved change (isDirty)");
+        let NetCommand::SaveWearable {
+            request,
+            item,
+            data,
+            copy_name,
+            rename,
+        } = state.save(&world, None).expect("a name-only change saves, asset included")
+        else {
+            panic!("save")
+        };
+        assert_eq!(item.id, id);
+        assert!(copy_name.is_none());
+        assert_eq!(rename.as_deref(), Some("Evening shirt"), "trimmed, as correctInventoryName");
+        assert_eq!(asset_name(&data), old, "kind {kind}: the asset keeps the item's name");
+        assert_eq!(world.inventory.items[&id].name, old, "nothing renamed before the grid answers");
+        let mut read_back = (*item).clone();
+        read_back.asset_id = Uuid::new_v4();
+        read_back.name = "Evening shirt".into();
+        assert_eq!(state.saved(&mut world, request, Ok(read_back)), Some((id, id)));
+        assert_eq!(world.inventory.items[&id].name, "Evening shirt");
+        assert!(state.name.is_none(), "the field shows the name read back");
+        assert!(!state.unsaved(&world));
+    }
+}
+
+#[test]
+fn a_failed_save_keeps_the_typed_name_and_closing_drops_it() {
+    let (mut world, mut state, id) = fixture(14);
+    state.name = Some("Ink".into());
+    let Some(NetCommand::SaveWearable { request, .. }) = state.save(&world, None) else {
+        panic!("save")
+    };
+    assert!(state.saved(&mut world, request, Err("Save failed".into())).is_none());
+    assert_eq!(state.name.as_deref(), Some("Ink"));
+    assert!(state.unsaved(&world));
+    // Cancel, or Discard in the closing prompt (revertChanges): the item
+    // keeps its name and the next opening shows it again.
+    state.close(&mut world);
+    assert!(state.name.is_none());
+    assert_eq!(world.inventory.items[&id].name, "Wearable 14");
+    assert!(state.open_item(&mut world, id).is_some());
+    assert!(state.name.is_none());
+}
+
+#[test]
+fn an_empty_or_unchanged_name_renames_nothing() {
+    for typed in ["", "   ", "Wearable 4", " Wearable 4 "] {
+        let (world, mut state, _) = fixture(4);
+        state.name = Some(typed.into());
+        assert!(!state.unsaved(&world), "{typed:?}");
+        state.draft.as_mut().expect("draft").edited.params.insert(803, 0.5);
+        let Some(NetCommand::SaveWearable { rename, .. }) = state.save(&world, None) else {
+            panic!("save")
+        };
+        assert!(rename.is_none(), "{typed:?}: saveWearable's name_changed is false");
+    }
+}
+
+#[test]
+fn a_name_renamed_in_the_inventory_meanwhile_is_not_sent_back() {
+    let (mut world, mut state, id) = fixture(4);
+    world.inventory.items.get_mut(&id).expect("shirt").name = "Renamed elsewhere".into();
+    state.draft.as_mut().expect("draft").edited.params.insert(803, 0.5);
+    let Some(NetCommand::SaveWearable { rename, data, .. }) = state.save(&world, None) else {
+        panic!("save")
+    };
+    assert!(rename.is_none());
+    assert_eq!(asset_name(&data), "Renamed elsewhere");
+}
+
+#[test]
+fn save_as_copies_under_its_own_name_and_never_renames_the_original() {
+    let (world, mut state, _) = fixture(4);
+    state.name = Some("Typed name".into());
+    let Some(NetCommand::SaveWearable {
+        copy_name, rename, data, ..
+    }) = state.save(&world, Some("Copy name".into()))
+    else {
+        panic!("save as")
+    };
+    assert_eq!(copy_name.as_deref(), Some("Copy name"));
+    assert!(rename.is_none());
+    assert_eq!(asset_name(&data), "Copy name", "saveWearableAs: createCopy with the new name");
+}
+
+/// The name rules: panel_edit_wearable.xml's 63 bytes, the inventory's
+/// characters (`Policy::PrintableNoPipe`, a character the name already had
+/// may stay), correctInventoryName's trim.
+#[test]
+fn the_new_name_follows_the_inventory_name_rules() {
+    assert_eq!(new_name("Old", "New"), Ok(Some("New".into())));
+    assert_eq!(new_name("Old", "  Old "), Ok(None));
+    assert_eq!(new_name("Old", ""), Ok(None));
+    for refused in ["A|B", "Café", "桜", "Tab\there"] {
+        assert!(new_name("Old", refused).is_err(), "{refused:?}");
+    }
+    assert_eq!(
+        new_name("Café", "Café 2"),
+        Ok(Some("Café 2".into())),
+        "a character the name had stays"
+    );
+    assert_eq!(new_name("Old", &"x".repeat(70)), Ok(Some("x".repeat(NAME_BYTES))));
+    let long = format!("{} y", "x".repeat(62));
+    assert_eq!(new_name("Old", &long), Ok(Some("x".repeat(62))), "no space left at the cut");
+    let current = "名前";
+    let typed = format!("{current}{}", "a".repeat(60));
+    let name = new_name(current, &typed).expect("valid").expect("renamed");
+    assert!(
+        name.len() <= NAME_BYTES && name.starts_with(current),
+        "{name}: {} bytes",
+        name.len()
+    );
+}
+
+/// Who may rename the item from the editor: the modify right, as
+/// LLPermissions::allowModifyBy, and the inventory's Rename rule
+/// (`actions::renameable`), for an item of the owner, a group-owned item,
+/// someone else's item, a Library item, no copy, no transfer, no modify and
+/// full permissions.
+#[test]
+fn the_name_field_follows_the_modify_right_and_the_inventorys_rename_rule() {
+    use crate::world::inventory::actions::{COPY, FULL, MODIFY, TRANSFER};
+    let (agent, other) = (Uuid::from_u128(42), Uuid::from_u128(77));
+    let cases: [(&str, Uuid, bool, u32, u32, bool); 9] = [
+        ("the owner's", agent, false, COPY | MODIFY, 0, true),
+        ("group-owned", other, true, FULL, 0, false),
+        ("group-owned, everyone may modify", other, true, FULL, MODIFY, true),
+        ("someone else's", other, false, FULL, 0, false),
+        ("a Library item", other, false, FULL, FULL, false),
+        ("no copy", agent, false, MODIFY | TRANSFER, 0, true),
+        ("no transfer", agent, false, COPY | MODIFY, 0, true),
+        ("no modify", agent, false, COPY | TRANSFER, 0, false),
+        ("full permissions", agent, false, FULL, 0, true),
+    ];
+    for (label, owner, group_owned, owner_mask, everyone_mask, allowed) in cases {
+        let (mut world, mut state, id) = fixture(4);
+        if label == "a Library item" {
+            let library = Uuid::from_u128(88);
+            world.inventory.folders.insert(
+                library,
+                crate::world::inventory::Folder {
+                    info: aurora_net::inventory::InvFolder {
+                        id: library,
+                        name: "Library clothing".into(),
+                        type_default: -1,
+                        ..Default::default()
+                    },
+                    children: Vec::new(),
+                    items: Vec::new(),
+                    state: crate::world::inventory::FetchState::Fetched,
+                    library: true,
+                },
+            );
+            world.inventory.items.get_mut(&id).expect("shirt").parent = library;
+        }
+        let item = world.inventory.items.get_mut(&id).expect("shirt");
+        item.owner = owner;
+        item.group_owned = group_owned;
+        item.owner_mask = owner_mask;
+        item.everyone_mask = everyone_mask;
+        let draft = state.draft.as_ref().expect("draft");
+        assert_eq!(can_rename(&world, draft), allowed, "{label}");
+        // Save checks it again: a name typed before the right was lost is
+        // never sent.
+        state.name = Some("Renamed".into());
+        let saved = state.save(&world, None);
+        assert_eq!(
+            matches!(&saved, Some(NetCommand::SaveWearable { rename: Some(name), .. }) if name == "Renamed"),
+            allowed,
+            "{label}"
+        );
+        if !allowed {
+            assert!(saved.is_none(), "{label}: refused, not saved without the name");
+            assert_eq!(state.message, aurora_i18n::tr!("wearable-save-denied"), "{label}");
+        }
+    }
+}
+
+/// The shape and physics editors have no name field: their `Draft::dirty`
+/// is what it was, and only the layer editor's `unsaved` reads a name.
+#[test]
+fn only_the_layer_editor_counts_a_typed_name() {
+    let (world, state, _) = fixture(4);
+    let draft = state.draft.as_ref().expect("draft");
+    assert!(!draft.dirty());
+    assert!(!unsaved(&world, draft, None));
+    assert!(unsaved(&world, draft, Some("Another name")));
+    assert!(!draft.dirty(), "Draft::dirty never reads a name");
+}

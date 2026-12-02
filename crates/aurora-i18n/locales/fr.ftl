@@ -15605,6 +15605,7 @@ wearable-title = Modifier l’apparence
 wearable-preview-unavailable = L’aperçu local n’a pas pu être chargé. Enregistrez pour demander un nouveau calcul au serveur.
 wearable-demo-name = Exemple d’élément d’apparence
 wearable-demo-copy = Copie de l’exemple d’apparence
+wearable-name-hint = Le nom de l’élément dans votre inventaire. Enregistrer le renomme.
 wearable-not-worn = Portez cet élément avant de le modifier.
 wearable-changed = Cet élément a changé ou n’est plus porté. Ouvrez-le à nouveau pour le modifier.
 wearable-error = Cet élément d’apparence n’a pas pu être lu ou enregistré.

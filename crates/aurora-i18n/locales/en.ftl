@@ -15597,6 +15597,7 @@ wearable-title = Edit appearance item
 wearable-preview-unavailable = The local preview could not load. Save to request a new bake from the server.
 wearable-demo-name = Appearance editor example
 wearable-demo-copy = Copy of the appearance example
+wearable-name-hint = The item's name in your inventory. Save renames it.
 wearable-not-worn = Wear this item before editing it.
 wearable-changed = This appearance item changed or is no longer worn. Open it again to edit it.
 wearable-error = This appearance asset could not be read or saved.

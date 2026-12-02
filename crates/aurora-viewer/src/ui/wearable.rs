@@ -4,6 +4,9 @@
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_edit_wearable.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -97,6 +100,46 @@ pub(crate) fn demo_row(ctx: &egui::Context) -> Option<egui::Rect> {
     ctx.data(|d| d.get_temp(demo_row_id()))
 }
 
+/// The room the name field needs beside the XML buttons; narrower, the
+/// buttons go under it.
+const NAME_FIELD_WIDTH: f32 = 160.0;
+
+/// The item's name, editable (LLPanelEditWearable's `description` line
+/// editor, panel_edit_wearable.xml: at most 63 bytes, the text selected on
+/// focus). What is typed stays in `typed` until Save renames the item
+/// (`State::save`) or the editor closes; `current` shows until then.
+fn name_field(ui: &mut egui::Ui, typed: &mut Option<String>, current: &str, editable: bool) {
+    let mut text = typed.clone().unwrap_or_else(|| current.to_owned());
+    let before = text.clone();
+    // The field takes ASCII only, one byte a character: the bytes left are
+    // the characters it may still take (max_length_bytes).
+    let limit = text.chars().count() + editor::NAME_BYTES.saturating_sub(text.len());
+    let response = widgets::restricted_text_field(ui, editable, &mut text, widgets::TextPolicy::PrintableNoPipe, |b, ui| {
+        egui::TextEdit::singleline(b)
+            .id_salt("wearable_name")
+            .char_limit(limit)
+            .hint_text(aurora_i18n::tr!("common-name"))
+            .desired_width(ui.available_width())
+    });
+    if response.gained_focus()
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+    {
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(text.chars().count()),
+        )));
+        state.store(ui.ctx(), response.id);
+    }
+    if cfg!(test) {
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::unique("wearable_name_field"), response.rect));
+    }
+    response.on_hover_text(aurora_i18n::tr!("wearable-name-hint"));
+    if text != before {
+        *typed = Some(text);
+    }
+}
+
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -146,15 +189,25 @@ pub fn show(
         let picking = st.picker.open;
         let modify = draft.can_modify(world);
         let local = editor::has_local_textures(world, draft);
-        let copy = draft.can_copy(world) && (modify || !draft.dirty()) && !picking;
-        (import, export) = super::shape::name_row(
-            ui,
-            p,
-            None,
-            RichText::new(&draft.item.name).strong().size(16.0),
-            modify && !busy && !picking && !st.xml.busy(),
-            draft.can_export_xml(world) && !picking && !st.xml_export.busy(),
-        );
+        let unsaved = editor::unsaved(world, draft, st.name.as_deref());
+        let copy = draft.can_copy(world) && (modify || !unsaved) && !picking;
+        let import_enabled = modify && !busy && !picking && !st.xml.busy();
+        let export_enabled = draft.can_export_xml(world) && !picking && !st.xml_export.busy();
+        (import, export) = if editor::can_rename(world, draft) {
+            let current = editor::current_name(world, draft);
+            super::shape::title_row(ui, p, None, NAME_FIELD_WIDTH, import_enabled, export_enabled, |ui| {
+                name_field(ui, &mut st.name, current, !busy);
+            })
+        } else {
+            super::shape::name_row(
+                ui,
+                p,
+                None,
+                RichText::new(&draft.item.name).strong().size(16.0),
+                import_enabled,
+                export_enabled,
+            )
+        };
         actions.extend(
             super::shape::appearance_controls(ui, p, controls)
                 .into_iter()
@@ -195,7 +248,8 @@ pub fn show(
                     copy,
                 );
                 if save.clicked() {
-                    st.copy_name = Some(draft.item.name.clone());
+                    // onSaveAsButtonClicked: the prompt starts from the name field
+                    st.copy_name = Some(st.name.clone().unwrap_or_else(|| editor::current_name(world, draft).to_owned()));
                 }
                 if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true).clicked() {
                     cancel = true;
@@ -207,7 +261,7 @@ pub fn show(
                     aurora_i18n::tr!("common-save"),
                     ActionKind::Primary,
                     size,
-                    modify && draft.dirty() && !picking,
+                    modify && editor::unsaved(world, draft, st.name.as_deref()) && !picking,
                 );
                 if cfg!(test) {
                     ui.ctx()
@@ -403,7 +457,7 @@ pub fn show(
         if st.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) {
             return actions;
         }
-        if st.draft.as_ref().is_some_and(|draft| draft.dirty()) {
+        if st.unsaved(world) {
             st.close_confirmation = true;
         } else {
             st.close(world);
@@ -847,6 +901,71 @@ mod tests {
                 assert!(frame(&ctx, &mut world, &mut state, click(false)).is_empty());
             }
         }
+    }
+
+    /// The name field (panel_edit_wearable.xml `description`): on an item
+    /// the agent may rename, a click selects the name and what is typed
+    /// replaces it, an unsaved change that Save sends; Revert is the
+    /// editor's Cancel. A no-modify item keeps its name as a title.
+    #[test]
+    fn the_name_field_renames_through_save_and_a_no_modify_item_keeps_its_title() {
+        let (mut world, mut state, id) = crate::wearable_editor::tests::fixture(4);
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut world, &mut state, Vec::new());
+        }
+        let field: egui::Rect = ctx
+            .data(|data| data.get_temp(egui::Id::unique("wearable_name_field")))
+            .expect("name field");
+        assert!(field.width() >= NAME_FIELD_WIDTH, "{field:?}");
+        click(&ctx, &mut world, &mut state, field.center());
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("Blue shirt".into())]);
+        assert_eq!(state.name.as_deref(), Some("Blue shirt"), "the click selected the whole name");
+        assert!(state.unsaved(&world));
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("|".into())]);
+        assert_eq!(state.name.as_deref(), Some("Blue shirt"), "the inventory's characters only");
+        // leave the field, then Save
+        ctx.memory_mut(|memory| memory.surrender_focus(memory.focused().expect("focused")));
+        frame(&ctx, &mut world, &mut state, Vec::new());
+        let save: egui::Rect = ctx
+            .data(|data| data.get_temp(egui::Id::unique("wearable_save_button")))
+            .expect("save button");
+        let press = |pressed| {
+            vec![
+                egui::Event::PointerMoved(save.center()),
+                egui::Event::PointerButton {
+                    pos: save.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        assert!(frame(&ctx, &mut world, &mut state, press(true)).is_empty());
+        assert!(matches!(
+            &frame(&ctx, &mut world, &mut state, press(false))[..],
+            [Action::Save(None)]
+        ));
+        let Some(aurora_net::NetCommand::SaveWearable { rename, .. }) = state.save(&world, None) else {
+            panic!("save")
+        };
+        assert_eq!(rename.as_deref(), Some("Blue shirt"));
+
+        let (mut world, mut state, _) = crate::wearable_editor::tests::fixture(4);
+        world.inventory.items.get_mut(&id).expect("shirt").owner_mask &= !crate::world::inventory::actions::MODIFY;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut world, &mut state, Vec::new());
+        }
+        assert!(
+            ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("wearable_name_field")))
+                .is_none(),
+            "no field without the right to rename"
+        );
+        label(&ctx, &mut world, &mut state, "Wearable 4");
+        assert!(state.name.is_none());
     }
 
     #[test]
