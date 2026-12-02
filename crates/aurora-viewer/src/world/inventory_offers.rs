@@ -523,6 +523,9 @@ impl World {
         };
         let title = aurora_i18n::tr!("world-mod-gives-you", from = giver, what = item_label(&im.message));
         self.add_card(im, ChatKind::InventoryOffer(offer), title);
+        // the service keeps the offer, its item's name as the body: its
+        // copy pairs with the card (#4891)
+        self.direct_offer_received(im, ChatKind::InventoryOffer(offer));
         let line = self.notice_line(aurora_i18n::tr!(
             "world-inventory-offers-received",
             name = logged,
@@ -560,7 +563,14 @@ impl World {
         } else {
             aurora_i18n::tr!("world-inventory-offers-item-sent", item = item)
         };
+        // the service keeps the offer, its name as the body
+        // (`Inventory::begin_offer`): its copy pairs with this notice
+        // (#4891). The offer left a moment ago, before the server
+        // confirmed it: the boundary taken now can only be newer, which a
+        // history refresh in between would make miss its row.
+        let context = self.direct_outgoing_context(to);
         self.note_with(to, text);
+        self.direct_offer_sent(to, context, name);
     }
 
     /// A kept offer (its Accept, never its closing: "we simply won't

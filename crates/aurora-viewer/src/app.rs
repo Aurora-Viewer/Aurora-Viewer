@@ -21847,7 +21847,7 @@ impl App {
                     && let Some(rows) = self.world.chat_service.take_preview(id)
                 {
                     self.history_ui.set_stitched(
-                        crate::world::World::service_entries(&rows),
+                        crate::world::World::service_entries(&rows, self.world.agent_id, id),
                         self.world.chat_log.dir().map(std::path::Path::to_path_buf),
                     );
                 }

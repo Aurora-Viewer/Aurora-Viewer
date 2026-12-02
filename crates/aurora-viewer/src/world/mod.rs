@@ -7170,10 +7170,20 @@ impl World {
     /// invitee, and the TeleportOfferSent notice of each.
     pub fn offer_teleport(&mut self, to: Vec<Uuid>, message: &str) -> aurora_net::NetCommand {
         let message = format!("{message}\r\n{}", crate::slurl::make(&self.region_name(), self.agent.position));
-        for id in &to {
-            self.teleport_offer_sent(*id);
+        let offer = aurora_net::NetCommand::OfferTeleport { to, message };
+        // the body the service keeps, as it leaves (`App::send` lets RLVa
+        // hide it): the copy of each invitee pairs with their notice (#4891)
+        let mut sent = offer.clone();
+        self.rlva_filter_lure(&mut sent);
+        let aurora_net::NetCommand::OfferTeleport { to, message: body } = sent else {
+            return offer;
+        };
+        for id in to {
+            let context = self.direct_outgoing_context(id);
+            self.teleport_offer_sent(id);
+            self.direct_offer_sent(id, context, &body);
         }
-        aurora_net::NetCommand::OfferTeleport { to, message }
+        offer
     }
 
     /// A teleport offer went out (send_lures, llviewermessage.cpp): the
