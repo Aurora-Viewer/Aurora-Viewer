@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llagent.cpp, newview/llagentui.cpp, newview/llagentui.h,
 //   llcharacter/llanimationstates.cpp, llcharacter/llcharacter.cpp,
 //   llcharacter/llcharacter.h, newview/llfloater360capture.cpp,
 //   newview/llfloater360capture.h, newview/llfloaterperms.cpp,
@@ -576,8 +576,13 @@ impl App {
     /// every character, sets FreezeTime and stops the particles and the
     /// clouds the same way.
     fn photo_freeze_world(&mut self, now: Instant, clock: f32) -> Option<snapshot::Hold> {
+        // (a start and its arrival handled in one frame still count)
+        let teleport = self.world.take_teleport_began() || self.world.teleporting;
         // (the Director's window has the switch too)
-        if !(self.panels.snapshot || self.panels.director) || !self.in_world() {
+        if !freeze_world_kept(self.panels.snapshot || self.panels.director, self.in_world(), teleport) {
+            if self.snapshots.ui.freeze_world && teleport {
+                log::info!("world freeze ended by a teleport");
+            }
             self.snapshots.ui.freeze_world = false;
         }
         // (a 360° snapshot holds the world still while its faces are drawn)
@@ -3622,6 +3627,19 @@ fn photo_shortcut(open: bool, style: crate::settings::PhotoWindowStyle) -> Photo
     }
 }
 
+/// Whether "Freeze the world" stays on this frame: only while the Photo or
+/// Director window is open in-world, and never through a teleport.
+/// LLAgent::setTeleportState (indra/newview/llagent.cpp, originally LGPL
+/// 2.1) hides the snapshot floater when a teleport starts or moves on while
+/// FreezeTime is on, and hiding it sets FreezeTime off
+/// (LLFloaterSnapshotBase::onClose, indra/newview/llfloatersnapshot.cpp,
+/// originally LGPL 2.1): Firestorm never arrives frozen. Here the switch
+/// alone goes off and the windows stay open; our frozen avatar would
+/// otherwise stay held where it left.
+fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool {
+    window_open && in_world && !teleport
+}
+
 /// `open` rose since the last frame; `was` follows it.
 fn just_opened(was: &mut bool, open: bool) -> bool {
     let opened = open && !*was;
@@ -3663,6 +3681,17 @@ mod tests {
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Legacy), PhotoShortcut::Show);
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Panel), PhotoShortcut::Show);
         assert_eq!(photo_shortcut(true, PhotoWindowStyle::Aurora), PhotoShortcut::Leave);
+    }
+
+    /// "Freeze the world" holds only while the Photo or Director window is
+    /// open in-world, and a teleport switches it off (LLAgent::
+    /// setTeleportState hides the snapshot floater while FreezeTime is on).
+    #[test]
+    fn a_teleport_switches_the_frozen_world_off() {
+        assert!(freeze_world_kept(true, true, false));
+        assert!(!freeze_world_kept(true, true, true), "teleport");
+        assert!(!freeze_world_kept(false, true, false), "windows closed");
+        assert!(!freeze_world_kept(true, false, false), "not in-world");
     }
 
     /// Only the frame the window opens asks a preview (#4625: the toolbar's

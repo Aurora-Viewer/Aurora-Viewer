@@ -291,6 +291,8 @@ struct AvatarFrame {
     render_rotation: Quat,
     /// Rotation of the object we sit on.
     seat: Option<Quat>,
+    /// Id of the object we sit on.
+    seat_id: Option<Uuid>,
     /// The vehicle's FLAGS_CAMERA_DECOUPLED (VEHICLE_FLAG_CAMERA_DECOUPLED):
     /// the mouselook aim stays in the world instead of the seat.
     camera_decoupled: bool,
@@ -350,6 +352,9 @@ struct SitCamera {
 struct Seat {
     local_yaw: f32,
     written_yaw: f32,
+    /// The linkset sat on: another one is a new sit, from the heading the
+    /// agent has then (getOffObject then sitOnObject's setupSitCamera).
+    object: Option<Uuid>,
 }
 
 /// A target switch remains pending until its headset translation settles.
@@ -603,6 +608,7 @@ impl Default for Camera {
                 render_root: start,
                 render_rotation: Quat::IDENTITY,
                 seat: None,
+                seat_id: None,
                 camera_decoupled: false,
             },
             head: start + Vec3::Z * 0.7,
@@ -1629,7 +1635,12 @@ impl Camera {
     /// teleport to another region always brings the camera back
     /// (TELEPORT_START_ARRIVAL's resetView in update_tp_display); Aurora
     /// keeps the orbit, pitch and zoom there when the switch is off.
-    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) {
+    ///
+    /// Returns whether the horizon was levelled: the Director's window, which
+    /// gives back the roll it opened with, then takes the level one. The
+    /// cameras saved to be given back later (appearance editor, VR, outfit
+    /// portrait, Avatar Studio) take the same arrival.
+    pub fn on_teleport_arrival(&mut self, s: &CameraSettings, local: bool) -> bool {
         if local && !s.reset_on_teleport {
             // the eye jumps with the avatar instead of gliding across the
             // region; a flycam or free camera keeps its own view (and the
@@ -1637,7 +1648,7 @@ impl Camera {
             if self.flycam.is_none() && self.free.is_none() {
                 self.snap();
             }
-            return;
+            return false;
         }
         self.clear_flycam();
         // a free camera stays in the region it left
@@ -1646,12 +1657,20 @@ impl Camera {
         self.focus_object = None;
         self.focus_geom = None;
         self.fov_zoom = 0.0;
+        // resetView's resetCameraRoll (llagentcamera.cpp): the horizon comes
+        // back level, flycam or not, and so does the roll a Director's track
+        // gives back when it lets go
+        self.roll = 0.0;
+        if let Some((_, roll)) = self.track.as_mut() {
+            *roll = 0.0;
+        }
         if s.reset_on_teleport && self.third_person() {
             self.orbit_yaw = 0.0;
             self.pitch = 0.0;
             self.zoom_fraction = 1.0;
         }
         self.snap();
+        true
     }
 
     /// AvatarSitResponse: the seat's camera and forced mouselook.
@@ -2747,12 +2766,18 @@ impl Camera {
     /// heading for the rest of the viewer.
     fn sync_seat(&mut self, agent: &mut AgentState, s: &CameraSettings) {
         let flat = |v: Vec3| (v.truncate().length_squared() > 1e-6).then(|| v.y.atan2(v.x));
-        match (self.avatar.seat, self.seat) {
+        // another linkset while seated: its frame starts over, the old
+        // seat's sit camera and pitch kept as getOffObject leaves them
+        let current = self
+            .seat
+            .filter(|seat| self.avatar.seat.is_none() || seat.object == self.avatar.seat_id);
+        match (self.avatar.seat, current) {
             (Some(rot), None) => {
                 let at = rot.inverse() * Vec3::new(agent.yaw.cos(), agent.yaw.sin(), 0.0);
                 self.seat = Some(Seat {
                     local_yaw: flat(at).unwrap_or(0.0),
                     written_yaw: agent.yaw,
+                    object: self.avatar.seat_id,
                 });
                 self.start_animation(s);
                 if self.force_mouselook && self.vr_mode.is_none() {
@@ -3626,6 +3651,7 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
         render_root: agent.position,
         render_rotation: Quat::from_rotation_z(agent.yaw),
         seat: None,
+        seat_id: None,
         camera_decoupled: false,
     };
     let id = world.agent_id;
@@ -3663,6 +3689,10 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
         render_root: position + axis * (shape + world.appearance_hover(&id)),
         render_rotation: rotation,
         seat,
+        seat_id: parent
+            .filter(|_| seat.is_some())
+            .and_then(|p| world.objects.get(p))
+            .map(|o| o.full_id),
         camera_decoupled,
     }
 }
@@ -4862,6 +4892,7 @@ mod tests {
                     camera_eye,
                     camera_at,
                     force_mouselook,
+                    ..
                 }) = w.apply(event)
                 {
                     cam.on_sit_response(object, camera_eye, camera_at, force_mouselook);
@@ -5636,6 +5667,59 @@ mod tests {
         assert!(cam.target.distance(w.agent.position) < 3.0);
     }
 
+    /// A camera rolled with the roll keys comes back level on arrival, as
+    /// resetView's resetCameraRoll does; a teleport inside the region with
+    /// the switch off leaves it as it is. Issue #5384: a teleport home
+    /// levelled it before it left, and no longer resets the view.
+    #[test]
+    fn teleport_arrival_levels_a_rolled_camera() {
+        let off = CameraSettings {
+            reset_on_teleport: false,
+            ..Default::default()
+        };
+        let on = CameraSettings::default();
+        let mut cam = Camera {
+            roll: 0.4,
+            ..Default::default()
+        };
+        assert!(cam.flycam.is_none() && cam.flycam_lens.is_none());
+        assert!(!cam.on_teleport_arrival(&off, true));
+        assert_eq!(cam.roll, 0.4);
+        assert!(cam.on_teleport_arrival(&on, true));
+        assert_eq!(cam.roll, 0.0);
+        cam.roll = -0.3;
+        assert!(cam.on_teleport_arrival(&off, false));
+        assert_eq!(cam.roll, 0.0);
+        // a Director's track gives back a level camera when it lets go
+        cam.roll = 0.2;
+        cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.5, 1.0)));
+        assert!(cam.on_teleport_arrival(&on, false));
+        cam.set_track_view(None);
+        assert_eq!(cam.roll, 0.0);
+    }
+
+    /// A camera saved to be given back later (the appearance editor's, VR's)
+    /// holding a tilted flycam: the flycam's own up, not `roll`, tilts the
+    /// view, so the arrival it takes must end the flycam for the copy to
+    /// come back level (clear_flycam; the levelling of `roll` itself is
+    /// teleport_arrival_levels_a_rolled_camera's).
+    #[test]
+    fn a_saved_camera_flycam_ends_on_arrival() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.roll = 0.4;
+        cam.start_flycam(&s, false);
+        let mut saved = cam.clone();
+        let tilt = |c: &Camera| c.view_up().dot(c.forward().cross(Vec3::Z).normalize_or_zero());
+        assert!(tilt(&saved).abs() > 0.1);
+        assert!(saved.on_teleport_arrival(&s, false));
+        assert!(saved.flycam.is_none() && saved.flycam_lens.is_none());
+        assert_eq!(saved.roll, 0.0);
+        assert!(tilt(&saved).abs() < 1e-5);
+    }
+
     /// FSResetCameraOnTP off (issue #2828): a teleport inside the region
     /// (process_teleport_local) leaves the camera where it is; one to
     /// another region (TELEPORT_START_ARRIVAL's resetView) brings it back.
@@ -5777,6 +5861,160 @@ mod tests {
         // without the head offset of a standing avatar
         assert!((cam.position.distance(seated) - 3.09).abs() < 0.05, "{:?}", cam.position);
         assert!((cam.target.distance(seated) - 1.41).abs() < 0.05, "{:?}", cam.target);
+    }
+
+    /// process_avatar_sit_response: a sit the simulator answers with the
+    /// autopilot walk leaves the agent facing SitRotation (stopAutoPilot's
+    /// resetAxes) before the seat takes the heading, so the rear view, and
+    /// Escape, are behind the avatar as it sits rather than behind where it
+    /// faced when it asked to sit (a car entered from its side). Without the
+    /// walk the heading of before stays, as there.
+    #[test]
+    fn a_sit_answered_with_the_autopilot_puts_the_rear_view_behind_the_seat() {
+        let s = CameraSettings::default();
+        for auto_pilot in [false, true] {
+            let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+            w.agent_id = crate::demo::DEMO_AGENT;
+            // facing +X, the side of the `sit-side` seat, which faces +Y; a
+            // little pitch, which the walk's end levels
+            w.agent.yaw = 0.0;
+            w.agent.pitch = 0.2;
+            for frame in [250, 300] {
+                for mut event in crate::camera::demo::sit_events("sit-side", frame) {
+                    match &mut event {
+                        aurora_net::NetEvent::ObjectUpdates { handle, .. } => w.main_region = Some(*handle),
+                        aurora_net::NetEvent::SitResponse { auto_pilot: a, .. } => *a = auto_pilot,
+                        _ => {}
+                    }
+                    w.apply(event);
+                }
+            }
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let behind = |cam: &Camera, w: &World| {
+                let seated = Scene::seated_agent_position(w, Instant::now()).expect("seated");
+                (seated - cam.position).truncate().normalize()
+            };
+            let expected = if auto_pilot { std::f32::consts::FRAC_PI_2 } else { 0.0 };
+            let facing = glam::Vec2::new(expected.cos(), expected.sin());
+            assert!(
+                behind(&cam, &w).dot(facing) > 0.99,
+                "autopilot {auto_pilot}: {:?}",
+                behind(&cam, &w)
+            );
+            assert!((w.agent.yaw - expected).abs() < 0.01, "autopilot {auto_pilot}: yaw {}", w.agent.yaw);
+            assert_eq!(w.agent.pitch == 0.0, auto_pilot, "autopilot {auto_pilot}: pitch {}", w.agent.pitch);
+            // Escape (LLAgentCamera::resetView) keeps the heading
+            cam.reset_view(&mut w.agent, &s, true, false, false, false);
+            settle(&mut cam, &mut w, &s);
+            assert!(behind(&cam, &w).dot(facing) > 0.99, "autopilot {auto_pilot} after Escape");
+        }
+    }
+
+    /// Sitting on another linkset while seated is a new sit (getOffObject,
+    /// then sitOnObject's setupSitCamera): the new seat starts from the
+    /// world heading the agent has then, the sit's facing when the answer
+    /// asked for the walk, not from the heading inside the old seat.
+    #[test]
+    fn another_seat_starts_from_the_heading_of_the_moment() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let s = CameraSettings::default();
+        for auto_pilot in [false, true] {
+            let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+            w.agent_id = crate::demo::DEMO_AGENT;
+            w.agent.yaw = 0.0;
+            let mut second = None;
+            let mut me = None;
+            for frame in [250, 300] {
+                for event in crate::camera::demo::sit_events("sit-side", frame) {
+                    if let aurora_net::NetEvent::ObjectUpdates { handle, objects } = &event {
+                        w.main_region = Some(*handle);
+                        if let Some(seat) = objects.iter().find(|o| o.local_id == 950) {
+                            // a second seat, half a turn round, a little away
+                            let mut o = seat.clone();
+                            o.local_id = 960;
+                            o.full_id = Uuid::from_u128(960);
+                            o.rotation = Quat::from_rotation_z(PI);
+                            o.position += Vec3::new(2.0, 0.0, 0.0);
+                            second = Some(aurora_net::NetEvent::ObjectUpdates {
+                                handle: *handle,
+                                objects: vec![o],
+                            });
+                        }
+                        if let Some(o) = objects.iter().find(|o| o.full_id == crate::demo::DEMO_AGENT) {
+                            let mut o = o.clone();
+                            o.parent_id = 960;
+                            me = Some(aurora_net::NetEvent::ObjectUpdates {
+                                handle: *handle,
+                                objects: vec![o],
+                            });
+                        }
+                    }
+                    w.apply(event);
+                }
+            }
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            assert!((w.agent.yaw - FRAC_PI_2).abs() < 0.01, "first seat: {}", w.agent.yaw);
+            w.apply(second.expect("second seat"));
+            w.apply(aurora_net::NetEvent::SitResponse {
+                object: Uuid::from_u128(960),
+                camera_eye: Vec3::ZERO,
+                camera_at: Vec3::ZERO,
+                force_mouselook: false,
+                auto_pilot,
+                sit_rotation: Quat::from_rotation_z(PI),
+            });
+            // frames on the old seat before the simulator moves us
+            settle(&mut cam, &mut w, &s);
+            w.apply(me.expect("seated update"));
+            settle(&mut cam, &mut w, &s);
+            let expected = if auto_pilot { PI } else { FRAC_PI_2 };
+            let facing = glam::Vec2::new(expected.cos(), expected.sin());
+            let yaw = glam::Vec2::new(w.agent.yaw.cos(), w.agent.yaw.sin());
+            assert!(yaw.dot(facing) > 0.999, "autopilot {auto_pilot}: yaw {}", w.agent.yaw);
+            let seated = Scene::seated_agent_position(&w, Instant::now()).expect("seated");
+            let behind = (seated - cam.position).truncate().normalize();
+            assert!(behind.dot(facing) > 0.99, "autopilot {auto_pilot}: {behind:?}");
+        }
+    }
+
+    /// process_avatar_sit_response walks to a known seat only, and not when
+    /// we already sit on that linkset: the heading stays, and a running walk
+    /// or selection turn is not replaced (`World::sit_walk`, which the app
+    /// reads to stop them).
+    #[test]
+    fn the_sit_facing_needs_a_known_seat_and_another_linkset() {
+        let mut w = world_at(Vec3::new(132.0, 126.0, 32.9));
+        w.agent_id = crate::demo::DEMO_AGENT;
+        w.agent.yaw = 0.0;
+        let answer = |object| aurora_net::NetEvent::SitResponse {
+            object,
+            camera_eye: Vec3::ZERO,
+            camera_at: Vec3::ZERO,
+            force_mouselook: false,
+            auto_pilot: true,
+            sit_rotation: Quat::from_rotation_z(2.0),
+        };
+        assert!(!w.sit_walk(Uuid::from_u128(0xdead), true), "an unknown seat");
+        w.apply(answer(Uuid::from_u128(0xdead)));
+        assert_eq!(w.agent.yaw, 0.0, "an unknown seat");
+        for frame in [250, 300] {
+            for event in crate::camera::demo::sit_events("sit-side", frame) {
+                if let aurora_net::NetEvent::ObjectUpdates { handle, .. } = &event {
+                    w.main_region = Some(*handle);
+                }
+                w.apply(event);
+            }
+        }
+        let seated = w.agent.yaw;
+        assert!(w.agent.seated);
+        assert!((seated - std::f32::consts::FRAC_PI_2).abs() < 0.01, "{seated}");
+        assert!(!w.sit_walk(Uuid::from_u128(951), true), "already sitting on that linkset");
+        assert!(!w.sit_walk(crate::demo::action_id(950), false), "no walk asked");
+        // the linked child of the same seat
+        w.apply(answer(Uuid::from_u128(951)));
+        assert_eq!(w.agent.yaw, seated, "already sitting on that linkset");
     }
 
     /// LLAgentCamera::updateCamera: seated in mouselook the view's up is the

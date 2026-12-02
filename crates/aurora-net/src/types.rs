@@ -1073,6 +1073,13 @@ pub enum NetEvent {
         experience: Uuid,
         message: aurora_llsd::Llsd,
     },
+    /// ExperienceQuery: the experiences asked for that the parcel does not
+    /// allow.
+    ExperiencesRefused {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// Any ExperienceEvent (LLExperienceLogDispatchHandler), for the log.
     ExperienceLog(ExperienceLogEvent),
     /// GroupExperiences: the experiences a group owns (empty on a failure).
@@ -1110,6 +1117,11 @@ pub enum NetEvent {
         camera_eye: Vec3,
         camera_at: Vec3,
         force_mouselook: bool,
+        /// The simulator asks for the autopilot walk to the seat; the
+        /// session sits us at once instead (AgentSit).
+        auto_pilot: bool,
+        /// SitRotation: where the walk would leave the avatar facing.
+        sit_rotation: glam::Quat,
     },
     /// CameraConstraint: plane (normal, distance) between our head and
     /// the camera, region coordinates.
@@ -1299,6 +1311,14 @@ pub enum NetEvent {
     FreezeAlert(crate::freeze::Alert),
     /// The parcel the agent stands on (main region).
     AgentParcel(Arc<ParcelInfo>),
+    /// An agent parcel notification was accepted, after its AgentParcel: the
+    /// agent entered `local_id`, or the simulator sent it again because its
+    /// settings changed (LLAgent::changeParcels). Not a selection or a hover
+    /// reply that refreshes the agent's parcel.
+    AgentParcelChanged {
+        handle: RegionHandle,
+        local_id: i32,
+    },
     /// A pushed spatial voice change; other local parcel state stays intact.
     ParcelVoiceInfo {
         handle: RegionHandle,
@@ -1683,7 +1703,8 @@ pub struct AttachRequest {
 
 /// What the simulator sends of its region (LLViewerRegion::setInterestListMode,
 /// indra/newview/llviewerregion.cpp, originally LGPL 2.1): the camera's
-/// view by default, everything while the 360° photo or Area Search is open.
+/// view by default, everything while the 360° photo or Area Search is open,
+/// or while avatars left without what they wear are completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InterestListMode {
     #[default]
@@ -1961,6 +1982,10 @@ pub enum NetCommand {
     /// to the agent's region when its capabilities arrive while the mode is
     /// not the default (the 360° photo, Area Search).
     SetInterestListMode(InterestListMode),
+    /// The regions in the 360 mode whatever `SetInterestListMode` says, the
+    /// previous ones put back: those with avatars left without what they
+    /// wear. One whose capabilities have not come is told when they do.
+    SetInterestListRegions(Vec<RegionHandle>),
     /// Controls that changed enough to be sent now (`NetClient::set_controls`).
     /// Every change of the control flags comes through here, in order: a
     /// key tapped between two ticks of the session is not lost.
@@ -2092,6 +2117,14 @@ pub enum NetCommand {
     },
     /// IsExperienceAdmin, answered by NetEvent::ExperienceAdmin.
     ExperienceAdmin(Uuid),
+    /// ExperienceQuery: whether these experiences may act on a parcel of
+    /// the agent's region, answered by NetEvent::ExperiencesRefused (nothing
+    /// comes back when none is refused or the query failed).
+    ExperienceQuery {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// UpdateExperience: the package `update_body` built, answered by
     /// NetEvent::ExperienceUpdated.
     UpdateExperience {

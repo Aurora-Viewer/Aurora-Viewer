@@ -2207,6 +2207,7 @@ pub(crate) struct Targets {
     /// binding 31 (common.wgsl `sun_glass`).
     pub glass: wgpu::TextureView,
     pub reflect: Option<ReflectTargets>,
+    pub layer: LayerTargets,
     pub gi: Option<GiTargets>,
     pub lights: Option<LightTargets>,
 }
@@ -2283,6 +2284,7 @@ struct LightsU {
     tuning: [f32; 4],
     /// x: the most frames the history averages, 0 for the shader's own
     /// (`history_cap`)
+    sun: [f32; 4],
     history: [f32; 4],
 }
 
@@ -2311,6 +2313,8 @@ const LIGHTS_HISTORY: f32 = 12.0;
 struct Lights {
     /// The point lights' shadows are traced (`AURORA_RT_LIGHTS`).
     points: bool,
+    layer_layout: wgpu::BindGroupLayout,
+    layer: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
     reuse_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
@@ -2336,6 +2340,14 @@ struct Lights {
     frame: u32,
 }
 
+/// The nearest fading receiver, independent of the opaque background.
+pub(crate) struct LayerTargets {
+    size: (u32, u32),
+    pub surface: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
+    pub direct: wgpu::TextureView,
+}
+
 /// The traced indirect light's history, at half resolution (two of each:
 /// one read while the other is written), and its full resolution result.
 pub(crate) struct GiTargets {
@@ -2359,6 +2371,8 @@ pub(crate) struct GiTargets {
     /// `cs_gi_sky`), upsampled into the result's alpha; in g how open each
     /// place is, which the shading reads (common.wgsl `screen_open`).
     pub sky: wgpu::TextureView,
+    /// Layer distance, primary openness, layer sky visibility and openness.
+    pub shading_sky: wgpu::TextureView,
     /// How open the places the reflection passes are drawn from are, 2 x 1
     /// (rt_gi.wgsl `gi_points`), read by those passes (common.wgsl
     /// `reflection_open`).
@@ -2367,6 +2381,13 @@ pub(crate) struct GiTargets {
 }
 
 const GI_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub(crate) struct GiReceivers<'a> {
+    pub depth: &'a wgpu::TextureView,
+    pub opaque_depth: &'a wgpu::TextureView,
+    pub motion: Option<&'a wgpu::TextureView>,
+    pub layer: Option<&'a wgpu::TextureView>,
+    pub black: &'a wgpu::TextureView,
+}
 /// A pick's hit (rt_gi.wgsl `Pick`): a place in the world, and a whole
 /// number (`pack_tail`), which 16 bits a channel would not hold.
 const GI_HIT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -2973,7 +2994,7 @@ impl RtShadows {
         let cull = Override::from_env().cull;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
-            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
         let scene_entries: Vec<wgpu::BindGroupLayoutEntry> = (0..10).map(|b| storage_entry(b, true)).collect();
         let scene_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3542,6 +3563,7 @@ pub(crate) fn source(parts: &[&str]) -> String {
     src
 }
 
+const RT_SUN: &str = include_str!("shaders/rt_sun_ray.wgsl");
 const RT_VIEW: &str = include_str!("shaders/rt_view.wgsl");
 pub(crate) const RT_LIGHT: &str = include_str!("shaders/rt_light.wgsl");
 const RT_HISTORY: &str = include_str!("shaders/rt_history.wgsl");
@@ -3628,9 +3650,42 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
+        let step = gi_grid_step(gi_step);
+        let half = (size.0.div_ceil(step), size.1.div_ceil(step));
+        let layer = LayerTargets {
+            size: half,
+            surface: crate::renderer::make_view(
+                device,
+                "rt alpha surface",
+                half.0,
+                half.1,
+                GI_FORMAT,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            .1,
+            depth: crate::renderer::make_view(
+                device,
+                "rt alpha depth",
+                half.0,
+                half.1,
+                wgpu::TextureFormat::Depth32Float,
+                1,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
+            .1,
+            direct: crate::renderer::make_view(
+                device,
+                "rt alpha direct light",
+                half.0,
+                half.1,
+                MID_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+            .1,
+        };
         let gi = options.indirect.then(|| {
-            let step = gi_grid_step(gi_step);
-            let half = (size.0.div_ceil(step), size.1.div_ceil(step));
             let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = |label: &'static str, (width, height): (u32, u32), format: wgpu::TextureFormat| {
                 device
@@ -3666,6 +3721,7 @@ impl Targets {
                 ],
                 pick_light: [view("rt gi pick light", half, GI_FORMAT), view("rt gi pick light", half, GI_FORMAT)],
                 sky: view("rt gi sky", half, GI_FORMAT),
+                shading_sky: view("rt gi surface lighting", (half.0, 2 * half.1), GI_FORMAT),
                 points: view("rt gi points", (2, 1), GI_FORMAT),
                 result: view("rt gi", size, GI_FORMAT),
             }
@@ -3717,6 +3773,7 @@ impl Targets {
             result,
             glass,
             reflect,
+            layer,
             gi,
             lights,
         })
@@ -3762,6 +3819,14 @@ impl Round {
     /// which is since the view's last frame, is not read.
     fn still(self) -> bool {
         matches!(self, Round::Still(_))
+    }
+
+    fn normal_mode(self, present: bool) -> f32 {
+        match (present, self.still()) {
+            (false, _) => 0.0,
+            (true, false) => 1.0,
+            (true, true) => 2.0,
+        }
     }
 }
 
@@ -5036,6 +5101,7 @@ impl Gi {
                 storage_texture_entry(17, GI_FORMAT),
                 storage_entry(20, true),
                 texture_entry(21, wgpu::TextureSampleType::Depth),
+                texture_entry(25, unfiltered),
             ]),
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5054,6 +5120,7 @@ impl Gi {
                 texture_entry(18, unfiltered),
                 texture_entry(19, unfiltered),
                 storage_entry(20, true),
+                texture_entry(25, unfiltered),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5074,9 +5141,13 @@ impl Gi {
                 texture_entry(1, wgpu::TextureSampleType::Depth),
                 tlas_entry(4),
                 tlas_entry(5),
+                texture_entry(9, unfiltered),
                 texture_entry(10, unfiltered),
+                texture_entry(12, unfiltered),
                 storage_texture_entry(21, GI_FORMAT),
                 storage_texture_entry(23, GI_FORMAT),
+                texture_entry(25, unfiltered),
+                storage_texture_entry(26, GI_FORMAT),
             ]),
         });
         let pipeline = |label: &'static str, layouts: &[Option<&wgpu::BindGroupLayout>], entry: &'static str| {
@@ -5200,7 +5271,17 @@ impl Lights {
     ) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
-            source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]).into()),
+            source: wgpu::ShaderSource::Wgsl(
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ])
+                .into(),
+            ),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let lights_entry = storage_entry(2, true);
@@ -5216,6 +5297,18 @@ impl Lights {
                 texture_entry(12, unfiltered),
                 texture_entry(13, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
+            ],
+        });
+        let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt translucent direct light"),
+            entries: &[
+                uniform_entry::<LightsU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                lights_entry,
+                tlas_entry(5),
+                tlas_entry(6),
+                texture_entry(27, unfiltered),
+                storage_texture_entry(28, MID_FORMAT),
             ],
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5275,6 +5368,11 @@ impl Lights {
             "cs_lights",
         );
         // (the reuse traces nothing: no scene, rt_lights.wgsl)
+        let layer = pipeline(
+            "rt translucent direct light",
+            &[Some(&layer_layout), Some(scene_layout), Some(textures)],
+            "cs_layer_direct",
+        );
         let reuse = pipeline("rt lights reuse", &[Some(&reuse_layout)], "cs_lights_reuse");
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -5285,6 +5383,8 @@ impl Lights {
         });
         Lights {
             points,
+            layer,
+            layer_layout,
             trace_layout,
             reuse_layout,
             filter_layout,
@@ -5526,6 +5626,8 @@ impl RtShadows {
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
         depth: &wgpu::TextureView,
+        layer_drawn: bool,
+        legacy_ao: u8,
         motion: Option<&wgpu::TextureView>,
         black: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
@@ -5582,11 +5684,7 @@ impl RtShadows {
         let (read, write) = (l.last, 1 - l.last);
         let valid = round.history(l.history_for == Some(t.serial));
         // (2: the motion beside the prepass's normals is not read, rt_history.wgsl)
-        let normals = match (mesh_normals, round.still()) {
-            (false, _) => 0.0,
-            (true, false) => 1.0,
-            (true, true) => 2.0,
-        };
+        let normals = round.normal_mode(mesh_normals);
         let tinted = l.points && lt.tinted;
         let traced = &point_lights[..point_lights.len().min(if l.points { traced_count(tuning) } else { 0 })];
         let changed = l
@@ -5624,7 +5722,8 @@ impl RtShadows {
                 let q = LampQuality::of(tuning);
                 [tuning.lamp_softness.max(0.0), q.candidates as f32, q.reuse as f32, 0.0]
             },
-            history: [history_cap(), 0.0, 0.0, 0.0],
+            sun: self.sun.light,
+            history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
         put(device, queue, encoder, &l.buffer, bytemuck::bytes_of(&u), round);
         let timer = l.timer.as_ref().filter(|_| round.first());
@@ -5632,6 +5731,39 @@ impl RtShadows {
             binding: 0,
             resource: l.buffer.as_entire_binding(),
         };
+        if layer_drawn && round.first() {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt translucent direct light"),
+                layout: &l.layer_layout,
+                entries: &[
+                    uniform.clone(),
+                    view(1, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                    },
+                    view(27, &t.layer.surface),
+                    view(28, &t.layer.direct),
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt translucent direct light"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.layer);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), t.layer.size.1.div_ceil(8), 1);
+        }
         let trace_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights trace"),
             layout: &l.trace_layout,
@@ -5857,8 +5989,7 @@ impl RtShadows {
         light: &TraceLight,
         point_lights: &[crate::types::PointLight],
         intensity: f32,
-        depth: &wgpu::TextureView,
-        motion: &wgpu::TextureView,
+        receivers: GiReceivers<'_>,
         scene_copy: &wgpu::TextureView,
         scene: &crate::packet::SceneGpu,
         round: Round,
@@ -5866,6 +5997,9 @@ impl RtShadows {
     ) {
         let scene_group = self.scene_group(device, scene);
         let lamps_shadowed = self.traces_lights();
+        let receiver_depth = receivers.depth;
+        let opaque_depth = receivers.opaque_depth;
+        let motion = receivers.motion.unwrap_or(receivers.black);
         let (Some(g), Some(tlas), Some(gt)) = (self.gi.as_mut(), self.tlas.as_ref(), t.gi.as_ref()) else {
             return;
         };
@@ -5932,7 +6066,7 @@ impl RtShadows {
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
             // (2: the prepass's motion is not read, rt_history.wgsl)
-            camera: light.camera.extend(if round.still() { 2.0 } else { 1.0 }).to_array(),
+            camera: light.camera.extend(round.normal_mode(receivers.motion.is_some())).to_array(),
             prev_camera: g.prev_camera.extend(1.0).to_array(),
             lit: light.lit(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -5958,7 +6092,7 @@ impl RtShadows {
                 self.lamps_count as f32,
                 if lamps_shadowed { 1.0 } else { 0.0 },
                 if self.lamps_moved { 1.0 } else { 0.0 },
-                0.0,
+                if receivers.layer.is_some() { 1.0 } else { 0.0 },
             ],
             scene_clip_from_world: screen_clip.to_cols_array_2d(),
             scene_world_from_clip: screen_clip.inverse().to_cols_array_2d(),
@@ -6015,12 +6149,13 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(3, &gt.guide[read]),
                 levels[0].clone(),
                 levels[1].clone(),
                 view(8, screen),
-                view(21, screen_depth.unwrap_or(depth)),
+                view(21, screen_depth.unwrap_or(opaque_depth)),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
                 view(12, motion),
                 view(14, &gt.pick_hit[read]),
                 view(15, &gt.pick_light[read]),
@@ -6043,7 +6178,7 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(2, &gt.color[read]),
                 view(3, &gt.guide[read]),
                 levels[0].clone(),
@@ -6054,6 +6189,7 @@ impl RtShadows {
                 view(13, &gt.fed),
                 view(18, &gt.pick_hit[write]),
                 view(19, &gt.pick_light[write]),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
                 wgpu::BindGroupEntry {
                     binding: 20,
                     resource: self.lamps.as_entire_binding(),
@@ -6110,7 +6246,7 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 view(9, denoised),
                 view(10, &gt.guide[write]),
                 view(11, &gt.result),
@@ -6125,12 +6261,16 @@ impl RtShadows {
                     binding: 0,
                     resource: g.buffer.as_entire_binding(),
                 },
-                view(1, depth),
+                view(1, receiver_depth),
                 levels[0].clone(),
                 levels[1].clone(),
+                view(9, denoised),
                 view(10, &gt.guide[write]),
+                view(12, motion),
                 view(21, &gt.sky),
                 view(23, &gt.points),
+                view(25, receivers.layer.unwrap_or(receivers.black)),
+                view(26, &gt.shading_sky),
             ]
             .into_iter()
             .chain(counters)
@@ -6734,11 +6874,18 @@ mod tests {
             shader_int8: false,
         };
         for (name, src) in [
-            ("rt_shadows", source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")])),
+            ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
             ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
             (
                 "rt_lights",
-                source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]),
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ]),
             ),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
@@ -6797,7 +6944,7 @@ mod tests {
     /// whole source.
     fn rt_sources() -> Vec<(&'static str, String)> {
         vec![
-            ("rt_shadows", source(&[RT_VIEW, include_str!("shaders/rt_shadows.wgsl")])),
+            ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
             ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
@@ -6808,7 +6955,14 @@ mod tests {
             ("rt_denoise", include_str!("shaders/rt_denoise.wgsl").to_owned()),
             (
                 "rt_lights",
-                source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, include_str!("shaders/rt_lights.wgsl")]),
+                source(&[
+                    RT_VIEW,
+                    RT_LIGHT,
+                    RT_HISTORY,
+                    RT_SUN,
+                    include_str!("shaders/ssao_kernel.wgsl"),
+                    include_str!("shaders/rt_lights.wgsl"),
+                ]),
             ),
         ]
     }

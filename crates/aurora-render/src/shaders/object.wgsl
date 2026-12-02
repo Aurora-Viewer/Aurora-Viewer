@@ -318,7 +318,7 @@ fn prev_placed_model(rec: DrawRecord, in: VsIn, eye: vec3<f32>) -> mat4x4<f32> {
 fn motion_clips(rec: DrawRecord, in: VsIn, ep: vec4<f32>) -> mat2x4<f32> {
     let prev = prev_placed_model(rec, in, frame.eye.xyz) * vec4<f32>(vertex_position(rec, in), 1.0);
     // both on this frame's curved planet: its centre moves with the camera,
-    // which changes the drop by d·Δ/R (a camera moving a metre a frame: a
+    // which changes the drop by dÂ·Î”/R (a camera moving a metre a frame: a
     // fifth of a millimetre at 1 km on the Earth), no motion to show
     return mat2x4<f32>(frame.motion_vp * curve_eye(ep), frame.motion_prev_vp * curve_eye(prev));
 }
@@ -869,6 +869,35 @@ fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) ->
 // SCREEN_BLEND_ALPHA); 1/255 for the rigged fringes of
 // `RiggedBlendDepth::Layers` (#1300), the Legacy Viewer's MINIMUM_ALPHA.
 override DEPTH_CONTACT_ALPHA: f32 = 0.5;
+override TRACE_RECEIVER_PASS: bool = false;
+
+// Tinted glass and uniformly translucent textures keep their usual
+// receiver. At a texel close to the mean, another part of the image can
+// distinguish a real alpha gradient from a constant texture.
+fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
+    // A single solid strand must not promote an entire fur shell to the depth
+    // used for AO and direct shadows. Colour blending still uses the original
+    // texel alpha. A decal on skin can still receive the skin's AO via its depth.
+    let fiber_guide = (rec.flags.x & FLAG_SKINNED) != 0u &&
+        (frame.misc.x > 0.5 || (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u);
+    let traced_fade = (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u &&
+        alpha >= SCREEN_BLEND_ALPHA - 0.01 && alpha < 1.0 && rec.base_color.a >= 254.5 / 255.0;
+    if (alpha < 0.5 || (!fiber_guide && !traced_fade)) { return alpha; }
+    let texture_mean = sample_tex_level(rec.tex.x, uv, 32.0).a;
+    if (fiber_guide && texture_mean < SCREEN_SOLID_ALPHA) {
+        return fiber_guide_coverage(alpha, texture_mean);
+    }
+    if (!traced_fade) { return alpha; }
+    let mean = texture_mean * rec.base_color.a;
+    if (mean < SCREEN_SOLID_ALPHA) { return alpha; }
+    var variation = abs(alpha - mean);
+    if (variation <= 1.0 / 255.0) {
+        let middle = sample_tex_level(rec.tex.x, vec2<f32>(0.5), 0.0).a * rec.base_color.a;
+        let local = sample_tex_level(rec.tex.x, uv, max(texture_last_level(rec.tex.x) - 2.0, 0.0)).a * rec.base_color.a;
+        variation = max(abs(middle - mean), abs(local - mean));
+    }
+    return traced_fade_coverage(alpha, mean, variation);
+}
 
 // The blended faces' side of the water (waterClip, deferredUtil.glsl): 1
 // keeps the camera's side (drawn after the water), 2 the other side (drawn
@@ -908,7 +937,8 @@ fn depth_contact(record: u32, uv: vec2<f32>, world_pos: vec3<f32>) -> f32 {
     }
     portal_clip(rec, world_pos);
     water_clip(world_pos);
-    let alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;
+    var alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;
+    if (TRACE_RECEIVER_PASS) { alpha = receiver_coverage(rec, uv, alpha); }
     if (alpha < DEPTH_CONTACT_ALPHA) {
         discard;
     }
@@ -927,6 +957,35 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
+}
+
+// The nearest fading surface that needs its own probe lighting. This
+// target has its own depth test; the opaque background keeps its lighting.
+@fragment
+fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    if ((!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) ||
+            (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PORTAL_EFFECT)) != 0u) { discard; }
+    portal_clip(rec, in.world_pos);
+    let face = cross(dpdy(in.world_pos), dpdx(in.world_pos));
+    let raw = sample_tex(rec.tex.x, in.uv).a * rec.base_color.a;
+    if (raw < 0.004 || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && raw < rec.params.w)) { discard; }
+    let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
+    if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
+    let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
+    let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+    if (!fiber) {
+        if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
+        let alpha = receiver_coverage(rec, in.uv, raw);
+        if (alpha >= SCREEN_SOLID_ALPHA || room_mask_share(alpha, texture_mean * rec.base_color.a, 0.0) >= 1.0) { discard; }
+    }
+    let n = normalize(select(-in.normal, in.normal, front));
+    // The GI uses the smooth normal. The visibility rays start off the
+    // actual triangle, including on the back of a double-sided face.
+    var flat = n;
+    if (dot(face, face) > 0.0) { flat = normalize(select(-face, face, dot(n, face) >= 0.0)); }
+    let bits = vec2<u32>(round(oct_encode(flat) * 31.0));
+    return vec4<f32>(oct_encode(n), distance(in.world_pos, frame.camera_pos.xyz), select(-1.0, 1.0, raw >= SCREEN_BLEND_ALPHA) * (1.0 + f32(bits.x | (bits.y << 5u) | select(0u, 1024u, fiber))));
 }
 
 // What a blended face opaque to the eye adds to the encoded normal's y in
@@ -990,7 +1049,8 @@ fn fs_depth_occlusion(in: VsOut, @builtin(front_facing) front: bool) -> @builtin
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let alpha = depth_contact(in.record, in.uv, in.world_pos);
     // (common.wgsl `solid_depth`, of the size of the depth written here)
-    return risen_depth(in.clip, textureLoad(solid_depth, vec2<i32>(in.clip.xy), 0), alpha);
+    let coverage = receiver_coverage(records[in.record], in.uv, alpha);
+    return risen_depth(in.clip, textureLoad(solid_depth, vec2<i32>(in.clip.xy), 0), coverage);
 }
 
 // Depth of the rigged blended faces nearly opaque, before any of their
@@ -1738,9 +1798,21 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // line.
     screen_share = 1.0;
     contact_share = 1.0;
+    contact_glass = 1.0;
+    traced_room_share = 1.0;
+    screen_gi_weight = 1.0;
+    layer_sky = vec2<f32>(1.0);
+    layer_bounce = vec3<f32>(0.0);
+    has_layer_direct = false;
+    layer_ao = 1.0;
+    layer_lamps = vec3<f32>(1.0);
+    layer_sun = vec4<f32>(1.0);
+    fiber_direct = false;
+    layer_confidence = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame.light_mode.z & BLEND_SCREEN_DEPTH) != 0u;
-        let share = blend_screen_share(m.color.a);
+        let coverage = receiver_coverage(rec, in.uv, m.color.a);
+        let share = blend_screen_share(coverage);
         let screen = frame.misc.x > 0.5;
         let contact = frame.contact.x > 0.5 && frame.contact.y > 0.5;
         var on = 0.0;
@@ -1751,7 +1823,29 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         contact_share = max(select(0.0, share, frame.contact.y > 0.5), select(0.0, on, contact));
         // the depth holds the texel from SCREEN_BLEND_ALPHA: under it, the
         // traced surface is what the layer lies on
-        contact_glass = in_depth && share > 0.0;
+        contact_glass = select(0.0, share, in_depth);
+        if (!in_reflection_pass() && (rec.flags.x & FLAG_SKINNED) != 0u && (frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u) {
+            let mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
+            if ((frame.light_mode.w & TRACED_INDIRECT) != 0u) { screen_gi_weight = blend_screen_share(mean); }
+            fiber_direct = mean < SCREEN_SOLID_ALPHA && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u;
+            if (fiber_direct) {
+                read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+            }
+        }
+        if (!fiber_direct && in_depth && screen_share < 1.0 && rec.base_color.a > SCREEN_BLEND_ALPHA && !in_reflection_pass() &&
+                ((frame.light_mode.w & (TRACED_INDIRECT | TRACED_BLEND_DEPTH)) != 0u || (frame.light_mode.z & LOCAL_TRACED) != 0u)) {
+            // The last mip gives the face's typical coverage, independent
+            // of zoom. A tinted or uniformly translucent pane keeps the
+            // room's light. A fading texel of solid fur gets its own light.
+            let mean_alpha = sample_tex_level(rec.tex.x, in.uv, 32.0).a * rec.base_color.a;
+            traced_room_share = room_mask_share(coverage, mean_alpha, screen_share);
+            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_BLEND_DEPTH) != 0u) {
+                read_layer_direct(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+            }
+            if (traced_room_share < 1.0 && (frame.light_mode.w & TRACED_INDIRECT) != 0u) {
+                layer_sky = sky_at_layer(in.clip.xy, distance(in.world_pos, frame.camera_pos.xyz));
+            }
+        }
     }
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.

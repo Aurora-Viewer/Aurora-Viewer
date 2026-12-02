@@ -15246,7 +15246,6 @@ ui-appearance-folders-empty = Пустая папка
 ui-appearance-folders-save-in = Сохранить в
 world-outfit-folders-cannot-move-here = Переместить в эту папку нельзя.
 world-outfit-folders-already-there = Уже находится в этой папке.
-world-outfit-folders-too-deep = Допустимо не более четырёх уровней вложенности папок комплектов.
 world-outfit-paste-cannot-be-used-in-outfits = Некоторые из выбранных предметов нельзя включать в комплекты.
 world-outfit-paste-already-in-outfit = Уже в этом комплекте.
 world-outfit-paste-already-worn = Уже надето.

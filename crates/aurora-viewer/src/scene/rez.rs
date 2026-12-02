@@ -29,8 +29,11 @@
 //!
 //! Avatars: the grid replaces the loading cloud (`loading.rs`) while an
 //! avatar's appearance and what it wears load, then one line goes over it
-//! and what it wears, from its feet. After `AVATAR_GRID_LIMIT` it shows
-//! anyway, never as a cloud again. Ours gets the line when the loading or
+//! and what it wears, from its feet. One that was out of view is followed as
+//! long as it is a cloud, and gets its grid when it comes into view. After
+//! `AVATAR_GRID_LIMIT` ours, and one `loading.rs` is done with, shows
+//! anyway, never as a cloud again; another keeps its grid until loaded (the
+//! limit showed crowds undressed). Ours gets the line when the loading or
 //! teleport screen lifts. An avatar already shown never goes back to the
 //! grid: when its appearance changes (its bakes, or several worn items at
 //! once) it stays as it is (a new bake waits behind the last good one,
@@ -116,7 +119,7 @@ const WORN_AFTER: Duration = Duration::from_secs(4);
 const OUTFIT_ITEMS: usize = 3;
 const OUTFIT_WINDOW: Duration = Duration::from_millis(1500);
 /// Still loading after this long: revealed anyway. An avatar out of view
-/// that long is forgotten (its cloud stays, as before).
+/// that long is forgotten, once it is not a cloud.
 const OBJECT_LIMIT: Duration = Duration::from_secs(8);
 const AVATAR_GRID_LIMIT: Duration = Duration::from_secs(20);
 const AVATAR_LIMIT: Duration = Duration::from_secs(30);
@@ -350,6 +353,20 @@ enum Step {
     Fade,
     /// Shown as before (and forgotten).
     Drop,
+}
+
+/// Since when a unit waits and since when its grid has been there, for
+/// their time limits: they do not count for an avatar still `loading`
+/// (loading.rs, which has its own).
+fn times(phase: Phase, loading: bool, since: Instant, now: Instant) -> (Duration, Duration) {
+    if loading {
+        return (Duration::ZERO, Duration::ZERO);
+    }
+    let in_phase = match phase {
+        Phase::Hologram(t) => now.duration_since(t),
+        _ => Duration::ZERO,
+    };
+    (now.duration_since(since), in_phase)
 }
 
 /// The decision for a unit not sweeping yet. `outfit`: an avatar already
@@ -969,11 +986,9 @@ impl Scene {
             self.members_loaded(&u.members)
         };
         let (near, _) = self.rez_visible(f.view, root);
-        let age = f.now.duration_since(u.since.max(f.watching_since));
-        let in_phase = match u.phase {
-            Phase::Hologram(t) => f.now.duration_since(t),
-            _ => Duration::ZERO,
-        };
+        // (ours: the grid's limit, as before)
+        let loading = u.avatar && u.id != f.world.agent_id && self.hide_loading && self.loading.indices.contains(&root);
+        let (age, in_phase) = times(u.phase, loading && !u.outfit, u.since.max(f.watching_since), f.now);
         let mut step = next_step(u.phase, u.avatar, u.outfit, u.rezzed, loaded, near, f.watching, age, in_phase);
         let quick = step == Step::Quick;
         if quick {
@@ -1672,6 +1687,19 @@ mod tests {
         // still loading at the grid's limit: shown anyway
         let long = AVATAR_GRID_LIMIT;
         assert_eq!(next_step(h, true, false, false, false, true, true, long, long), Step::Sweep);
+        // what it wears still coming: not undressed, whatever the limit,
+        // and followed out of view until it can be drawn
+        let t0 = Instant::now();
+        let late = t0 + AVATAR_LIMIT * 5;
+        for (loading, grid, unseen) in [(false, Step::Sweep, Step::Drop), (true, Step::Stay, Step::Stay)] {
+            let step = |phase, near| {
+                let (age, in_phase) = times(phase, loading, t0, late);
+                next_step(phase, true, false, false, false, near, true, age, in_phase)
+            };
+            assert_eq!(step(Phase::Hologram(t0), true), grid);
+            assert_eq!(step(w, false), unseen);
+            assert_eq!(step(w, true), Step::Hologram, "in view at last");
+        }
     }
 
     #[test]

@@ -1672,6 +1672,8 @@ pub struct RenderSettings {
     pub dlss_model: DlssModel,
     /// The model Ray Reconstruction draws with, when it draws.
     pub dlss_rr_model: DlssRrModel,
+    /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
+    pub fsr_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -1788,6 +1790,7 @@ impl Default for RenderSettings {
             dlss_reflex: DlssReflex::Off,
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
+            fsr_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
