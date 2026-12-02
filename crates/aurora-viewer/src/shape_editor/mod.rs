@@ -337,6 +337,7 @@ impl State {
             item: Box::new(current.clone()),
             data,
             copy_name,
+            rename: None,
         })
     }
 
