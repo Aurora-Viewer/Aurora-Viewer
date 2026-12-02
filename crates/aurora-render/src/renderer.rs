@@ -11601,11 +11601,11 @@ impl Backend {
         // (a sub-frame before its shutter's last carries no film frame:
         // only the last is read back, shutter.rs)
         self.film_reads.begin(match wanted {
-            Some(Capture::Film(tag, _, shutter)) if shutter.is_none_or(|s| s.last()) => Some(tag),
+            Some(Capture::Film(tag, _, shutter, _)) if shutter.is_none_or(|s| s.last()) => Some(tag),
             _ => None,
         });
         self.shutter_now = match wanted {
-            Some(Capture::Film(_, Some(_), Some(shutter))) => Some(shutter),
+            Some(Capture::Film(_, Some(_), Some(shutter), _)) => Some(shutter),
             _ => None,
         };
         self.motion_cut |= motion_cut;
@@ -11670,7 +11670,7 @@ impl Backend {
         self.capturing = cube_face
             || params.photo_job
             || params.photo_context != crate::types::PhotoContext::None
-            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
+            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _, _)) if s.width > 0 && s.height > 0);
         let held = self.capturing || self.snapshot_window.is_some();
         self.rr_latched = (held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
         if settings != self.settings || self.pipeline_build.is_some() || self.rr_compiled != self.rr_here(&settings) {
@@ -11702,7 +11702,7 @@ impl Backend {
             self.rebuild_targets();
         }
         let snapshot = match wanted {
-            Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0 => Some(s),
+            Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _, _)) if s.width > 0 && s.height > 0 => Some(s),
             _ => None,
         };
         if let Some(s) = snapshot {
@@ -17231,14 +17231,17 @@ impl Backend {
         if wanted == Some(Capture::Scene) {
             let source = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
             capture = self.encode_capture(&mut encoder, source, false);
-        } else if matches!(wanted, Some(Capture::Film(_, None, _))) && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
+        } else if let Some(Capture::Film(_, None, _, film_target)) = wanted
+            && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
+        {
             // a live film's frame: the same view, read back without a wait
             let source = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
             let bgra = matches!(
                 source.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, source, bgra, f.cutout);
+            self.film_reads
+                .encode(&self.device, &self.queue, &mut encoder, source, bgra, f.cutout, film_target);
         }
         // the Director's keyframe thumbnail: the same view, read back later
         if let Some(tag) = thumbnail
@@ -17415,7 +17418,8 @@ impl Backend {
                     texture.format(),
                     wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
                 );
-                self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+                self.film_reads
+                    .encode(&self.device, &self.queue, &mut encoder, texture, bgra, f.cutout, None);
             }
         } else if snapshot.is_some() && self.film_reads.carried() {
             // an offline render's frame, drawn at its size: read back
@@ -17425,7 +17429,8 @@ impl Backend {
                 texture.format(),
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             );
-            self.film_reads.encode(&self.device, &mut encoder, texture, bgra, f.cutout);
+            self.film_reads
+                .encode(&self.device, &self.queue, &mut encoder, texture, bgra, f.cutout, None);
         } else if snapshot.is_some() {
             capture = self.encode_capture(&mut encoder, surface_tex.texture(), true);
         }
@@ -17843,20 +17848,16 @@ impl Backend {
             self.config.format,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
         );
-        // (a cut-out photo keeps its coverage, cutout.rs)
-        let opaque = if cutout { 0 } else { 255 };
-        let mut out = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h {
-            let r = &view[(y * row) as usize..(y * row + w * 4) as usize];
-            for px in r.as_chunks::<4>().0 {
-                let a = px[3] | opaque;
-                if bgra {
-                    out.extend_from_slice(&[px[2], px[1], px[0], a]);
-                } else {
-                    out.extend_from_slice(&[px[0], px[1], px[2], a]);
-                }
-            }
-        }
+        // Reuse the contiguous-memcpy + in-place swizzle decoder from film_readback
+        // so 4K/8K snapshots avoid slow byte-by-byte reads from mapped GPU memory.
+        let layout = crate::film_readback::Layout {
+            width: w,
+            height: h,
+            row,
+            bgra,
+            cutout,
+        };
+        let out = crate::film_readback::decode(&view, layout)?;
         Some((w, h, out))
     }
 

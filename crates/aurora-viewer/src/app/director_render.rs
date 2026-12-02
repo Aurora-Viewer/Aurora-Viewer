@@ -171,6 +171,7 @@ impl App {
             size: Some(job.size),
             huds: job.huds,
             shutter,
+            target: None,
         });
         self.snapshots.capturing = Some(SnapshotSpec {
             width,
@@ -319,6 +320,7 @@ impl App {
             size: None,
             huds,
             shutter: None,
+            target: None,
         });
         films.live_asked = Some((tag, Instant::now()));
         self.director.record_pending = true;

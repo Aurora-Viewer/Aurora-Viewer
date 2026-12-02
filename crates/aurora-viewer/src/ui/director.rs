@@ -189,7 +189,7 @@ pub struct Record<'a> {
     /// while it is looked for.
     pub ffmpeg: Option<Option<&'a std::path::Path>>,
     /// The formats that ffmpeg writes, in the order of `recorder::Format::ALL`.
-    pub formats: [bool; 5],
+    pub formats: [bool; recorder::Format::ALL.len()],
     /// Seconds of film so far, while one is recorded.
     pub recording: Option<f64>,
     /// The encoder is finishing the last film's file.
@@ -762,6 +762,7 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
 pub(super) fn film_format(format: recorder::Format) -> &'static str {
     match format {
         recorder::Format::Mp4 => aurora_i18n::tr!("director-record-format-mp4"),
+        recorder::Format::Hevc => aurora_i18n::tr!("director-record-format-hevc"),
         recorder::Format::ProRes => aurora_i18n::tr!("director-record-format-prores"),
         recorder::Format::ProResAlpha => aurora_i18n::tr!("director-record-format-prores-alpha"),
         recorder::Format::Webm => aurora_i18n::tr!("director-record-format-webm"),

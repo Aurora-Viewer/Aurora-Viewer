@@ -23,6 +23,7 @@ mod presets;
 pub use controls::{CamMode, Pad, roll_text};
 pub use isolate::{Isolate, IsolateRow};
 pub use presets::{Preset, PresetForm, anchor_icon};
+
 #[cfg(test)]
 mod message_tests;
 
@@ -123,6 +124,9 @@ pub struct Viewfinder {
     pulse: Option<f64>,
     /// The newest photo of the reel, as of last frame.
     newest: Option<u64>,
+    /// Press-and-hold timing for the Video shutter button.
+    video_hold_started: Option<std::time::Instant>,
+    video_hold_active: bool,
 }
 
 /// What the app gives the viewfinder each frame.
@@ -570,12 +574,33 @@ impl Viewfinder {
         // the photo's proportions: the rest darkened, a fine frame, the guide
         let ratio = f.photo.0 as f32 / f.photo.1.max(1) as f32;
         // (a 360° picture has no frame: the whole view is taken)
-        let frame = if panel.pano { screen } else { panel::fit(screen, ratio) };
+        // Smoothly animate the viewfinder mask ratio so switching between
+        // landscape and 9:16 portrait glides like a phone / VRChat camera.
+        let shown_ratio = if panel.pano {
+            screen.width() / screen.height().max(1.0)
+        } else {
+            ctx.animate_value_with_time(Id::unique("vf_frame_ratio"), ratio, if f.still { 0.0 } else { 0.22 })
+        };
+        let frame = if panel.pano {
+            screen
+        } else {
+            panel::fit(screen, shown_ratio.max(0.1))
+        };
         for r in panel::outside(screen, frame) {
             back.rect_filled(r, 0.0, p.navy.gamma_multiply(0.66));
         }
         let border = if shows { 0.5 } else { 0.25 };
-        back.rect_stroke(frame, 0.0, Stroke::new(1.0, p.ink.gamma_multiply(border)), StrokeKind::Inside);
+        if !panel.pano && s.aspect == Aspect::R9x16 {
+            // Subtle rounded smartphone bezel frame for 9:16 portrait mode
+            back.rect_stroke(
+                frame,
+                14.0,
+                Stroke::new(1.5, p.ink.gamma_multiply(border + 0.15)),
+                StrokeKind::Inside,
+            );
+        } else {
+            back.rect_stroke(frame, 0.0, Stroke::new(1.0, p.ink.gamma_multiply(border)), StrokeKind::Inside);
+        }
         // (a 360° picture has no frame to compose in)
         if shows && s.guide != Guide::None && !panel.pano {
             panel::guide_lines(&back, frame, s.guide, p.ink.gamma_multiply(0.4));
@@ -588,7 +613,12 @@ impl Viewfinder {
         let ctl = shows && !self.menu && self.controls_shown(ctx, s, screen, f.now);
         let pad = ctl && s.viewfinder.pad;
         if full {
-            self.top_bar(ctx, p, &back, screen, s, panel, f, &mut out);
+            self.top_bar(ctx, p, &back, screen, s, panel, view, f, &mut out);
+        }
+        video_status_pill(ctx, p, screen, &view.video);
+        let side_open = self.drawer || self.looks || self.light || self.isolate || self.presets;
+        if shows && !self.menu && !side_open {
+            mode_rail(ctx, p, screen, s, panel, f.window, &view.video, &mut out);
         }
         if !panel.pano {
             self.af_point(ctx, p, &front, s, f);
@@ -614,7 +644,7 @@ impl Viewfinder {
         }
         if shows {
             self.bottom_bar(ctx, p, &back, screen, s, panel, fov, f, ctl, &mut out);
-            self.dock(ctx, p, screen, s, panel, f, &mut out);
+            self.dock(ctx, p, screen, s, panel, view, f, &mut out);
         } else if ghost_disp(ctx, p, screen) {
             s.viewfinder.display = display.next();
         }
@@ -733,6 +763,7 @@ impl Viewfinder {
         screen: Rect,
         s: &mut Settings,
         panel: &mut SnapshotUi,
+        view: &panel::View,
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
@@ -824,6 +855,85 @@ impl Viewfinder {
                     };
                     if icon_switch(ui, p, "sparkles-filled", quality, tip).clicked() && !panel.pano {
                         s.quality = !s.quality;
+                    }
+                    if panel.video {
+                        use crate::recorder::{Format, RATES};
+                        use crate::snapshot::video::{COUNTDOWNS, VideoResolution};
+                        let v = &view.video;
+                        let locked = v.recording.is_some() || v.countdown.is_some() || v.finishing;
+                        ui.add_enabled_ui(!locked, |ui| {
+                            // Sound toggle
+                            let sound_icon = if s.video.sound { "volume" } else { "volume-off" };
+                            let sound_col = if s.video.sound { p.ink } else { p.muted_dim };
+                            if icon_switch(ui, p, sound_icon, sound_col, aurora_i18n::tr!("photo-video-sound")).clicked() {
+                                s.video.sound = !s.video.sound;
+                            }
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let font = bold(ctx, 13.0);
+                            // Countdown timer cycle (Off / 3s / 5s)
+                            let timer_label = match s.video.countdown_secs() {
+                                0 => aurora_i18n::tr!("photo-video-timer-off").to_owned(),
+                                n => format!("{n}s"),
+                            };
+                            if text_button(ui, p, &timer_label, font.clone(), p.ink, aurora_i18n::tr!("photo-video-timer")).clicked() {
+                                let i = COUNTDOWNS.iter().position(|&c| c == s.video.countdown).unwrap_or(0);
+                                s.video.countdown = COUNTDOWNS[(i + 1) % COUNTDOWNS.len()];
+                            }
+                            dot(ui, p);
+                            // Hardware / software encoder badge
+                            if let Some(badge) = v.encoder_badge {
+                                let col = if badge == "CPU" { p.muted } else { p.success };
+                                badge_button(ui, p, badge, col, &aurora_i18n::tr!("photo-video-encoder", encoder = badge));
+                                dot(ui, p);
+                            }
+                            // Format cycle (MP4 / HEVC / ProRes / ...)
+                            let fmt_short = match s.video.format {
+                                Format::Mp4 => "MP4",
+                                Format::Hevc => "HEVC",
+                                Format::ProRes => "ProRes",
+                                Format::ProResAlpha => "ProRes α",
+                                Format::Webm => "WebM",
+                                Format::Lossless => "MKV",
+                            };
+                            if text_button(ui, p, fmt_short, font.clone(), p.ink, aurora_i18n::tr!("photo-file-format")).clicked() {
+                                let avail: Vec<Format> = Format::ALL
+                                    .into_iter()
+                                    .zip(v.formats)
+                                    .filter_map(|(fmt, ok)| (ok || v.ffmpeg.is_none()).then_some(fmt))
+                                    .collect();
+                                if !avail.is_empty() {
+                                    let i = avail.iter().position(|&x| x == s.video.format).unwrap_or(0);
+                                    s.video.format = avail[(i + 1) % avail.len()];
+                                }
+                            }
+                            dot(ui, p);
+                            // FPS cycle
+                            let fps_label = format!("{} fps", s.video.rate());
+                            if text_button(ui, p, &fps_label, font.clone(), p.ink, aurora_i18n::tr!("photo-video-fps")).clicked() {
+                                let i = RATES.iter().position(|&r| r == s.video.fps).unwrap_or(2);
+                                s.video.fps = RATES[(i + 1) % RATES.len()];
+                            }
+                            dot(ui, p);
+                            // Video resolution cap cycle (Window / 1080p / 1440p / 4K)
+                            let (ow, oh) = v.output;
+                            let res_tip = format!("{ow} × {oh}");
+                            let res_clicked = match s.video.resolution.short() {
+                                Some(short) => badge_button(ui, p, short, p.ink, &res_tip).clicked(),
+                                None => text_button(ui, p, &res_tip, font.clone(), p.ink, aurora_i18n::tr!("photo-section-resolution"))
+                                    .clicked(),
+                            };
+                            if res_clicked {
+                                let i = VideoResolution::ALL.iter().position(|&r| r == s.video.resolution).unwrap_or(1);
+                                s.video.resolution = VideoResolution::ALL[(i + 1) % VideoResolution::ALL.len()];
+                            }
+                            dot(ui, p);
+                            // Aspect ratio cycle (Window / 16:9 / 3:2 / 4:3 / 1:1 / 4:5 / 9:16)
+                            if text_button(ui, p, aspect_label(s.aspect), font, p.ink, aurora_i18n::tr!("photo-vf-format-tip")).clicked() {
+                                let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
+                                s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], f.window);
+                            }
+                        });
+                        return;
                     }
                     if icon_text_button(
                         ui,
@@ -1630,6 +1740,7 @@ impl Viewfinder {
     }
 
     /// The dock on the right: everything the mouse needs.
+    #[allow(clippy::too_many_arguments)]
     fn dock(
         &mut self,
         ctx: &egui::Context,
@@ -1637,6 +1748,7 @@ impl Viewfinder {
         screen: Rect,
         s: &mut Settings,
         panel: &mut SnapshotUi,
+        view: &panel::View,
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
@@ -1710,7 +1822,7 @@ impl Viewfinder {
                     // the shot together; the session's photos are bottom
                     // left, `reel_tray`)
                     ui.add_space(6.0);
-                    self.shutter_button(ui, p, out);
+                    self.shutter_button(ui, p, panel, &view.video, out);
                     ui.add_space(6.0);
                     let isolating = self.isolate || f.isolation.mode != crate::snapshot::isolate::Mode::Off;
                     if dock_button(ui, p, Face::Icon("user-scan"), aurora_i18n::tr!("photo-isolate-tip"), isolating) {
@@ -1873,9 +1985,74 @@ impl Viewfinder {
         print(&painter, p, rect, PRINT_EDGE * ease, angle * ease, Some(tex));
     }
 
-    /// The round shutter: pressed, the focus; released on it, the photo;
-    /// let go elsewhere, nothing.
-    fn shutter_button(&mut self, ui: &mut egui::Ui, p: &Palette, out: &mut Vec<Out>) {
+    /// The round shutter: in Photo mode, pressed = focus, released = photo
+    /// (100% original DSLR behaviour); in Video mode, red camera record button
+    /// (click to start/stop, or press-and-hold > 0.35s to record while held).
+    fn shutter_button(&mut self, ui: &mut egui::Ui, p: &Palette, panel: &SnapshotUi, video: &panel::VideoView, out: &mut Vec<Out>) {
+        if panel.video {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click_and_drag());
+            let c = rect.center();
+            let has_ffmpeg = matches!(video.ffmpeg, Some(Some(_)));
+            let recording = video.recording.is_some();
+            let countdown = video.countdown;
+
+            // Release hold-to-record if pointer lifted anywhere
+            if self.video_hold_active && !ui.input(|i| i.pointer.primary_down()) {
+                self.video_hold_active = false;
+                self.video_hold_started = None;
+                out.push(Out::Panel(Action::VideoHoldStop));
+            } else if !recording && countdown.is_none() && has_ffmpeg && !video.finishing {
+                if resp.is_pointer_button_down_on() {
+                    let started = *self.video_hold_started.get_or_insert_with(std::time::Instant::now);
+                    if started.elapsed() >= std::time::Duration::from_millis(350) {
+                        self.video_hold_active = true;
+                        out.push(Out::Panel(Action::VideoHoldStart));
+                    } else {
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    }
+                } else {
+                    self.video_hold_started = None;
+                    if resp.clicked() {
+                        out.push(Out::Panel(Action::VideoToggle));
+                    }
+                }
+            } else if resp.clicked() && (recording || countdown.is_some()) {
+                self.video_hold_active = false;
+                self.video_hold_started = None;
+                out.push(Out::Panel(Action::VideoToggle));
+            }
+
+            ui.painter().circle_filled(c, 33.0, p.navy.gamma_multiply(0.35));
+            let ring = if recording || countdown.is_some() { p.danger } else { p.ink };
+            ui.painter().circle_stroke(c, 31.5, Stroke::new(3.0, ring));
+
+            if recording {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                // Classic rounded red square Stop icon
+                let sq = Rect::from_center_size(c, Vec2::splat(24.0));
+                ui.painter().rect_filled(sq, 5.0, p.danger);
+            } else if let Some(rem) = countdown {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                ui.painter().circle_filled(c, 25.0, p.danger.gamma_multiply(0.25));
+                let secs = rem.ceil().max(1.0) as u32;
+                ui.painter()
+                    .text(c, Align2::CENTER_CENTER, format!("{secs}"), bold(ui.ctx(), 24.0), p.ink);
+            } else {
+                let fill = if has_ffmpeg && !video.finishing { p.danger } else { p.muted_dim };
+                ui.painter()
+                    .circle_filled(c, if resp.is_pointer_button_down_on() { 21.5 } else { 25.0 }, fill);
+            }
+            keep_keys(&resp);
+            let tip = if recording {
+                aurora_i18n::tr!("common-stop")
+            } else if !has_ffmpeg {
+                aurora_i18n::tr!("photo-video-no-ffmpeg")
+            } else {
+                aurora_i18n::tr!("photo-video-record")
+            };
+            resp.on_hover_text(tip);
+            return;
+        }
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(66.0), Sense::click_and_drag());
         let down = resp.is_pointer_button_down_on();
         if down && !self.mouse_down {
@@ -2641,6 +2818,264 @@ fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, Stri
         Box::new(move |_, _| Some(Out::FirstPerson(!first))),
     ));
     v
+}
+
+/// Apply capture mode index (`0` = 360°, `1` = Photo, `2` = Video) to `panel`.
+fn apply_capture_mode(panel: &mut SnapshotUi, mode: usize, out: &mut Vec<Out>) {
+    let cur = if panel.video {
+        2
+    } else if panel.pano {
+        1_usize.saturating_sub(1) // 0
+    } else {
+        1
+    };
+    if mode == cur {
+        return;
+    }
+    let mut released = false;
+    match mode {
+        0 => {
+            if panel.video {
+                released |= panel.set_video(false);
+                out.push(Out::Panel(Action::VideoMode(false)));
+            }
+            released |= panel.set_pano(true);
+        }
+        2 => {
+            released |= panel.set_video(true);
+            out.push(Out::Panel(Action::VideoMode(true)));
+        }
+        _ => {
+            if panel.video {
+                released |= panel.set_video(false);
+                out.push(Out::Panel(Action::VideoMode(false)));
+            }
+            if panel.pano {
+                released |= panel.set_pano(false);
+            }
+        }
+    }
+    if released {
+        out.push(Out::Panel(Action::Freeze(false)));
+    }
+    out.push(Out::Panel(Action::Changed));
+}
+
+/// Matte frosted vertical icon-only mode rail placed directly to the left of
+/// the round shutter button: `360°` (top), `Photo` (middle), `Video` (bottom),
+/// plus a 1-click Portrait (9:16 phone screen) / Landscape toggle button below.
+/// Supports click, smooth vertical drag-sliding, and hover scroll-wheel.
+#[allow(clippy::too_many_arguments)]
+fn mode_rail(
+    ctx: &egui::Context,
+    p: &Palette,
+    screen: Rect,
+    s: &mut Settings,
+    panel: &mut SnapshotUi,
+    window: (u32, u32),
+    v: &panel::VideoView,
+    out: &mut Vec<Out>,
+) {
+    let locked = v.recording.is_some() || v.countdown.is_some() || v.finishing;
+    let cur: usize = if panel.video {
+        2
+    } else if panel.pano {
+        0
+    } else {
+        1
+    };
+
+    egui::Area::new(Id::unique("vf_mode_rail"))
+        .order(Order::Foreground)
+        .fade_in(false)
+        .pivot(Align2::RIGHT_CENTER)
+        .fixed_pos(Pos2::new(screen.right() - 102.0, screen.center().y + 24.0))
+        .show(ctx, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                let w = 48.0;
+                let slot_h = 46.0;
+                let pad = 4.0;
+                let h = slot_h * 3.0 + pad * 2.0;
+                let sense = if locked { Sense::hover() } else { Sense::click_and_drag() };
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+
+                let slot_y = |idx: f32| rect.top() + pad + slot_h * (idx + 0.5);
+                let drag_id = Id::unique("vf_mode_rail_drag");
+                let mut dragging_pos: Option<f32> = None;
+
+                if !locked {
+                    if resp.dragged()
+                        && let Some(ptr) = resp.interact_pointer_pos()
+                    {
+                        let f = ((ptr.y - (rect.top() + pad + slot_h * 0.5)) / slot_h).clamp(0.0, 2.0);
+                        dragging_pos = Some(f);
+                        let snapped = f.round() as usize;
+                        if snapped != cur {
+                            apply_capture_mode(panel, snapped, out);
+                        }
+                    } else if resp.clicked()
+                        && let Some(ptr) = resp.interact_pointer_pos()
+                    {
+                        let idx = ((ptr.y - (rect.top() + pad)) / slot_h).floor().clamp(0.0, 2.0) as usize;
+                        apply_capture_mode(panel, idx, out);
+                    } else if resp.hovered() {
+                        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                        if dy.abs() > 8.0 {
+                            let next = if dy > 0.0 { cur.saturating_sub(1) } else { (cur + 1).min(2) };
+                            apply_capture_mode(panel, next, out);
+                        }
+                    }
+                }
+
+                let target = dragging_pos.unwrap_or(cur as f32);
+                let slide = if dragging_pos.is_some() {
+                    target
+                } else {
+                    ctx.animate_value_with_time(drag_id, target, 0.16)
+                };
+
+                let painter = ui.painter();
+                // Matte frosted dark capsule with subtle rim light
+                painter.rect_filled(rect, w * 0.5, p.navy.gamma_multiply(0.72));
+                painter.rect_filled(rect.shrink(1.0), w * 0.5 - 1.0, p.bar.gamma_multiply(0.28));
+                painter.rect_stroke(rect, w * 0.5, Stroke::new(1.0, p.ink.gamma_multiply(0.18)), StrokeKind::Inside);
+
+                // Sliding matte circular thumb
+                let thumb_center = Pos2::new(rect.center().x, slot_y(slide));
+                let thumb_fill = match cur {
+                    0 => p.violet,
+                    2 => p.danger,
+                    _ => p.ink.gamma_multiply(0.92),
+                };
+                painter.circle_filled(thumb_center, 19.5, thumb_fill);
+                painter.circle_stroke(thumb_center, 19.5, Stroke::new(1.0, p.ink.gamma_multiply(0.22)));
+
+                // Three crisp 22px icons (no text clutter)
+                let items = [
+                    (0usize, "rotate-360", aurora_i18n::tr!("photo-format-360")),
+                    (1usize, "camera-filled", aurora_i18n::tr!("photo-mode-photo")),
+                    (2usize, "video-filled", aurora_i18n::tr!("photo-mode-video")),
+                ];
+                let hover_y = resp.hover_pos().map(|pos| pos.y);
+                let mut hovered_tip: Option<&str> = None;
+                for (idx, ic, tip) in items {
+                    let cy = slot_y(idx as f32);
+                    let active = idx == cur;
+                    let near_hover = hover_y.is_some_and(|y| (y - cy).abs() < slot_h * 0.5);
+                    if near_hover {
+                        hovered_tip = Some(tip);
+                    }
+                    let fg = if active {
+                        if idx == 1 { p.navy } else { p.on_accent }
+                    } else if near_hover && !locked {
+                        p.ink
+                    } else {
+                        p.ink.gamma_multiply(0.62)
+                    };
+                    icon(
+                        painter,
+                        ic,
+                        Rect::from_center_size(Pos2::new(rect.center().x, cy), Vec2::splat(22.0)),
+                        fg,
+                    );
+                }
+
+                keep_keys(&resp);
+                if let Some(tip) = hovered_tip {
+                    resp.on_hover_text(tip);
+                }
+
+                // 1-click Portrait (9:16 phone screen) / Landscape toggle button
+                let portrait = !panel.pano && s.aspect == Aspect::R9x16;
+                let (p_rect, p_resp) = ui.allocate_exact_size(Vec2::splat(44.0), if locked { Sense::hover() } else { Sense::click() });
+                let p_painter = ui.painter();
+                let p_center = p_rect.center();
+                let bg = if portrait {
+                    p.violet
+                } else if p_resp.hovered() && !locked {
+                    p.raised.gamma_multiply(0.85)
+                } else {
+                    p.navy.gamma_multiply(0.72)
+                };
+                p_painter.circle_filled(p_center, 22.0, bg);
+                p_painter.circle_stroke(p_center, 22.0, Stroke::new(1.0, p.ink.gamma_multiply(0.20)));
+                // Crisp vector vertical phone icon
+                let fg = if portrait { p.on_accent } else { p.ink.gamma_multiply(0.82) };
+                let phone = Rect::from_center_size(p_center, Vec2::new(13.0, 21.0));
+                p_painter.rect_stroke(phone, 3.0, Stroke::new(1.7, fg), StrokeKind::Inside);
+                let bar_y = phone.bottom() - 3.5;
+                p_painter.line_segment(
+                    [Pos2::new(p_center.x - 2.5, bar_y), Pos2::new(p_center.x + 2.5, bar_y)],
+                    Stroke::new(1.3, fg),
+                );
+                if !locked && p_resp.clicked() {
+                    if portrait {
+                        let back = panel.portrait_restore.take().unwrap_or(Aspect::Window);
+                        s.set_aspect(back, window);
+                    } else {
+                        if panel.pano && panel.set_pano(false) {
+                            out.push(Out::Panel(Action::Freeze(false)));
+                        }
+                        if s.aspect != Aspect::R9x16 {
+                            panel.portrait_restore = Some(s.aspect);
+                        }
+                        s.set_aspect(Aspect::R9x16, window);
+                    }
+                    out.push(Out::Panel(Action::Changed));
+                }
+                keep_keys(&p_resp);
+                let p_tip = if portrait {
+                    aurora_i18n::tr!("photo-portrait-off")
+                } else {
+                    aurora_i18n::tr!("photo-portrait-on")
+                };
+                p_resp.on_hover_text(p_tip);
+            });
+        });
+}
+
+/// Top-center translucent recording / countdown / finishing pill over the
+/// viewfinder (only shown while a video capture is active).
+fn video_status_pill(ctx: &egui::Context, p: &Palette, screen: Rect, v: &panel::VideoView) {
+    let status = if let Some(elapsed) = v.recording {
+        let secs = elapsed.floor() as u64;
+        let timer = format!("{:02}:{:02}", secs / 60, secs % 60);
+        let mut s = match v.encoder_badge {
+            Some(badge) => format!("●  {timer}  ·  {badge}"),
+            None => format!("●  {timer}"),
+        };
+        if v.skipped > 0 {
+            s.push_str(&format!("  ·  -{}", v.skipped));
+        }
+        Some((s, p.danger))
+    } else if let Some(rem) = v.countdown {
+        let secs = rem.ceil().max(1.0) as u32;
+        Some((aurora_i18n::tr!("photo-video-countdown", seconds = secs), p.danger))
+    } else if v.finishing {
+        Some((aurora_i18n::tr!("photo-video-finishing").to_owned(), p.violet_light))
+    } else {
+        None
+    };
+    let Some((label, accent)) = status else {
+        return;
+    };
+    egui::Area::new(Id::unique("vf_video_status"))
+        .order(Order::Foreground)
+        .interactable(false)
+        .fade_in(false)
+        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(Pos2::new(screen.center().x, screen.top() + 50.0))
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.navy.gamma_multiply(0.84))
+                .stroke(Stroke::new(1.2, accent.gamma_multiply(0.9)))
+                .corner_radius(16.0)
+                .inner_margin(egui::Margin::symmetric(16, 6))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(label).font(bold(ctx, 13.0)).color(p.ink));
+                });
+        });
 }
 
 #[cfg(test)]

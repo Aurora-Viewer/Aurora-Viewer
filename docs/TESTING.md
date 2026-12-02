@@ -738,7 +738,9 @@ log then says `demo sky view: the camera was moved before the capture; put
 back`. Without `AURORA_CAPTURE`, or once the last frame is captured, the
 camera is free.
 
-`AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
+`AURORA_DEMO_SNAPSHOT`: `video` opens the photo panel directly in Video
+recording mode (with `ffmpeg` and GPU hardware encoder probing active);
+`viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,

@@ -327,6 +327,8 @@ pub(super) struct Snapshots {
     pub(super) isolate_picks: Vec<(u64, super::photo_isolate::Pick)>,
     pub(super) isolate_point: Option<((f32, f32), super::photo_isolate::Pick)>,
     pub(super) isolate_hover: Option<Uuid>,
+    /// Standalone video recording state for the Photo window (`app::photo_video`).
+    pub(super) video: super::photo_video::PhotoVideo,
 }
 
 impl Snapshots {
@@ -419,6 +421,8 @@ struct DemoPhoto {
     /// in the viewfinder with its light panel open; `-keep` keeps that
     /// light (frame 900) and leaves the photo mode (960).
     windlight: Option<bool>,
+    /// AURORA_DEMO_SNAPSHOT=video: opens the Photo panel in Video recording mode.
+    video: bool,
 }
 
 /// What AURORA_DEMO_SNAPSHOT=viewfinder… shows.
@@ -539,6 +543,7 @@ impl Default for Snapshots {
             isolate_picks: Vec::new(),
             isolate_point: None,
             isolate_hover: None,
+            video: Default::default(),
         }
     }
 }
@@ -2150,6 +2155,28 @@ impl App {
             Action::Saved => self.settings.save(),
             Action::ImportLut | Action::RemoveLut(_) | Action::OpenLutFolder => self.photo_lut_action(action, false),
             Action::Reel(a) => self.photo_reel_action(a, renderer),
+            Action::VideoMode(on) => {
+                if on {
+                    self.photo_video_ensure_ffmpeg();
+                } else if self.snapshots.video.is_recording() || self.snapshots.video.is_countdown() {
+                    self.photo_video_stop();
+                }
+            }
+            Action::VideoToggle => self.photo_video_toggle(),
+            Action::VideoHoldStart => self.photo_video_request_start(true),
+            Action::VideoHoldStop => self.photo_video_stop(),
+            Action::VideoChooseFfmpeg => self.photo_video_choose_ffmpeg(),
+            Action::VideoFfmpegSite => crate::ui::chat::open_web_link(&self.egui_ctx, crate::recorder::DOWNLOAD_PAGE),
+            Action::VideoOpenFolder => {
+                let last = self
+                    .snapshots
+                    .video
+                    .last
+                    .as_ref()
+                    .and_then(|r| r.as_ref().ok())
+                    .map(PathBuf::as_path);
+                gallery::reveal(&crate::recorder::default_folder(), last);
+            }
         }
     }
 
@@ -2581,6 +2608,7 @@ LUT_3D_SIZE {n}
                     yaw: shown.yaw,
                     serial: shown.serial,
                 }),
+                video: self.photo_video_view(window),
             };
             // (under the reel's quick view, nothing of the viewfinder acts:
             // no focus by a click, no shutter)
@@ -2670,6 +2698,7 @@ LUT_3D_SIZE {n}
                     yaw: shown.yaw,
                     serial: shown.serial,
                 }),
+                video: self.photo_video_view(window),
             };
             let mut open = self.panels.snapshot;
             actions.extend(state.show(
@@ -3383,7 +3412,7 @@ LUT_3D_SIZE {n}
             });
             let style = if kind == "classic" {
                 Some(crate::settings::PhotoWindowStyle::Legacy)
-            } else if viewfinder.is_some() {
+            } else if viewfinder.is_some() || kind == "video" || kind == "video-portrait" {
                 Some(crate::settings::PhotoWindowStyle::Aurora)
             } else {
                 // the panel's scenarios keep the panel (open, full…, save…,
@@ -3394,7 +3423,11 @@ LUT_3D_SIZE {n}
                 frame,
                 save,
                 full_frame: kind.starts_with("full"),
-                aspect,
+                aspect: if kind == "video-portrait" {
+                    Some(snapshot::Aspect::R9x16)
+                } else {
+                    aspect
+                },
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
@@ -3406,10 +3439,15 @@ LUT_3D_SIZE {n}
                 windlight: kind.starts_with("windlight").then(|| kind == "windlight-keep"),
                 style,
                 viewfinder,
+                video: kind == "video" || kind == "video-portrait" || kind == "panel-video" || words.contains(&"video"),
             });
         }
         if self.frame_count == 600 && self.snapshots.demo.is_some() {
             self.photo_look_demo();
+            if self.snapshots.demo.as_ref().is_some_and(|d| d.video) {
+                self.snapshots.ui.set_video(true);
+                self.photo_video_ensure_ffmpeg();
+            }
         }
         let Some(demo) = self.snapshots.demo.as_ref() else {
             return;

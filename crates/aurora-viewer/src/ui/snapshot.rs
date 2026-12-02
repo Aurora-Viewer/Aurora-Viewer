@@ -79,9 +79,36 @@ pub struct SnapshotUi {
     /// The viewer of the last panorama, and the capture it was made for.
     pano_view: Option<super::panorama::PanoView>,
     pano_serial: u64,
+    /// Video recording mode in the Photo window (smartphone-style Photo / 360° / Video switch).
+    pub video: bool,
+    /// Previous non-portrait aspect remembered when toggling 1-click Portrait (9:16) mode.
+    pub portrait_restore: Option<Aspect>,
+    /// When the user began holding the Photo shutter button (for press-and-hold video).
+    hold_started: Option<std::time::Instant>,
+    /// Whether a press-and-hold recording is currently active.
+    hold_recording: bool,
 }
 
+/// How long the Photo shutter must be held before hold-to-record begins.
+const HOLD_RECORD_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
+
 impl SnapshotUi {
+    /// Switch Video mode on or off. Turning it on leaves 360° and releases any
+    /// frozen photo (`true` when a freeze frame was released).
+    pub fn set_video(&mut self, on: bool) -> bool {
+        if on == self.video {
+            return false;
+        }
+        self.video = on;
+        let mut released = false;
+        if on {
+            if self.pano {
+                released |= self.set_pano(false);
+            }
+            released |= std::mem::take(&mut self.freeze);
+        }
+        released
+    }
     /// The size of the panorama the shutter will take: the quality's for the
     /// disk, the texture's for the inventory.
     pub fn pano_output(&self, s: &Settings) -> (u32, u32) {
@@ -236,6 +263,49 @@ pub struct View<'a> {
     pub quality_reduced: bool,
     /// The last 360° panorama made, for the 360° format's preview.
     pub pano: Option<PanoShown>,
+    /// Standalone Photo-window video recording state.
+    pub video: VideoView,
+}
+
+/// Live state of the Photo window's standalone video recorder.
+pub struct VideoView {
+    /// `None` while probing, `Some(None)` if missing, `Some(Some(path))` if ready.
+    pub ffmpeg: Option<Option<PathBuf>>,
+    /// Which `recorder::Format::ALL` formats the probed ffmpeg can encode.
+    pub formats: [bool; crate::recorder::Format::ALL.len()],
+    /// Short badge for the active or selected encoder (e.g. "NVENC", "CPU").
+    pub encoder_badge: Option<&'static str>,
+    /// Seconds elapsed while actively recording.
+    pub recording: Option<f64>,
+    /// Frames skipped/repeated because the encoder queue was full.
+    pub skipped: u64,
+    /// Seconds remaining in the start countdown, if active.
+    pub countdown: Option<f32>,
+    /// Encoder or audio muxer is finalising the file.
+    pub finishing: bool,
+    /// Outcome of the last recording (saved file path or error message).
+    pub last: Option<Result<PathBuf, String>>,
+    /// Exact output pixel dimensions `(width, height)` for the current settings.
+    pub output: (u32, u32),
+    /// Whether the GPU will downscale from a larger viewport crop.
+    pub downscaled: bool,
+}
+
+impl Default for VideoView {
+    fn default() -> Self {
+        VideoView {
+            ffmpeg: None,
+            formats: [false; crate::recorder::Format::ALL.len()],
+            encoder_badge: None,
+            recording: None,
+            skipped: 0,
+            countdown: None,
+            finishing: false,
+            last: None,
+            output: (1920, 1080),
+            downscaled: false,
+        }
+    }
 }
 
 /// The panorama the 360° format shows.
@@ -296,6 +366,20 @@ pub enum Action {
     OpenLutFolder,
     /// The session's photos (`ui::photo_reel`).
     Reel(crate::ui::photo_reel::ReelAction),
+    /// Switched Video mode on or off in the Photo window.
+    VideoMode(bool),
+    /// Start or stop Video recording (honours countdown timer).
+    VideoToggle,
+    /// Press-and-hold shutter started recording immediately.
+    VideoHoldStart,
+    /// Press-and-hold shutter released: stop recording.
+    VideoHoldStop,
+    /// Choose an ffmpeg binary manually.
+    VideoChooseFfmpeg,
+    /// Open the ffmpeg download page.
+    VideoFfmpegSite,
+    /// Reveal the recorded videos folder.
+    VideoOpenFolder,
 }
 
 impl SnapshotUi {
@@ -353,6 +437,11 @@ impl SnapshotUi {
                 self.freeze = false;
                 out.push(Action::Freeze(false));
             }
+            if self.hold_recording {
+                self.hold_recording = false;
+                self.hold_started = None;
+                out.push(Action::VideoHoldStop);
+            }
         }
         out
     }
@@ -372,7 +461,7 @@ impl SnapshotUi {
         ui.spacing_mut().item_spacing.y = 6.0;
         if self.pano {
             self.pano_preview(ui, p, view);
-        } else if preview(ui, p, s, view) {
+        } else if preview(ui, p, s, view, self.video) {
             out.push(Action::Refresh);
         }
 
@@ -476,6 +565,16 @@ impl SnapshotUi {
     fn actions(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Vec<Action>) {
         ui.add_space(4.0);
         let busy = view.busy.is_some();
+        // Release any active hold-to-record if the pointer is no longer down.
+        if self.hold_recording && !ui.input(|i| i.pointer.primary_down()) {
+            self.hold_recording = false;
+            self.hold_started = None;
+            out.push(Action::VideoHoldStop);
+        }
+        if self.video || self.hold_recording || view.video.recording.is_some() || view.video.countdown.is_some() {
+            self.video_actions(ui, p, view, out);
+            return;
+        }
         ui.horizontal(|ui| match (&view.email, &view.inventory, &view.profile) {
             (Some(mail), _, _) => {
                 let ready = !busy && mail.available;
@@ -528,16 +627,33 @@ impl SnapshotUi {
             (None, None, None) => {
                 let take_w = ui.available_width() - 34.0;
                 ui.add_enabled_ui(!busy, |ui| {
-                    if widgets::action_button(
+                    let resp = widgets::action_button(
                         ui,
                         p,
                         "camera-filled",
                         aurora_i18n::tr!("photo-take"),
                         ActionKind::Primary,
                         Vec2::new(take_w, 32.0),
-                    )
-                    .clicked()
-                    {
+                    );
+                    // Smartphone-style shutter: quick click takes a photo,
+                    // press-and-hold starts immediate video recording until released.
+                    if !self.pano && !view.video.finishing {
+                        if resp.is_pointer_button_down_on() {
+                            let started = *self.hold_started.get_or_insert_with(std::time::Instant::now);
+                            if started.elapsed() >= HOLD_RECORD_DELAY {
+                                self.hold_recording = true;
+                                out.push(Action::VideoHoldStart);
+                            } else {
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                            }
+                        } else {
+                            self.hold_started = None;
+                            if !self.hold_recording && resp.clicked() {
+                                out.push(Action::Take);
+                            }
+                        }
+                        resp.on_hover_text(aurora_i18n::tr!("photo-shutter-hold-tip"));
+                    } else if resp.clicked() {
                         out.push(Action::Take);
                     }
                     if widgets::action_button(ui, p, "folder-filled", "", ActionKind::Flat, Vec2::new(30.0, 32.0))
@@ -576,6 +692,231 @@ impl SnapshotUi {
             });
         }
         gallery(ui, p, view, out);
+    }
+
+    /// Video recording shutter, live timer, encoder badge, and last saved file.
+    fn video_actions(&mut self, ui: &mut egui::Ui, p: &Palette, view: &View, out: &mut Vec<Action>) {
+        let v = &view.video;
+        let has_ffmpeg = matches!(v.ffmpeg, Some(Some(_)));
+        let take_w = ui.available_width() - 34.0;
+        ui.horizontal(|ui| {
+            if let Some(elapsed) = v.recording {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                let secs = elapsed.floor() as u64;
+                let timer = format!("{:02}:{:02}", secs / 60, secs % 60);
+                let label = match v.encoder_badge {
+                    Some(badge) => aurora_i18n::tr!("photo-video-stop-badge", time = timer, encoder = badge),
+                    None => aurora_i18n::tr!("photo-video-stop", time = timer),
+                };
+                if widgets::action_button(ui, p, "player-stop-filled", &label, ActionKind::Danger, Vec2::new(take_w, 32.0)).clicked() {
+                    self.hold_recording = false;
+                    self.hold_started = None;
+                    out.push(Action::VideoToggle);
+                }
+            } else if let Some(rem) = v.countdown {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                let secs = rem.ceil().max(1.0) as u32;
+                let label = aurora_i18n::tr!("photo-video-countdown", seconds = secs);
+                if widgets::action_button(ui, p, "x", &label, ActionKind::Danger, Vec2::new(take_w, 32.0)).clicked() {
+                    out.push(Action::VideoToggle);
+                }
+            } else {
+                let ready = has_ffmpeg && !v.finishing;
+                if widgets::action_button_if(
+                    ui,
+                    p,
+                    "player-record-filled",
+                    aurora_i18n::tr!("photo-video-record"),
+                    ActionKind::Primary,
+                    Vec2::new(take_w, 32.0),
+                    ready,
+                )
+                .clicked()
+                {
+                    out.push(Action::VideoToggle);
+                }
+            }
+            if widgets::action_button(ui, p, "folder-filled", "", ActionKind::Flat, Vec2::new(30.0, 32.0))
+                .on_hover_text(aurora_i18n::tr!("photo-open-folder"))
+                .clicked()
+            {
+                out.push(Action::VideoOpenFolder);
+            }
+        });
+        if v.recording.is_some() && v.skipped > 0 {
+            ui.label(
+                RichText::new(aurora_i18n::tr!("photo-video-skipped", count = v.skipped))
+                    .size(11.5)
+                    .color(p.warn),
+            );
+        }
+        if v.finishing {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            widgets::progress(
+                ui,
+                p,
+                "photo_video_finishing",
+                0.75,
+                ui.available_width(),
+                aurora_i18n::tr!("photo-video-finishing"),
+                None,
+            );
+        } else if let Some(last) = &v.last {
+            let line = Vec2::new(ui.available_width(), 26.0);
+            ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| match last {
+                Ok(path) => {
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-open")).clicked() {
+                        out.push(Action::OpenPhoto(path.to_path_buf()));
+                    }
+                    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(name).size(12.0).color(p.success)).truncate());
+                    });
+                }
+                Err(why) => {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(why).size(12.0).color(p.danger)).truncate());
+                    });
+                }
+            });
+        }
+    }
+
+    /// Video-specific controls shown in the Photo window when Video mode is active.
+    fn video_settings(&mut self, ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, out: &mut Vec<Action>) {
+        use crate::recorder::{Format, Quality, RATES};
+        use crate::snapshot::video::{COUNTDOWNS, VideoResolution};
+
+        let v = &view.video;
+        let locked = v.recording.is_some() || v.countdown.is_some() || v.finishing;
+        let vs = &mut s.video;
+
+        section(ui, p, "dimensions", aurora_i18n::tr!("photo-section-resolution"));
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for res in VideoResolution::ALL {
+                    let label = res.short().unwrap_or(aurora_i18n::tr!("photo-aspect-window"));
+                    if chip(ui, p, label, None, vs.resolution == res, true).clicked() {
+                        vs.resolution = res;
+                    }
+                }
+            });
+        });
+        let (ow, oh) = v.output;
+        let size_note = if v.downscaled {
+            aurora_i18n::tr!("photo-video-size-scaled", width = ow, height = oh)
+        } else {
+            aurora_i18n::tr!("photo-video-size", width = ow, height = oh)
+        };
+        ui.label(RichText::new(size_note).size(11.5).color(p.muted));
+
+        section(ui, p, "video-filled", aurora_i18n::tr!("photo-video-section"));
+        ui.add_enabled_ui(!locked, |ui| {
+            // FPS selector (left-to-right row so 24..120 stay in order on one line)
+            ui.label(RichText::new(aurora_i18n::tr!("photo-video-fps")).size(12.0).color(p.ink));
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for rate in RATES {
+                    let label = format!("{rate}");
+                    if chip(ui, p, &label, None, vs.fps == rate, true).clicked() {
+                        vs.fps = rate;
+                    }
+                }
+            });
+
+            // Format selector + hardware encoder badge
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(aurora_i18n::tr!("photo-file-format")).size(12.0).color(p.ink));
+                if let Some(badge) = v.encoder_badge {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let color = if badge == "CPU" { p.muted } else { p.success };
+                        ui.label(
+                            RichText::new(aurora_i18n::tr!("photo-video-encoder", encoder = badge))
+                                .size(11.5)
+                                .color(color),
+                        );
+                    });
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for (format, available) in Format::ALL.into_iter().zip(v.formats) {
+                    let label = super::director::film_format(format);
+                    let enabled = available || v.ffmpeg.is_none();
+                    if chip(ui, p, label, None, vs.format == format, enabled).clicked() {
+                        vs.format = format;
+                    }
+                }
+            });
+
+            // Quality
+            row(ui, p, aurora_i18n::tr!("photo-video-quality"), None, |ui| {
+                let levels = [Quality::Light, Quality::Good, Quality::Best];
+                let mut i = levels.iter().position(|q| *q == vs.quality).unwrap_or(1);
+                if widgets::segmented(
+                    ui,
+                    p,
+                    &mut i,
+                    &[
+                        (aurora_i18n::tr!("director-record-quality-light"), true),
+                        (aurora_i18n::tr!("director-record-quality-good"), true),
+                        (aurora_i18n::tr!("director-record-quality-best"), true),
+                    ],
+                ) {
+                    vs.quality = levels[i];
+                }
+            });
+
+            // Countdown timer
+            row(ui, p, aurora_i18n::tr!("photo-video-timer"), None, |ui| {
+                let mut i = COUNTDOWNS.iter().position(|&c| c == vs.countdown).unwrap_or(0);
+                if widgets::segmented(
+                    ui,
+                    p,
+                    &mut i,
+                    &[(aurora_i18n::tr!("photo-video-timer-off"), true), ("3s", true), ("5s", true)],
+                ) {
+                    vs.countdown = COUNTDOWNS[i];
+                }
+            });
+
+            // Audio toggles
+            row(ui, p, aurora_i18n::tr!("photo-video-sound"), None, |ui| {
+                widgets::switch(ui, p, &mut vs.sound);
+            });
+            if vs.sound {
+                row(ui, p, aurora_i18n::tr!("photo-video-ui-sounds"), None, |ui| {
+                    widgets::switch(ui, p, &mut vs.ui_sounds);
+                });
+                row(ui, p, aurora_i18n::tr!("photo-video-voice"), None, |ui| {
+                    widgets::switch(ui, p, &mut vs.voice);
+                });
+            }
+        });
+
+        // ffmpeg availability notice
+        match v.ffmpeg {
+            None => {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("photo-video-ffmpeg-checking"))
+                        .size(11.5)
+                        .color(p.muted),
+                );
+            }
+            Some(None) => {
+                ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-video-no-ffmpeg")).size(11.5).color(p.warn)).wrap());
+                ui.horizontal(|ui| {
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-video-choose-ffmpeg")).clicked() {
+                        out.push(Action::VideoChooseFfmpeg);
+                    }
+                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-video-download-ffmpeg")).clicked() {
+                        out.push(Action::VideoFfmpegSite);
+                    }
+                });
+            }
+            Some(Some(_)) => {}
+        }
     }
 
     /// The postcard's e-mail (panel_postcard_message.xml) and its JPEG
@@ -676,7 +1017,7 @@ impl SnapshotUi {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 if self.pano {
                     self.pano_preview(ui, p, view);
-                } else if preview(ui, p, s, view) {
+                } else if preview(ui, p, s, view, self.video) {
                     out.push(Action::Refresh);
                 }
             });
@@ -696,12 +1037,67 @@ impl SnapshotUi {
         out: &mut Vec<Action>,
     ) {
         ui.set_width(WIDTH - 36.0);
+        // Smartphone-style capture mode switch: Photo / 360° / Video
+        let mut mode = if self.video {
+            2
+        } else if self.pano {
+            1
+        } else {
+            0
+        };
+        if widgets::segmented(
+            ui,
+            p,
+            &mut mode,
+            &[
+                (aurora_i18n::tr!("photo-mode-photo"), true),
+                (aurora_i18n::tr!("photo-format-360"), true),
+                (aurora_i18n::tr!("photo-mode-video"), true),
+            ],
+        ) {
+            match mode {
+                0 => {
+                    let mut released = false;
+                    if self.video {
+                        released |= self.set_video(false);
+                        out.push(Action::VideoMode(false));
+                    }
+                    if self.pano {
+                        released |= self.set_pano(false);
+                    }
+                    if released {
+                        out.push(Action::Freeze(false));
+                    }
+                    out.push(Action::Changed);
+                }
+                1 => {
+                    let mut released = false;
+                    if self.video {
+                        released |= self.set_video(false);
+                        out.push(Action::VideoMode(false));
+                    }
+                    released |= self.set_pano(true);
+                    if released {
+                        out.push(Action::Freeze(false));
+                    }
+                    out.push(Action::Changed);
+                }
+                _ => {
+                    if self.set_video(true) {
+                        out.push(Action::Freeze(false));
+                    }
+                    out.push(Action::VideoMode(true));
+                    out.push(Action::Changed);
+                }
+            }
+        }
+
         section(ui, p, "aspect-ratio-filled", aurora_i18n::tr!("photo-section-format"));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             for a in Aspect::ALL {
                 let label = a.short().unwrap_or(aurora_i18n::tr!("photo-aspect-window"));
-                // (a proportion chosen leaves the 360° format)
+                // (a proportion chosen leaves the 360° format, but stays in Video mode)
                 if chip(ui, p, label, None, s.aspect == a && !self.pano, true).clicked() {
                     s.set_aspect(a, view.window);
                     if self.pano {
@@ -710,110 +1106,108 @@ impl SnapshotUi {
                     }
                 }
             }
-            if chip(ui, p, aurora_i18n::tr!("photo-format-360"), None, self.pano, true).clicked() {
-                if self.set_pano(!self.pano) {
-                    out.push(Action::Freeze(false));
+        });
+        if self.video {
+            self.video_settings(ui, p, s, view, out);
+        } else {
+            section(ui, p, "dimensions", aurora_i18n::tr!("photo-section-resolution"));
+            match (&view.email, &view.inventory, &view.profile) {
+                (Some(mail), _, _) => long_sides(ui, p, &mut s.postcard_size, mail.size),
+                (None, _, Some(prof)) => long_sides(ui, p, &mut s.profile_size, prof.size),
+                (None, Some(_), None) if self.pano => {
+                    let (w, h) = crate::snapshot::capture_360::INVENTORY_OUTPUT;
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-360-inventory-size", width = w, height = h)).color(p.ink));
                 }
+                (None, Some(inv), None) => texture_sizes(ui, p, s, inv),
+                (None, None, None) if self.pano => pano_qualities(ui, p, s),
+                (None, None, None) => resolutions(ui, p, s, view),
+            }
+            // the photo quality lowered for the video memory (the switch is
+            // further down, often out of sight): with how the photo is drawn
+            if view.quality_reduced && s.quality {
+                ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-reduced")).size(11.5).color(p.warn)).wrap());
+            }
+
+            section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
+            let mut dest = match self.destination {
+                Destination::Disk => 0,
+                Destination::Inventory => 1,
+                Destination::Profile => 2,
+                Destination::Email => 3,
+            };
+            // (a panorama goes to the disk or the inventory: the profile and the
+            // postcard are dimmed, with their reason)
+            let off = self.pano.then(|| aurora_i18n::tr!("photo-not-in-360"));
+            if widgets::segmented_with_disabled(
+                ui,
+                p,
+                &mut dest,
+                &[
+                    (aurora_i18n::tr!("photo-destination-disk"), true),
+                    (aurora_i18n::tr!("photo-destination-inventory"), true),
+                    (aurora_i18n::tr!("photo-destination-profile"), true),
+                    (aurora_i18n::tr!("photo-destination-email"), true),
+                ],
+                &[None, None, off, off],
+            ) {
+                self.destination = match dest {
+                    1 => Destination::Inventory,
+                    2 => Destination::Profile,
+                    3 => Destination::Email,
+                    _ => Destination::Disk,
+                };
                 out.push(Action::Changed);
             }
-        });
-        section(ui, p, "dimensions", aurora_i18n::tr!("photo-section-resolution"));
-        match (&view.email, &view.inventory, &view.profile) {
-            (Some(mail), _, _) => long_sides(ui, p, &mut s.postcard_size, mail.size),
-            (None, _, Some(prof)) => long_sides(ui, p, &mut s.profile_size, prof.size),
-            (None, Some(_), None) if self.pano => {
-                let (w, h) = crate::snapshot::capture_360::INVENTORY_OUTPUT;
-                ui.label(RichText::new(aurora_i18n::tr!("photo-360-inventory-size", width = w, height = h)).color(p.ink));
-            }
-            (None, Some(inv), None) => texture_sizes(ui, p, s, inv),
-            (None, None, None) if self.pano => pano_qualities(ui, p, s),
-            (None, None, None) => resolutions(ui, p, s, view),
-        }
-        // the photo quality lowered for the video memory (the switch is
-        // further down, often out of sight): with how the photo is drawn
-        if view.quality_reduced && s.quality {
-            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-reduced")).size(11.5).color(p.warn)).wrap());
-        }
-
-        section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
-        let mut dest = match self.destination {
-            Destination::Disk => 0,
-            Destination::Inventory => 1,
-            Destination::Profile => 2,
-            Destination::Email => 3,
-        };
-        // (a panorama goes to the disk or the inventory: the profile and the
-        // postcard are dimmed, with their reason)
-        let off = self.pano.then(|| aurora_i18n::tr!("photo-not-in-360"));
-        if widgets::segmented_with_disabled(
-            ui,
-            p,
-            &mut dest,
-            &[
-                (aurora_i18n::tr!("photo-destination-disk"), true),
-                (aurora_i18n::tr!("photo-destination-inventory"), true),
-                (aurora_i18n::tr!("photo-destination-profile"), true),
-                (aurora_i18n::tr!("photo-destination-email"), true),
-            ],
-            &[None, None, off, off],
-        ) {
-            self.destination = match dest {
-                1 => Destination::Inventory,
-                2 => Destination::Profile,
-                3 => Destination::Email,
-                _ => Destination::Disk,
-            };
-            out.push(Action::Changed);
-        }
-        match (&view.email, &view.inventory, &view.profile) {
-            (Some(mail), _, _) => self.postcard_form(ui, p, s, mail),
-            (None, _, Some(prof)) => {
-                if !prof.connected {
-                    ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
-                } else if !prof.ready {
-                    ui.label(RichText::new(aurora_i18n::tr!("photo-profile-not-ready")).color(p.muted));
-                }
-                ui.label(RichText::new(aurora_i18n::tr!("photo-profile-caption")).color(p.ink));
-                let mut caption = egui::TextEdit::multiline(&mut self.caption)
-                    .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
-                    .char_limit(crate::snapshot::profile::MAX_CAPTION)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
-                // spell checked, as panel_snapshot_profile.xml
-                crate::ui::spelling::field(ui, p, &mut caption, &mut self.caption, false);
-                row(ui, p, aurora_i18n::tr!("photo-profile-location"), None, |ui| {
-                    widgets::switch(ui, p, &mut s.profile_location);
-                });
-            }
-            (None, Some(inv), None) => {
-                let cost = match (inv.connected, inv.cost) {
-                    (false, _) => aurora_i18n::tr!("photo-inventory-offline").to_string(),
-                    (true, Some(cost)) => aurora_i18n::tr!("photo-upload-cost", cost = cost).to_string(),
-                    (true, None) => aurora_i18n::tr!("photo-upload-cost-unknown").to_string(),
-                };
-                ui.label(RichText::new(cost).color(p.ink));
-            }
-            (None, None, None) if self.pano => {
-                // (the Legacy Viewer's 360° picture: a JPEG at quality 95 with its
-                // panorama XMP block)
-                row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
-                    ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
-                });
-            }
-            (None, None, None) => {
-                row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
-                    let mut i = FileFormat::ALL.iter().position(|f| *f == s.format).unwrap_or(0);
-                    let options: Vec<(&str, bool)> = FileFormat::ALL.iter().map(|f| (f.label(), true)).collect();
-                    if widgets::segmented(ui, p, &mut i, &options) {
-                        s.format = FileFormat::ALL[i];
+            match (&view.email, &view.inventory, &view.profile) {
+                (Some(mail), _, _) => self.postcard_form(ui, p, s, mail),
+                (None, _, Some(prof)) => {
+                    if !prof.connected {
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-profile-offline")).color(p.muted));
+                    } else if !prof.ready {
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-profile-not-ready")).color(p.muted));
                     }
-                });
-                if s.format == FileFormat::Jpeg {
-                    row(ui, p, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
-                        ui.spacing_mut().slider_width = 130.0;
-                        ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
+                    ui.label(RichText::new(aurora_i18n::tr!("photo-profile-caption")).color(p.ink));
+                    let mut caption = egui::TextEdit::multiline(&mut self.caption)
+                        .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
+                        .char_limit(crate::snapshot::profile::MAX_CAPTION)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .show(ui);
+                    // spell checked, as panel_snapshot_profile.xml
+                    crate::ui::spelling::field(ui, p, &mut caption, &mut self.caption, false);
+                    row(ui, p, aurora_i18n::tr!("photo-profile-location"), None, |ui| {
+                        widgets::switch(ui, p, &mut s.profile_location);
                     });
+                }
+                (None, Some(inv), None) => {
+                    let cost = match (inv.connected, inv.cost) {
+                        (false, _) => aurora_i18n::tr!("photo-inventory-offline").to_string(),
+                        (true, Some(cost)) => aurora_i18n::tr!("photo-upload-cost", cost = cost).to_string(),
+                        (true, None) => aurora_i18n::tr!("photo-upload-cost-unknown").to_string(),
+                    };
+                    ui.label(RichText::new(cost).color(p.ink));
+                }
+                (None, None, None) if self.pano => {
+                    // (the Legacy Viewer's 360° picture: a JPEG at quality 95 with its
+                    // panorama XMP block)
+                    row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
+                        ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
+                    });
+                }
+                (None, None, None) => {
+                    row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
+                        let mut i = FileFormat::ALL.iter().position(|f| *f == s.format).unwrap_or(0);
+                        let options: Vec<(&str, bool)> = FileFormat::ALL.iter().map(|f| (f.label(), true)).collect();
+                        if widgets::segmented(ui, p, &mut i, &options) {
+                            s.format = FileFormat::ALL[i];
+                        }
+                    });
+                    if s.format == FileFormat::Jpeg {
+                        row(ui, p, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
+                            ui.spacing_mut().slider_width = 130.0;
+                            ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
+                        });
+                    }
                 }
             }
         }
@@ -1786,7 +2180,7 @@ pub(crate) fn guide_lines(painter: &egui::Painter, frame: Rect, guide: Guide, co
 
 /// Preview with its guide, size badge and refresh button; true when the
 /// refresh was clicked.
-fn preview(ui: &mut egui::Ui, p: &Palette, s: &Settings, view: &View) -> bool {
+fn preview(ui: &mut egui::Ui, p: &Palette, s: &Settings, view: &View, video: bool) -> bool {
     let width = ui.available_width();
     let ratio = view.photo.0 as f32 / view.photo.1.max(1) as f32;
     let height = (width / ratio).min(300.0);
@@ -1815,11 +2209,15 @@ fn preview(ui: &mut egui::Ui, p: &Palette, s: &Settings, view: &View) -> bool {
     }
     guide_lines(ui.painter(), rect, s.guide, p.ink.gamma_multiply(0.55));
     // the size badge
-    let badge = match (&view.email, &view.inventory, &view.profile) {
-        (Some(mail), _, _) => format!("{} × {} · JPEG", mail.size.0, mail.size.1),
-        (None, _, Some(prof)) => format!("{} × {} · PNG", prof.size.0, prof.size.1),
-        (None, Some(inv), None) => aurora_i18n::tr!("photo-texture-size", width = inv.texture.0, height = inv.texture.1).to_string(),
-        (None, None, None) => format!("{} × {} · {}", view.photo.0, view.photo.1, s.format.label()),
+    let badge = if video {
+        format!("{} × {} · {} fps", view.video.output.0, view.video.output.1, s.video.rate())
+    } else {
+        match (&view.email, &view.inventory, &view.profile) {
+            (Some(mail), _, _) => format!("{} × {} · JPEG", mail.size.0, mail.size.1),
+            (None, _, Some(prof)) => format!("{} × {} · PNG", prof.size.0, prof.size.1),
+            (None, Some(inv), None) => aurora_i18n::tr!("photo-texture-size", width = inv.texture.0, height = inv.texture.1).to_string(),
+            (None, None, None) => format!("{} × {} · {}", view.photo.0, view.photo.1, s.format.label()),
+        }
     };
     let galley = ui.painter().layout_no_wrap(badge, egui::FontId::proportional(11.0), p.ink);
     let badge_rect = Rect::from_min_size(
@@ -2128,6 +2526,7 @@ mod tests {
             free_refused: false,
             quality_reduced: false,
             pano: None,
+            video: VideoView::default(),
         }
     }
 
@@ -2263,5 +2662,104 @@ mod tests {
         assert_eq!(light.exposure, None);
         assert_eq!((light.shadow_softness, light.shadow_intensity), (None, None));
         assert!(light.env.is_empty(), "showing the Light section picked {:?}", light.env);
+    }
+
+    #[test]
+    fn video_mode_switches_cleanly_and_renders_all_states_in_both_styles() {
+        let mut ui = SnapshotUi {
+            pano: true,
+            freeze: true,
+            ..Default::default()
+        };
+        assert!(ui.set_video(true), "entering Video releases 360° and freeze");
+        assert!(ui.video && !ui.pano && !ui.freeze);
+        assert!(!ui.set_video(true), "idempotent");
+
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let mut settings = Settings::default();
+        let mut fov = crate::camera::DEFAULT_FOV;
+        let mut open = true;
+
+        let states: [VideoView; 6] = [
+            // Missing ffmpeg
+            VideoView {
+                ffmpeg: Some(None),
+                ..Default::default()
+            },
+            // Ready with GPU hardware encoder + 4K->1080p downscale
+            VideoView {
+                ffmpeg: Some(Some(PathBuf::from("ffmpeg"))),
+                formats: [true; crate::recorder::Format::ALL.len()],
+                encoder_badge: Some("NVENC"),
+                output: (1920, 1080),
+                downscaled: true,
+                ..Default::default()
+            },
+            // Active countdown
+            VideoView {
+                ffmpeg: Some(Some(PathBuf::from("ffmpeg"))),
+                formats: [true; crate::recorder::Format::ALL.len()],
+                countdown: Some(2.4),
+                ..Default::default()
+            },
+            // Active recording with skipped frames
+            VideoView {
+                ffmpeg: Some(Some(PathBuf::from("ffmpeg"))),
+                formats: [true; crate::recorder::Format::ALL.len()],
+                encoder_badge: Some("NVENC"),
+                recording: Some(12.5),
+                skipped: 3,
+                ..Default::default()
+            },
+            // Finishing
+            VideoView {
+                ffmpeg: Some(Some(PathBuf::from("ffmpeg"))),
+                formats: [true; crate::recorder::Format::ALL.len()],
+                finishing: true,
+                ..Default::default()
+            },
+            // Saved video outcome
+            VideoView {
+                ffmpeg: Some(Some(PathBuf::from("ffmpeg"))),
+                formats: [true; crate::recorder::Format::ALL.len()],
+                last: Some(Ok(PathBuf::from("Aurora_2026-12-02.mp4"))),
+                ..Default::default()
+            },
+        ];
+
+        for classic in [false, true] {
+            for video in &states {
+                let mut view = test_view(&catalog);
+                view.video = VideoView {
+                    ffmpeg: video.ffmpeg.clone(),
+                    formats: video.formats,
+                    encoder_badge: video.encoder_badge,
+                    recording: video.recording,
+                    skipped: video.skipped,
+                    countdown: video.countdown,
+                    finishing: video.finishing,
+                    last: video.last.clone(),
+                    output: video.output,
+                    downscaled: video.downscaled,
+                };
+                let mut output = ctx.run_ui(egui::RawInput::default(), |egui_ui| {
+                    let _ = ui.show(
+                        egui_ui.ctx(),
+                        &p,
+                        &mut open,
+                        &mut settings,
+                        &mut fov,
+                        crate::camera::DEFAULT_FOV,
+                        &view,
+                        classic,
+                    );
+                });
+                output.textures_delta.clear();
+            }
+        }
     }
 }
