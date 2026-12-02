@@ -96,6 +96,20 @@ impl Editors {
         }
     }
 
+    pub fn demo_docs(&mut self) {
+        // the documentation pane at the right of the source, open on a
+        // function of the catalogue (SLua's for a Lua script)
+        let roots: Vec<Uuid> = self.documents.iter().filter(|e| e.is_open()).map(Self::window_key).collect();
+        for root in &roots {
+            self.docs_open.insert(*root, true);
+        }
+        for e in self.documents.iter_mut().filter(|e| e.is_open()) {
+            let docs = self.docs.entry(Self::window_key(e)).or_default();
+            let name = if e.lua() { "ll.Say" } else { "llSay" };
+            docs.visit(name, e.lang());
+        }
+    }
+
     pub fn demo_discard_prompts(&mut self) -> usize {
         let mut discarded = 0;
         for e in &mut self.documents {

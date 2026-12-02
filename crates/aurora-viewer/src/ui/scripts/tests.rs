@@ -3802,6 +3802,39 @@ fn the_sticky_line_names_the_event_holding_the_top() {
     );
 }
 
+/// The documentation pane stands at the right of the source when open, and
+/// reads the name asked for into its tab in front.
+#[test]
+fn the_documentation_pane_reads_a_name_beside_the_source() {
+    let ctx = egui::Context::default();
+    let mut editors = Editors::default();
+    let target = ScriptTarget {
+        object: Uuid::nil(),
+        item: Uuid::from_u128(20),
+    };
+    let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n";
+    let load = editors.open(target, "Doc".into(), true, true, 0).unwrap();
+    editors.loaded(load, target, Ok(source.into()));
+    settle(&ctx, &mut editors);
+    // shut until Help > Documentation or its toggle opens it
+    let key = Editors::window_key(&editors.documents[0]);
+    assert!(!editors.docs_open.get(&key).copied().unwrap_or(false), "shut at first");
+    editors.docs_open.insert(key, true);
+    editors.docs.entry(key).or_default().visit("llSay", Lang::Lsl);
+    let mut settings = settings::ScriptSettings {
+        help_follows_cursor: false,
+        ..Default::default()
+    };
+    let output = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+    assert!(
+        output
+            .shapes
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "llSay")),
+        "the asked name, in the pane's tab and its list"
+    );
+}
+
 /// F2 and Shift+F2 walk the reader's bookmarks, wrapping at either end.
 #[test]
 fn the_bookmarks_walk_in_both_directions() {

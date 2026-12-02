@@ -142,8 +142,9 @@ pub struct ScriptSettings {
     /// The reading aids, each on: the state/event line stuck above the source,
     /// the indent guides, the bars of the lines changed since the save, the
     /// word under the caret and its other occurrences, the bracket at the
-    /// caret and its match, the caret's line, the completion popup, and the
-    /// linter (`lints.rs` and lslint).
+    /// caret and its match, the caret's line, the completion popup, the
+    /// linter (`lints.rs` and lslint), and the documentation pane following
+    /// the caret's word (`docs.rs`).
     #[serde(default = "on_by_default")]
     pub sticky_line: bool,
     #[serde(default = "on_by_default")]
@@ -171,6 +172,13 @@ pub struct ScriptSettings {
     /// The room of the tree beside the source, as the reader dragged its edge:
     /// 0 for the default.
     pub tree_width: u16,
+    /// The room of the documentation pane at the right of the source, as the
+    /// reader dragged its edge: 0 for the default.
+    pub docs_width: u16,
+    /// The documentation pane reads the word under the caret into its tab in
+    /// front while it stands open (Aurora's own, on, as an IDE's is).
+    #[serde(default = "on_by_default")]
+    pub help_follows_cursor: bool,
     /// The tabs of the dock under the source, in the order the reader dragged
     /// them into, by name; empty or partial, the rest keep the default order.
     #[serde(default)]
@@ -307,6 +315,8 @@ impl Default for ScriptSettings {
             deprecations: true,
             arguments: true,
             tree_width: 0,
+            docs_width: 0,
+            help_follows_cursor: true,
             dock_tabs: String::new(),
             dock_height: 0,
             inlays: true,
@@ -372,6 +382,7 @@ mod tests {
                 && settings.current_line
                 && settings.completion
                 && settings.linter
+                && settings.help_follows_cursor
         );
         assert!(!settings.search_prefer_left && !settings.search_inline);
         assert!(settings.convert_tabs && settings.optimize && settings.switches && settings.lazy_lists);

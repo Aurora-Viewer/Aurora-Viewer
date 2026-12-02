@@ -59,10 +59,13 @@ pub(super) struct Tools {
     /// a popup just under them, over the source. None for the panel beside
     /// the window.
     pub search_anchor: Option<egui::Rect>,
-    /// The name the window's documentation pane reads next, if a command or
-    /// the Insert menu's list asked for one (`Help` > Documentation, the
-    /// Insert menu): taken by the pane.
+    /// The name the window's documentation pane reads next, when `Help` >
+    /// Documentation asked for the one under the caret: taken by the pane,
+    /// which reads it into its tab in front.
     pub insert_filter: String,
+    /// `Help` > Documentation asked for the caret's word: the pane opens on
+    /// it (the window's own state keeps whether the pane stands open).
+    pub docs_request: bool,
     pub insert_button: Option<egui::Rect>,
     insertion_open: bool,
     /// The Code menu's button this frame, where the demo clicks it.
@@ -161,6 +164,7 @@ pub(super) enum Command {
     Goto,
     Format,
     Help,
+    Documentation,
     Shortcuts,
     Indent,
     Outdent,
@@ -305,6 +309,13 @@ pub(super) fn run(
             crate::ui::widgets::bring_floater_front(ctx, super::dialogs::Shortcuts::WINDOW);
         }
         Command::Help => ctx.open_url(egui::OpenUrl::new_tab(reference::url("", e.lang()))),
+        Command::Documentation => {
+            // the pane opens on the caret's word, or with its list to pick
+            // from when the caret sits on no name the catalogue holds
+            let at = editing::cursor(ctx, id).primary.index.0;
+            e.tools.insert_filter = editing::word(text(e), at, e.lang()).to_owned();
+            e.tools.docs_request = true;
+        }
         Command::Indent | Command::Outdent | Command::LineComment | Command::BlockComment => {
             let command = match command {
                 Command::Indent => editing::SelectionCommand::Indent,
@@ -557,6 +568,7 @@ pub(super) fn body(
     outline_filter: &mut String,
     stats: Option<super::ScriptStats>,
     bar: bool,
+    docs: DocsDock<'_>,
 ) -> Option<DockClick> {
     e.tools.body_top = ui.cursor().top();
     // A script that does not exist yet: the page that asks which language it
@@ -594,11 +606,27 @@ pub(super) fn body(
         notice_bar(ui, p, e, actions, tab);
     }
     if own_menus {
-        let header = ui.scope(|ui| header(ui, p, e, id, settings, prefs, actions, own_menus));
+        let header = ui.scope(|ui| header(ui, p, e, id, settings, prefs, actions, own_menus, &mut *docs.open));
         // Find / Replace hang in a popup under the menus and the toolbar, over
         // the source: the room the source has does not change with them
         e.tools.search_anchor = settings.search_inline.then_some(header.response.rect);
     }
+    // `Help` > Documentation asked for the caret's word: the pane opens on
+    // it, reading it into its tab in front
+    if std::mem::take(&mut e.tools.docs_request) {
+        *docs.open = true;
+        let name = std::mem::take(&mut e.tools.insert_filter);
+        docs.docs.visit(&name, e.lang());
+    }
+    // the word the pane follows while it stands open: read before the source
+    // is drawn, so the column keeps the editor (a frame behind the caret, as
+    // the sticky line is behind the scroll)
+    let follow = (*docs.open && settings.help_follows_cursor && e.loaded).then(|| {
+        let at = editing::cursor(ui.ctx(), visible_id(id, e.tools.processed)).primary.index.0;
+        (editing::word(text(e), at, e.lang()).to_owned(), e.lang())
+    });
+    // the script's language, read before the column keeps the editor
+    let lang = e.lang();
     let room = ui.available_height();
     let gap = ui.spacing().item_spacing.y;
     let footer = footer_room(e.tools.footer_height, bar);
@@ -649,7 +677,57 @@ pub(super) fn body(
             None
         };
     };
-    column_ui(ui, settings);
+    // the documentation pane stands at the right of the source when open,
+    // the source keeping the rest; shut, the source keeps the whole width
+    if *docs.open {
+        let gap_x = ui.spacing().item_spacing.x;
+        let total = ui.available_width();
+        let pane = docs_width(total, settings);
+        let left = (total - gap_x - pane).max(DOCS_SOURCE_MIN);
+        let height = ui.available_height();
+        let row = ui
+            .horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(Vec2::new(left, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    column_ui(ui, settings);
+                });
+                ui.add_space(gap_x);
+                ui.allocate_ui_with_layout(Vec2::new(pane, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if let Some((word, word_lang)) = &follow {
+                        docs.docs.follow(word, *word_lang);
+                    }
+                    if docs.docs.pane(ui, p, settings, lang) {
+                        actions.push(Action::SettingsChanged);
+                    }
+                });
+            })
+            .response
+            .rect;
+        // the pane's edge, dragged to give it more or less room; a double
+        // click takes the default back
+        let most = (total - gap_x - super::docs::MIN_WIDTH).max(DOCS_SOURCE_MIN);
+        let least = DOCS_SOURCE_MIN.min(most);
+        let default = (total - gap_x - docs_default(total)).clamp(least, most);
+        if let Some(width) = widgets::resize_side(
+            ui,
+            p,
+            row,
+            left,
+            DOCS_EDGE,
+            default,
+            least,
+            most,
+            egui::Id::unique((id, "docs_resize")),
+        ) {
+            let pane = (total - gap_x - width).clamp(super::docs::MIN_WIDTH, total);
+            settings.docs_width = if (pane - docs_default(total)).abs() < 0.5 {
+                0
+            } else {
+                pane.round() as u16
+            };
+        }
+    } else {
+        column_ui(ui, settings);
+    }
     if let Some(change) = footer_row(ui, p, e, bar, id, settings, stats) {
         actions.push(Action::BarChange(change));
     }
@@ -715,6 +793,39 @@ pub(super) enum Side {
     Right,
 }
 
+/// The documentation pane of the window, by its root: whether it stands at
+/// the right of the source, and what its tabs hold.
+pub(super) struct DocsDock<'a> {
+    pub open: &'a mut bool,
+    pub docs: &'a mut super::docs::Docs,
+}
+
+/// The documentation pane's width in `room`: the reader's drag, or the
+/// default, clamped to the room (at most `WIDEST` of it).
+fn docs_width(room: f32, settings: &ScriptSettings) -> f32 {
+    if settings.docs_width == 0 {
+        docs_default(room)
+    } else {
+        f32::from(settings.docs_width).clamp(super::docs::MIN_WIDTH, docs_most(room))
+    }
+}
+
+/// The most of the room the pane takes, and its width before the reader
+/// drags it.
+fn docs_most(room: f32) -> f32 {
+    (room * super::docs::WIDEST).max(super::docs::MIN_WIDTH)
+}
+
+fn docs_default(room: f32) -> f32 {
+    super::docs::WIDTH.clamp(super::docs::MIN_WIDTH, docs_most(room))
+}
+
+/// The room the source keeps while the documentation pane stands open: the
+/// pane takes its width from the source's, never from the tree's.
+const DOCS_EDGE: f32 = 8.0;
+/// The least room the source keeps beside an open pane.
+const DOCS_SOURCE_MIN: f32 = 200.0;
+
 /// Two scripts side by side in one window: the rows above each pane's source
 /// on one line (so both sources start level), then both sources, then the
 /// window's dock and the status bar of the script in front. Clicking a pane's
@@ -745,6 +856,8 @@ pub(super) fn split_body(
     ratio: &mut f32,
     stats: Option<super::ScriptStats>,
     bar: bool,
+    actions: &mut Vec<Action>,
+    docs: DocsDock<'_>,
 ) -> (Option<DockClick>, Option<ScriptTarget>) {
     // Two equal columns: egui splits the width exactly, and each column's own
     // layout keeps the two sources at the same height.
@@ -756,98 +869,183 @@ pub(super) fn split_body(
         dock_room_of(settings.dock_height, room, *folded),
         gap_y,
     );
-    // the width the reader dragged the two panes to, the divider between them
-    let total = ui.available_width();
-    let (left_w, right_w) = split_widths(total, *ratio);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.allocate_ui_with_layout(
-            Vec2::new(left_w, column.source + SOURCE_PAINT),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                left.tools.body_top = ui.cursor().top();
-                let top = ui.cursor().min - Vec2::new(3.0, 0.0);
-                filament_edge(ui, p, top, column.source, if focused == Side::Left { 0.55 } else { 0.0 });
-                source(ui, p, left, left_id, settings, column.source, &prefs.search, problems);
-            },
-        );
-        split_edge(ui, p, total, column.source + SOURCE_PAINT, ratio);
-        ui.allocate_ui_with_layout(
-            Vec2::new(right_w, column.source + SOURCE_PAINT),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                right.tools.body_top = ui.cursor().top();
-                let top = ui.cursor().min - Vec2::new(3.0, 0.0);
-                filament_edge(ui, p, top, column.source, if focused == Side::Right { 0.55 } else { 0.0 });
-                source(ui, p, right, right_id, settings, column.source, &prefs.search, problems);
-            },
-        );
-    });
-    let gutter = ui.cursor().top();
-    // the dock's grip lies in the middle of the bar above it, over the path of
-    // the pane that holds that middle: the bar fades under it (`fade_under_grip`)
-    let centre = ui.available_rect_before_wrap().center().x;
-    if column.crumbs {
-        ui.add_space(AIR);
-        // the path of each pane keeps its pane's width
-        let total = ui.available_width();
-        let (left_w, right_w) = split_widths(total, *ratio);
-        let crumbs = CRUMBS_HEIGHT;
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.allocate_ui_with_layout(Vec2::new(left_w, crumbs), egui::Layout::top_down(egui::Align::Min), |ui| {
-                crumbs_row(ui, p, left, left_id, settings, focused == Side::Left)
-            });
-            ui.add_space(SPLIT_EDGE);
-            ui.allocate_ui_with_layout(Vec2::new(right_w, crumbs), egui::Layout::top_down(egui::Align::Min), |ui| {
-                crumbs_row(ui, p, right, right_id, settings, focused == Side::Right)
-            });
-        });
+    // `Help` > Documentation asked for the caret's word (the script in
+    // front's): the pane opens on it
+    {
+        let front = match focused {
+            Side::Left => &mut *left,
+            Side::Right => &mut *right,
+        };
+        if std::mem::take(&mut front.tools.docs_request) {
+            *docs.open = true;
+            let name = std::mem::take(&mut front.tools.insert_filter);
+            docs.docs.visit(&name, front.lang());
+        }
     }
-    // a click in the pane that is not in front brings its script to the front
-    let focus = match focused {
-        Side::Left if right.tools.clicked => Some(right.target),
-        Side::Right if left.tools.clicked => Some(left.target),
-        _ => None,
-    };
+    // the documentation pane stands at the right of both panes when open,
+    // the split keeping the rest; shut, the split keeps the whole width
+    let gap_x = ui.spacing().item_spacing.x;
+    let front_id = if focused == Side::Left { left_id } else { right_id };
+    // the word the pane follows while it stands open: read before the
+    // sources are drawn, so the columns keep their editors (a frame behind
+    // the caret, as the sticky line is behind the scroll)
+    let follow = (*docs.open && settings.help_follows_cursor).then(|| {
+        let front = match focused {
+            Side::Left => &*left,
+            Side::Right => &*right,
+        };
+        let at = editing::cursor(ui.ctx(), visible_id(front_id, front.tools.processed))
+            .primary
+            .index
+            .0;
+        (editing::word(text(front), at, front.lang()).to_owned(), front.lang())
+    });
+    let full = ui.available_width();
+    let pane = if *docs.open { docs_width(full, settings) } else { 0.0 };
+    let total = (full - if *docs.open { gap_x + pane } else { 0.0 }).max(DOCS_SOURCE_MIN);
+    let height = ui.available_height();
+    let mut clicked = None;
+    let mut focus = None;
+    let row = ui
+        .horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(total, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                let (left_w, right_w) = split_widths(total, *ratio);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, column.source + SOURCE_PAINT),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            left.tools.body_top = ui.cursor().top();
+                            let top = ui.cursor().min - Vec2::new(3.0, 0.0);
+                            filament_edge(ui, p, top, column.source, if focused == Side::Left { 0.55 } else { 0.0 });
+                            source(ui, p, left, left_id, settings, column.source, &prefs.search, problems);
+                        },
+                    );
+                    split_edge(ui, p, total, column.source + SOURCE_PAINT, ratio);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(right_w, column.source + SOURCE_PAINT),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            right.tools.body_top = ui.cursor().top();
+                            let top = ui.cursor().min - Vec2::new(3.0, 0.0);
+                            filament_edge(ui, p, top, column.source, if focused == Side::Right { 0.55 } else { 0.0 });
+                            source(ui, p, right, right_id, settings, column.source, &prefs.search, problems);
+                        },
+                    );
+                });
+                let gutter = ui.cursor().top();
+                // the dock's grip lies in the middle of the bar above it, over the path of
+                // the pane that holds that middle: the bar fades under it (`fade_under_grip`)
+                let centre = ui.available_rect_before_wrap().center().x;
+                if column.crumbs {
+                    ui.add_space(AIR);
+                    // the path of each pane keeps its pane's width
+                    let total = ui.available_width();
+                    let (left_w, right_w) = split_widths(total, *ratio);
+                    let crumbs = CRUMBS_HEIGHT;
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.allocate_ui_with_layout(Vec2::new(left_w, crumbs), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            crumbs_row(ui, p, left, left_id, settings, focused == Side::Left)
+                        });
+                        ui.add_space(SPLIT_EDGE);
+                        ui.allocate_ui_with_layout(Vec2::new(right_w, crumbs), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            crumbs_row(ui, p, right, right_id, settings, focused == Side::Right)
+                        });
+                    });
+                }
+                // a click in the pane that is not in front brings its script to the front
+                focus = match focused {
+                    Side::Left if right.tools.clicked => Some(right.target),
+                    Side::Right if left.tools.clicked => Some(left.target),
+                    _ => None,
+                };
+                let front = match focused {
+                    Side::Left => &mut *left,
+                    Side::Right => &mut *right,
+                };
+                clicked = if column.dock > 0.0 {
+                    ui.add_space(AIR);
+                    // the split's divider draws the same three dots a little above: the
+                    // dock's grip keeps its edge and its box, not a second mark there
+                    let grip = Some(Grip {
+                        at: egui::pos2(centre, gutter + (ui.cursor().top() - gutter) * 0.5),
+                        dots: false,
+                    });
+                    dock(
+                        ui,
+                        p,
+                        front,
+                        problems,
+                        all_sources,
+                        folded,
+                        column.dock,
+                        tab,
+                        settings,
+                        search,
+                        references,
+                        check,
+                        console,
+                        console_all,
+                        mine,
+                        filter,
+                        outline_filter,
+                        grip,
+                    )
+                } else {
+                    None
+                };
+            });
+            if *docs.open {
+                let front_lang = match focused {
+                    Side::Left => left.lang(),
+                    Side::Right => right.lang(),
+                };
+                ui.add_space(gap_x);
+                ui.allocate_ui_with_layout(Vec2::new(pane, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    if let Some((word, lang)) = &follow {
+                        docs.docs.follow(word, *lang);
+                    }
+                    if docs.docs.pane(ui, p, settings, front_lang) {
+                        actions.push(Action::SettingsChanged);
+                    }
+                });
+            }
+        })
+        .response
+        .rect;
+    // the pane's edge, dragged to give it more or less room; a double click
+    // takes the default back
+    if *docs.open {
+        let most = (full - gap_x - super::docs::MIN_WIDTH).max(DOCS_SOURCE_MIN);
+        let least = DOCS_SOURCE_MIN.min(most);
+        let default = (full - gap_x - docs_default(full)).clamp(least, most);
+        if let Some(width) = widgets::resize_side(
+            ui,
+            p,
+            row,
+            total,
+            DOCS_EDGE,
+            default,
+            least,
+            most,
+            egui::Id::unique((left_id, right_id, "docs_resize")),
+        ) {
+            let pane = (full - gap_x - width).clamp(super::docs::MIN_WIDTH, full);
+            settings.docs_width = if (pane - docs_default(full)).abs() < 0.5 {
+                0
+            } else {
+                pane.round() as u16
+            };
+        }
+    }
+    // a split's bar is the window's, drawn under both panes (`bar` is false
+    // here), so its asks never come from this column
     let front = match focused {
         Side::Left => &mut *left,
         Side::Right => &mut *right,
     };
-    let clicked = if column.dock > 0.0 {
-        ui.add_space(AIR);
-        // the split's divider draws the same three dots a little above: the
-        // dock's grip keeps its edge and its box, not a second mark there
-        let grip = Some(Grip {
-            at: egui::pos2(centre, gutter + (ui.cursor().top() - gutter) * 0.5),
-            dots: false,
-        });
-        dock(
-            ui,
-            p,
-            front,
-            problems,
-            all_sources,
-            folded,
-            column.dock,
-            tab,
-            settings,
-            search,
-            references,
-            check,
-            console,
-            console_all,
-            mine,
-            filter,
-            outline_filter,
-            grip,
-        )
-    } else {
-        None
-    };
-    // a split's bar is the window's, drawn under both panes (`bar` is false
-    // here), so its asks never come from this column
-    let front_id = if focused == Side::Left { left_id } else { right_id };
     let _ = footer_row(ui, p, front, bar, front_id, settings, stats);
     (clicked, focus)
 }
@@ -2357,6 +2555,7 @@ pub(super) fn menus(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, chos
             super::focus::claim(&ctx, ui.layer_id(), id);
             for (command, icon, label) in [
                 (Command::Help, "help-circle-filled", aurora_i18n::tr!("script-menu-help")),
+                (Command::Documentation, "book-filled", aurora_i18n::tr!("script-menu-documentation")),
                 (Command::Shortcuts, "keyboard-filled", aurora_i18n::tr!("script-help-shortcuts")),
             ] {
                 if menu::item_keys_if(ui, p, icon, label, enabled(command, e, &ctx, id), &command_keys(command)) {
@@ -2435,6 +2634,7 @@ pub(super) fn toolbar(
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
     save_all: Option<bool>,
+    docs_open: &mut bool,
 ) {
     // a draft (the page that asks which language): the toolbar keeps the row,
     // greyed, so that the window's frame does not change when the page closes
@@ -2442,11 +2642,11 @@ pub(super) fn toolbar(
         ui.scope(|ui| {
             ui.disable();
             let mut ignored = Vec::new();
-            toolbar_body(ui, p, e, id, settings, prefs, &mut ignored, save_all);
+            toolbar_body(ui, p, e, id, settings, prefs, &mut ignored, save_all, docs_open);
         });
         return;
     }
-    toolbar_body(ui, p, e, id, settings, prefs, actions, save_all);
+    toolbar_body(ui, p, e, id, settings, prefs, actions, save_all, docs_open);
 }
 
 fn toolbar_body(
@@ -2458,6 +2658,7 @@ fn toolbar_body(
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
     save_all: Option<bool>,
+    docs_open: &mut bool,
 ) {
     let ctx = ui.ctx().clone();
     let mut chosen = None;
@@ -2497,8 +2698,7 @@ fn toolbar_body(
             }
         }
         // the minimap, a toggle at the toolbar's own size: its face lit while
-        // the strip is drawn (the documentation pane's toggle stands on the bar,
-        // where the minimap's was)
+        // the strip is drawn
         if icon_toggle_sized(
             ui,
             p,
@@ -2508,6 +2708,18 @@ fn toolbar_body(
             TOOLBAR_BUTTON,
         ) {
             actions.push(Action::BarChange(BarChange::Minimap));
+        }
+        // the documentation pane's toggle stands on the bar, where the
+        // minimap's was: lit while the pane stands at the right of the source
+        if icon_toggle_sized(
+            ui,
+            p,
+            "book-filled",
+            aurora_i18n::tr!("script-bar-docs"),
+            *docs_open,
+            TOOLBAR_BUTTON,
+        ) {
+            *docs_open = !*docs_open;
         }
         // At the right of this row, right to left: the script's own commands
         // (save, reset, running), the experience of the script -- the room of
@@ -2603,6 +2815,7 @@ fn header(
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
     own_menus: bool,
+    docs_open: &mut bool,
 ) {
     let ctx = ui.ctx().clone();
     let mut chosen = None;
@@ -2612,7 +2825,7 @@ fn header(
     if let Some(command) = chosen {
         run(command, e, &ctx, id, settings, prefs, actions);
     }
-    toolbar(ui, p, e, id, settings, prefs, actions, None);
+    toolbar(ui, p, e, id, settings, prefs, actions, None, docs_open);
 }
 
 /// The compile target picker (panel_script_ed.xml `compile_target`, in its
@@ -5210,6 +5423,10 @@ mod tests {
                                     &mut String::new(),
                                     None,
                                     true,
+                                    DocsDock {
+                                        open: &mut false,
+                                        docs: &mut super::super::docs::Docs::default(),
+                                    },
                                 );
                                 bottom = ui.min_rect().bottom();
                             },
@@ -5381,5 +5598,3 @@ mod tests {
         assert_eq!(e.source, original);
     }
 }
-
-

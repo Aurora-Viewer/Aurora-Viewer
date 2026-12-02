@@ -151,7 +151,7 @@ impl Docs {
     /// show standing beside it. The tab in front takes the card's own surface
     /// below it; the strip keeps one tab, so there is always one, and its
     /// buttons never leave the card's band.
-    fn strip(&mut self, ui: &mut egui::Ui, p: &Palette, card: egui::Rect) {
+    fn strip(&mut self, ui: &mut egui::Ui, p: &Palette, card: egui::Rect, background: egui::Color32) {
         let font = widgets::control_font(ui, 12.0);
         let height = ui.spacing().interact_size.y.max(24.0);
         let active = self.active;
@@ -241,8 +241,7 @@ impl Docs {
                                     active: index == active,
                                     closable,
                                 };
-                                let surface = super::super::inventory::tree::frame_fill(p);
-                                let (rect, response, closed) = widgets::tab_pill(ui, p, &pill, height, &font, surface);
+                                let (rect, response, closed) = widgets::tab_pill(ui, p, &pill, height, &font, background);
                                 // a narrow strip follows the tab that comes to the front
                                 if index == active {
                                     ui.scroll_to_rect(rect, None);
@@ -312,7 +311,7 @@ impl Docs {
         );
         let ui = &mut stack;
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
-        self.strip(ui, p, card);
+        self.strip(ui, p, card, settings.color(super::settings::ColorRole::Background, p));
         // the strip's row and the card below it touch, as the script tabs touch
         // the source: no air between them, and the card starts where the source
         // does
