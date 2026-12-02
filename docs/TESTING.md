@@ -3922,8 +3922,10 @@ Greeter compile, Visit counter fails with a syntax error, Vendor is skipped for
 its missing copy right, Lua greeter for its language). Check that the errors can
 be selected and copied, that Copy and Copy report put plain text on the
 clipboard, that a row's name or its open button opens the script with its
-error listed (a click on it goes to the line), and that Recompile failed runs
-the failure again once Close is enabled. `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
+error listed (a click on it goes to the line), that Recompile failed runs
+the failure again once Close is enabled, and that Recompile, with LSL2 picked
+beside it, lists the bell again and runs every script for LSL2 (Lua greeter
+skipped again; the Lua targets are greyed in the demo's region). `reset-lod` invokes our avatar's transient worn-mesh LOD reset. Capture these
 windows at frame 860. On the grid, the human should save menus of several types,
 alter their arrangements, import the notecard and confirm all seven restore,
 locked; an inventory-menu notecard must be rejected without changing scene menus.

@@ -126,6 +126,9 @@ pub struct ScriptQueue {
     /// A recompile's scripts as their objects are listed: the object, its
     /// name and its scripts (item and name), taken by the app.
     pub found: Vec<(Uuid, String, Vec<(Uuid, String)>)>,
+    /// The objects it was started for, to start it again (a recompile's
+    /// Recompile button).
+    pub started_for: Vec<(Uuid, String)>,
     objects: VecDeque<(Uuid, String)>,
     /// The object whose inventory is awaited, and since when.
     current: Option<(Uuid, String, Instant)>,
@@ -140,6 +143,7 @@ impl ScriptQueue {
             lines: vec![line],
             done: false,
             found: Vec::new(),
+            started_for: objects.clone(),
             objects: objects.into(),
             current: None,
         }

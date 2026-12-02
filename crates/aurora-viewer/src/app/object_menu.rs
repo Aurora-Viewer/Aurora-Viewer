@@ -50,7 +50,7 @@ pub(super) struct ObjectMenu {
     /// The question asked before an action, and its "ignore" box.
     confirm: Option<(Confirm, bool)>,
     /// The script action under way and its window.
-    queue: Option<ScriptQueue>,
+    pub(super) queue: Option<ScriptQueue>,
     /// A recompile's scripts, one at a time (with `queue`, whose listing
     /// feeds it).
     pub(super) recompile: Option<crate::build::recompile::Recompile>,
@@ -72,7 +72,7 @@ pub(super) struct ObjectMenu {
     pub near: Option<ObjKey>,
 }
 
-enum Confirm {
+pub(super) enum Confirm {
     /// The objects to return, saved when asked (LLObjectReturn keeps
     /// mReturnableObjects: the dialog drops the selection).
     Return {
@@ -531,7 +531,7 @@ impl App {
         }
     }
 
-    fn object_menu_confirmed(&mut self, c: Confirm) {
+    pub(super) fn object_menu_confirmed(&mut self, c: Confirm) {
         match c {
             Confirm::Return { handle, local_ids } => {
                 // derez_objects(DRD_RETURN_TO_OWNER, null): one transaction,
@@ -759,8 +759,10 @@ impl App {
             let found = std::mem::take(&mut queue.found);
             self.recompile_step(found);
             let Some(queue) = self.object_menu.queue.as_ref() else { return };
-            let (open, events) = ui::script_queue::show(ctx, p, queue, self.object_menu.recompile.as_ref());
+            let lua = self.world.main().is_some_and(|r| r.lua_scripts);
+            let (open, events) = ui::script_queue::show(ctx, p, queue, self.object_menu.recompile.as_ref(), lua);
             if !open {
+                ui::script_queue::forget_target(ctx);
                 // closing stops the queue, as the coroutine of a closed floater
                 self.object_menu.queue = None;
                 self.object_menu.recompile = None;

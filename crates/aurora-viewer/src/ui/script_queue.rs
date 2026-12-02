@@ -26,6 +26,7 @@ use super::widgets;
 use crate::build::recompile::{Outcome, Recompile, Step, outcome_label};
 use crate::build::script_queue::ScriptQueue;
 use crate::theme::Palette;
+use aurora_net::scripts::CompileTarget;
 use egui::{RichText, Vec2};
 
 /// What the recompile's buttons ask of the app (copying is done here).
@@ -35,17 +36,27 @@ pub enum QueueEvent {
     Open(usize),
     OpenFailed,
     RetryFailed,
+    /// Every script again, for that target: the queue starts over, its
+    /// objects listed again.
+    Recompile(aurora_net::scripts::CompileTarget),
 }
 
 /// Draw the window; false once it is closed (the queue stops there, like
 /// the coroutine of a closed floater), with what its buttons asked for.
-pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue, recompile: Option<&Recompile>) -> (bool, Vec<QueueEvent>) {
+/// `lua_scripts`: the region runs SLua, so the Lua targets can be chosen.
+pub fn show(
+    ctx: &egui::Context,
+    p: &Palette,
+    queue: &ScriptQueue,
+    recompile: Option<&Recompile>,
+    lua_scripts: bool,
+) -> (bool, Vec<QueueEvent>) {
     let mut open = true;
     let mut close = false;
     let mut events = Vec::new();
     let done = queue.done && recompile.is_none_or(Recompile::finished);
     let size = if recompile.is_some() {
-        Vec2::new(520.0, 460.0)
+        Vec2::new(680.0, 460.0)
     } else {
         Vec2::new(300.0, 400.0)
     };
@@ -84,6 +95,12 @@ pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue, recompile: Op
                     if widgets::action_button_if(ui, p, "refresh", label, widgets::ActionKind::Flat, size, retry && done).clicked() {
                         events.push(QueueEvent::RetryFailed);
                     }
+                    ui.separator();
+                    let chosen = target_choice(ui, r.target, lua_scripts);
+                    let label = aurora_i18n::tr!("script-queue-recompile-all");
+                    if widgets::action_button_if(ui, p, "file-code-filled", label, widgets::ActionKind::Flat, size, done).clicked() {
+                        events.push(QueueEvent::Recompile(chosen));
+                    }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = aurora_i18n::tr!("common-close");
@@ -95,6 +112,44 @@ pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue, recompile: Op
         });
     });
     (open && !close, events)
+}
+
+/// The target the Recompile button uses: the recompile's own until another
+/// is chosen, kept with the target it was chosen beside (a recompile started
+/// again from the menu shows its own). The editor's choices,
+/// in its order (`compile_target`); the Lua targets need a region with SLua.
+fn target_choice(ui: &mut egui::Ui, current: CompileTarget, lua_scripts: bool) -> CompileTarget {
+    let id = egui::Id::unique("script_queue_recompile_target");
+    let mut chosen = ui
+        .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id))
+        .filter(|(beside, _)| *beside == current)
+        .map_or(current, |(_, chosen)| chosen);
+    if !lua_scripts && matches!(chosen, CompileTarget::LslLuau | CompileTarget::Luau) {
+        chosen = CompileTarget::Mono;
+    }
+    let label = |t: CompileTarget| match t {
+        CompileTarget::Mono => aurora_i18n::tr!("script-target-mono"),
+        CompileTarget::Lsl2 => aurora_i18n::tr!("script-target-lsl2"),
+        CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
+        CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
+    };
+    egui::ComboBox::from_id_salt("script_queue_recompile_target")
+        .selected_text(label(chosen))
+        .show_ui(ui, |ui| {
+            for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
+                let lua = matches!(t, CompileTarget::LslLuau | CompileTarget::Luau);
+                ui.add_enabled_ui(!lua || lua_scripts, |ui| ui.selectable_value(&mut chosen, t, label(t)));
+            }
+        })
+        .response
+        .on_hover_text(aurora_i18n::tr!("script-queue-recompile-target-hint"));
+    ui.data_mut(|d| d.insert_temp(id, (current, chosen)));
+    chosen
+}
+
+/// Forget the chosen target once the window is closed.
+pub fn forget_target(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<(CompileTarget, CompileTarget)>(egui::Id::unique("script_queue_recompile_target")));
 }
 
 /// The recompile's rows: how far it is, then each script and its result.
@@ -200,7 +255,7 @@ mod tests {
                 queue
             },
             |queue, ctx, p| {
-                show(ctx, p, queue, None);
+                show(ctx, p, queue, None, false);
             },
         );
     }

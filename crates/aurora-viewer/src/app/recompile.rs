@@ -201,6 +201,16 @@ impl App {
                         self.recompile_open(row);
                     }
                 }
+                QueueEvent::Recompile(target) => {
+                    let Some(objects) = self.object_menu.queue.as_ref().map(|q| q.started_for.clone()) else {
+                        continue;
+                    };
+                    self.object_menu.opening.clear();
+                    self.object_menu_confirmed(super::object_menu::Confirm::Scripts(
+                        crate::build::script_queue::QueueKind::Compile(target),
+                        objects,
+                    ));
+                }
                 QueueEvent::RetryFailed => {
                     if let Some(r) = self.object_menu.recompile.as_mut() {
                         r.retry_failed();
