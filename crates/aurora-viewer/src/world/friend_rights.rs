@@ -6,9 +6,10 @@
 //   newview/llcallingcard.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Translated to Rust and modified by the Aurora Viewer contributors from
-// November 2026 on (dates in the Git history). LGPL 2.1 code is distributed
-// here under GPL-3.0-or-later.
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from November 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! Rights given to friends, one grant in flight per friend.
