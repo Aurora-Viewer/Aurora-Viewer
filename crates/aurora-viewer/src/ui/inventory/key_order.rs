@@ -22,7 +22,7 @@
 //! paste act on are those the list drew last (`keyboard::navigate`).
 //!
 //! So while a list has the keyboard of its window, that window's pass takes
-//! one key: the events up to the next key are cut off and handed to its
+//! one key: the events from the next key on are cut off and handed to its
 //! next pass, in their order.
 //! A key held down (its repeats, a held copy, cut or paste's too) and a run
 //! of typed text (the type-ahead) stay in one pass, and an Alt key keeps
