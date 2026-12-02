@@ -3305,6 +3305,21 @@ fn snow_noise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Fluffy snow (frame.snow_cover.z bit 16, the Weather window's switch, on
+// at High quality): the lying snow lit as fresh powder (`snow_cover_lit`)
+// and deep snow's edges rounder (`vs_snow_mesh`).
+fn snow_fluffy() -> bool {
+    return (u32(frame.snow_cover.z + 0.5) & 16u) != 0u;
+}
+
+// The tile of fluffy snow's fine grain (m): Snow 004's lumps again, about
+// eight times smaller, turned (no line with the big tile), seen only close.
+const SNOW_GRAIN_TILE: f32 = 0.21;
+
+// How far down into deep snow the view met it (0 its top, 1 30 cm and
+// more: inside a trench), set by `fs_snow_mesh` for `snow_cover_lit`.
+var<private> snow_sunk: f32 = 0.0;
+
 // Deep snow (experimental, frame.snow_cover.z bit 4).
 fn snow_deep() -> bool {
     return (u32(frame.snow_cover.z + 0.5) & 4u) != 0u;
@@ -3389,6 +3404,21 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         // its bumps over the surface's own facing (the snow lies level-ish)
         sn = normalize(n + vec3<f32>(tn.xy * 0.7, 0.0));
     }
+    let fluffy = snow_fluffy();
+    // fluffy: a fine powder over the lumps, close by (a granular, loose
+    // surface rather than a smooth sculpted one), gone before its tile
+    // would repeat into a pattern
+    if (fluffy && slot > 0u && dist < 9.0) {
+        let turned = vec2<f32>(xy.x * 0.8 - xy.y * 0.6, xy.x * 0.6 + xy.y * 0.8);
+        let grain_lod = max(log2(footprint / (SNOW_GRAIN_TILE / 512.0)), 0.0);
+        let near = (1.0 - smoothstep(3.0, 9.0, dist)) * (1.0 - smoothstep(5.0, 7.5, grain_lod));
+        if (near > 0.0) {
+            let gt = sample_tex_level(slot, turned / SNOW_GRAIN_TILE, grain_lod);
+            let gn = gt.xyz * 2.0 - vec3<f32>(1.0);
+            sn = normalize(sn + vec3<f32>(gn.xy * 0.45 * near, 0.0));
+            height = mix(height, height * (0.7 + 0.6 * gt.w), near);
+        }
+    }
     // footprints: the snow pressed down, its walls tilting the facing (a
     // dent about as deep as the snow lies, a few centimetres), the thin
     // snow pressed through to what is under it
@@ -3432,9 +3462,26 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let radius = max(0.12, pixel * 0.7);
     let point = (1.0 - smoothstep(radius * 0.5, radius, length(fract(cells) - spot))) * min(0.0144 / (radius * radius), 1.0);
     let half = normalize(frame.sun_dir.xyz + view);
-    let glint = step(0.985, g) * point * pow(max(dot(sn, half), 0.0), 40.0) * sunlit * lifted * 1.5;
+    // fluffy: many more of them, each its own facet turned its own way and
+    // lit over a narrow angle only, so they come and go as the view moves
+    // (a sparkle); far off, where a pixel spans cells, the soft shimmer
+    var facet = sn;
+    var lobe = 40.0;
+    var chance = 0.985;
+    var bright = 1.5;
+    if (fluffy) {
+        let tilt = vec2<f32>(rain_rand(rain_hash(hash ^ 0x2545f491u)), rain_rand(rain_hash(hash ^ 0x68e31da4u))) - vec2<f32>(0.5);
+        let sharp = 1.0 - smoothstep(0.3, 1.5, pixel);
+        facet = normalize(sn + vec3<f32>(tilt * 0.7 * sharp, 0.0));
+        lobe = mix(40.0, 500.0, sharp);
+        chance = mix(0.985, 0.88, sharp);
+        bright = mix(1.5, 4.0, sharp);
+    }
+    let glint = step(chance, g) * point * pow(max(dot(facet, half), 0.0), lobe) * sunlit * lifted * bright;
     // the hollows a little shaded, the packed snow of a print greyer
     // (deep snow: the lower the view meets it, the more its walls shade it)
+    // (fluffy: how far into a deep snow trench the view met it)
+    if (fluffy) { risen = 1.0 - snow_sunk; }
     let cavity = (0.86 + 0.14 * height) * (1.0 - 0.4 * pressed) * mix(0.62, 1.0, risen);
     // Snow 004's colour (nearly white, a little blue in the hollows) and
     // roughness: the colour against its mean (about 0.93), so the snow
@@ -3452,14 +3499,38 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // haze, or the PBR shading, the lamps with them), its albedo about
     // 0.85: lit by its own light, brighter than all else, it clipped to a
     // flat white and its lumps and colour were lost
-    let base = vec3<f32>(0.85) * albedo * cavity;
+    var base = vec3<f32>(0.85) * albedo * cavity;
+    // Fluffy: snow is translucent. Light goes into it and comes out again
+    // nearby, losing its red on the way: the edge between lit and shaded
+    // softens, rims and thin walls glow against the sun, and what the sun
+    // does not reach (shade, hollows, a trench's floor) turns blue
+    var through = vec3<f32>(0.0);
+    if (fluffy) {
+        let l = normalize(frame.sun_dir.xyz);
+        let nl = dot(sn, l);
+        let blue = vec3<f32>(0.62, 0.84, 1.0);
+        // the hollows bluer, not greyer: against the open snow's own
+        // cavity (about 0.93: the texture's mean), so open snow stays white
+        // (on the cavity itself, every pixel of it turned blue)
+        let hollow = min(cavity / 0.93, 1.0);
+        base *= pow(vec3<f32>(hollow), vec3<f32>(0.5, 0.15, -0.2));
+        // the shade a little blue (lit by the sky, not the sun): where the
+        // sun's shadow or the snow's own facing keeps the sun off
+        let sunned = shade * smoothstep(-0.05, 0.35, nl);
+        base *= mix(vec3<f32>(0.88, 0.94, 1.04), vec3<f32>(1.0), select(sunned, 0.0, frame.sun_dir.w <= 0.0));
+        // light wrapped past the terminator, and through the rims seen
+        // against the sun
+        let wrap = max((nl + 0.5) / 1.5, 0.0) - max(nl, 0.0);
+        let rim = pow(max(dot(-view, l), 0.0), 4.0) * pow(1.0 - max(dot(sn, view), 0.0), 2.0);
+        through = base * blue * sunlit * lifted * (wrap * 0.6 + rim * 0.35);
+    }
     var color: vec3<f32>;
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
-        color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint, a);
+        color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint + through, a);
         color = weather_fog(color, world);
     } else {
-        color = apply_fog(shade_pbr(base, 0.0, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint, world);
+        color = apply_fog(shade_pbr(base, 0.0, 0.85, 1.0, sn, view, world, lifted, clip, false) + sheen + glint + through, world);
     }
     return vec4<f32>(color * cover, cover);
 }
@@ -4457,31 +4528,60 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         return out;
     }
     // a puff, not a slab: toward a jump of the surface under it (a roof's
-    // or a ledge's edge, a kerb) within 30 cm, the snow rounds down to
-    // nothing at the edge itself (looked for 6, 15 and 30 cm away)
+    // or a ledge's edge, a kerb) the snow rounds down to nothing at the edge
+    // itself, over a shoulder about as wide as the snow is deep. The edge
+    // is looked for 3, 6, 15 and 30 cm away (and one cell away: the grid's
+    // own neighbour, its cells up to 30 cm wide out from the camera, must
+    // not be across a jump either), each side on its own; it lies halfway
+    // from the last place found whole. Three fixed heights at 6, 15 and
+    // 30 cm stood the snow in terraces, its facing level on each: a block
+    // with its corners cut, not a rounded edge
     let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
-    // (and one cell away: the grid's own neighbour, its cells up to 30 cm
-    // wide out from the camera, must not be across a jump either)
-    let away = array<f32, 4>(0.06, 0.15, 0.3, cell);
-    let keep_at = array<f32, 4>(0.0, 0.5, 0.85, 0.0);
-    // a step, not a slope: the two sides of a slope rise and fall alike
-    // (their sum is twice the middle), a kerb's or a ledge's does not
-    // (10 cm whatever the distance flattened the snow on every hill out
-    // from its coarse cells)
-    var keep = 1.0;
+    let away = array<f32, 5>(0.03, 0.06, 0.15, 0.3, cell);
+    // where the edge is taken to be, found at each of those
+    let edge_at = array<f32, 5>(0.0, 0.045, 0.105, 0.225, 0.5 * cell);
+    // the nearest edge and which way it lies
+    var to_edge = 1e9;
+    var edge_dir = vec2<f32>(0.0);
     for (var axis = 0; axis < 2; axis++) {
-        for (var r = 0; r < 4; r++) {
+        for (var r = 0; r < 5; r++) {
             let a = snow_mesh_top(xy + dirs[axis * 2] * away[r], fade);
             let b = snow_mesh_top(xy + dirs[axis * 2 + 1] * away[r], fade);
-            // (only where it drops away: a ledge's or a roof's edge. Beside
-            // a step up, a wall, or the ground under a roof's eave, the snow
-            // stands whole against it, and piles there: `snow_pile`)
-            let bent = -(a.x + b.x - 2.0 * c.x);
-            let drop = max(c.x - a.x, c.x - b.x);
-            if (a.x < -1e8 || b.x < -1e8 || bent > 0.1 || drop > 0.1 + 0.7 * away[r]) {
-                keep = min(keep, keep_at[r]);
-            }
+            // a step, not a slope: the two sides of a slope rise and fall
+            // alike (their sum is twice the middle), a kerb's or a ledge's
+            // does not (10 cm whatever the distance flattened the snow on
+            // every hill out from its coarse cells). Only where it drops
+            // away: a ledge's or a roof's edge. Beside a step up, a wall,
+            // or the ground under a roof's eave, the snow stands whole
+            // against it, and piles there (`snow_pile`)
+            let bent = -(a.x + b.x - 2.0 * c.x) > 0.1;
+            let reach_r = 0.1 + 0.7 * away[r];
+            let a_drop = a.x < -1e8 || c.x - a.x > reach_r || (bent && a.x <= b.x);
+            let b_drop = b.x < -1e8 || c.x - b.x > reach_r || (bent && b.x < a.x);
+            if (a_drop && edge_at[r] < to_edge) { to_edge = edge_at[r]; edge_dir = dirs[axis * 2]; }
+            if (b_drop && edge_at[r] < to_edge) { to_edge = edge_at[r]; edge_dir = dirs[axis * 2 + 1]; }
         }
+    }
+    // the shoulder: as wide as the snow is deep (fluffy: wider, a pillow),
+    // round on top and down to nothing at the edge (1 - (1 - u)^2)
+    let fluffy = snow_fluffy();
+    let shoulder = select(clamp(1.2 * c.y, 0.06, 0.3), clamp(1.6 * c.y, 0.08, 0.35), fluffy);
+    let u = clamp(to_edge / shoulder, 0.0, 1.0);
+    let keep = 1.0 - (1.0 - u) * (1.0 - u);
+    // how fast it falls toward the edge (m/m), for its facing
+    let fall = c.y * 2.0 * (1.0 - u) / shoulder;
+    // fluffy: fresh snow lies in soft billows, not dead flat (a couple of
+    // centimetres over about a metre), none at an edge
+    var billow = 0.0;
+    var billow_slope = vec2<f32>(0.0);
+    if (fluffy && c.y > 0.0) {
+        let k = 1.3;
+        let amp = min(c.y * 0.12, 0.025) * keep;
+        let b0 = snow_noise(xy * k) + 0.5 * snow_noise(xy * k * 2.3 + vec2<f32>(7.1, 3.7));
+        let bx = snow_noise((xy + vec2<f32>(0.05, 0.0)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.05, 0.0)) * k * 2.3 + vec2<f32>(7.1, 3.7));
+        let by = snow_noise((xy + vec2<f32>(0.0, 0.05)) * k) + 0.5 * snow_noise((xy + vec2<f32>(0.0, 0.05)) * k * 2.3 + vec2<f32>(7.1, 3.7));
+        billow = (b0 - 0.75) * amp;
+        billow_slope = vec2<f32>(bx - b0, by - b0) / 0.05 * amp;
     }
     // the facing, from the neighbours one cell away
     var h: array<f32, 4>;
@@ -4489,14 +4589,23 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         let t = snow_mesh_top(xy + dirs[k] * cell, fade);
         h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * cell);
     }
-    let top = c.x + c.y * keep;
-    let nrm = normalize(vec3<f32>(h[1] - h[0], h[3] - h[2], 2.0 * cell));
+    let top = c.x + c.y * keep + billow;
+    // (with the shoulder's fall toward the edge and the billows' slope: a
+    // rounded edge lit as one, not level as the snow's top)
+    let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * cell) + edge_dir * fall * keep_tilt(c.y) - billow_slope;
+    let nrm = normalize(vec3<f32>(slope, 1.0));
     // 8 mm above the surface where only a dusting lies: no fighting with it
     out.world = vec3<f32>(xy, top + 0.008);
     out.clip = world_clip(out.world);
     out.n = nrm;
     out.valid = select(0.0, 1.0, whole);
     return out;
+}
+
+// How much of the shoulder's fall tilts deep snow's facing: none where it
+// barely stands (a dusting's grid lies flat on what it lies on).
+fn keep_tilt(height: f32) -> f32 {
+    return smoothstep(0.005, 0.03, height);
 }
 
 // Whether a triangle of deep snow's grid is drawn: its corners `first` to
@@ -4610,6 +4719,8 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the feet standing in them show
     let n = normalize(in.n);
     let at = snow_mesh_carve(in.world, in.base, n, in.clip.xy);
+    // (how deep into a trench: fluffy snow's blue floor and walls)
+    snow_sunk = clamp((in.world.z - at.z) / 0.3, 0.0, 1.0);
     // where it lies by the level ground under it, lit by its own surface
     // (`snow_cover_lit` tilts it by the footprints' walls)
     let c = snow_cover_lit(in.clip.xy, at, vec3<f32>(at.xy, in.base), normalize(in.ground), n);

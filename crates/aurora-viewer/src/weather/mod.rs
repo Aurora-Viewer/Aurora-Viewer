@@ -133,6 +133,11 @@ pub struct WeatherSettings {
     pub snow_deep: bool,
     /// How far around my avatar deep snow is drawn (m, `DEEP_SNOW_REACH`).
     pub snow_deep_reach: f32,
+    /// Fluffy snow: light passing into the lying snow, blue in its hollows
+    /// and shade, a fine powder up close, glints that sparkle as the view
+    /// moves. None follows the quality (on at High): choosing a quality
+    /// sets it back to None (`snow_fluffy_on`).
+    pub snow_fluffy: Option<bool>,
     /// The aurora (northern lights) in the night sky.
     pub aurora: bool,
     /// How bright it is, 0 (faint) to 1 (a strong display).
@@ -200,6 +205,7 @@ impl Default for WeatherSettings {
             ice: true,
             snow_deep: false,
             snow_deep_reach: DEEP_SNOW_REACH_DEFAULT,
+            snow_fluffy: None,
             aurora: false,
             aurora_intensity: 0.6,
             aurora_heading: 0.0,
@@ -464,6 +470,7 @@ impl WeatherSettings {
             trail_centre: [0.0; 2],
             ice: self.ice && self.puddles,
             deep_snow: env_snow_deep().filter(|_| !self.touched).unwrap_or(self.snow_deep) && self.snow_settles,
+            fluffy_snow: self.snow_fluffy_on(),
             // the app lights the sky where the lightning struck (thunder_light)
             lightning: [0.0; 4],
             aurora: self.aurora_look(),
@@ -487,6 +494,15 @@ impl WeatherSettings {
             WeatherQuality::Medium => 1,
             WeatherQuality::High => 2,
         }
+    }
+
+    /// Whether the lying snow is drawn fluffy: as chosen, else at High
+    /// quality (`AURORA_SNOW_FLUFFY` until the window is used).
+    pub fn snow_fluffy_on(&self) -> bool {
+        env_snow_fluffy()
+            .filter(|_| !self.touched)
+            .or(self.snow_fluffy)
+            .unwrap_or(self.quality_index() == 2)
     }
 }
 
@@ -620,6 +636,13 @@ fn env_snow_deep() -> Option<bool> {
     *DEEP.get_or_init(|| std::env::var("AURORA_SNOW_DEEP").ok().map(|v| v.trim() == "1"))
 }
 
+/// `AURORA_SNOW_FLUFFY=0|1`: fluffy snow off or on until the menu is used
+/// (A/B captures).
+fn env_snow_fluffy() -> Option<bool> {
+    static FLUFFY: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *FLUFFY.get_or_init(|| std::env::var("AURORA_SNOW_FLUFFY").ok().map(|v| v.trim() == "1"))
+}
+
 /// `AURORA_SNOW_DEEP_REACH=<m>`: deep snow's reach until the menu is used
 /// (demo captures: the terrain past the plaza's floor).
 fn env_snow_deep_reach() -> Option<f32> {
@@ -716,6 +739,35 @@ mod tests {
             (look.memory_reach, look.deep_reach),
             (*PUDDLE_DISTANCE.end(), *DEEP_SNOW_REACH.end())
         );
+    }
+
+    #[test]
+    fn fluffy_snow_follows_the_quality_until_chosen() {
+        // not chosen: on at High only
+        for (quality, on) in [
+            (WeatherQuality::Low, false),
+            (WeatherQuality::Medium, false),
+            (WeatherQuality::High, true),
+        ] {
+            let w = WeatherSettings {
+                quality,
+                touched: true,
+                ..WeatherSettings::default()
+            };
+            assert_eq!(w.snow_fluffy_on(), on);
+            assert_eq!(w.rain_look(&Wind::default()).fluffy_snow, on);
+            // chosen: whatever the quality
+            for chosen in [false, true] {
+                let w = WeatherSettings {
+                    snow_fluffy: Some(chosen),
+                    ..w.clone()
+                };
+                assert_eq!(w.snow_fluffy_on(), chosen);
+            }
+        }
+        // settings saved before it read as following the quality
+        let old: WeatherSettings = serde_json::from_str(r#"{"quality":"High"}"#).expect("settings");
+        assert_eq!(old.snow_fluffy, None);
     }
 
     #[test]

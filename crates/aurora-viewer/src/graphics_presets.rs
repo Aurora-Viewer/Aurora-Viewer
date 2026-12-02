@@ -302,6 +302,8 @@ impl Preset {
         // the weather's quality follows the level, but is not one of its
         // values: choosing it in the Weather section keeps the level shown
         s.weather.quality = self.weather_quality();
+        // and fluffy snow with it (on at High)
+        s.weather.snow_fluffy = None;
     }
 
     /// The Weather quality a level sets.

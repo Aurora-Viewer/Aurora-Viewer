@@ -978,10 +978,12 @@ mod tests {
         // every sky, its PBR shading (the classic one lifts its own)
         let env = include_str!("shaders/env.wgsl");
         assert!(env.contains("let lifted = shadow_lift(shade);"));
-        assert!(env.contains("* sunlit * lifted * 1.5;"));
+        assert!(env.contains("* sunlit * lifted * bright;"));
+        // and fluffy snow's light through it
+        assert!(env.contains("through = base * blue * sunlit * lifted * "));
         assert!(env.contains("sheen = sunlit * lifted * pow("));
-        assert!(env.contains("sn, view, world, lifted, clip, false) + sheen + glint, world);"));
-        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint, a);"));
+        assert!(env.contains("sn, view, world, lifted, clip, false) + sheen + glint + through, world);"));
+        assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + sheen + glint + through, a);"));
         // the noise is counted from the photo's corner
         assert!(include_str!("shaders/soft_shadows.wgsl").contains("id.xy + p.size.zw"));
     }

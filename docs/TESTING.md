@@ -5038,6 +5038,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_AFTER=<s>` | `AURORA_SNOW` starts this many seconds after the weather is first drawn, `AURORA_RAIN` falling until then |
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_SNOW_FLUFFY=0\|1` | Fluffy snow off or on until the Aurora Weather window is used (by default it follows the quality: on at High) |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above` | A pitched roof and a wall in a west wind, where the snow piles up |
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
@@ -5124,6 +5125,14 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_SNOW_DEEP`, `AURORA_SNOW_DEEP_REACH` (metres) and `AURORA_WEATHER_QUALITY` set deep snow, its reach and the
   quality the same way, to measure each with `AURORA_PROFILE`. The wind,
   the puddles and the thunder come from the settings.
+  `AURORA_SNOW_FLUFFY=0|1` sets fluffy snow the same way, for A/B captures
+  (with `AURORA_DEMO_SNOW_DRIFTS=1` and `AURORA_DEMO_FOOTPRINTS_OFF=99999`).
+  With it on, the snow's shaded sides and its hollows and trenches are a
+  little blue, not grey; the edge between sunlit and shaded snow is soft;
+  close up the surface has a fine grain; the glints come and go as the
+  camera moves, without flickering far off. Deep snow ends at a roof's or
+  a ledge's edge in a rounded shoulder, lit as one, in either setting:
+  never in terraces.
   `AURORA_DEMO_SNOW_ROOF=1` (with `AURORA_SNOW` and `AURORA_SNOW_LYING`)
   sets four canopies 3 m above the plaza, north of the arrival, and looks
   at them from the side: a plain one (snow on it, bare ground under it),

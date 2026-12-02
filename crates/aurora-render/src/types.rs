@@ -2047,6 +2047,10 @@ pub struct RainLook {
     /// Deep snow (experimental): the lying snow's surface traced with
     /// parallax, its lumps and footprints standing up from what it lies on.
     pub deep_snow: bool,
+    /// Fluffy snow: the lying snow lit as fresh powder (env.wgsl
+    /// `snow_fluffy`): light passing into it, blue in its shade, a fine
+    /// grain up close, sparkling glints, softer deep-snow edges.
+    pub fluffy_snow: bool,
     /// The lightning lighting the sky from where it struck: x, y the way to
     /// it (unit), z the sine of the glow's height in the sky, w how bright
     /// (0: none).
@@ -2094,6 +2098,7 @@ impl Default for RainLook {
             trail_centre: [0.0; 2],
             ice: false,
             deep_snow: false,
+            fluffy_snow: false,
             lightning: [0.0; 4],
             aurora: [0.0; 4],
             snow_stamps: [[0.0; 4]; SNOW_STAMPS],
