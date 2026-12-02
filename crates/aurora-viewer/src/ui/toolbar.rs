@@ -1102,7 +1102,7 @@ impl ToolbarUi {
         suspended
     }
 
-    /// The lock `suspend_lock` set aside, back: "Interface locked" clicked
+    /// The lock `suspend_lock` set aside, back: "Lock interface" clicked
     /// meanwhile (which locked the frame's settings) unlocks the interface.
     pub fn restore_lock(settings: &mut ToolbarSettings, suspended: bool) {
         if suspended {
@@ -1115,23 +1115,27 @@ impl ToolbarUi {
         locked != ctx.data(|data| data.get_temp::<bool>(egui::Id::unique("toolbar_lock_suspended")).unwrap_or(false))
     }
 
-    /// Shared final rows of every interface right click: "Interface
-    /// locked", the interface edited or not (human request, 2026-11-26),
-    /// then "Customize interface" outside customization.
+    /// Shared final rows of every interface right click: "Lock interface",
+    /// the interface edited or not (human request, 2026-11-26), then
+    /// "Customize interface" outside customization.
     /// Locking closes the menu; unlocking leaves it open, redrawn with the
-    /// rows the lock hid. Locked, or while the interface is customized,
-    /// "Customize interface" is hidden (human request, 2026-11-29).
+    /// rows the lock hid. The row shows the lock as saved, customizing
+    /// included, with a closed or open lock. "Customize interface" stays
+    /// when locked, since customizing only pauses the lock until the editor
+    /// closes, and is hidden while customizing (agreed with the
+    /// maintainers, 2026-12-02).
     pub(crate) fn interface_edit_menu(&mut self, ui: &mut egui::Ui, p: &Palette, command: Option<&str>) {
         native_context::mark_footer(ui);
-        // the frame's lock: set aside (false) while the interface is customized
-        let frame_locked = appearance::settings(ui.ctx()).locked;
-        let locked = Self::lock_shown(ui.ctx(), frame_locked);
-        if menu::check_closes_on(ui, p, "lock-filled", aurora_i18n::tr!("toolbar-interface-locked"), locked) {
+        // the lock as saved: the frame's is set aside while customizing
+        let locked = Self::lock_shown(ui.ctx(), appearance::settings(ui.ctx()).locked);
+        // no filled open lock among the Tabler icons: the outline one
+        let icon = if locked { "lock-filled" } else { "lock-open" };
+        if menu::check_closes_on(ui, p, icon, aurora_i18n::tr!("toolbar-interface-lock"), locked) {
             self.pending = Some(Edit::Lock);
         }
         // customizing already, "Customize interface" has nothing to offer
         // (human request, 2026-11-29)
-        if frame_locked || self.open || Self::editing(ui.ctx()) {
+        if self.open || Self::editing(ui.ctx()) {
             return;
         }
         native_context::start_group(ui, p);

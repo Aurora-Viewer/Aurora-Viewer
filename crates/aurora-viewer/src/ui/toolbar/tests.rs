@@ -2929,7 +2929,7 @@ fn blocks_drawers_and_floating_blocks_switch_into_one_another() {
 }
 
 /// While the interface is edited its lock is set aside: the frame's edits
-/// act as unlocked, "Interface locked" still shows it, and it comes back
+/// act as unlocked, "Lock interface" still shows it, and it comes back
 /// after them; clicked meanwhile, it unlocks (human request, 2026-11-26).
 #[test]
 fn the_lock_is_set_aside_while_the_interface_is_edited() {
@@ -2959,7 +2959,7 @@ fn the_lock_is_set_aside_while_the_interface_is_edited() {
     ToolbarUi::restore_lock(&mut settings, suspended);
     assert!(settings.locked);
     assert_eq!(commands(settings.buttons.as_ref().expect("bottom")), ["inventory", "search"]);
-    // "Interface locked" clicked while editing: unlocked
+    // "Lock interface" clicked while editing: unlocked
     let suspended = state.suspend_lock(&ctx, &mut settings);
     state.pending = Some(Edit::Lock);
     assert!(state.commit(&layout(), &mut settings));

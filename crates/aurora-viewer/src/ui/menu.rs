@@ -1205,7 +1205,7 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
 }
 
 /// Check entry that closes the menu only when it turns on, and leaves it
-/// open, redrawn with the new state, when it turns off ("Interface locked":
+/// open, redrawn with the new state, when it turns off ("Lock interface":
 /// unlocking shows the rows the lock hid, human request, 2026-11-29).
 pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
     let response = row(ui, p, icon, label, true, End::Check(checked), false);
