@@ -707,20 +707,6 @@ fn ground_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
             &mut w.ice,
         );
         ui.add_enabled_ui(settles, |ui| {
-            // fluffy snow: shown as it is drawn (by the quality until chosen)
-            let mut fluffy = w.snow_fluffy_on();
-            if switch_row(
-                ui,
-                p,
-                "cloud",
-                aurora_i18n::tr!("ui-weather-fluffy-snow"),
-                aurora_i18n::tr!("ui-weather-fluffy-snow-tip"),
-                &mut fluffy,
-            )
-            .changed()
-            {
-                w.snow_fluffy = Some(fluffy);
-            }
             deep_snow_row(ui, p, w);
             let deep = w.snow_deep;
             ui.add_enabled_ui(deep, |ui| {
@@ -1391,8 +1377,6 @@ fn quality(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
                 1 => WeatherQuality::Medium,
                 _ => WeatherQuality::High,
             };
-            // fluffy snow follows the quality again
-            w.snow_fluffy = None;
         }
     });
 }

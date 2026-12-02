@@ -50,16 +50,13 @@ SCENES = {
     "snow": ("snow falling", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "0"}),
     "snow-lying": ("snow lying", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1"}),
     "snow-deep": ("deep snow", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_SNOW_DEEP": "1"}),
-    "snow-lying-fluffy": ("snow lying, fluffy", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_SNOW_FLUFFY": "1"}),
-    "snow-deep-fluffy": ("deep snow, fluffy", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_SNOW_DEEP": "1", "AURORA_SNOW_FLUFFY": "1"}),
     "snow-lying-low": ("snow lying, Low", {"AURORA_SNOW": "0.7", "AURORA_SNOW_LYING": "1", "AURORA_WEATHER_QUALITY": "low"}),
     "night": ("night, no aurora", dict(NIGHT)),
     "aurora": ("northern lights", {**NIGHT, "AURORA_NORTHERN_LIGHTS": "0.9,0,1"}),
 }
 
 # what a scene does not set: no weather (the demo's saved settings may hold some)
-# (fluffy snow off: it is on by default at High, and has scenes of its own)
-NEUTRAL = {"AURORA_RAIN": "0", "AURORA_SNOW_DEEP": "0", "AURORA_SNOW_FLUFFY": "0", "AURORA_WEATHER_QUALITY": "high"}
+NEUTRAL = {"AURORA_RAIN": "0", "AURORA_SNOW_DEEP": "0", "AURORA_WEATHER_QUALITY": "high"}
 
 # the columns, from each summary line
 KEYS = ["fps", "frame", "gpu", "g_weather", "g_shelter", "g_weather_memory", "g_wet_ground", "g_drops", "g_terrain_sky"]

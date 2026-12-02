@@ -10244,10 +10244,6 @@ impl Backend {
         if !f.rain_look.snow_settles {
             u.snow_cover[2] += 8.0;
         }
-        // + 16: fluffy snow (env.wgsl `snow_fluffy`)
-        if f.rain_look.fluffy_snow {
-            u.snow_cover[2] += 16.0;
-        }
         u.snow_trail = self.snow_trail.uniform;
         // my avatar: deep snow's grid centred on it, not on the camera (an
         // orbiting camera would move it, and its cells resample what they

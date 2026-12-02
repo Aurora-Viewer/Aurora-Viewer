@@ -979,7 +979,7 @@ mod tests {
         let env = include_str!("shaders/env.wgsl");
         assert!(env.contains("let lifted = shadow_lift(shade);"));
         assert!(env.contains("* sunlit * lifted * bright;"));
-        // and fluffy snow's light through it
+        // and the light through it
         assert!(env.contains("through = base * blue * sunlit * lifted * "));
         assert!(env.contains("sheen = sunlit * lifted * pow("));
         assert!(env.contains("sn, view, world, lifted, clip, false) + sheen + glint + through, world);"));
