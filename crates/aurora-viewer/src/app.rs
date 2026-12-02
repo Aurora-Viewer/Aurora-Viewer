@@ -8003,6 +8003,8 @@ impl App {
         for (friend, rights) in self.world.social.rights_sync.take_waiting() {
             self.net.send(NetCommand::GrantUserRights { friend, rights });
         }
+        // and the give-backs the server confirmed are written now
+        self.world.status.save_confirmed(Instant::now(), true);
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {

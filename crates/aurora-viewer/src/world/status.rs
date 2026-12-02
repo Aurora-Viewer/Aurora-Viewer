@@ -42,7 +42,7 @@ use aurora_llsd::{Llsd, llsd_map};
 use aurora_net::{InstantMessage, NetCommand, control};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 /// The "Invisible" status of the account, kept between sessions like
@@ -162,8 +162,17 @@ pub struct Invisible {
     /// hidden for good: the next login gives the right back to those the
     /// buddy list still shows hidden. Empty while the status is on.
     give_back: Vec<Uuid>,
+    /// Since when a confirmed give-back has left `give_back` without the
+    /// file being written: one write per GIVE_BACK_SAVE_DELAY at most, not
+    /// one per friend as the server's answers arrive.
+    confirmed_unsaved: Option<Instant>,
     path: Option<PathBuf>,
 }
+
+/// How long confirmed give-backs wait to be written together. Writing them
+/// late is harmless: a friend still listed at the next login whom the buddy
+/// list shows online again is dropped without a grant.
+const GIVE_BACK_SAVE_DELAY: Duration = Duration::from_secs(1);
 
 impl Invisible {
     /// The status the account was left in, kept until it is left like the
@@ -187,11 +196,13 @@ impl Invisible {
             on,
             restore: if on { restore } else { Vec::new() },
             give_back: if on { Vec::new() } else { give_back },
+            confirmed_unsaved: None,
             path: Some(path),
         }
     }
 
-    fn save(&self) {
+    fn save(&mut self) {
+        self.confirmed_unsaved = None;
         let Some(path) = &self.path else {
             return;
         };
@@ -321,13 +332,24 @@ impl Status {
     }
 
     /// The server's word on the rights we give `friend` (ChangeUserRights):
-    /// a give-back it shows applied is done.
-    pub(super) fn rights_confirmed(&mut self, friend: Uuid, given: i32) {
+    /// a give-back it shows applied is done. Written to disk by
+    /// `save_confirmed`, a batch at a time.
+    pub(super) fn rights_confirmed(&mut self, friend: Uuid, given: i32, now: Instant) {
         if given & rights::ONLINE_STATUS == 0 {
             return;
         }
         if let Some(i) = self.invisible.give_back.iter().position(|id| *id == friend) {
             self.invisible.give_back.remove(i);
+            self.invisible.confirmed_unsaved.get_or_insert(now);
+        }
+    }
+
+    /// Writes the give-backs confirmed since the last write, once they have
+    /// waited GIVE_BACK_SAVE_DELAY, or at once with `force` (logout).
+    pub fn save_confirmed(&mut self, now: Instant, force: bool) {
+        if let Some(since) = self.invisible.confirmed_unsaved
+            && (force || now.duration_since(since) >= GIVE_BACK_SAVE_DELAY)
+        {
             self.invisible.save();
         }
     }
@@ -1101,12 +1123,12 @@ mod tests {
         assert_eq!(grants(&out), vec![(id(1), 7), (id(2), 1)]);
         // the server confirms one, then the viewer dies again: the other is
         // still given back at the login after
-        status.rights_confirmed(id(1), 7);
+        status.rights_confirmed(id(1), 7, Instant::now());
         let (mut status, mut social, mut out) = next_login(&dir, vec![friend(1, 7), friend(2, 0), friend(3, 2)]);
         assert_eq!(status.resume_give_back(&mut social, &mut out), 1);
         assert_eq!(grants(&out), vec![(id(2), 1)]);
         // confirmed: nothing is left to give back
-        status.rights_confirmed(id(2), 1);
+        status.rights_confirmed(id(2), 1, Instant::now());
         let (mut status, mut social, mut out) = next_login(&dir, vec![friend(1, 7), friend(2, 1), friend(3, 2)]);
         assert_eq!(status.resume_give_back(&mut social, &mut out), 0);
         assert!(out.is_empty());
@@ -1128,6 +1150,8 @@ mod tests {
         assert_eq!(on_the_wire(&mut world, t), vec![(id(1), 7), (id(2), 1)]);
         answer(&mut world, id(1), 7);
         answer(&mut world, id(2), 1);
+        // the logout writes the confirmations (App::send_waiting_rights)
+        world.status.save_confirmed(t, true);
         let (mut status, mut social, mut out) = next_login(&dir, vec![friend(1, 6), friend(2, 0)]);
         assert_eq!(status.resume_give_back(&mut social, &mut out), 0);
         assert!(out.is_empty());
@@ -1227,6 +1251,40 @@ mod tests {
         assert_eq!(on_the_wire(&mut world, later), vec![(id(1), 6)]);
         answer(&mut world, id(1), 6);
         assert_eq!(given(&world, id(1)), 6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The confirmations of a large friend list are written together, not
+    /// once per friend, and a logout writes what is left at once.
+    #[test]
+    fn confirmed_give_backs_are_written_in_one_batch() {
+        let (mut world, dir) = invisible_world((1..=50).map(|i| friend(i, 1)).collect());
+        let t = Instant::now();
+        world.set_invisible(true);
+        on_the_wire(&mut world, t);
+        world.set_invisible(false);
+        assert!(on_the_wire(&mut world, t).is_empty());
+        for i in 1..=50 {
+            answer(&mut world, Uuid::from_u128(i), 0);
+        }
+        on_the_wire(&mut world, t);
+        let file = || Invisible::load(dir.join(INVISIBLE_FILE)).give_back.len();
+        let now = Instant::now();
+        for i in 1..=50 {
+            world.status.rights_confirmed(Uuid::from_u128(i), 1, now);
+        }
+        assert!(world.status.invisible.give_back.is_empty());
+        assert_eq!(file(), 50, "nothing written yet");
+        world.status.save_confirmed(now + GIVE_BACK_SAVE_DELAY / 2, false);
+        assert_eq!(file(), 50, "still within the delay");
+        world.status.save_confirmed(now + GIVE_BACK_SAVE_DELAY, false);
+        assert_eq!(file(), 0, "one write for the whole batch");
+        // a logout writes at once
+        world.set_invisible(true);
+        world.set_invisible(false);
+        world.status.rights_confirmed(Uuid::from_u128(1), 1, now);
+        world.status.save_confirmed(now, true);
+        assert_eq!(file(), 49);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

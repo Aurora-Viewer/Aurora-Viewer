@@ -5300,7 +5300,7 @@ impl World {
                 for (related, r) in rights {
                     if agent == self.agent_id {
                         // what the server holds, whether shown or not
-                        self.status.rights_confirmed(related, r);
+                        self.status.rights_confirmed(related, r, std::time::Instant::now());
                         // the answer to our grant: see friend_rights
                         let shown = match self.social.rights_sync.answered(related, r) {
                             friend_rights::Answer::Show(r) => Some(r),

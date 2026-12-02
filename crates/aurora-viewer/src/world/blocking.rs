@@ -439,7 +439,9 @@ impl World {
 
     /// Commands queued by groups, sessions and the block list.
     pub fn take_social_commands(&mut self) -> Vec<NetCommand> {
-        self.expire_rights_grants(std::time::Instant::now());
+        let now = std::time::Instant::now();
+        self.expire_rights_grants(now);
+        self.status.save_confirmed(now, false);
         let mut cmds = self.groups.take_commands();
         cmds.extend(self.group_data.take_commands());
         cmds.extend(self.group_money.take_commands());
