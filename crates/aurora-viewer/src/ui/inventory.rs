@@ -2086,7 +2086,7 @@ fn item_row(
             tags.push((p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
         }
         if style.link {
-            let link = aurora_i18n::tr!("inventory-pill-link");
+            let link = rows::link_tag(inv, *id);
             tags.push((p, link, super::widgets::reserve_row_tag(ui, &mut label, link, p), false));
         }
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
@@ -2727,7 +2727,7 @@ fn row_width(
         super::widgets::reserve_row_tag(ui, &mut label, worn, p);
     }
     if !folder && inv.items.get(&id).is_some_and(|it| rows::label_style(false, it.asset_type).link) {
-        super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-link"), p);
+        super::widgets::reserve_row_tag(ui, &mut label, rows::link_tag(inv, id), p);
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);

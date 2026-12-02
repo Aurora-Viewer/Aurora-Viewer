@@ -90,15 +90,25 @@ pub struct LabelStyle {
 
 /// LLItemBridge::getLabelStyle (indra/newview/llinventorybridge.cpp): a worn
 /// item's name in bold, otherwise a link's in italics; and
-/// LLItemBridge::getLabelSuffix's " (link)" (any link, even worn or broken),
-/// shown as the "Link" tag of Aurora's rows (`aurora::rows`) the way the
-/// worn suffix is its "Worn" tag (issue #5102).
+/// LLItemBridge::getLabelSuffix's link suffix (any link, even worn), shown as
+/// a tag after the name ([`link_tag`]) the way the worn suffix is the "Worn"
+/// tag of Aurora's rows (issue #5102).
 pub fn label_style(worn: bool, asset_type: i32) -> LabelStyle {
     let link = matches!(asset_type, 24 | 25);
     LabelStyle {
         bold: worn,
         italics: link && !worn,
         link,
+    }
+}
+
+/// The tag of a link's row: LLItemBridge::getLabelSuffix answers
+/// " (broken_link)" for a link whose target is gone (the link keeps its link
+/// type) before " (link)" for the others.
+pub fn link_tag(inv: &Inventory, id: Uuid) -> &'static str {
+    match crate::world::inventory::actions::original(inv, id) {
+        Some(_) => aurora_i18n::tr!("inventory-pill-link"),
+        None => aurora_i18n::tr!("inventory-kind-broken-link"),
     }
 }
 
@@ -813,6 +823,27 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// #5102: a link whose target is gone is tagged as broken, as
+    /// LLItemBridge::getLabelSuffix's " (broken_link)", the others "Link".
+    #[test]
+    fn a_broken_link_is_tagged_apart() {
+        let (mut inv, _, _) = fixture();
+        inv.add_items(
+            [(120, 100), (121, 999)]
+                .map(|(n, target)| InvItem {
+                    id: id(n),
+                    parent: id(20),
+                    name: "link".into(),
+                    asset_type: 24,
+                    asset_id: id(target),
+                    ..Default::default()
+                })
+                .to_vec(),
+        );
+        assert_eq!(link_tag(&inv, id(120)), aurora_i18n::tr!("inventory-pill-link"));
+        assert_eq!(link_tag(&inv, id(121)), aurora_i18n::tr!("inventory-kind-broken-link"));
     }
 
     /// root 1: folders 10 (items 100, 101; folder 11 with item 110), 20
