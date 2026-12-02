@@ -28,7 +28,7 @@ use aurora_net::build::{BuildCmd, PhysicsParams, perm_field};
 use aurora_prim::extra::{self, FlexibleParams, LightImageParams, LightParams, ReflectionProbeParams};
 use aurora_prim::params::SculptParams;
 use aurora_prim::te::TextureFace;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -173,6 +173,35 @@ impl BuildTool {
     /// Every selected prim (object index), roots first within each unit.
     pub fn sel_prims(&self, world: &World) -> Vec<usize> {
         self.highlighted(world).into_iter().map(|(i, _)| i).collect()
+    }
+
+    /// Keep the current selection's TE counts, including selections larger
+    /// than the cache of recently edited objects. A mesh can gain a finer
+    /// cached LOD without any change to the object's volume parameters.
+    pub fn refresh_selection_face_counts(&mut self, world: &World, mut mesh_count: impl FnMut(&Uuid) -> Option<usize>) {
+        let selected = self.sel_prims(world);
+        for &idx in &selected {
+            let Some(o) = world.objects.get(idx) else { continue };
+            let volume = o.visual_volume();
+            if let Some(mesh) = volume.sculpt.filter(|s| s.is_mesh()) {
+                match (mesh_count(&mesh.texture), self.face_counts.get(&o.full_id)) {
+                    (Some(count), Some(&old)) if count == old && self.face_count_shapes.get(&o.full_id) == Some(&volume) => {}
+                    (Some(count), _) => self.set_face_count(world, idx, count),
+                    (None, Some(_)) => self.forget_face_count(&o.full_id),
+                    (None, None) => {}
+                }
+            } else if !self.face_count_known(world, idx) {
+                self.set_face_count(world, idx, self.num_faces(world, idx));
+            }
+        }
+        if self.face_counts.len() > selected.len().max(1024) {
+            let keep: HashSet<_> = selected
+                .into_iter()
+                .filter_map(|idx| world.objects.get(idx).map(|o| o.full_id))
+                .collect();
+            self.face_counts.retain(|id, _| keep.contains(id));
+            self.face_count_shapes.retain(|id, _| keep.contains(id));
+        }
     }
 
     /// Number of faces (texture entries) of a prim: those of the local mesh
