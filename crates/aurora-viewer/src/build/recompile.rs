@@ -354,7 +354,11 @@ impl Recompile {
         if let Some(o) = self.objects.iter_mut().find(|o| o.id == id)
             && let Listing::Asked(redo) = o.listing
         {
-            o.listing = if busy { Listing::Stale(redo) } else { Listing::Ready(redo, scripts) };
+            o.listing = if busy {
+                Listing::Stale(redo)
+            } else {
+                Listing::Ready(redo, scripts)
+            };
         }
     }
 
@@ -372,7 +376,11 @@ impl Recompile {
     /// way is let go: a save already sent is done all the same, and its
     /// answer is no longer the queue's.
     pub fn remove_object(&mut self, id: Uuid) {
-        let object = self.objects.iter().find(|o| o.id == id).map_or_else(|| id.to_string(), |o| o.name.clone());
+        let object = self
+            .objects
+            .iter()
+            .find(|o| o.id == id)
+            .map_or_else(|| id.to_string(), |o| o.name.clone());
         let untouched = self.object_rows(id).filter(|(_, r)| r.outcome.is_none()).count();
         match self.current.as_ref().filter(|c| self.rows[c.row].target.object == id) {
             Some(c) => {
@@ -473,7 +481,11 @@ impl Recompile {
                     if !row.outcome.as_ref().is_some_and(Outcome::retryable) {
                         continue;
                     }
-                    let found = find_again(row.target.item, &row.script, scripts.iter().map(|c| (c.target.item, c.name.as_str())));
+                    let found = find_again(
+                        row.target.item,
+                        &row.script,
+                        scripts.iter().map(|c| (c.target.item, c.name.as_str())),
+                    );
                     let Some(c) = found.and_then(|item| scripts.iter().find(|c| c.target.item == item)) else {
                         row.outcome = Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into()));
                         continue;
@@ -1001,9 +1013,7 @@ mod tests {
 
     /// Runs the script under way to a save, compiled.
     fn compile_current(q: &mut Recompile, now: Instant) -> ScriptOptions {
-        let [Need::Load { request, .. }] = next(q, now)[..] else {
-            panic!()
-        };
+        let [Need::Load { request, .. }] = next(q, now)[..] else { panic!() };
         q.loaded(request, Ok("x".into()), now);
         let [Need::Save { request, options, .. }] = next(q, now)[..] else {
             panic!()
@@ -1066,7 +1076,11 @@ mod tests {
         let (_, again) = object(100, &[1, 2, 4]);
         q.listed(door, again.clone());
         assert!(matches!(q.objects[0].listing, Listing::Stale(Redo::All)));
-        assert_eq!(compile_current(&mut q, now).compile, CompileTarget::Mono, "the run under way ends as it began");
+        assert_eq!(
+            compile_current(&mut q, now).compile,
+            CompileTarget::Mono,
+            "the run under way ends as it began"
+        );
         assert_eq!(q.rows.len(), 2, "the listing may be from before that save");
         q.poll(now, |_| None);
         assert_eq!(q.relist, vec![(door, "Door".to_string())], "so it is listed once more");
@@ -1087,7 +1101,10 @@ mod tests {
         q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::Failed);
         q.listed(door, vec![]);
         q.poll(now, |_| None);
-        assert_eq!(q.rows[0].outcome, Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into())));
+        assert_eq!(
+            q.rows[0].outcome,
+            Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into()))
+        );
     }
 
     #[test]

@@ -217,14 +217,21 @@ impl App {
     /// item id (seen on the grid on 2026-12-02); a row whose script cannot
     /// be told (gone, or its name twice) keeps its item.
     pub(super) fn recompile_follow(&mut self, object: Uuid) {
-        let Some(inv) = self.build.contents.objects.get(&object) else { return };
+        let Some(inv) = self.build.contents.objects.get(&object) else {
+            return;
+        };
         let scripts: Vec<(Uuid, &str)> = inv
             .items
             .iter()
             .filter(|it| it.asset_type == 10)
             .map(|it| (it.item_id, it.name.as_str()))
             .collect();
-        let rows = self.object_menu.queues.iter_mut().filter_map(|w| w.recompile.as_mut()).flat_map(|r| r.rows.iter_mut());
+        let rows = self
+            .object_menu
+            .queues
+            .iter_mut()
+            .filter_map(|w| w.recompile.as_mut())
+            .flat_map(|r| r.rows.iter_mut());
         for row in rows.filter(|row| row.target.object == object) {
             if let Some(item) = crate::build::recompile::find_again(row.target.item, &row.script, scripts.iter().copied())
                 && item != row.target.item
@@ -245,7 +252,9 @@ impl App {
     /// contents, then is recompiled for `compile` (all of it, or its
     /// failures).
     pub(super) fn recompile_queue(&mut self, slot: usize, id: Uuid, name: String, compile: aurora_net::scripts::CompileTarget, redo: Redo) {
-        let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { return };
+        let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else {
+            return;
+        };
         let Some(r) = w.recompile.as_mut() else { return };
         r.queue_object(id, name.clone(), compile, redo);
         w.queue.add(id, name);
@@ -257,7 +266,10 @@ impl App {
         r.objects
             .iter()
             .filter(|o| only.is_none_or(|id| id == o.id))
-            .filter(|o| r.object_rows(o.id).any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable)))
+            .filter(|o| {
+                r.object_rows(o.id)
+                    .any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable))
+            })
             .map(|o| (o.id, o.name.clone(), o.compile))
             .collect()
     }
@@ -314,7 +326,9 @@ impl App {
                     self.recompile_queue(slot, id, name, target, Redo::All);
                 }
                 QueueEvent::RemoveObject(id) => {
-                    let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { continue };
+                    let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else {
+                        continue;
+                    };
                     w.queue.remove(id);
                     if let Some(r) = w.recompile.as_mut() {
                         r.remove_object(id);
@@ -398,7 +412,10 @@ impl App {
             let found = crate::build::recompile::find_again(target.item, &name, scripts.iter().map(|(id, n)| (*id, n.as_str())));
             match found {
                 Some(item) => {
-                    let found = ScriptTarget { object: target.object, item };
+                    let found = ScriptTarget {
+                        object: target.object,
+                        item,
+                    };
                     if item != target.item {
                         log::info!(
                             "recompile: \"{name}\" of object {} is listed under another item now ({} was {})",

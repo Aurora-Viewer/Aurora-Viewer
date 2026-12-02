@@ -800,12 +800,16 @@ impl App {
         let lua = self.world.main().is_some_and(|r| r.lua_scripts);
         let slots: Vec<usize> = self.object_menu.queues.iter().map(|w| w.slot).collect();
         for slot in slots {
-            let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { continue };
+            let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else {
+                continue;
+            };
             w.queue.step(&mut self.build, &self.world, Instant::now());
             let found = std::mem::take(&mut w.queue.found);
             let missed = std::mem::take(&mut w.queue.missed);
             self.recompile_step(slot, found, missed);
-            let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else { continue };
+            let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else {
+                continue;
+            };
             let (open, events) = ui::script_queue::show(ctx, p, slot, &w.queue, w.recompile.as_ref(), lua);
             if !open {
                 // closing stops the queue, as the coroutine of a closed floater
@@ -834,7 +838,9 @@ impl App {
     fn close_queue(&mut self, ctx: &egui::Context, slot: usize) {
         ui::script_queue::forget_target(ctx, slot);
         self.object_menu.opening.retain(|o| o.slot != slot);
-        let Some(at) = self.object_menu.queues.iter().position(|w| w.slot == slot) else { return };
+        let Some(at) = self.object_menu.queues.iter().position(|w| w.slot == slot) else {
+            return;
+        };
         let window = self.object_menu.queues.remove(at);
         if let Some(mut r) = window.recompile
             && r.closing()

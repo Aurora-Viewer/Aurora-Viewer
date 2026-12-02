@@ -199,11 +199,7 @@ impl ScriptQueue {
                 self.current = None;
                 continue;
             };
-            let listed = build
-                .contents
-                .objects
-                .get(&id)
-                .is_some_and(|inv| inv.settled());
+            let listed = build.contents.objects.get(&id).is_some_and(|inv| inv.settled());
             if !listed {
                 if now.duration_since(since) > FETCH_TIMEOUT {
                     self.lines.push(aurora_i18n::tr!("script-queue-timeout", object = name));
