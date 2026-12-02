@@ -359,9 +359,13 @@ impl Status {
     /// that friend, which the status no longer touches, neither at login nor
     /// when it is left.
     pub(super) fn rights_set_by_hand(&mut self, friend: Uuid, given: i32) {
-        // after leaving the status, any edit by hand is the user's choice
-        // for that friend: the next login no longer gives the right back
-        if let Some(i) = self.invisible.give_back.iter().position(|id| *id == friend) {
+        // after leaving the status, an edit by hand that hides the friend is
+        // the user's choice: the next login no longer gives the right back.
+        // One that keeps the right (another box changed) still waits behind
+        // the hide in flight, so the friend stays listed until confirmed.
+        if given & rights::ONLINE_STATUS == 0
+            && let Some(i) = self.invisible.give_back.iter().position(|id| *id == friend)
+        {
             self.invisible.give_back.remove(i);
             self.invisible.save();
         }
@@ -1251,6 +1255,29 @@ mod tests {
         assert_eq!(on_the_wire(&mut world, later), vec![(id(1), 6)]);
         answer(&mut world, id(1), 6);
         assert_eq!(given(&world, id(1)), 6);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// After leaving: a change by hand that keeps the online right (another
+    /// box) waits behind the hide in flight like the give-back, so a crash
+    /// then still gives the right back at the next login.
+    #[test]
+    fn a_hand_edit_that_keeps_the_online_right_stays_a_give_back() {
+        let (mut world, dir) = invisible_world(vec![friend(1, 7)]);
+        let id = Uuid::from_u128;
+        let t = Instant::now();
+        world.set_invisible(true);
+        on_the_wire(&mut world, t);
+        world.set_invisible(false);
+        // the map right taken off by hand, the online right kept: 7 -> 5
+        let cmd = NetCommand::GrantUserRights { friend: id(1), rights: 5 };
+        world.profile_command(&cmd);
+        world.groups.out.push(cmd);
+        assert!(on_the_wire(&mut world, t).is_empty(), "it waits behind the hide");
+        // crash: the server holds the hide
+        let (mut status, mut social, mut out) = next_login(&dir, vec![friend(1, 6)]);
+        assert_eq!(status.resume_give_back(&mut social, &mut out), 1);
+        assert_eq!(grants(&out), vec![(id(1), 7)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
