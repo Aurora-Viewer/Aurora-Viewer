@@ -591,6 +591,41 @@ pub enum EqMessage {
     Lost(std::net::SocketAddr),
 }
 
+/// Where the `Date` of the event queue's replies goes (`on_grid_date`):
+/// the viewer refines its reading of the grid's clock from them (#4233).
+type GridDateSink = fn(&str, std::time::SystemTime);
+static GRID_DATE_SINK: std::sync::OnceLock<GridDateSink> = std::sync::OnceLock::new();
+
+/// Hands `sink` the `Date` header of each reply of the grid's event queues
+/// with the computer's clock when its headers arrived; set once, at start.
+/// It runs on the network's threads.
+pub fn on_grid_date(sink: GridDateSink) {
+    let _ = GRID_DATE_SINK.set(sink);
+}
+
+/// Whether a reply of status `status` on an event queue URL tells the
+/// grid's clock. Over TLS any reply does: the simulator's own endpoint,
+/// checked against its certificate (sim_tls.rs), answered it, its "no
+/// event" 502 included. Over plain HTTP (some OpenSim grids) only a 2xx,
+/// which a proxy passes on with the simulator's `Date`: a proxy's own 502
+/// would carry the proxy's clock.
+fn tells_grid_time(https: bool, status: u16) -> bool {
+    https || (200..300).contains(&status)
+}
+
+/// Passes the `Date` of an event queue reply to the sink (`on_grid_date`).
+fn grid_date(resp: &reqwest::Response, received: std::time::SystemTime) {
+    let Some(sink) = GRID_DATE_SINK.get() else {
+        return;
+    };
+    if !tells_grid_time(resp.url().scheme() == "https", resp.status().as_u16()) {
+        return;
+    }
+    if let Some(date) = resp.headers().get(reqwest::header::DATE).and_then(|d| d.to_str().ok()) {
+        sink(date, received);
+    }
+}
+
 // LLEventPollImpl::eventPollCoro (indra/newview/lleventpoll.cpp, originally
 // LGPL 2.1): wait 1 s + 3 s per error already counted, give up after 15
 // (about 5 minutes); the simulator holds a request 20 to 30 s, so one that
@@ -675,7 +710,8 @@ pub async fn event_queue_loop(
             .body(to_xml(&body))
             .send();
         // (errors are described without their URL: it is a capability)
-        let (end, why) = match fut.await {
+        // (the clock read as the headers arrive, before the body)
+        let (end, why) = match fut.await.inspect(|resp| grid_date(resp, std::time::SystemTime::now())) {
             Ok(resp) => match resp.status().as_u16() {
                 200 => match resp.bytes().await {
                     Ok(bytes) => {
@@ -878,6 +914,42 @@ mod tests {
             .collect();
         // the ack of the events is repeated until a reply brings a new id
         assert_eq!(acks, [0, 7, 7, 7]);
+    }
+
+    /// The `Date` of the event queue's replies reaches the viewer's clock
+    /// (#4233); a reply without one, or a proxy's error over plain HTTP,
+    /// tells nothing.
+    #[tokio::test]
+    async fn the_event_queue_hands_on_the_grids_date() {
+        static DATES: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
+        on_grid_date(|date, _| DATES.lock().push(date.to_owned()));
+        let dated = |status: &str, body: &[u8]| {
+            let mut r = format!(
+                "HTTP/1.1 {status}\r\nConnection: close\r\nDate: Sun, 06 Nov 1994 08:49:{} GMT\r\nContent-Length: {}\r\n\r\n",
+                &status[..2],
+                body.len()
+            )
+            .into_bytes();
+            r.extend_from_slice(body);
+            Some(r)
+        };
+        let empty = to_xml(&llsd_map! { "id" => 1, "events" => Llsd::Array(vec![]) });
+        let (url, server) = poll_server(vec![
+            dated("200 OK", &empty),
+            dated("502 Bad Gateway", b""),
+            reply("200 OK", &empty),
+            dated("404 Not Found", b""),
+        ])
+        .await;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
+        let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
+        event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+        server.await.expect("server");
+        // plain HTTP: the 200 only, not the 502 nor the 404
+        assert_eq!(*DATES.lock(), ["Sun, 06 Nov 1994 08:49:20 GMT"]);
+        assert!(tells_grid_time(true, 502) && tells_grid_time(true, 200) && tells_grid_time(false, 204));
+        assert!(!tells_grid_time(false, 502) && !tells_grid_time(false, 404));
     }
 
     #[tokio::test]
