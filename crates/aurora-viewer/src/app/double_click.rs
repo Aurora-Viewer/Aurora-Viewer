@@ -563,8 +563,9 @@ impl App {
             let before = self.rt_dress_demo.made;
             log::info!(
                 "demo rt dress: {pieces} pieces put on, one every {every} frames; the ray tracer made {} avatar levels anew from the first one on, {:.2} million triangles built from scratch",
-                made.0 - before.0,
-                (made.1 - before.1) as f64 / 1e6,
+                // (a renderer made again after a lost device counts from 0)
+                made.0.saturating_sub(before.0),
+                made.1.saturating_sub(before.1) as f64 / 1e6,
             );
         }
     }
