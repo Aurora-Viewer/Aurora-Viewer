@@ -3184,6 +3184,19 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // under leaves the snow is thinner where they are thicker, and a roof's
     // edge fades over the window. Judged texel by texel, each leaf in the
     // map left a bare square of 15.6 cm under a tree (a grid of them)
+    // (cover measured over the ground's slope where the four nearest texels
+    // lie on one: on a steep hill the ground two texels uphill stood 30 cm
+    // over the point, and was taken for a roof)
+    let q00 = hs[5];
+    let q10 = hs[6];
+    let q01 = hs[9];
+    let q11 = hs[10];
+    let level = max(max(q00, q10), max(q01, q11)) - min(min(q00, q10), min(q01, q11));
+    let twist = abs((q11 - q01) - (q10 - q00));
+    var tilt = vec2<f32>(0.0);
+    if (level < 0.45 && twist < 0.06) {
+        tilt = vec2<f32>((q10 - q00) + (q11 - q01), (q01 - q00) + (q11 - q10)) * 0.5;
+    }
     var total = 0.0;
     var covered = 0.0;
     var taken = 0.0;
@@ -3193,7 +3206,7 @@ fn snow_lying(world: vec3<f32>) -> f32 {
         let w = max(2.0 - abs(d.x), 0.0) * max(2.0 - abs(d.y), 0.0);
         let above = hs[k] - world.z;
         total += w;
-        covered += w * smoothstep(0.3, 0.6, above);
+        covered += w * smoothstep(0.3, 0.6, above - dot(tilt, d));
         // the surface it lies on, at this point's height: grass and leaves
         // a little above it are left out exactly as the gate fades on that
         // side (as much counted as taken, no hole); one below this point (it
@@ -3221,6 +3234,16 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // smooth where they lie on one plane, at any slope (`snow_mesh_surface`:
     // told apart by 20 cm, a hill steeper than about 42° fell to the window's
     // weighing below, bare bands along its contour lines)
+    // On the terrain itself, its own height: the shelter map draws it as
+    // it is drawn for the shadows, its heights off the terrain seen by a
+    // few centimetres along each of its triangles, enough on a steep hill
+    // to leave the snow off the surface in strips along them (straight and
+    // diagonal). The map still tells what stands over it (`open`), and a
+    // surface over the terrain (a floor, a roof) is judged by the map.
+    let terrain = rain_terrain(world.xy);
+    if (terrain > -1e8 && abs(world.z - terrain) < 0.1 && abs(surface - terrain) < 0.35) {
+        return depth * snow_gate(world.z - terrain) * open;
+    }
     let plane_fit = rain_shelter_fit(st.xy);
     let one_plane = hi - lo < 0.1 || (plane_fit.h > -1e8 && shelter_planar(plane_fit, s0, vec4<f32>(h00, h10, h01, h11)));
     if (one_plane && surface - world.z < 0.3) {
