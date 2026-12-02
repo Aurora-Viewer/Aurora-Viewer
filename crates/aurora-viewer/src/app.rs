@@ -4022,6 +4022,8 @@ impl App {
         // login screen selects next time
         self.settings.last_login = Some(self.settings.login_key());
         self.settings.save();
+        // the grid's clock of an earlier session no longer counts (#4233)
+        ui::bars::clock::begin_login();
         self.net.send(NetCommand::Login(Box::new(req)));
     }
 

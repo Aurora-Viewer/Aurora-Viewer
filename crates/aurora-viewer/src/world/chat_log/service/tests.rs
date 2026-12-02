@@ -2785,6 +2785,7 @@ fn a_receipt_on_the_refined_grid_clock_consumes_its_service_copy() {
     let sent_ms = i64::from(grid) * 1000 - 60_000;
     let held = GridReading {
         sent_ms,
+        received_ms: sent_ms + 25_000,
         round_trip_ms: 25_000,
         date_ms: sent_ms,
         source: aurora_net::caps::GridReply::EventQueue,
@@ -2792,6 +2793,7 @@ fn a_receipt_on_the_refined_grid_clock_consumes_its_service_copy() {
     assert!(clock.reply(t0 + Duration::from_secs(25), held).is_none());
     // a Chat Service reply in 0.3 s
     let quick = GridReading {
+        received_ms: sent_ms + 300,
         round_trip_ms: 300,
         source: aurora_net::caps::GridReply::ChatService,
         ..held
