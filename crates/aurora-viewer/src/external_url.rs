@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcommandhandler.cpp, newview/llcommandhandler.h,
+//   newview/llfloaterimnearbychat.cpp, newview/llslurl.cpp, newview/llslurl.h,
+//   newview/llurldispatcher.cpp, newview/llurldispatcher.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A SLURL that comes from outside the viewer: the startup argument, or a
 //! link a web page opened in another process that handed it over
 //! (`slurl_handoff.rs`). Read as LLURLDispatcher reads it with

@@ -30,7 +30,11 @@ pub struct Quick {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
     /// Its price (L$`cost` for `count` files).
-    Price { count: usize, cost: i32 },
+    Price {
+        count: usize,
+        cost: i32,
+        sound_pieces: Option<usize>,
+    },
     /// The image size: L$`small` at 1024 × 1024, L$`large` at 2048 × 2048.
     Size { count: usize, small: i32, large: i32 },
 }
@@ -116,11 +120,11 @@ impl Imports {
 
     /// The quick import's price with its files at `large` (2048 × 2048) or
     /// 1024 × 1024 (`Some(false)`), or as they are.
-    fn quick_total(&mut self, ids: &[Uuid], choice: Choice, prices: &Prices, large: Option<bool>) -> Option<i32> {
+    fn quick_estimate(&mut self, ids: &[Uuid], choice: Choice, prices: &Prices, large: Option<bool>) -> Option<Estimate> {
         if let Some(large) = large {
             self.set_quick_size(ids, large);
         }
-        self.with_choice(choice, |imports| imports.with_only(ids, |imports| imports.total(prices)))
+        self.with_choice(choice, |imports| imports.with_only(ids, |imports| imports.estimate(prices)))
     }
 
     fn set_quick_size(&mut self, ids: &[Uuid], large: bool) {
@@ -192,8 +196,8 @@ impl Imports {
         }
         let count = ids.len();
         let ask = if matches!(choice, Choice::Texture | Choice::Material) && entries().any(could_be_large) {
-            let small = self.quick_total(&ids, choice, prices, Some(false));
-            let large = self.quick_total(&ids, choice, prices, Some(true));
+            let small = self.quick_estimate(&ids, choice, prices, Some(false)).map(|estimate| estimate.cost);
+            let large = self.quick_estimate(&ids, choice, prices, Some(true)).map(|estimate| estimate.cost);
             match (small, large) {
                 // free at 2048 too: no question when the settings say so
                 (Some(_), Some(0)) if prefs.quick_free_full_size => {
@@ -205,12 +209,12 @@ impl Imports {
                 _ => None,
             }
         } else {
-            match self.quick_total(&ids, choice, prices, None) {
-                Some(0) => {
+            match self.quick_estimate(&ids, choice, prices, None) {
+                Some(Estimate { cost: 0, .. }) => {
                     self.send_quick(ctx, world, inventory, prefs, prices);
                     return;
                 }
-                Some(cost) => Some(Ask::Price { count, cost }),
+                Some(Estimate { cost, sound_pieces }) => Some(Ask::Price { count, cost, sound_pieces }),
                 None => None,
             }
         };

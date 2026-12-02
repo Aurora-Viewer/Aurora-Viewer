@@ -1,3 +1,43 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llavatarlist.cpp, newview/llavatarlist.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
+//   newview/llgroupmgr.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2001-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "People" floater. In Aurora's look (the People mock-up v2) it holds every
 //! person: Near you (`nearby.rs`), Friends, Groups, Contact sets, Recent and
 //! Blocked (`friends.rs`, `groups.rs`, `sets.rs`, `recent.rs`,
@@ -360,6 +400,14 @@ impl PeopleUi {
     /// Open the sheet of `id` in Near you (Aurora's look).
     pub fn open_sheet(&mut self, id: Uuid) {
         nearby::open_sheet(self, id);
+    }
+
+    /// The residents Near you shows as selected, the one whose sheet is open
+    /// included (`nearby.rs`): the People window's mini-map rings them
+    /// (`MiniMap::set_selected`).
+    pub fn map_selection(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let sheet = self.sheet.filter(|id| !self.sheet_group && !self.radar_selected.contains(id));
+        self.radar_selected.iter().copied().chain(sheet)
     }
 
     /// Return from a person's sheet to the list, as its cross does.
@@ -1199,6 +1247,23 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The map rings the rows shown as selected: the list's selection and
+    /// the person whose sheet is open, once; never a group's sheet.
+    #[test]
+    fn the_map_selection_is_the_rows_shown_selected() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut st = PeopleUi::default();
+        assert_eq!(st.map_selection().count(), 0);
+        st.radar_selected = vec![a];
+        st.open_sheet(b);
+        assert_eq!(st.map_selection().collect::<Vec<_>>(), [a, b]);
+        st.open_sheet(a);
+        assert_eq!(st.map_selection().collect::<Vec<_>>(), [a]);
+        st.radar_selected.clear();
+        st.open_group_sheet(b);
+        assert_eq!(st.map_selection().count(), 0);
+    }
 
     /// However narrow the window, the tabs shown and the "…" of the others
     /// fit in it, the open tab is among them, and a wide window shows them

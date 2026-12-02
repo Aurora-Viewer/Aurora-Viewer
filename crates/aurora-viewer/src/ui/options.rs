@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences floater: the pages in sections down a sidebar (with the
 //! search of every setting and the modified ones at its top), the page's
 //! tabs, its settings in two columns, the reset of the page at the bottom.
@@ -11,12 +22,13 @@ mod pages;
 /// The rows of the Phototools window, borrowed from the pages.
 mod phototools;
 /// Aurora's own marked in its gradient, outside Preferences too.
-pub(crate) use pages::aurora::aurora_word;
+pub(crate) use pages::aurora::{aurora_color, aurora_word};
 pub use phototools::{PhotoLayer, PhotoState, Section as PhotoSection};
 mod saved_graphics;
 mod scale;
 
 pub(crate) use pages::aurora::{Look, set_all as set_look};
+pub(crate) use pages::graphics::dlss_update_line;
 pub use pages::privacy;
 pub(crate) use pages::sound::{ear_choice, noise_choice};
 pub(crate) use scale::keyboard as scale_keyboard;
@@ -34,6 +46,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The preferences' window (its layout is saved under this id).
 pub const WINDOW: &str = "preferences";
+/// Chat's "Away and replies" tab (`pages::tabs`).
+pub const AWAY_AND_REPLIES_TAB: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Capture {
@@ -330,6 +344,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "occlusion" => row(Page::Graphics, 1, tr!("ui-options-screen-indirect-light")),
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
+        "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
@@ -430,6 +445,19 @@ struct Undo {
 
 /// How long "Undo" stays after a reset.
 const UNDO_SECONDS: f64 = 8.0;
+
+/// A Legacy Viewer's folder picked for the transcripts, waiting for the
+/// user's yes to share it (Preferences › Chat › History).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareOffer {
+    /// The folder of the Legacy Viewer's accounts (what is saved as the
+    /// transcripts' folder).
+    pub root: std::path::PathBuf,
+    /// The account's folder in it.
+    pub folder: String,
+    /// The transcripts already in it.
+    pub count: usize,
+}
 
 #[derive(Default)]
 pub struct OptionsUi {
@@ -544,6 +572,13 @@ pub struct OptionsUi {
     pub gpu_notice: Option<aurora_render::adapter_choice::Notice>,
     /// Whether the GPU device ray-traces; set by the app with the GPUs.
     pub ray_tracing: aurora_render::RayTracingSupport,
+    /// Whether DLSS can draw, and the folder it looks in for the user's
+    /// files; set by the app with the GPUs.
+    pub dlss: aurora_render::DlssSupport,
+    pub dlss_folder: Option<String>,
+    /// NVIDIA DLSS installed from Preferences (dlss_install).
+    #[cfg(any(windows, target_os = "linux"))]
+    pub dlss_install: crate::dlss_install::Installer,
     /// The sky in use is tone mapped (not classic); set by the app each
     /// frame: the tone mapper choice is greyed otherwise.
     pub sky_tone_mapped: bool,
@@ -589,13 +624,24 @@ pub struct OptionsUi {
     /// Folder of the conversation transcripts of the account logged in
     /// (set by the app; none on the login screen).
     pub chat_log_dir: Option<std::path::PathBuf>,
-    /// What the last erasing of the transcripts did (set by the app).
+    /// What the last folder pick, move or erasing of the transcripts did
+    /// (set by the app).
     pub chat_log_status: String,
+    /// True when `chat_log_status` is a refusal, busy notice or error that
+    /// should stand out as a warning callout.
+    pub chat_log_status_warn: bool,
     /// The transcripts are in a folder the user chose (set by the app).
     pub chat_log_custom: bool,
     /// The transcripts are in the Legacy layout, shared with the Legacy
     /// Viewer: no import nor erasing (set by the app).
     pub chat_log_shared: bool,
+    /// When a chosen folder belonged to another account and its parent root
+    /// holds a matching subfolder `(viewer_root, folder_name)` for this
+    /// account, offer switching to it.
+    pub chat_log_switch_offer: Option<(std::path::PathBuf, String)>,
+    /// A Legacy Viewer's folder was picked: whether to share it, asked with
+    /// Share and Cancel until answered (set by the app).
+    pub chat_log_share_offer: Option<ShareOffer>,
     /// "Erase this account's history?" confirmation open.
     confirm_erase_logs: bool,
     /// Preferences › Network › Proxy: the credentials being typed and the
@@ -641,6 +687,19 @@ impl OptionsUi {
             self.gpus.clone_from(&from.gpus);
         }
         self.gpu_notice = from.gpu_notice;
+        // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
+        self.dlss = from.dlss;
+        self.dlss_folder.clone_from(&from.dlss_folder);
+    }
+
+    pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
+        self.chat_log_status = text.into();
+        self.chat_log_status_warn = warn;
+    }
+
+    pub fn clear_chat_log_status(&mut self) {
+        self.chat_log_status.clear();
+        self.chat_log_status_warn = false;
     }
 
     pub fn joystick_capturing(&self) -> bool {
@@ -731,6 +790,18 @@ impl OptionsUi {
         self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-gifs-show")));
     }
 
+    /// Opens Preferences › Chat › Away and replies on the auto-reply texts
+    /// (the Online status menu's "Auto-reply messages…"; it opened the
+    /// Nearby chat tab).
+    pub fn open_auto_replies(&mut self) {
+        self.open(Page::Chat, AWAY_AND_REPLIES_TAB);
+        self.reveal = Some((
+            Page::Chat,
+            AWAY_AND_REPLIES_TAB,
+            aurora_i18n::tr!("ui-options-in-do-not-disturb-mode"),
+        ));
+    }
+
     /// Opens the Sound and voice page on one of its parts.
     pub fn open_audio(&mut self, section: AudioSection) {
         self.open(Page::Sound, 2);
@@ -776,6 +847,8 @@ impl OptionsUi {
 
 #[derive(Default)]
 pub struct OptionsResult {
+    /// "Restart now" after DLSS was installed.
+    pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,
     pub reset_anti_spam: bool,
@@ -816,6 +889,12 @@ pub struct OptionsResult {
     /// Choose another folder for the cache or the transcripts, or go back
     /// to the default one (the app asks for the folder and moves the files).
     pub folder: Option<(Folder, FolderChoice)>,
+    /// Switch to the offered matching subfolder found in the rejected
+    /// folder's parent root (`chat_log_switch_offer`).
+    pub accept_chat_log_offer: bool,
+    /// Share the Legacy Viewer's folder of `chat_log_share_offer` (its
+    /// Share button; Cancel only drops the offer).
+    pub share_chat_log: Option<ShareOffer>,
     /// Erase the conversation transcripts of the account (confirmed).
     pub erase_chat_logs: bool,
     /// Clear the conversation log of the account (confirmed,
@@ -859,6 +938,8 @@ pub enum Folder {
     ChatLogs,
     /// A Legacy Viewer's transcripts, to import.
     LegacyLogs,
+    /// A viewer data or account folder selected for this logged-in resident.
+    LegacyTeleports(uuid::Uuid),
     /// The interface language file (Language and updates): a file, asked
     /// for the same way.
     LanguageFile,
@@ -1022,6 +1103,33 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
             }
         });
     changed
+}
+
+/// `combo_blocked` that says which choice was clicked, even the one
+/// already shown (a list that shows another value than the setting's,
+/// graphics.rs `reflex_shown`, saves a click on what it shows).
+pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, Option<&str>)]) -> Option<T> {
+    let shown = choices.iter().find(|(v, _, _)| v == value).map_or("", |(_, l, _)| *l);
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(ui.scope_id().with("combo"))
+        .width(COMBO_W)
+        .selected_text(shown)
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (v, label, blocked) in choices {
+                let r = ui
+                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .inner;
+                match blocked {
+                    Some(why) => {
+                        r.on_disabled_hover_text(*why);
+                    }
+                    None if r.clicked() => picked = Some(*v),
+                    None => {}
+                }
+            }
+        });
+    picked
 }
 
 /// A choice among a few options side by side: `widgets::segmented` over a
@@ -1618,6 +1726,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     legacy_lists::modal(ctx, p, st, &mut r, *open);
     backup::restore_modal(ctx, p, s, st, &mut r, *open);
     saved_graphics::confirm(ctx, p, s, st, &mut r, *open);
+    #[cfg(any(windows, target_os = "linux"))]
+    pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
     st.defaults = Some(d);
     r
 }

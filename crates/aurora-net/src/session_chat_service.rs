@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   llmessage/llcorehttputil.cpp, llmessage/llcorehttputil.h
+//     Copyright (C) 2014-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of the grid's direct IM history (LLChatServiceHistory,
 //! indra/newview/llchatservicehistory.cpp, LL viewer 26.5): the transport
 //! of one request. What to ask, when and how often is the viewer's

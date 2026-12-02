@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llsyswellwindow.cpp,
+//   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
+//   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
+//   newview/lltoastnotifypanel.cpp, newview/lltoastnotifypanel.h,
+//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notification center: bell of the navigation bar (unread badge), the
 //! list it opens and the toasts shown when something arrives — the
 //! Firestorm notification well / toasts, flattened to Aurora cards.
@@ -736,9 +753,11 @@ pub(super) fn card(
                 }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
-                Data::Update { ready, .. } => {
+                Data::Update { ready, blocked } => {
                     let primary = if *ready {
                         aurora_i18n::tr!("update-notice-install")
+                    } else if *blocked {
+                        aurora_i18n::tr!("update-notice-how")
                     } else {
                         aurora_i18n::tr!("update-install")
                     };

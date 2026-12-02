@@ -1,0 +1,310 @@
+//! The ray tracer's acceleration structures when video memory refuses them.
+//!
+//! On a full card wgpu does not refuse `create_blas`: it hands back an
+//! invalid level. Placed in a top level and built with the others, that
+//! one level voided the build of all of them, and the top levels went on
+//! placing levels that were never built: wgpu then rejected every frame's
+//! submit ("Blas … is used before it is built (in Tlas …)", 586 times in
+//! 10 s), a rejected submit drops the whole frame, and the window kept its
+//! last image for good while the viewer ran on (#4845's 27,557 submit
+//! errors; a grid session of 2026-11-28, about 3.6 GB of a 12 GB card held
+//! by other programs). Three rules keep the frames drawing, ray tracing
+//! degraded:
+//!
+//! - a level the memory refused is never placed nor built ([`Making`]): the
+//!   faces it was for are not traced until a later try makes it (a
+//!   skeleton's are posed again for it, [`lose_skeleton`]);
+//! - after a refusal nothing new is made until a wait is over (2 s, then
+//!   longer while the memory stays full, [`crate::gpu_alloc::Backoff`]):
+//!   a try per frame would cost a refused allocation per frame;
+//! - a frame wgpu rejects for a level that was never built or is invalid,
+//!   whatever left it so (a build whose scratch memory was refused, a frame
+//!   the queue rejected for another reason), starts the levels afresh
+//!   ([`note_gpu_error`], [`Making::reset_due`]).
+//!
+//! Aurora's own: the Legacy Viewer has no ray tracing.
+
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::gpu_alloc::{Backoff, LogThrottle};
+
+/// Submits wgpu rejected for an acceleration structure never built, since
+/// the start: the device's error handler counts them (main_thread.rs), the
+/// render thread starts its levels afresh on a new one.
+static REJECTED: AtomicU64 = AtomicU64::new(0);
+
+/// Called with the text of every error that reaches the device's handler.
+pub(crate) fn note_gpu_error(text: &str) {
+    if unbuilt_level(text) {
+        REJECTED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Whether wgpu rejected a frame for a level a top level holds that was
+/// never built, or built after the top level (wgpu-core 30
+/// `ValidateAsActionsError`), or for an invalid level ("Blas with '…'
+/// label is invalid", what a level the memory refused is called once
+/// used): the frames that follow are rejected the same way until the
+/// levels are made again.
+fn unbuilt_level(text: &str) -> bool {
+    text.contains("is used before it is built")
+        || (text.contains("Blas ") && text.contains("is newer than the containing Tlas"))
+        || text
+            .lines()
+            .any(|l| (l.contains("Blas with ") || l.contains("Tlas with ")) && l.trim_end().ends_with("label is invalid"))
+}
+
+/// The skeletons whose levels the render thread let go of before they were
+/// built, for the main thread to pose again: it otherwise takes a
+/// skeleton it chose for a build as built, and poses it again only once it
+/// moves (`choose_rebuilds`). `all` after a fresh start.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Lost {
+    pub(crate) all: bool,
+    pub(crate) keys: Vec<u32>,
+}
+
+static LOST: Mutex<Lost> = Mutex::new(Lost {
+    all: false,
+    keys: Vec::new(),
+});
+
+/// The level of the skeleton of this key was not made, or not built.
+pub(crate) fn lose_skeleton(key: u32) {
+    if let Ok(mut lost) = LOST.lock()
+        && !lost.all
+        && !lost.keys.contains(&key)
+    {
+        lost.keys.push(key);
+    }
+}
+
+/// No skeleton's level stands any more.
+pub(crate) fn lose_skeletons() {
+    if let Ok(mut lost) = LOST.lock() {
+        *lost = Lost {
+            all: true,
+            keys: Vec::new(),
+        };
+    }
+}
+
+/// The skeletons to pose again, taken once.
+pub(crate) fn take_lost() -> Lost {
+    LOST.lock().map(|mut lost| std::mem::take(&mut *lost)).unwrap_or_default()
+}
+
+/// The making of the ray tracer's acceleration structures, which a full
+/// video memory refuses: the wait after a refusal, and the log of them.
+pub(crate) struct Making {
+    wait: Backoff,
+    log: LogThrottle,
+    /// [`REJECTED`] when last looked at.
+    rejected: u64,
+}
+
+impl Making {
+    pub(crate) fn new() -> Self {
+        Self {
+            wait: Backoff::default(),
+            log: LogThrottle::new(Duration::from_secs(10)),
+            rejected: REJECTED.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Whether a submit was rejected for a level never built since the last
+    /// frame: the levels are then all made again, the faces traced as they
+    /// come back.
+    pub(crate) fn reset_due(&mut self) -> bool {
+        let due = self.rejected_since(REJECTED.load(Ordering::Relaxed));
+        if due
+            && let Some(line) = self.log.note(
+                "ray tracing: a frame was rejected for a level never built, the levels are made again",
+                Instant::now(),
+            )
+        {
+            log::warn!("{line}");
+        }
+        due
+    }
+
+    fn rejected_since(&mut self, count: u64) -> bool {
+        std::mem::replace(&mut self.rejected, count) != count
+    }
+
+    /// A bottom level, unless the memory refuses it or a refusal is being
+    /// waited out.
+    pub(crate) fn blas(
+        &mut self,
+        device: &wgpu::Device,
+        label: &'static str,
+        flags: wgpu::AccelerationStructureFlags,
+        sizes: wgpu::BlasGeometrySizeDescriptors,
+    ) -> Option<wgpu::Blas> {
+        let desc = wgpu::CreateBlasDescriptor {
+            label: Some(label),
+            flags,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        };
+        self.make(label, Instant::now(), || crate::gpu_alloc::try_blas(device, &desc, sizes))
+    }
+
+    /// A top level, on the same terms as [`Self::blas`].
+    pub(crate) fn tlas(&mut self, device: &wgpu::Device, label: &'static str, max_instances: u32) -> Option<wgpu::Tlas> {
+        let desc = wgpu::CreateTlasDescriptor {
+            label: Some(label),
+            max_instances,
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        };
+        self.make(label, Instant::now(), || crate::gpu_alloc::try_tlas(device, &desc))
+    }
+
+    /// `make`'s object, unless it fails or a failure is being waited out
+    /// (`make` is then not called).
+    fn make<T>(&mut self, label: &str, now: Instant, make: impl FnOnce() -> Result<T, String>) -> Option<T> {
+        if !self.wait.ready(now) {
+            return None;
+        }
+        match make() {
+            Ok(made) => {
+                // (a refusal later in the frame lengthens the wait)
+                self.wait.made();
+                Some(made)
+            }
+            Err(why) => {
+                self.wait.failed(now);
+                let message = format!("ray tracing: {label} refused ({why}): what it holds is not traced until it is made");
+                if let Some(line) = self.log.note(&message, now) {
+                    log::warn!("{line}");
+                }
+                None
+            }
+        }
+    }
+
+    /// The end of a frame: one with no refusal ends the wait.
+    pub(crate) fn settle(&mut self) {
+        self.wait.settle();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_is_waited_out_before_the_next_try() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut m = Making::new();
+        assert_eq!(m.make("level", t0, || Ok::<_, String>(1)), Some(1));
+        assert_eq!(m.make("level", t0, || Err::<u32, _>("out of memory".into())), None);
+        // nothing is tried while the wait lasts, the rest of the frame
+        // included
+        let mut tried = false;
+        assert_eq!(
+            m.make("level", t0, || {
+                tried = true;
+                Ok::<_, String>(2)
+            }),
+            None
+        );
+        m.settle();
+        assert_eq!(
+            m.make("level", t0 + s(1), || {
+                tried = true;
+                Ok::<_, String>(2)
+            }),
+            None
+        );
+        assert!(!tried, "no try during the wait");
+        // the memory back: made again
+        assert_eq!(m.make("level", t0 + s(2), || Ok::<_, String>(3)), Some(3));
+    }
+
+    #[test]
+    fn the_wait_grows_while_the_memory_stays_full_and_ends_with_a_whole_frame() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut m = Making::new();
+        let refuse = || Err::<u32, String>("out of memory".into());
+        assert_eq!(m.make("level", t0, refuse), None);
+        m.settle();
+        // after 2 s, one made then one refused in the same frame: 4 s
+        let t1 = t0 + s(2);
+        assert_eq!(m.make("level", t1, || Ok::<_, String>(1)), Some(1));
+        assert_eq!(m.make("level", t1, refuse), None);
+        m.settle();
+        assert_eq!(m.make("level", t1 + s(3), || Ok::<_, String>(2)), None);
+        let t2 = t1 + s(4);
+        assert_eq!(m.make("level", t2, || Ok::<_, String>(2)), Some(2));
+        // a frame that went through: the next refusal waits 2 s again
+        m.settle();
+        assert_eq!(m.make("level", t2, refuse), None);
+        assert_eq!(m.make("level", t2 + s(2), || Ok::<_, String>(3)), Some(3));
+    }
+
+    #[test]
+    fn a_rejected_submit_starts_the_levels_afresh_once() {
+        let mut m = Making::new();
+        let seen = m.rejected;
+        assert!(!m.rejected_since(seen));
+        assert!(m.rejected_since(seen + 1));
+        assert!(!m.rejected_since(seen + 1), "once per rejection");
+        assert!(m.rejected_since(seen + 3));
+    }
+
+    /// The texts of wgpu-core 30's `ValidateAsActionsError`, as the device's
+    /// handler gets them, and other errors that are not about the levels.
+    #[test]
+    fn the_rejections_for_a_level_never_built_are_told_apart() {
+        let unbuilt = "Validation Error\n\nCaused by:\n  In Queue::submit\n    Blas ResourceErrorIdent { r#type: \"Blas\", label: \"rt shadows skeleton\" } is used before it is built (in Tlas ResourceErrorIdent { r#type: \"Tlas\", label: \"rt shadows skeletons\" })\n";
+        assert!(unbuilt_level(unbuilt));
+        assert!(unbuilt_level(
+            "Tlas ResourceErrorIdent { label: \"rt shadows scene\" } is used before it is built"
+        ));
+        assert!(unbuilt_level(
+            "Blas ResourceErrorIdent { label: \"rt shadows face\" } is newer than the containing Tlas ResourceErrorIdent { label: \"rt shadows scene\" }"
+        ));
+        // a level the memory refused, once a build or a top level uses it
+        // (`AURORA_GPU_OOM_BLAS` before the fix)
+        assert!(unbuilt_level(
+            "Validation Error\n\nCaused by:\n  In Queue::submit\n    Blas with 'Only one of 'index_count' and 'index_format' was provided (either provide both or none)' label is invalid\n"
+        ));
+        assert!(!unbuilt_level(
+            "Validation Error\n\nCaused by:\n  In Queue::write_buffer\n    Buffer with 'vertex arena' label is invalid"
+        ));
+        assert!(!unbuilt_level(
+            "Out of Memory\n\nCaused by:\n  In Device::create_blas, label = 'rt shadows skeleton'"
+        ));
+    }
+
+    #[test]
+    fn the_skeletons_lost_are_taken_once() {
+        // (the one test of the shared list: the others would race it)
+        let _ = take_lost();
+        lose_skeleton(7);
+        lose_skeleton(7);
+        lose_skeleton(9);
+        assert_eq!(
+            take_lost(),
+            Lost {
+                all: false,
+                keys: vec![7, 9]
+            }
+        );
+        assert_eq!(take_lost(), Lost::default());
+        lose_skeletons();
+        lose_skeleton(3);
+        assert_eq!(
+            take_lost(),
+            Lost {
+                all: true,
+                keys: Vec::new()
+            }
+        );
+    }
+}

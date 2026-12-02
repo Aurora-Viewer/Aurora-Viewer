@@ -40,6 +40,117 @@ fn a_window_whose_sizing_is_not_followed_outside_stays_inside() {
     assert!(over.goes_outside());
 }
 
+#[test]
+fn only_an_eligible_title_bar_drag_past_the_viewer_edge_tears_off() {
+    let window = egui::Id::unique("tear-off");
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0));
+    let move_drag = Some(window.with("move"));
+    let outside = Some(egui::pos2(801.0, 300.0));
+    let inside = Some(egui::pos2(799.0, 300.0));
+
+    assert!(Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, outside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, inside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true,
+        Some(window.with("content")),
+        window,
+        outside,
+        viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        false, move_drag, window, outside, viewport
+    ));
+    assert!(!Floater::<'static>::dragged_outside_viewport(
+        true, move_drag, window, None, viewport
+    ));
+
+    let size = Vec2::new(100.0, 80.0);
+    let pointer = egui::pos2(120.0, 50.0);
+    let min = Floater::<'static>::tearoff_position(egui::pos2(10.0, 20.0), size, pointer);
+    assert_eq!(min, egui::pos2(25.0, 20.0));
+    assert!(egui::Rect::from_min_size(min, size).contains(pointer));
+}
+
+#[test]
+fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
+    let p = crate::theme::Theme::default().palette();
+    let name = "test tear-off gesture";
+    let id = egui::Id::unique(name);
+    for (from_title, group) in [(false, None), (true, None), (true, Some(CascadeGroup::Texture))] {
+        let mut frames = elide_tests::Frames::new();
+        let mut open = true;
+        let mut body_point = egui::Pos2::ZERO;
+        let floater = || {
+            let floater = window(name).silent();
+            if let Some(group) = group { floater.cascade(group) } else { floater }
+        };
+        {
+            let mut draw = |ui: &mut egui::Ui| {
+                crate::ui::layout::frame(ui.ctx(), &p, false);
+                floater().show(ui.ctx(), &p, &mut open, |ui| {
+                    body_point = ui.cursor().min + egui::vec2(35.0, 25.0);
+                });
+            };
+            frames.run(Vec::new(), &mut draw);
+            move_floater(&frames.ctx, name, egui::pos2(220.0, 130.0));
+            frames.run(Vec::new(), &mut draw);
+            frames.run(Vec::new(), &mut draw);
+        }
+        let start = frames.ctx.memory(|memory| memory.area_rect(id)).expect("initial floater rect");
+        let title = frames.ctx.read_response(id.with("title_double_click")).unwrap().interact_rect;
+        let press = if from_title { title.center() } else { body_point };
+        let mut draw = |ui: &mut egui::Ui| {
+            crate::ui::layout::frame(ui.ctx(), &p, false);
+            floater().show(ui.ctx(), &p, &mut open, |_| {});
+        };
+        frames.run(
+            vec![
+                egui::Event::PointerMoved(press),
+                egui::Event::PointerButton {
+                    pos: press,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut draw,
+        );
+        for delta in [egui::vec2(60.0, 40.0), egui::vec2(120.0, 80.0)] {
+            frames.run(vec![egui::Event::PointerMoved(press + delta)], &mut draw);
+        }
+        assert!(!crate::outside::wanted(&frames.ctx, id));
+        if from_title {
+            let moved = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater dragged inside");
+            assert_ne!(moved.min, start.min);
+        }
+        let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
+        frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
+        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title);
+        if !from_title {
+            continue;
+        }
+
+        // The viewer lost the pointer before the system released the button
+        // in the native window. The tear-off must end the old press itself.
+        frames.run(vec![egui::Event::PointerGone], &mut draw);
+        let release = crate::outside::tearoff_release(&frames.ctx, id, outside).expect("release the viewer's title drag");
+        frames.run(vec![release, egui::Event::PointerGone], &mut draw);
+        assert!(!frames.ctx.input(|input| input.pointer.primary_down()));
+        assert!(!frames.ctx.is_being_dragged(id.with("move")));
+
+        crate::outside::want(&frames.ctx, id, false);
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(500.0, 400.0))], &mut draw);
+        let reattached = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater back inside");
+        assert_eq!(reattached.min, start.min);
+        frames.run(vec![egui::Event::PointerMoved(egui::pos2(700.0, 600.0))], &mut draw);
+        assert_eq!(frames.ctx.memory(|memory| memory.area_rect(id)), Some(reattached));
+    }
+}
+
 /// A window with a compact view keeps it when it goes outside, and has
 /// the button that changes the view there: its body draws from the state.
 #[test]

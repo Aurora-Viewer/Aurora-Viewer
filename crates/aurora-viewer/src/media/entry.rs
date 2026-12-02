@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llmediaentry.cpp, llprimitive/llmediaentry.h,
+//   llprimitive/lltextureentry.cpp, llprimitive/lltextureentry.h,
+//   newview/llmediadataclient.cpp, newview/llmediadataclient.h,
+//   newview/llpanelprimmediacontrols.cpp, newview/llpanelprimmediacontrols.h,
+//   newview/llviewermedia.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Media on a prim: the per-face media entries (LLMediaEntry), the media
 //! version carried by object updates ("x-mv:0000000003/<agent id>",
 //! LLTextureEntry::getVersionFromMediaVersionString) and the ObjectMedia

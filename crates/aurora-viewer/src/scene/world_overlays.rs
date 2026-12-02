@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerparceloverlay.cpp, newview/llviewerparceloverlay.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel ownership and property lines from LLViewerParcelOverlay
 //! (indra/newview/llviewerparceloverlay.cpp, originally LGPL 2.1).
 //! A tiny nearest-cell texture reuses the terrain's existing GPU geometry.
@@ -51,6 +62,16 @@ impl LandOverlays {
             }
         }
         self.enabled = [false; 2];
+    }
+
+    /// The renderer could not stage this slot's texels: the region's
+    /// overlay is made again at the next update (its records are kept).
+    pub fn texture_lost(&mut self, slot: u32) -> bool {
+        let Some(t) = self.textures.values_mut().find(|t| t.slot == slot) else {
+            return false;
+        };
+        t.data.clear();
+        true
     }
 
     pub fn records(&self, region: u64) -> impl Iterator<Item = u32> + '_ {

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertools.cpp, newview/llfloatertools.h,
+//   newview/lltoolmgr.cpp, newview/lltoolmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Aurora style's tools in windows of their own (human request,
 //! 2026-11-24): the main build window keeps the Edit tool and its
 //! sections; Camera, Move, Create and Land each open a window of their
@@ -82,15 +94,34 @@ impl BuildTool {
         }
     }
 
-    /// Closes the Aurora main window; the tool windows stay, the last one
-    /// opened (Create aside: `fallback_tool`) taking over from Edit.
+    /// Opens the tools on `tool` as the user asks for it (`open_build`):
+    /// the Create window opening brings the main window with it while
+    /// "Open Build too" is on. Shown already, it leaves the main window
+    /// as it is.
+    pub fn open_by_user(&mut self, tool: Tool, s: &BuildSettings) {
+        let with_main = tool == Tool::Create && s.create_opens_main && !self.tool_window_open(Tool::Create);
+        self.open_build(tool);
+        if with_main {
+            self.main_open = true;
+        }
+    }
+
+    /// Closes the Aurora main window, and the Create window with it while
+    /// "Close with Build" is on; the other tool windows stay, the last one
+    /// opened (Create aside: `fallback_tool`) taking over.
     pub fn close_main(&mut self, world: &mut World, s: &mut BuildSettings) {
-        if self.ui.legacy() || self.tool_windows.is_empty() {
+        let create_goes = s.create_closes_with_main && self.tool_window_open(Tool::Create);
+        let left = self.tool_windows.iter().any(|t| !(create_goes && *t == Tool::Create));
+        if self.ui.legacy() || !left {
             self.close_all(world, s);
             return;
         }
         self.main_open = false;
-        if self.tool == Tool::Edit {
+        if create_goes {
+            self.tool_windows.retain(|t| *t != Tool::Create);
+            self.shape_capture = false;
+        }
+        if self.tool == Tool::Edit || (create_goes && self.tool == Tool::Create) {
             let next = self.fallback_tool();
             if next != Tool::Edit {
                 self.set_tool(next);
@@ -143,7 +174,7 @@ impl BuildTool {
             Some(tool) if tool != Tool::Edit && self.tool_window_open(tool) => self.close_tool_window(tool, world, s),
             _ if !allowed => {}
             None => self.open_build(Tool::Edit),
-            Some(tool) => self.open_build(tool),
+            Some(tool) => self.open_by_user(tool, s),
         }
     }
 

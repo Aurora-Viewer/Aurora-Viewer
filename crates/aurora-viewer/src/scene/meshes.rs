@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfetchedgltfmaterial.cpp, newview/llfetchedgltfmaterial.h,
+//   newview/llgltfmateriallist.cpp, newview/llgltfmateriallist.h,
+//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Mesh assets, downloaded by parts, and GLTF material assets.
 //!
 //! A mesh drawn below its high level of detail is no longer downloaded
@@ -856,7 +872,7 @@ impl MeshStreamer {
                 return;
             };
             let bytes = e.bytes.clone();
-            jobs.spawn(move || {
+            jobs.kept().spawn(move || {
                 let _ = bytes.save(&path);
                 JobResult::Done
             });
@@ -1331,7 +1347,7 @@ impl MaterialStreamer {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "mat", &id, "mat");
                 // (a failed parse is a material that does not parse)
-                jobs.spawn_or(
+                jobs.kept().spawn_or(
                     move || {
                         let material = aurora_assets::parse_material_asset(&d).ok();
                         if material.is_some() {

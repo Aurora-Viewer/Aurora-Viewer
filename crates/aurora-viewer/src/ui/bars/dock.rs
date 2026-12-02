@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterimnearbychat.cpp, newview/llfloaterimnearbychat.h,
+//   llui/lltoolbar.cpp, llui/lltoolbar.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's bottom bar: the local chat in a glass island on the left and the
 //! toolbar's buttons in a centred glass dock (variant A of the bars mockup
 //! the human validated), instead of Firestorm's full-width bar. The chat
@@ -303,6 +321,9 @@ pub fn bottom(
         if emoji.is_some() {
             geo.chat.min.y -= chat.recent_emojis.height();
         }
+        // the island of its own stands over the dock's row: the side bars
+        // keep their place beside it (`chrome::side_room`)
+        super::chrome::raise_chat(&ctx, geo.chat.x_range(), geo.chat.height() - geo.height);
     }
     chat.bar_hovered = false;
     let docked = toolbar_settings.location("conversations", layout).is_some();
@@ -434,14 +455,23 @@ pub(super) fn chat_island(
     // 2026-11-27; the Legacy style keeps them under the field in
     // Conversations alone, `Recent::above`)
     let recent = if emoji.is_some() { chat.recent_emojis.height() } else { 0.0 };
+    // In the top bar the island hangs under the bar's row instead of rising
+    // over it (`chrome::lift_chat`): the field stays on the bar's line, at
+    // the head of its island, and the row comes under it, towards the chat
+    // lines. Nothing of the line moves when the row comes and goes.
+    let hangs = row.bar == crate::ui::toolbar::Bar::Top && !row.floating;
     let bottom = island.bottom();
-    let top = bottom - inset - slot;
+    let top = if hangs { island.top() + inset } else { bottom - inset - slot };
     let button = Rect::from_min_size(Pos2::new(island.right() - PAD - slot, top), Vec2::splat(slot));
     let field_right = if with_button { button.left() - GAP } else { island.right() - PAD };
-    let field = Rect::from_min_max(
-        Pos2::new(island.left() + PAD, island.top() + inset + recent),
-        Pos2::new(field_right, bottom - inset),
-    );
+    let field = if hangs {
+        Rect::from_min_max(Pos2::new(island.left() + PAD, top), Pos2::new(field_right, bottom - inset - recent))
+    } else {
+        Rect::from_min_max(
+            Pos2::new(island.left() + PAD, island.top() + inset + recent),
+            Pos2::new(field_right, bottom - inset),
+        )
+    };
     let radius = ui.visuals().window_corner_radius;
     ui.painter().rect_filled(field, radius, p.field);
 
@@ -473,7 +503,11 @@ pub(super) fn chat_island(
             Vec2::splat(EMOJI_ICON),
         );
         let resp = ui.interact(arrow.expand(4.0), recent_arrow_id(), Sense::click());
-        let (icon, tip) = chat.recent_emojis.arrow();
+        let (icon, tip) = if hangs {
+            chat.recent_emojis.arrow_under()
+        } else {
+            chat.recent_emojis.arrow()
+        };
         paint_icon(ui, icons, icon, arrow, EMOJI_ICON, slot_ink(p, resp.hovered(), true));
         if resp.on_hover_text(tip).clicked() {
             chat.recent_emojis.ask_toggle();
@@ -510,10 +544,17 @@ pub(super) fn chat_island(
     if recent > 0.0
         && let Some(emoji) = emoji.as_deref_mut()
     {
-        let row = Rect::from_min_max(
-            Pos2::new(field.left(), island.top() + inset),
-            Pos2::new(field.right(), island.top() + inset + recent - 2.0),
-        );
+        let row = if hangs {
+            Rect::from_min_max(
+                Pos2::new(field.left(), field.bottom() + 2.0),
+                Pos2::new(field.right(), bottom - inset),
+            )
+        } else {
+            Rect::from_min_max(
+                Pos2::new(field.left(), island.top() + inset),
+                Pos2::new(field.right(), island.top() + inset + recent - 2.0),
+            )
+        };
         let id = crate::ui::chat::bar_input_id();
         if let Some(c) = chat.recent_emojis.row(ui, p, emoji, row, id) {
             crate::ui::emoji::recent::insert(ui.ctx(), id, &mut chat.input, c);

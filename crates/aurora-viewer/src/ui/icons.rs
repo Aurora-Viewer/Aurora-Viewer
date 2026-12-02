@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryicon.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI icons: Tabler SVGs (MIT, see assets/icons/tabler/LICENSE), rasterized
 //! at startup as white alpha masks so they can be tinted with the skin
 //! palette. Names follow Tabler: `eye-off` is the outline icon, `eye-filled`
@@ -38,6 +49,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "arrows-maximize",
     "arrows-minimize",
     "arrows-move",
+    "arrows-shuffle",
     "arrows-sort",
     "arrows-split",
     "arrows-vertical",
@@ -55,6 +67,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "cake",
     "camera-cog",
     "camera-off",
+    "capture-off",
     "chart-line",
     "check",
     "chevron-down",
@@ -64,6 +77,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "chevrons-down",
     "chevrons-right",
     "chevrons-up",
+    "circle-dashed",
     "circle-minus",
     "cloud-rain",
     "cloud-storm",
@@ -239,6 +253,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "walk",
     "wand",
     "wave-sine",
+    "wifi",
     "wifi-off",
     "wind",
     "world-search",
@@ -287,6 +302,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "calendar",
     "calendar-event",
     "camera",
+    "capture",
     "car",
     "caret-down",
     "caret-left",
@@ -1005,6 +1021,12 @@ impl Icons {
         for (name, bytes) in BRAND_SVGS {
             if let Some(ci) = rasterize_svg(bytes, BRAND_RASTER_PX).map(center_on_content) {
                 map.insert((*name).to_owned(), ctx.load_texture(*name, ci, opts));
+            }
+            // the same silhouette for where it is drawn large (the card of
+            // the Pay window): `<name>-large`
+            if let Some(ci) = rasterize_svg(bytes, LARGE_RASTER_PX).map(center_on_content) {
+                let large = format!("{name}-large");
+                map.insert(large.clone(), ctx.load_texture(large, ci, opts));
             }
         }
         for (name, bytes) in PNGS {

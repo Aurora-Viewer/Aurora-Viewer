@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A fourth toolbar in the top row, sharing the existing button renderer,
 //! menus, microphone, overflow scrolling and drag/drop machinery.
 
@@ -305,15 +316,24 @@ fn composed(
     let display = crate::ui::toolbar::structure::Display::for_bar(ui.ctx(), Bar::Top, &settings.top, row.editing);
     let buttons = display.buttons();
     let mut action = BarAction::None;
+    let split = buttons
+        .iter()
+        .any(|button| crate::ui::toolbar::structure::is_separator(&button.command))
+        || sizing::has_alignment(ui.ctx(), buttons);
+    // The chat block's island alone hangs under the bar's row for the recent
+    // emojis' row and for a paragraph, as it rises over the dock's
+    // (`dock::bottom`): the bar and its other islands keep their height (the
+    // human's report, 2026-11-27: the whole line grew). A bar in one piece
+    // has no island of the chat's to lower, and is as high as its chat
+    // block; so is the Legacy Viewer's.
+    if !classic && split && !row.editing && !row.floating && buttons.iter().any(|button| button.command == "bar_chat") {
+        super::chrome::lift_chat(ui.ctx());
+    }
     let height = buttons
         .iter()
         .filter(|button| crate::ui::toolbar::structure::is_block(&button.command))
         .map(|button| super::chrome::height(ui.ctx(), &button.command))
         .fold(islands::HEIGHT, f32::max);
-    let split = buttons
-        .iter()
-        .any(|button| crate::ui::toolbar::structure::is_separator(&button.command))
-        || sizing::has_alignment(ui.ctx(), buttons);
     let mut body = |ui: &mut egui::Ui, rect: Rect| {
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, rect, buttons.is_empty());
         let target = ui.interact(rect, Id::unique("top_toolbar_background"), egui::Sense::click());
