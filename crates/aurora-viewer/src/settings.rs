@@ -1,3 +1,49 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcrashlogger/llcrashlogger.cpp, llwebrtc/llwebrtc.cpp,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/fspanellogin.cpp, newview/fspanellogin.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/lldrawpoolalpha.cpp, newview/lldrawpoolalpha.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloaterworldmap.cpp, newview/llfloaterworldmap.h,
+//   newview/llmoveview.h, newview/llmutelist.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpaneleditwearable.cpp,
+//   newview/llpanelvoicedevicesettings.cpp,
+//   newview/llpanelvoicedevicesettings.h, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llvieweraudio.cpp,
+//   newview/llviewerinput.cpp, newview/llviewerjoystick.cpp,
+//   newview/llviewerjoystick.h, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llweb.cpp, newview/llweb.h
+//     Copyright (C) 2001-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml, newview/skins/default/colors.xml,
+//   newview/skins/default/toolbars.xml,
+//   newview/skins/default/xui/en/floater_camera.xml,
+//   newview/skins/default/xui/en/floater_fs_money_tracker.xml,
+//   newview/skins/default/xui/en/floater_moveview.xml,
+//   newview/skins/default/xui/en/floater_pay.xml,
+//   newview/skins/default/xui/en/floater_preferences_proxy.xml,
+//   newview/skins/default/xui/en/floater_region_restarting.xml,
+//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/menu_conversation_log_view.xml,
+//   newview/skins/default/xui/en/menu_hide_navbar.xml,
+//   newview/skins/default/xui/en/panel_preferences_UI.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml,
+//   newview/skins/default/xui/en/panel_preferences_sound.xml,
+//   newview/skins/default/xui/en/panel_volume_pulldown.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Persistent user settings (JSON in the platform config directory).
 //! Passwords are never stored.
 
@@ -5,6 +51,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub mod area_search;
+pub mod autoresponse_account;
 pub mod autotune;
 pub mod backup;
 mod chat_log;
@@ -342,6 +389,38 @@ pub enum PlacesSort {
     Visit,
     Name,
     Created,
+}
+
+/// A column of the Region Tracker (`ui/region_tracker.rs`), in the order
+/// shown.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RegionTrackerColumn {
+    #[default]
+    Label,
+    Maturity,
+    Region,
+    Avatars,
+}
+
+/// The Region Tracker's sort, kept between sessions as the Legacy Viewer's
+/// `region_list` keeps it (`persist_sort_order`, saved in
+/// `region_tracker_region_list_sortorder` by `LLScrollListCtrl`). Label
+/// from A to Z by default (its `sort_column="0"`); `column` None is the
+/// order the regions were saved in, which a third click on a header gives.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RegionTrackerSort {
+    pub column: Option<RegionTrackerColumn>,
+    pub descending: bool,
+}
+
+impl Default for RegionTrackerSort {
+    fn default() -> Self {
+        Self {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        }
+    }
 }
 
 /// What a plain, Shift or Ctrl left click on another avatar's name plate
@@ -866,9 +945,9 @@ pub struct Settings {
     /// Windows snap to each other and to the edges while they are moved or
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
-    /// Windows stop at the left, right and bottom edges of the screen (on):
-    /// off, a window may cross that edge, its title bar kept within reach
-    /// (`ui::layout::Edges`). It never crosses the top edge.
+    /// Stops at the left, right and bottom edges of the viewer are off by
+    /// default. Windows may cross those edges with their title bars within
+    /// reach (`ui::layout::Edges`). The top edge always stops them.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
@@ -1019,6 +1098,13 @@ pub struct Settings {
     pub window_x: Option<i32>,
     pub window_y: Option<i32>,
     pub window_maximized: bool,
+    /// Last monitor identity/geometry for restoring this PC's main window.
+    pub window_display: Option<crate::window_display::SavedDisplay>,
+    /// Last monitor/position for each detached interface window on this PC.
+    #[serde(deserialize_with = "crate::window_display::read_outside_placements")]
+    pub outside_window_placements: crate::window_display::OutsidePlacements,
+    /// Recover the viewer and detached-window placements when displays change.
+    pub window_display_recovery: bool,
     /// Start in a borderless window covering the current monitor.
     pub window_fullscreen: bool,
     /// Legacy single-account authorization, read once for migration only.
@@ -1381,8 +1467,16 @@ pub struct Settings {
     /// The pose stand's lock and last pose (FSPoseStandLock,
     /// FSPoseStandLastSelectedPose).
     pub pose_stand: crate::pose_stand::Settings,
-    /// Automatic responses and the kept online status modes.
+    /// Automatic responses and the kept online status modes. While an
+    /// account is logged in, its own values (autoresponse_account.rs).
     pub autoresponse: crate::world::status::AutoResponse,
+    /// The values of `autoresponse` before per-account responses were given
+    /// to an account's first login (#5024): the next ones take the texts only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) autoresponse_imported: bool,
+    /// The account whose responses `autoresponse` holds, and its file.
+    #[serde(skip)]
+    pub(crate) autoresponse_account: Option<autoresponse_account::Binding>,
     /// The chat bar as a command line (FSCmdLine*, Preferences › Chat ›
     /// Commands).
     pub chat_commands: crate::cmdline::ChatCommandSettings,
@@ -1640,6 +1734,8 @@ pub struct Settings {
     pub classic_places: bool,
     /// The order of Aurora's "Places" lists.
     pub places_sort: PlacesSort,
+    /// The Region Tracker's sort (`ui/region_tracker.rs`).
+    pub region_tracker_sort: RegionTrackerSort,
     /// The Destinations window's look.
     pub destinations_style: DestinationsStyle,
     /// Aurora's Destinations window in its wide view (rail, cards and
@@ -1808,6 +1904,39 @@ pub struct Settings {
     pub fsr_quality: u8,
     /// With FSR, its sharpening (RCAS) in percent; 0 turns it off.
     pub fsr_sharpness: u32,
+    /// With FSR, NVIDIA DLSS draws in its place, from files the user adds
+    /// (a build with the `dlss` feature; docs/DLSS.md).
+    /// Preferences shows it as its own anti-aliasing choice; the file keeps
+    /// FSR so a build without DLSS reads FSR. A choice of this computer's,
+    /// not a graphics preset's.
+    pub dlss: bool,
+    /// The model DLSS draws with: 0 NVIDIA's choice per mode, 1 K, 2 L,
+    /// 3 M (`aurora_render::DlssModel`). Like `dlss`, this computer's.
+    pub dlss_model: u8,
+    /// With DLSS, its Ray Reconstruction denoises the ray-traced light on
+    /// top of Aurora's own filters (experimental, off by default; `AURORA_DLSS_RR`
+    /// overrides it for a run). Like `dlss`, this computer's.
+    pub dlss_rr: bool,
+    /// With DLSS, its frame generation shows a frame made between each two
+    /// drawn (experimental, off by default; Linux, and Windows from the
+    /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
+    /// this computer's.
+    pub dlss_fg: bool,
+    /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
+    /// (`aurora_render::DlssReflex`; off by default; frame generation runs
+    /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
+    /// `dlss`, this computer's.
+    pub dlss_reflex: u8,
+    /// The model Ray Reconstruction draws with: 0 NVIDIA's choice, 1 D,
+    /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
+    /// computer's.
+    pub dlss_rr_model: u8,
+    /// Frame generation (aurora-render frame_gen.rs, AMD FidelityFX Frame
+    /// Interpolation): a frame made from each pair of drawn frames, shown
+    /// between them. An Aurora addition (the Legacy Viewer has none),
+    /// experimental and off by default; it follows the motion vectors TAA
+    /// and FSR write, and needs Vulkan.
+    pub fsr_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -2040,7 +2169,8 @@ pub struct Settings {
     pub download_connections: DownloadConnections,
     /// Connect only to the region we are in (the Legacy Viewer's
     /// FSDisableNeighbourRegionConnections, off): the neighbours are not
-    /// shown, and crossings on foot or in vehicles are less reliable.
+    /// shown nor their nearby voice heard (`voice.rs`), and crossings on
+    /// foot or in vehicles are less reliable.
     pub no_neighbour_regions: bool,
     /// Preferences › Network and cache › Proxy (the Legacy Viewer's
     /// floater_preferences_proxy.xml): read at startup (`proxy.rs`), applied
@@ -2170,7 +2300,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 47;
+const SETTINGS_VERSION: u32 = 48;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2655,9 +2785,9 @@ impl Default for Settings {
             world_context_menus: Default::default(),
             particle_filters: Default::default(),
             snap_windows: true,
-            windows_stop_left: true,
-            windows_stop_right: true,
-            windows_stop_bottom: true,
+            windows_stop_left: false,
+            windows_stop_right: false,
+            windows_stop_bottom: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -2732,6 +2862,9 @@ impl Default for Settings {
             window_x: None,
             window_y: None,
             window_maximized: false,
+            window_display: None,
+            outside_window_placements: Default::default(),
+            window_display_recovery: true,
             window_fullscreen: false,
             mfa_hash: String::new(),
             font: crate::ui::fonts::DEFAULT.into(),
@@ -2850,6 +2983,8 @@ impl Default for Settings {
             poser: Default::default(),
             pose_stand: Default::default(),
             autoresponse: Default::default(),
+            autoresponse_imported: false,
+            autoresponse_account: None,
             chat_commands: Default::default(),
             keywords: Default::default(),
             spelling: Default::default(),
@@ -2938,6 +3073,7 @@ impl Default for Settings {
             outfit_portrait: Default::default(),
             classic_places: false,
             places_sort: PlacesSort::Visit,
+            region_tracker_sort: RegionTrackerSort::default(),
             destinations_style: DestinationsStyle::Aurora,
             destinations_wide: true,
             invert_mouse: false,
@@ -2989,6 +3125,13 @@ impl Default for Settings {
             blend_order: crate::graphics_presets::BLEND_ORDER_FULL,
             fsr_quality: 1,
             fsr_sharpness: 80,
+            dlss: false,
+            dlss_model: 0,
+            dlss_rr: false,
+            dlss_fg: false,
+            dlss_reflex: 0,
+            dlss_rr_model: 0,
+            fsr_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
@@ -3830,6 +3973,14 @@ impl Settings {
                 self.rt_lamp_softness = RT_SOFTNESS;
             }
         }
+        if self.settings_version < 48 {
+            // Aurora's water and the colored sky ambient are experimental,
+            // and the Aurora look turned them on with the rest: every earlier
+            // file turns both off once, their own rows keep them as choices
+            // (the water's own sub-choices stay)
+            self.water_effects.enabled = false;
+            self.colored_sky_ambient = false;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4014,6 +4165,15 @@ impl Settings {
         }
         self.fsr_quality = self.fsr_quality.min(4);
         self.fsr_sharpness = self.fsr_sharpness.min(100);
+        if self.dlss_model > 3 {
+            self.dlss_model = 0;
+        }
+        if self.dlss_rr_model > 3 {
+            self.dlss_rr_model = 0;
+        }
+        if self.dlss_reflex > 2 {
+            self.dlss_reflex = 0;
+        }
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
@@ -4104,6 +4264,7 @@ impl Settings {
     /// Back to the defaults ("Reset everything"), keeping the account and
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
+        let responses = self.autoresponse_binding();
         let old = std::mem::take(self);
         *self = Settings {
             username: old.username,
@@ -4127,11 +4288,17 @@ impl Settings {
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
+            autoresponse_imported: old.autoresponse_imported,
             chat_log_accounts: old.chat_log_accounts,
             chat_log_account: old.chat_log_account,
             chat_log_legacy_default: old.chat_log_legacy_default,
             ..Settings::default()
         };
+        // the account logged in keeps its file, its responses and the shared
+        // ones back to the defaults; the other accounts keep theirs
+        if let Some((file, _)) = responses {
+            self.bind_autoresponse(file, Default::default(), Default::default());
+        }
     }
 
     /// "Show recent emojis" of the chat style in use (Preferences > Chat
@@ -4148,6 +4315,7 @@ impl Settings {
     /// the frame thread does not wait for the disk, and a save not started
     /// yet is replaced by the newer one.
     pub fn save(&self) {
+        self.save_autoresponse_account();
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
@@ -4181,6 +4349,7 @@ impl Settings {
     pub(crate) fn to_saved(&self) -> Settings {
         let mut copy = self.clone();
         copy.remember_hover_account();
+        copy.shared_autoresponse();
         copy.remember_chat_log_account();
         if let Some(mut held) = copy.photo_held.take() {
             // a setting changed since the last frame is the user's too
@@ -4378,6 +4547,23 @@ impl Settings {
                 _ => AntiAliasing::Smaa,
             },
             fsr_sharpness: (self.fsr_sharpness > 0).then(|| self.fsr_sharpness.min(100) as f32 / 100.0),
+            dlss: self.dlss,
+            dlss_rr: self.dlss_rr,
+            dlss_fg: self.dlss_fg,
+            dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
+            dlss_model: match self.dlss_model {
+                1 => aurora_render::DlssModel::K,
+                2 => aurora_render::DlssModel::L,
+                3 => aurora_render::DlssModel::M,
+                _ => aurora_render::DlssModel::Default,
+            },
+            dlss_rr_model: match self.dlss_rr_model {
+                1 => aurora_render::DlssRrModel::D,
+                2 => aurora_render::DlssRrModel::E,
+                3 => aurora_render::DlssRrModel::F,
+                _ => aurora_render::DlssRrModel::Default,
+            },
+            fsr_fg: self.fsr_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {
@@ -4819,6 +5005,41 @@ mod tests {
                 let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
                 assert_eq!((restored.appearance_camera_movement, restored.customize_animation), (camera, pose));
             }
+        }
+    }
+
+    /// The Region Tracker opens sorted by Label from A to Z, as the Legacy
+    /// Viewer's region_list (`sort_column="0"`), also for older
+    /// preferences; a chosen sort, the saved order included, comes back.
+    #[test]
+    fn the_region_tracker_sorts_by_label_by_default_and_keeps_its_sort() {
+        use super::{RegionTrackerColumn, RegionTrackerSort, Settings};
+        let label = RegionTrackerSort {
+            column: Some(RegionTrackerColumn::Label),
+            descending: false,
+        };
+        assert_eq!(Settings::default().region_tracker_sort, label);
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.region_tracker_sort, label);
+        let partial: Settings = serde_json::from_str(r#"{"region_tracker_sort":{"descending":true}}"#).expect("partial sort");
+        assert_eq!(partial.region_tracker_sort.column, Some(RegionTrackerColumn::Label));
+        for sort in [
+            RegionTrackerSort {
+                column: Some(RegionTrackerColumn::Avatars),
+                descending: true,
+            },
+            RegionTrackerSort {
+                column: None,
+                descending: false,
+            },
+        ] {
+            let settings = Settings {
+                region_tracker_sort: sort,
+                ..Settings::default()
+            };
+            let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
+            let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
+            assert_eq!(restored.region_tracker_sort, sort);
         }
     }
 
@@ -6009,6 +6230,33 @@ mod tests {
         let json = serde_json::to_string(&chosen).expect("save settings");
         let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
         assert!(reloaded.predict_own_motion, "a choice made after the update stays");
+    }
+
+    /// Aurora's water and the colored sky ambient are turned off once on
+    /// every earlier file; chosen again afterwards, they stay.
+    #[test]
+    fn experimental_rendering_is_turned_off_once() {
+        for version in [9, 47] {
+            let file = serde_json::json!({
+                "settings_version": version,
+                "water_effects": { "enabled": true, "bubbles": false },
+                "colored_sky_ambient": true,
+            });
+            let migrated = serde_json::from_value::<Settings>(file).expect("load settings").sanitized();
+            assert!(!migrated.water_effects.enabled, "version {version}");
+            assert!(!migrated.water_effects.bubbles, "the water's own choices stay");
+            assert!(!migrated.colored_sky_ambient, "version {version}");
+            assert_eq!(migrated.settings_version, SETTINGS_VERSION);
+        }
+        let mut chosen = Settings {
+            colored_sky_ambient: true,
+            ..Settings::default()
+        };
+        chosen.water_effects.enabled = true;
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.water_effects.enabled, "a choice made after the update stays");
+        assert!(reloaded.colored_sky_ambient, "a choice made after the update stays");
     }
 
     #[test]

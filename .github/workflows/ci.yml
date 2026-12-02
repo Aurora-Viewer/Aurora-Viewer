@@ -79,6 +79,19 @@ jobs:
       - name: Shell hook of the agents
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-agent-hook.ps1
+      # the claims of the maintainers' reviews
+      - name: Review claim rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-claim.ps1
+      # the order of the maintainers' review queue
+      - name: Review queue rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-queue.ps1
+      # which issue comments the Issue lure guard workflow hides as malware
+      # lures, on its table of comments
+      - name: Issue lure guard rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-issue-lure-guard.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check

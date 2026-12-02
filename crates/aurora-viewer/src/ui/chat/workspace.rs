@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's workspace (the conversations' "Aurora" and "Compact" styles,
 //! the human's choice of 2026-10-15): the window of conversations laid
 //! out as a desktop chat. The column of conversations (`sidebar.rs`) at
@@ -463,14 +482,14 @@ pub(super) fn drops(
     }
 }
 
-/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give` (with `AURORA_DEMO_CONV=aurora`).
+/// `AURORA_DEMO_CONV_GIVE=away|over|many|drop|give|worn|next-owner` (with `AURORA_DEMO_CONV=aurora`).
 fn give_demo() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     MODE.get_or_init(|| {
         (std::env::var("AURORA_DEMO").as_deref() == Ok("1"))
             .then(|| std::env::var("AURORA_DEMO_CONV_GIVE").ok())
             .flatten()
-            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give"))
+            .filter(|mode| matches!(mode.as_str(), "away" | "over" | "many" | "drop" | "give" | "worn" | "next-owner"))
     })
     .as_deref()
 }
@@ -487,13 +506,15 @@ const GIVE_DEMO_ITEMS: [u128; 7] = [8100, 8103, 8109, 8110, 8111, 8104, 8105];
 /// (`away`), or on the conversation with one entry (`over`) or three
 /// (`many`), never released; `drop` releases seven entries of the demo
 /// inventory on it at frame 720, which opens the give confirmation, and
-/// `give` then answers it with Enter at frame 740. No button is pressed:
+/// `give` then answers it with Enter at frame 740. `worn` and `next-owner`
+/// drop the selected single item of the matching demo inventory at frame 720.
+/// No button is pressed:
 /// the payload alone lasts until a release.
 pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let Some(mode) = give_demo().filter(|_| frame >= 700) else {
         return Vec::new();
     };
-    let drop = matches!(mode, "drop" | "give");
+    let drop = matches!(mode, "drop" | "give" | "worn" | "next-owner");
     if mode == "give" && frame == 740 {
         return [true, false]
             .map(|pressed| egui::Event::Key {
@@ -507,6 +528,8 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     }
     if frame == 700 {
         let ids = match mode {
+            "worn" => vec![Uuid::from_u128(720)],
+            "next-owner" => vec![Uuid::from_u128(8100)],
             _ if drop => GIVE_DEMO_ITEMS.iter().map(|&n| Uuid::from_u128(n)).collect(),
             "many" => (1..=3)
                 .map(|k| Uuid::from_u128(0xde40_9170_0000_0000_0000_0000_0000_0000 + k))
@@ -518,6 +541,7 @@ pub(super) fn give_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Eve
     let pane = ctx.data(|d| d.get_temp::<egui::Rect>(give_demo_id()));
     let pos = match (mode, pane) {
         ("away", _) | (_, None) => egui::pos2(4.0, 4.0),
+        ("worn" | "next-owner", Some(pane)) => egui::pos2(pane.left() + pane.width() * 0.2, pane.center().y),
         (_, Some(pane)) => pane.center(),
     };
     let mut events = vec![egui::Event::PointerMoved(pos)];

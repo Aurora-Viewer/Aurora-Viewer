@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimage.cpp, llimage/llimagej2c.cpp, llimage/llimagej2c.h,
+//   newview/llagentui.cpp, newview/llagentui.h,
+//   newview/llpanelsnapshotinventory.cpp, newview/llsnapshotlivepreview.cpp,
+//   newview/llsnapshotlivepreview.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_snapshot_inventory.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photos to the inventory (LLPanelSnapshotInventory and
 //! LLSnapshotLivePreview::saveTexture, indra/newview, originally LGPL 2.1):
 //! the photo is taken at the chosen size, scaled to powers of two of at

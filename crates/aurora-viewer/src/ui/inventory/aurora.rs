@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's inventory window (`Settings::classic_inventory` off): one
 //! window that widens. At its default size, the Legacy Viewer's tree under
 //! icon tabs, with the selection's card at the bottom. From ~720 px the
@@ -135,7 +147,8 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-worn-medium"
             | "aurora-delete-confirm-medium"
             | "aurora-gallery-medium"
-            | "aurora-explorer-medium" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-medium"
+            | "aurora-explorer-enter" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
@@ -696,6 +709,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
+        // The keys act on the folder listed, as its rows, menus and arrows
+        // do: Enter goes into a folder (`keyboard::open_selected`) instead of
+        // folding it in the tree hidden behind the explorer (#5376).
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -733,7 +750,10 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    // the explorer's folder took its keys while it was listed
+    if !explore {
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    }
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 

@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentcamera.cpp,
+//   newview/llagentcamera.h, llui/llf32uictrl.cpp, llui/llf32uictrl.h,
+//   newview/llfloatercamera.cpp, newview/llfloatercamera.h,
+//   newview/llfloatercamerapresets.cpp, newview/llfloatercamerapresets.h,
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/lljoystickbutton.cpp,
+//   newview/llmoveview.cpp, llui/llslider.cpp, llui/llslider.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Controls window: Firestorm's camera controls (LLFloaterCamera,
 //! floater_camera.xml: the orbit and pan joysticks of lljoystickbutton.cpp,
 //! the zoom slider and its buttons, the camera views, object view,

@@ -1,3 +1,69 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/deferredUtil.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     Copyright (c) 2018 Sascha Willems
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl
+//     Copyright (C) 2023, Linden Research, Inc.
+//     Copyright © 2015 Inigo Quilez
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
+//   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
+//   newview/lldrawpoolwater.cpp, newview/lldrawpoolwater.h,
+//   newview/lldrawpoolwlsky.cpp, newview/lldrawpoolwlsky.h,
+//   newview/llsurfacepatch.cpp, newview/llsurfacepatch.h,
+//   newview/llterrainpaintmap.cpp, newview/llterrainpaintmap.h,
+//   newview/llvosky.cpp, newview/llvosky.h, newview/llvowlsky.cpp,
+//   newview/llvowlsky.h,
+//   newview/app_settings/shaders/class1/deferred/moonF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainF.glsl,
+//   newview/app_settings/shaders/class1/deferred/pbrterrainV.glsl,
+//   newview/pipeline.cpp, newview/pipeline.h,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl,
+//   newview/app_settings/shaders/class1/deferred/skyF.glsl,
+//   newview/app_settings/shaders/class3/deferred/softenLightF.glsl,
+//   newview/app_settings/shaders/class1/deferred/starsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/sunDiscF.glsl,
+//   newview/app_settings/shaders/class1/deferred/terrainF.glsl,
+//   newview/app_settings/shaders/class1/deferred/terrainV.glsl,
+//   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl,
+//   newview/app_settings/shaders/class3/environment/waterF.glsl,
+//   newview/app_settings/shaders/class1/environment/waterV.glsl
+//     Copyright (C) 2005-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// The triplanar mapping of the PBR terrain follows, through Firestorm's
+// pbrterrainUtilF.glsl, Inigo Quilez' example shader
+// (https://www.shadertoy.com/view/MtsGWH), MIT License:
+//
+// Copyright (C) 2015 Inigo Quilez
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 // Sky, terrain and water. Concatenated after common.wgsl and object.wgsl.
 //
 // Water wave layering and fresnel follow the Second Life viewer's water
@@ -655,6 +721,7 @@ fn fs_sky_g(in: SkyOut) -> GOut {
     var o: GOut;
     o.color = sky_pixel(in);
     o.gbuf = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+    o.albedo = vec4<f32>(0.0);
     return o;
 }
 
@@ -946,6 +1013,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         wet=(1.0-smoothstep(0.05,0.45,in.world_pos.z-level))*smoothstep(-2.0,-0.1,in.world_pos.z-level);
         albedo*=1.0-wet*0.32;
     }
+    g_albedo = albedo;
     let n = normalize(in.normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let dist = distance(in.world_pos, frame.camera_pos.xyz);
@@ -1019,6 +1087,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
             color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
         }
         color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
+        g_albedo = material.color.rgb;
         out = Shaded(vec4<f32>(light_tiles_checked(color, in.world_pos, in.clip.xy), 1.0), n, rough, metal);
     } else {
         discard;
@@ -1045,6 +1114,7 @@ fn fs_terrain_g(in: TerrainOut) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(terrain_color(in), 1.0);
     o.gbuf = vec4<f32>(oct_encode(normalize(in.normal)), 1.0, 0.0);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 
@@ -1063,6 +1133,7 @@ fn fs_terrain_pbr_g(in: TerrainPbrOut) -> GOut {
     let shaded = terrain_pbr_shaded(in);
     o.color = shaded.color;
     o.gbuf = gbuffer(shaded);
+    o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
 

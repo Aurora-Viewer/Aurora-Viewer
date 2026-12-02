@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/lldatapacker.cpp, llmessage/lldatapacker.h,
+//   llmessage/llgenericstreamingmessage.cpp,
+//   llmessage/llgenericstreamingmessage.h, newview/llgltfmateriallist.cpp,
+//   newview/llgltfmateriallist.h, llmessage/llpartdata.cpp,
+//   llmessage/llpartdata.h, llprimitive/lltextureanim.cpp,
+//   llprimitive/lltextureanim.h, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Decoding of object update messages into plain data.
 //!
 //! Formats from `LLViewerObject::processUpdateMessage` and
@@ -337,6 +356,13 @@ pub fn parse_full(b: &msgs::object_update::ObjectData) -> Option<ObjectUpdate> {
             ParticleUpdate::Set(b.ps_block.clone())
         },
     })
+}
+
+/// The id and local id of an `ObjectUpdateCompressed` blob, what comes first
+/// in it: to name one that does not decode.
+pub fn compressed_ids(data: &[u8]) -> Option<(Uuid, u32)> {
+    let mut dp = Dp::new(data);
+    Some((dp.uuid()?, dp.u32()?))
 }
 
 /// Decode one `ObjectUpdateCompressed` data blob.
