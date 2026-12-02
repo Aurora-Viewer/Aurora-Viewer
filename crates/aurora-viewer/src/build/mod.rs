@@ -1,5 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llmath/llbbox.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaterimport.cpp
 //     Copyright (c) 2013 Techwolf Lupindo
 //     originally LGPL 2.1 only
@@ -97,6 +100,7 @@ mod new_defaults;
 mod object_snap;
 pub mod particle_editor;
 pub mod place;
+pub mod planar_align;
 mod property_query;
 pub mod replace;
 #[cfg(test)]
@@ -303,6 +307,12 @@ pub struct BuildSettings {
     /// The Aurora Create window shows its options under the shapes (the
     /// section folds; Aurora's own).
     pub create_options_shown: bool,
+    /// The Aurora Create window opening opens the main window too ("Open
+    /// Build too", on; Aurora's own, human request, 2026-12-01).
+    pub create_opens_main: bool,
+    /// The Aurora main window closed closes the Create window too ("Close
+    /// with Build", on; Aurora's own, human request, 2026-12-01).
+    pub create_closes_with_main: bool,
     /// Firestorm RezUnderLandGroup, enabled by default.
     pub rez_under_land_group: bool,
     /// New prim size (FSBuildPrefs_X/Y/Zsize).
@@ -999,6 +1009,8 @@ impl Default for BuildSettings {
             create_shape: 0,
             keep_tool: false,
             create_options_shown: true,
+            create_opens_main: true,
+            create_closes_with_main: true,
             captured_shapes: Vec::new(),
             rez_under_land_group: true,
             new_prim_size: [0.5; 3],
@@ -1625,21 +1637,28 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
     out
 }
 
-/// Bounds of a selection, oriented like its primary (latest) object.
+/// Bounds of a selection in the primary object's frame (LLBBox::addBBoxAgent).
+/// Rotating region coordinates loses the small corner offsets of an
+/// attachment high above the ground (#2137).
 pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<Bounds> {
+    selection_bounds(world, selection, linked, now).map(|(bounds, _)| bounds)
+}
+
+fn selection_bounds(world: &World, selection: &[ObjKey], linked: bool, now: Instant) -> Option<(Bounds, glam::DVec3)> {
     let prims = highlighted_of(world, selection, linked);
     if prims.is_empty() {
         return None;
     }
     let primary = world.objects.index_of(selection.first()?)?;
 
-    let (_, rot, _) = crate::scene::Scene::object_transform(world, primary, now, 0)?;
+    let (origin, rot, _) = crate::scene::anchors::edit_transform(world, primary, now)?;
     let inv = rot.inverse();
     let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
     for (idx, _) in prims {
-        let Some((p, r, _)) = crate::scene::Scene::object_transform(world, idx, now, 0) else {
+        let Some((p, r, _)) = crate::scene::anchors::edit_transform(world, idx, now) else {
             continue;
         };
+        let offset = (p - origin).as_vec3();
         let h = world.visual_scale(idx) * 0.5;
         for c in 0..8 {
             let s = Vec3::new(
@@ -1647,7 +1666,7 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
                 if c & 2 != 0 { 1.0 } else { -1.0 },
                 if c & 4 != 0 { 1.0 } else { -1.0 },
             );
-            let q = inv * (p + r * (h * s));
+            let q = inv * (offset + r * (h * s));
             lo = lo.min(q);
             hi = hi.max(q);
         }
@@ -1655,11 +1674,15 @@ pub fn bounds_of(world: &World, selection: &[ObjKey], linked: bool, now: Instant
     if lo.x > hi.x {
         return None;
     }
-    Some(Bounds {
-        center: rot * ((lo + hi) * 0.5),
-        rotation: rot,
-        half: (hi - lo) * 0.5,
-    })
+    let center = origin + (rot * ((lo + hi) * 0.5)).as_dvec3();
+    Some((
+        Bounds {
+            center: center.as_vec3(),
+            rotation: rot,
+            half: (hi - lo) * 0.5,
+        },
+        center,
+    ))
 }
 
 /// LLSelectMgr::getGrid: world grid, the selection's own frame ("local"),

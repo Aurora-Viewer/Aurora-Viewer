@@ -3,6 +3,9 @@
 //   newview/rlvdefines.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -227,8 +230,9 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             super::Command::Extra(Command::CopyFolderId(id)),
         );
     }
-    let folder_window = st.ui_id != super::super::listings::PANEL && !st.scope.is_nil() && st.scope != inv.root;
-    if (!trash && (st.result_view() || folder_window || st.ui_id == super::super::listings::PANEL)) || all {
+    let hosted = super::super::hosted_panel(st.ui_id);
+    let folder_window = !hosted && !st.scope.is_nil() && st.scope != inv.root;
+    if (!trash && (st.result_view() || folder_window || hosted)) || all {
         c.add(
             "show-main",
             TEXT,
@@ -805,16 +809,23 @@ pub(super) fn execute(
         Command::NewOutfit(parent) => {
             if rules::in_type(inv, parent, 48) && !rules::in_type(inv, parent, 47) && rules::mutable(inv, parent) {
                 let id = Uuid::new_v4();
-                actions.push(InvAction::Edit(Mutation {
-                    operations: vec![Operation::Folder {
-                        id,
-                        parent,
-                        name: crate::text_validation::default_name("inventory-new-outfit").into(),
-                        type_default: 47,
-                    }],
-                    refresh: vec![parent, id],
-                    ..Default::default()
-                }));
+                // its name opens for editing once it exists, as for every
+                // type of menu_create_inventory_item (setNeedsAutoRename,
+                // indra/newview/llviewerinventory.cpp)
+                super::super::context::submit_named(
+                    st,
+                    actions,
+                    Ok(Mutation {
+                        operations: vec![Operation::Folder {
+                            id,
+                            parent,
+                            name: crate::text_validation::default_name("inventory-new-outfit").into(),
+                            type_default: 47,
+                        }],
+                        refresh: vec![parent, id],
+                        ..Default::default()
+                    }),
+                );
             }
         }
         Command::RecoverFolder(id) => {
@@ -836,6 +847,48 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
+    }
+
+    #[test]
+    fn a_new_outfit_opens_its_name_for_editing() {
+        // menu_create_inventory_item asks for the rename for an "outfit"
+        // too, as for a New Folder (#5375)
+        let mut inv = seed();
+        let my_outfits = rules::system(&inv, 48).unwrap_or_else(|| {
+            let (my_outfits, root) = (Uuid::from_u128(8900), inv.root);
+            crate::world::inventory::undo::tests_support::folder(&mut inv, my_outfits, root, "My Outfits", 48);
+            inv.generation += 1;
+            my_outfits
+        });
+        let mut st = InventoryUi::default();
+        st.selection.insert(my_outfits);
+        st.selected = Some(my_outfits);
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let mut menu = super::super::build(&inv, my_outfits, &st, &prefs, &facts);
+        let entry = menu.entries.iter().find(|entry| entry.id == "new-outfit").expect("New Outfit");
+        assert!(entry.enabled);
+        let Kind::Action(index) = entry.kind else {
+            panic!("New Outfit is an action")
+        };
+        let mut command = menu.commands[index].take();
+        let mut actions = Vec::new();
+        let ctx = egui::Context::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            let command = command.take().expect("its command, run once");
+            super::super::execute(command, ui, &inv, &mut st, &mut prefs, &facts, &mut actions);
+        }));
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+        // what `App::submit_inventory_edit` and `inventory_result` do
+        let rename = st.take_new_folder(&change);
+        st.expect_created(&change, None, rename);
+        let agent = inv.owner;
+        let reply = rules::demo_mutate(&mut inv, agent, change).expect("the demo applies the change");
+        st.finish_created(&inv, &reply.created);
+        let id = st.selected.expect("the outfit is selected");
+        assert_eq!(inv.folders.get(&id).map(|f| f.info.type_default), Some(47), "an outfit");
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "its name opens for editing");
     }
 
     #[test]

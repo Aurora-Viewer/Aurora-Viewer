@@ -121,6 +121,8 @@ struct DepthMaskOut {{world_pos:vec3<f32>,record:u32,uv:vec2<f32>,normal:vec3<f3
 struct Case {{clip:vec4<f32>,point:vec4<f32>,flags:vec4<u32>}};
 @group(0) @binding(0) var<storage,read> cases:array<Case>;
 @group(0) @binding(1) var<storage,read> records:array<DrawRecord>;
+const TRACE_RECEIVER_PASS:bool=false;
+fn receiver_coverage(rec:DrawRecord,uv:vec2<f32>,alpha:f32)->f32{{return alpha;}}
 fn sample_tex(i:u32,uv:vec2<f32>)->vec4<f32>{{return vec4<f32>(1.0);}}
 fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4<f32>{{return vec4<f32>(1.0);}}
 fn normal_composition(r:DrawRecord)->f32{{return 0.0;}}

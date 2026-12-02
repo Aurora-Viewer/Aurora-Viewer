@@ -746,6 +746,8 @@ pub struct Settings {
     pub camera: crate::camera::CameraSettings,
     /// The crosshair in mouselook (ShowCrosshairs; #1166).
     pub crosshair: crate::ui::crosshair::Settings,
+    /// Size and appearance of the ordinary mouse pointer.
+    pub pointer: crate::cursors::Preferences,
     /// LLViewerJoystick: device, axis mapping and separate avatar/flycam tuning.
     pub joystick: crate::joystick::Settings,
     pub gamepad: crate::joystick::Settings,
@@ -1930,6 +1932,12 @@ pub struct Settings {
     /// 2 E, 3 F (`aurora_render::DlssRrModel`). Like `dlss`, this
     /// computer's.
     pub dlss_rr_model: u8,
+    /// Frame generation (aurora-render frame_gen.rs, AMD FidelityFX Frame
+    /// Interpolation): a frame made from each pair of drawn frames, shown
+    /// between them. An Aurora addition (the Legacy Viewer has none),
+    /// experimental and off by default; it follows the motion vectors TAA
+    /// and FSR write, and needs Vulkan.
+    pub fsr_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -2293,7 +2301,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 47;
+const SETTINGS_VERSION: u32 = 48;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2701,6 +2709,7 @@ impl Default for Settings {
             build: Default::default(),
             camera: Default::default(),
             crosshair: Default::default(),
+            pointer: Default::default(),
             joystick: Default::default(),
             gamepad: crate::joystick::Settings::gamepad_defaults(),
             game_control: Default::default(),
@@ -3124,6 +3133,7 @@ impl Default for Settings {
             dlss_fg: false,
             dlss_reflex: 0,
             dlss_rr_model: 0,
+            fsr_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
@@ -3999,6 +4009,14 @@ impl Settings {
                 self.rt_lamp_softness = RT_SOFTNESS;
             }
         }
+        if self.settings_version < 48 {
+            // Aurora's water and the colored sky ambient are experimental,
+            // and the Aurora look turned them on with the rest: every earlier
+            // file turns both off once, their own rows keep them as choices
+            // (the water's own sub-choices stay)
+            self.water_effects.enabled = false;
+            self.colored_sky_ambient = false;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4158,6 +4176,8 @@ impl Settings {
             0.5
         };
         self.ui_scale = self.ui_scale.clamp(0.75, 2.0);
+        self.pointer.size = self.pointer.size.clamp(16, 64);
+        self.pointer.touch_size = self.pointer.touch_size.clamp(16, 64);
         self.mouse_sensitivity = self.mouse_sensitivity.clamp(0.1, 5.0);
         self.texture_budget_mb = self.texture_budget_mb.clamp(256, 32768);
         self.font_scale = self.font_scale.clamp(FONT_SCALE_MIN, FONT_SCALE_MAX);
@@ -4582,6 +4602,7 @@ impl Settings {
                 3 => aurora_render::DlssRrModel::F,
                 _ => aurora_render::DlssRrModel::Default,
             },
+            fsr_fg: self.fsr_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {
@@ -5060,6 +5081,30 @@ mod tests {
             let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
             let restored: Settings = serde_json::from_slice(&bytes).expect("restart");
             assert_eq!(restored.region_tracker_sort, sort);
+        }
+    }
+
+    #[test]
+    fn cursor_preferences_keep_defaults_and_clamp_both_saved_sizes() {
+        use super::Settings;
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert_eq!(old.pointer.size, 32);
+        assert_eq!(old.pointer.touch_size, 32);
+        assert_eq!(old.pointer.look, crate::cursors::PointerLook::System);
+        assert_eq!(old.pointer.touch_look, crate::cursors::TouchLook::Finger);
+
+        for (size, touch_size, expected_size, expected_touch_size) in [(0, 90, 16, 64), (48, 24, 48, 24), (90, 0, 64, 16)] {
+            let settings = Settings {
+                pointer: crate::cursors::Preferences {
+                    size,
+                    touch_size,
+                    ..Default::default()
+                },
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.pointer.size, expected_size);
+            assert_eq!(settings.pointer.touch_size, expected_touch_size);
         }
     }
 
@@ -6226,6 +6271,33 @@ mod tests {
         let json = serde_json::to_string(&chosen).expect("save settings");
         let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
         assert!(reloaded.predict_own_motion, "a choice made after the update stays");
+    }
+
+    /// Aurora's water and the colored sky ambient are turned off once on
+    /// every earlier file; chosen again afterwards, they stay.
+    #[test]
+    fn experimental_rendering_is_turned_off_once() {
+        for version in [9, 47] {
+            let file = serde_json::json!({
+                "settings_version": version,
+                "water_effects": { "enabled": true, "bubbles": false },
+                "colored_sky_ambient": true,
+            });
+            let migrated = serde_json::from_value::<Settings>(file).expect("load settings").sanitized();
+            assert!(!migrated.water_effects.enabled, "version {version}");
+            assert!(!migrated.water_effects.bubbles, "the water's own choices stay");
+            assert!(!migrated.colored_sky_ambient, "version {version}");
+            assert_eq!(migrated.settings_version, SETTINGS_VERSION);
+        }
+        let mut chosen = Settings {
+            colored_sky_ambient: true,
+            ..Settings::default()
+        };
+        chosen.water_effects.enabled = true;
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.water_effects.enabled, "a choice made after the update stays");
+        assert!(reloaded.colored_sky_ambient, "a choice made after the update stays");
     }
 
     #[test]

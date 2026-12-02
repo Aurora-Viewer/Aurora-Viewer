@@ -111,6 +111,8 @@ bug-github-expired = The authorisation code expired. Please connect again.
 
 bug-github-unauthorized = The GitHub authorisation expired or was revoked. Please connect again.
 
+ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronisation, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
+
 ui-options-favorites-access = Favourites access
 
 ui-options-favorites-access-help = Where the islands show your favourites: a button of the place island and its menu, a row under the islands, or a button of the dock and its grid.
@@ -305,6 +307,8 @@ ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add i
 common-favorites = Favourites
 
 ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still refuses to cancel those, and RLVa restrictions can still hide the button
+
+ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
 
 ui-options-high-contrast-help = For poor vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin's colours. Every text reaches at least 7:1 against its background.
 

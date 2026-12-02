@@ -141,9 +141,8 @@ impl Cache {
     /// Outline the selected objects ((object index, root color)).
     pub fn draw(&mut self, p: &Painter3d, world: &World, scene: &Scene, prims: &[(usize, bool)], hidden: bool) {
         let now = Instant::now();
-        let eye = p.cam.eye;
         for &(idx, root) in prims.iter().take(512) {
-            let (Some(o), Some((pos, rot, hud))) = (world.objects.get(idx), Scene::object_transform(world, idx, now, 0)) else {
+            let (Some(o), Some((pos, rot, hud))) = (world.objects.get(idx), crate::scene::anchors::edit_transform(world, idx, now)) else {
                 continue;
             };
             if hud != p.cam.hud.is_some() || (!hud && o.volume.sculpt.is_some()) {
@@ -151,8 +150,8 @@ impl Cache {
             }
             let c = color(root);
             let scale = world.visual_scale(idx).max(Vec3::splat(0.001));
-            if let Some((center, r, half)) = o.is_tree().then(|| scene.plant_box(world, idx, pos, rot)).flatten() {
-                obb(p, center, r, half, c);
+            if let Some((center, r, half)) = o.is_tree().then(|| scene.plant_box(world, idx, pos.as_vec3(), rot)).flatten() {
+                obb(p, center.as_dvec3(), r, half, c);
                 continue;
             }
             if o.is_tree() || (hud && o.volume.sculpt.is_some()) {
@@ -169,10 +168,13 @@ impl Cache {
                 cached = self.topology_for(&o.volume);
                 &cached
             };
-            let world_pt = |v: Vec3| pos + rot * (v * scale);
+            let local_cam = p.cam.relative_to(pos);
+            let p = Painter3d::new(p.painter.clone(), &local_cam, p.pal);
+            let eye = local_cam.eye;
+            let vertex = |v: Vec3| rot * (v * scale);
             // the camera in the prim's unit space: facing signs are kept by the
             // (orientation preserving) object transform
-            let cam = (rot.inverse() * (eye - pos)) / scale;
+            let cam = (rot.inverse() * eye) / scale;
             let hud_dir = (rot.inverse() * -p.cam.at) / scale;
             let facing: Vec<bool> = topo
                 .tris
@@ -181,7 +183,7 @@ impl Cache {
                 .collect();
             let inv_scale = Vec3::ONE / scale;
             for e in &topo.border {
-                let (a, b) = (world_pt(e.a), world_pt(e.b));
+                let (a, b) = (vertex(e.a), vertex(e.b));
                 let n = rot * (e.n * inv_scale);
                 // the back side: hidden, unless RenderHiddenSelections asks
                 // for it (fainter, as its GL_GEQUAL pass)
@@ -195,15 +197,17 @@ impl Cache {
             }
             for e in &topo.inner {
                 if facing[e.tris.0 as usize] != facing[e.tris.1 as usize] {
-                    p.line(world_pt(e.a), world_pt(e.b), c, 2.0);
+                    p.line(vertex(e.a), vertex(e.b), c, 2.0);
                 }
             }
         }
     }
 }
 
-fn obb(p: &Painter3d, pos: Vec3, rot: Quat, half: Vec3, c: Color32) {
-    let corner = |x: f32, y: f32, z: f32| pos + rot * (half * Vec3::new(x, y, z));
+fn obb(p: &Painter3d, pos: glam::DVec3, rot: Quat, half: Vec3, c: Color32) {
+    let cam = p.cam.relative_to(pos);
+    let p = Painter3d::new(p.painter.clone(), &cam, p.pal);
+    let corner = |x: f32, y: f32, z: f32| rot * (half * Vec3::new(x, y, z));
     for a in [-1.0f32, 1.0] {
         for b in [-1.0f32, 1.0] {
             p.line(corner(-1.0, a, b), corner(1.0, a, b), c, 1.5);
