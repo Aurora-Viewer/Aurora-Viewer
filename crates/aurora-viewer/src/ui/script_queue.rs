@@ -47,6 +47,7 @@ pub enum QueueEvent {
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
+    slot: usize,
     queue: &ScriptQueue,
     recompile: Option<&Recompile>,
     lua_scripts: bool,
@@ -60,7 +61,12 @@ pub fn show(
     } else {
         Vec2::new(300.0, 400.0)
     };
-    widgets::Floater::new("script_queue", queue.kind.title(), egui::pos2(420.0, 120.0), size).show(ctx, p, &mut open, |ui| {
+    // one window per queue, as Firestorm's floater per action: the first
+    // keeps the old id, the others open a step down and to the right
+    let id = window_id(slot);
+    let step = (slot % 8) as f32 * 28.0;
+    let pos = egui::pos2(420.0 + step, 120.0 + step);
+    widgets::Floater::new(&id, queue.kind.title(), pos, size).show(ctx, p, &mut open, |ui| {
         let (mut list, foot) = widgets::above_footer(ui);
         match recompile {
             Some(r) => rows(&mut list, p, queue, r, &mut events),
@@ -91,7 +97,7 @@ pub fn show(
                     if widgets::action_button_if(ui, p, "external-link-filled", label, widgets::ActionKind::Flat, size, failed).clicked() {
                         events.push(QueueEvent::OpenFailed);
                     }
-                    recompile_button(ui, p, r, retry, done, lua_scripts, &mut events);
+                    recompile_button(ui, p, slot, r, retry, done, lua_scripts, &mut events);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = aurora_i18n::tr!("common-close");
@@ -112,16 +118,18 @@ pub fn show(
 /// with the target it was chosen beside (a recompile started again from the
 /// right-click menu shows its own). The Lua targets are listed where the
 /// region runs SLua.
+#[allow(clippy::too_many_arguments)]
 fn recompile_button(
     ui: &mut egui::Ui,
     p: &Palette,
+    slot: usize,
     r: &Recompile,
     retry: bool,
     done: bool,
     lua_scripts: bool,
     events: &mut Vec<QueueEvent>,
 ) {
-    let id = egui::Id::unique("script_queue_recompile_target");
+    let id = target_id(slot);
     let current = r.target;
     let mut chosen = ui
         .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id))
@@ -177,8 +185,20 @@ fn recompile_button(
 }
 
 /// Forget the chosen target once the window is closed.
-pub fn forget_target(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<(CompileTarget, CompileTarget)>(egui::Id::unique("script_queue_recompile_target")));
+pub fn forget_target(ctx: &egui::Context, slot: usize) {
+    ctx.data_mut(|d| d.remove::<(CompileTarget, CompileTarget)>(target_id(slot)));
+}
+
+fn target_id(slot: usize) -> egui::Id {
+    egui::Id::unique(("script_queue_recompile_target", slot))
+}
+
+/// The window of `slot`: "script_queue" for the first, as before.
+fn window_id(slot: usize) -> String {
+    match slot {
+        0 => "script_queue".into(),
+        n => format!("script_queue_{}", n + 1),
+    }
 }
 
 /// The recompile's rows: how far it is, then each script and its result.
@@ -284,7 +304,7 @@ mod tests {
                 queue
             },
             |queue, ctx, p| {
-                show(ctx, p, queue, None, false);
+                show(ctx, p, 0, queue, None, false);
             },
         );
     }

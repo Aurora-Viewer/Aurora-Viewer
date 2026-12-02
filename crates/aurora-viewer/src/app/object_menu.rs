@@ -49,12 +49,10 @@ const DEFAULT_ATTACHMENT_LIMIT: usize = 38;
 pub(super) struct ObjectMenu {
     /// The question asked before an action, and its "ignore" box.
     confirm: Option<(Confirm, bool)>,
-    /// The script action under way and its window.
-    pub(super) queue: Option<ScriptQueue>,
-    /// A recompile's scripts, one at a time (with `queue`, whose listing
-    /// feeds it).
-    pub(super) recompile: Option<crate::build::recompile::Recompile>,
-    /// Scripts of the recompile to open once their object is listed again.
+    /// The script actions under way, each in its own window (Firestorm
+    /// opens a queue floater per action, with an id of its own).
+    pub(super) queues: Vec<QueueWindow>,
+    /// Scripts of a recompile to open once their object is listed again.
     pub(super) opening: Vec<super::recompile::Opening>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
     pub particle_owner: Option<Uuid>,
@@ -70,6 +68,17 @@ pub(super) struct ObjectMenu {
     /// own distance (the temporary selection of
     /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
     pub near: Option<ObjKey>,
+}
+
+/// One script queue and its window.
+pub(super) struct QueueWindow {
+    /// The window's number: its id and where it opens. The lowest free one,
+    /// so that the windows' saved places do not pile up.
+    pub(super) slot: usize,
+    pub(super) queue: ScriptQueue,
+    /// A recompile's scripts, one at a time (with `queue`, whose listing
+    /// feeds it).
+    pub(super) recompile: Option<crate::build::recompile::Recompile>,
 }
 
 pub(super) enum Confirm {
@@ -548,17 +557,48 @@ impl App {
             }
             Confirm::Drop(key) => self.drop_attachment(key),
             Confirm::Scripts(kind, objects) => {
-                self.object_menu.recompile = match kind {
-                    QueueKind::Compile(target) => Some(crate::build::recompile::Recompile::new(
-                        target,
-                        self.settings.script_editor.clone(),
-                        self.world.agent_id,
-                        self.world.social.name_of(&self.world.agent_id),
-                    )),
-                    _ => None,
-                };
-                self.object_menu.queue = Some(ScriptQueue::new(kind, objects));
+                let slot = (0..)
+                    .find(|n| !self.object_menu.queues.iter().any(|w| w.slot == *n))
+                    .unwrap_or_default();
+                let window = self.queue_window(slot, kind, objects);
+                self.object_menu.queues.push(window);
             }
+        }
+    }
+
+    fn queue_window(&self, slot: usize, kind: QueueKind, objects: Vec<(Uuid, String)>) -> QueueWindow {
+        let recompile = match kind {
+            QueueKind::Compile(target) => Some(crate::build::recompile::Recompile::new(
+                target,
+                self.settings.script_editor.clone(),
+                self.world.agent_id,
+                self.world.social.name_of(&self.world.agent_id),
+            )),
+            _ => None,
+        };
+        QueueWindow {
+            slot,
+            queue: ScriptQueue::new(kind, objects),
+            recompile,
+        }
+    }
+
+    /// A recompile's window starts over for the objects it was started
+    /// for, every script for `target` (its Recompile button).
+    pub(super) fn queue_restart(&mut self, slot: usize, target: aurora_net::scripts::CompileTarget) {
+        let Some(objects) = self
+            .object_menu
+            .queues
+            .iter()
+            .find(|w| w.slot == slot)
+            .map(|w| w.queue.started_for.clone())
+        else {
+            return;
+        };
+        self.object_menu.opening.retain(|o| o.slot != slot);
+        let window = self.queue_window(slot, QueueKind::Compile(target), objects);
+        if let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) {
+            *w = window;
         }
     }
 
@@ -696,9 +736,9 @@ impl App {
         }
     }
 
-    /// Demo: the lines of the script queue window.
+    /// Demo: the lines of the newest script queue window.
     pub(super) fn object_menu_queue_lines(&self) -> Vec<String> {
-        self.object_menu.queue.as_ref().map(|q| q.lines.clone()).unwrap_or_default()
+        self.object_menu.queues.last().map(|w| w.queue.lines.clone()).unwrap_or_default()
     }
 
     /// Each frame: the question, the script queue and its window.
@@ -754,24 +794,29 @@ impl App {
                 self.object_menu_confirmed(confirm);
             }
         }
-        if let Some(queue) = self.object_menu.queue.as_mut() {
-            queue.step(&mut self.build, &self.world, Instant::now());
-            let found = std::mem::take(&mut queue.found);
-            self.recompile_step(found);
-            let Some(queue) = self.object_menu.queue.as_ref() else { return };
-            let lua = self.world.main().is_some_and(|r| r.lua_scripts);
-            let (open, events) = ui::script_queue::show(ctx, p, queue, self.object_menu.recompile.as_ref(), lua);
-            if !open {
-                ui::script_queue::forget_target(ctx);
-                // closing stops the queue, as the coroutine of a closed floater
-                self.object_menu.queue = None;
-                self.object_menu.recompile = None;
-                self.object_menu.opening.clear();
-            }
-            self.recompile_events(events);
-            self.recompile_opening();
-            self.flush_build();
+        if self.object_menu.queues.is_empty() {
+            return;
         }
+        let lua = self.world.main().is_some_and(|r| r.lua_scripts);
+        let slots: Vec<usize> = self.object_menu.queues.iter().map(|w| w.slot).collect();
+        for slot in slots {
+            let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { continue };
+            w.queue.step(&mut self.build, &self.world, Instant::now());
+            let found = std::mem::take(&mut w.queue.found);
+            self.recompile_step(slot, found);
+            let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else { continue };
+            let (open, events) = ui::script_queue::show(ctx, p, slot, &w.queue, w.recompile.as_ref(), lua);
+            if !open {
+                ui::script_queue::forget_target(ctx, slot);
+                // closing stops the queue, as the coroutine of a closed floater
+                self.object_menu.queues.retain(|w| w.slot != slot);
+                self.object_menu.opening.retain(|o| o.slot != slot);
+                continue;
+            }
+            self.recompile_events(slot, events);
+        }
+        self.recompile_opening();
+        self.flush_build();
     }
 }
 

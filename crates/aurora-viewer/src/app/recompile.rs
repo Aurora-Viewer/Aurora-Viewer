@@ -16,21 +16,31 @@
 //! checked again when it is sent; and the answers to its own requests,
 //! taken before the editors see them. The window's buttons open a script
 //! (with its compile errors, so that a click goes to the line) or run the
-//! failures again.
+//! failures again. Several recompiles run at once, one per window
+//! (`slot`), as Firestorm opens a queue floater per action; an answer goes
+//! to the recompile whose request it is.
 
 use super::*;
-use crate::build::recompile::{Candidate, Need, Outcome};
+use crate::build::recompile::{Candidate, Need, Outcome, Recompile};
 use crate::ui::script_queue::QueueEvent;
 use aurora_net::build::BuildCmd;
 use aurora_net::scripts::{ScriptSaved, ScriptTarget};
 use uuid::Uuid;
 
 impl App {
+    fn recompile_ref(&self, slot: usize) -> Option<&Recompile> {
+        self.object_menu.queues.iter().find(|w| w.slot == slot)?.recompile.as_ref()
+    }
+
+    fn recompile_mut(&mut self, slot: usize) -> Option<&mut Recompile> {
+        self.object_menu.queues.iter_mut().find(|w| w.slot == slot)?.recompile.as_mut()
+    }
+
     /// One frame of the recompile: the scripts listed since the last one
     /// join it, then what it asks for is sent. The recompile stays in its
     /// place while sending: the demo answers a command at once.
-    pub(super) fn recompile_step(&mut self, found: Vec<(Uuid, String, Vec<(Uuid, String)>)>) {
-        if self.object_menu.recompile.is_none() {
+    pub(super) fn recompile_step(&mut self, slot: usize, found: Vec<(Uuid, String, Vec<(Uuid, String)>)>) {
+        if self.recompile_ref(slot).is_none() {
             return;
         }
         for (object, name, scripts) in found {
@@ -55,33 +65,34 @@ impl App {
                     }
                 })
                 .collect();
-            if let Some(r) = self.object_menu.recompile.as_mut() {
+            if let Some(r) = self.recompile_mut(slot) {
                 r.add(candidates);
             }
         }
         let running = &self.build.contents.running;
-        let needs = match self.object_menu.recompile.as_mut() {
+        let window = self.object_menu.queues.iter_mut().find(|w| w.slot == slot);
+        let needs = match window.and_then(|w| w.recompile.as_mut()) {
             Some(r) => r.poll(Instant::now(), |t| running.get(&(t.object, t.item)).map(|(on, _)| *on)),
             None => return,
         };
         for need in needs {
-            self.recompile_send(need);
+            self.recompile_send(slot, need);
         }
     }
 
     /// The script being worked on ends with `reason`.
-    fn recompile_abandon(&mut self, reason: String) {
-        if let Some(r) = self.object_menu.recompile.as_mut() {
+    fn recompile_abandon(&mut self, slot: usize, reason: String) {
+        if let Some(r) = self.recompile_mut(slot) {
             r.abandon(reason);
         }
     }
 
-    fn recompile_send(&mut self, need: Need) {
+    fn recompile_send(&mut self, slot: usize, need: Need) {
         let no_permission = || aurora_i18n::tr!("script-no-permission").to_string();
         match need {
             Need::AskRunning(target) => {
                 let Some(info) = self.script_info(target) else {
-                    self.recompile_abandon(no_permission());
+                    self.recompile_abandon(slot, no_permission());
                     return;
                 };
                 // the answer of this ask, not an older one
@@ -98,7 +109,7 @@ impl App {
                     target,
                     handle: info.handle,
                 }),
-                None => self.recompile_abandon(no_permission()),
+                None => self.recompile_abandon(slot, no_permission()),
             },
             Need::Load { request, target } => match self.script_info(target).filter(|i| i.can_read) {
                 Some(info) => self.send(NetCommand::LoadScript {
@@ -108,11 +119,11 @@ impl App {
                     owner: info.owner,
                     asset: info.asset,
                 }),
-                None => self.recompile_abandon(no_permission()),
+                None => self.recompile_abandon(slot, no_permission()),
             },
             Need::Include { request, name } => match self.find_include(&name) {
                 Ok((target, info, asset)) => {
-                    if let Some(r) = self.object_menu.recompile.as_mut() {
+                    if let Some(r) = self.recompile_mut(slot) {
                         r.include_asset(request, asset);
                     }
                     self.send(NetCommand::LoadScript {
@@ -124,7 +135,7 @@ impl App {
                     });
                 }
                 Err(reason) => {
-                    if let Some(r) = self.object_menu.recompile.as_mut() {
+                    if let Some(r) = self.recompile_mut(slot) {
                         r.loaded(request, Err(reason), Instant::now());
                     }
                 }
@@ -138,7 +149,7 @@ impl App {
                 // LLLiveLSLEditor::saveIfNeeded: a locked attachment's
                 // scripts are not saved, as from the editor
                 if !self.world.rlva_can_save_script(target.object) {
-                    self.recompile_abandon(aurora_i18n::tr!("rlva-blocked").into());
+                    self.recompile_abandon(slot, aurora_i18n::tr!("rlva-blocked").into());
                     return;
                 }
                 match self.script_info(target).filter(|i| i.can_edit) {
@@ -149,7 +160,7 @@ impl App {
                         options,
                         source,
                     }),
-                    None => self.recompile_abandon(no_permission()),
+                    None => self.recompile_abandon(slot, no_permission()),
                 }
             }
         }
@@ -158,16 +169,22 @@ impl App {
     /// A script's text or an include's, when the recompile asked for it.
     pub(super) fn recompile_loaded(&mut self, request: Uuid, result: &Result<String, String>) -> bool {
         self.object_menu
-            .recompile
-            .as_mut()
-            .filter(|r| r.owns(request))
+            .queues
+            .iter_mut()
+            .filter_map(|w| w.recompile.as_mut())
+            .find(|r| r.owns(request))
             .is_some_and(|r| r.loaded(request, result.clone(), Instant::now()))
     }
 
     /// A save's answer, when it was the recompile's: the script's new
     /// asset kept as after an editor's save.
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
-        let ours = self.object_menu.recompile.as_mut().is_some_and(|r| r.saved(request, result));
+        let ours = self
+            .object_menu
+            .queues
+            .iter_mut()
+            .filter_map(|w| w.recompile.as_mut())
+            .any(|r| r.saved(request, result));
         if ours && let Ok(saved) = result {
             self.script_asset_saved(target, saved);
         }
@@ -177,9 +194,10 @@ impl App {
     /// A script's experiences, when the recompile asked for them.
     pub(super) fn recompile_experiences(&mut self, request: Uuid, result: &aurora_net::scripts::experiences::ScriptExperiences) -> bool {
         self.object_menu
-            .recompile
-            .as_mut()
-            .filter(|r| r.owns(request))
+            .queues
+            .iter_mut()
+            .filter_map(|w| w.recompile.as_mut())
+            .find(|r| r.owns(request))
             .is_some_and(|r| r.experiences(request, result.clone(), Instant::now()))
     }
 
@@ -188,7 +206,6 @@ impl App {
     /// item id (seen on the grid on 2026-12-02); a row whose script cannot
     /// be told (gone, or its name twice) keeps its item.
     pub(super) fn recompile_follow(&mut self, object: Uuid) {
-        let Some(r) = self.object_menu.recompile.as_mut() else { return };
         let Some(inv) = self.build.contents.objects.get(&object) else { return };
         let scripts: Vec<(Uuid, &str)> = inv
             .items
@@ -196,7 +213,8 @@ impl App {
             .filter(|it| it.asset_type == 10)
             .map(|it| (it.item_id, it.name.as_str()))
             .collect();
-        for row in r.rows.iter_mut().filter(|row| row.target.object == object) {
+        let rows = self.object_menu.queues.iter_mut().filter_map(|w| w.recompile.as_mut()).flat_map(|r| r.rows.iter_mut());
+        for row in rows.filter(|row| row.target.object == object) {
             if let Some(item) = crate::build::recompile::find_again(row.target.item, &row.script, scripts.iter().copied())
                 && item != row.target.item
             {
@@ -212,36 +230,26 @@ impl App {
         }
     }
 
-    /// The window's buttons.
-    pub(super) fn recompile_events(&mut self, events: Vec<QueueEvent>) {
+    /// The buttons of the window in `slot`.
+    pub(super) fn recompile_events(&mut self, slot: usize, events: Vec<QueueEvent>) {
         for event in events {
             match event {
-                QueueEvent::Open(row) => self.recompile_open(row),
+                QueueEvent::Open(row) => self.recompile_open(slot, row),
                 QueueEvent::OpenFailed => {
                     let failed: Vec<usize> = self
-                        .object_menu
-                        .recompile
-                        .iter()
+                        .recompile_ref(slot)
+                        .into_iter()
                         .flat_map(|r| r.rows.iter().enumerate())
                         .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Failed { .. })))
                         .map(|(i, _)| i)
                         .collect();
                     for row in failed {
-                        self.recompile_open(row);
+                        self.recompile_open(slot, row);
                     }
                 }
-                QueueEvent::Recompile(target) => {
-                    let Some(objects) = self.object_menu.queue.as_ref().map(|q| q.started_for.clone()) else {
-                        continue;
-                    };
-                    self.object_menu.opening.clear();
-                    self.object_menu_confirmed(super::object_menu::Confirm::Scripts(
-                        crate::build::script_queue::QueueKind::Compile(target),
-                        objects,
-                    ));
-                }
+                QueueEvent::Recompile(target) => self.queue_restart(slot, target),
                 QueueEvent::RetryFailed => {
-                    if let Some(r) = self.object_menu.recompile.as_mut() {
+                    if let Some(r) = self.recompile_mut(slot) {
                         r.retry_failed();
                     }
                 }
@@ -255,12 +263,12 @@ impl App {
     /// from, and an item listed since under another id would be asked for
     /// by an id the simulator no longer knows (no text, no experience, no
     /// running state).
-    fn recompile_open(&mut self, row: usize) {
-        let Some(target) = self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(row)).map(|r| r.target) else {
+    fn recompile_open(&mut self, slot: usize, row: usize) {
+        let Some(target) = self.recompile_ref(slot).and_then(|r| r.rows.get(row)).map(|r| r.target) else {
             return;
         };
         if target.object.is_nil() {
-            self.recompile_open_now(row, target);
+            self.recompile_open_now(slot, row, target);
             return;
         }
         let Some(idx) = self.world.objects.index_of_uuid(&target.object) else {
@@ -273,8 +281,9 @@ impl App {
         };
         self.build.request_contents(&self.world, idx, true);
         let asked = self.build.contents.objects.get(&target.object).and_then(|i| i.requested);
-        self.object_menu.opening.retain(|o| o.row != row);
+        self.object_menu.opening.retain(|o| (o.slot, o.row) != (slot, row));
         self.object_menu.opening.push(Opening {
+            slot,
             row,
             asked,
             since: Instant::now(),
@@ -289,7 +298,7 @@ impl App {
         }
         let now = Instant::now();
         for o in std::mem::take(&mut self.object_menu.opening) {
-            let Some(row) = self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(o.row)) else {
+            let Some(row) = self.recompile_ref(o.slot).and_then(|r| r.rows.get(o.row)) else {
                 continue;
             };
             let (target, name) = (row.target, row.script.clone());
@@ -298,7 +307,7 @@ impl App {
                 .contents
                 .objects
                 .get(&target.object)
-                .filter(|i| !i.loading && i.requested.is_some() && i.requested >= o.asked)
+                .filter(|i| i.settled() && i.requested >= o.asked)
                 .map(|i| {
                     i.items
                         .iter()
@@ -315,7 +324,7 @@ impl App {
                         target.object,
                         OPEN_WAIT.as_secs()
                     );
-                    self.recompile_open_now(o.row, target);
+                    self.recompile_open_now(o.slot, o.row, target);
                 }
                 continue;
             };
@@ -330,11 +339,11 @@ impl App {
                             item,
                             target.item
                         );
-                        if let Some(row) = self.object_menu.recompile.as_mut().and_then(|r| r.rows.get_mut(o.row)) {
+                        if let Some(row) = self.recompile_mut(o.slot).and_then(|r| r.rows.get_mut(o.row)) {
                             row.target = found;
                         }
                     }
-                    self.recompile_open_now(o.row, found);
+                    self.recompile_open_now(o.slot, o.row, found);
                 }
                 None => {
                     log::warn!("recompile: \"{name}\" is no longer in object {}", target.object);
@@ -347,8 +356,8 @@ impl App {
         }
     }
 
-    fn recompile_open_now(&mut self, row: usize, target: ScriptTarget) {
-        let errors = match self.object_menu.recompile.as_ref().and_then(|r| r.rows.get(row)).and_then(|r| r.outcome.as_ref()) {
+    fn recompile_open_now(&mut self, slot: usize, row: usize, target: ScriptTarget) {
+        let errors = match self.recompile_ref(slot).and_then(|r| r.rows.get(row)).and_then(|r| r.outcome.as_ref()) {
             Some(Outcome::Failed { errors, .. }) => Some(errors.clone()),
             _ => None,
         };
@@ -367,6 +376,8 @@ const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// listed again: the listing asked for when the button was pressed (an
 /// answer to it, or to a request already under way, is fresh enough).
 pub(super) struct Opening {
+    /// The window of the recompile.
+    pub(super) slot: usize,
     row: usize,
     asked: Option<Instant>,
     since: Instant,
