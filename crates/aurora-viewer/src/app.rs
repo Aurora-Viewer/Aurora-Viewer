@@ -19314,7 +19314,13 @@ impl App {
             return;
         }
         if changed || !was_checked {
-            self.login_form.stored = crate::credentials::load(&key.0, &key.1);
+            // The credential store is read only for an account that saved a
+            // password: a name being typed (each letter is a new key) or a
+            // new account has nothing there, and macOS asks the user at
+            // every read.
+            self.login_form.stored = crate::login_accounts::has_saved_password(&self.login_form.accounts, &key)
+                .then(|| crate::credentials::load(&key.0, &key.1))
+                .flatten();
             self.login_form.stored_for = Some(key);
         }
     }
@@ -19323,7 +19329,11 @@ impl App {
         if self.demo || self.login_form.mfa_for.as_ref() == Some(key) {
             return;
         }
-        self.login_form.mfa_authorization = crate::credentials::load_mfa(&key.0, &key.1);
+        // Read only for an account that saved its sign-in code, whatever the
+        // Remember password option says (see the password read above).
+        self.login_form.mfa_authorization = crate::login_accounts::has_saved_mfa(&self.login_form.accounts, key)
+            .then(|| crate::credentials::load_mfa(&key.0, &key.1))
+            .flatten();
         // Migrate the old global value only for the user/grid it was saved with.
         if !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
             if self.login_form.mfa_authorization.is_none() {

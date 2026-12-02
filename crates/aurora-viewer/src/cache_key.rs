@@ -1,7 +1,11 @@
 //! The key of the sealed disk cache (`aurora_assets::sealed`): drawn at
 //! random on the first start and kept in the system's credential store
-//! (Windows Credential Manager, macOS Keychain, Secret Service on Linux),
-//! outside the cache folder.
+//! (Windows Credential Manager, Secret Service on Linux), outside the cache
+//! folder.
+//!
+//! On macOS the key is always the file: the Keychain asks the user before
+//! every read by a build it does not know (each ad hoc signed version is a
+//! new one), and this key only guards cached assets, never a password.
 //!
 //! When the store is unavailable (Linux without a Secret Service, the update
 //! test environment), the key is a file of the configuration folder, apart
@@ -25,7 +29,7 @@ pub fn load() -> Key {
         return Key::random().unwrap_or_else(|| Key::from_bytes([0x5a; 32]));
     }
     let started = std::time::Instant::now();
-    if aurora_updater::test_environment().is_none()
+    if store_wanted(cfg!(target_os = "macos"), aurora_updater::test_environment().is_some())
         && let Some(key) = from_store()
     {
         log::info!("cache key: credential store ({} ms)", started.elapsed().as_millis());
@@ -39,6 +43,12 @@ pub fn load() -> Key {
     // no store, no file: a key for this session (the cache is lost at exit)
     log::warn!("cache key: none could be kept; this session's cache will not be read again");
     Key::random().unwrap_or_else(|| Key::from_bytes([0x5a; 32]))
+}
+
+/// Whether the key goes through the credential store: not on macOS (a
+/// prompt at every start), not in the update test environment.
+fn store_wanted(macos: bool, test_environment: bool) -> bool {
+    !macos && !test_environment
 }
 
 fn parse(bytes: &[u8]) -> Option<Key> {
@@ -104,6 +114,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_never_asks_the_keychain_for_the_cache_key() {
+        assert!(store_wanted(false, false));
+        assert!(!store_wanted(true, false));
+        assert!(!store_wanted(false, true));
+    }
 
     #[test]
     fn key_file_is_made_once_then_kept() {

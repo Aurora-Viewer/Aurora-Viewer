@@ -69,6 +69,18 @@ impl Account {
     }
 }
 
+/// Whether the system credential store can hold this account's login hash:
+/// the list says so without asking the store. A read of the store is a
+/// prompt on macOS, so it is made only for an account that saved something.
+pub fn has_saved_password(accounts: &[Account], key: &(String, String)) -> bool {
+    accounts.iter().any(|account| account.remember_password && account.key() == *key)
+}
+
+/// The same for the second-factor authorization (`credentials::load_mfa`).
+pub fn has_saved_mfa(accounts: &[Account], key: &(String, String)) -> bool {
+    accounts.iter().any(|account| account.remember_mfa && account.key() == *key)
+}
+
 fn last_location() -> String {
     "last".into()
 }
@@ -612,6 +624,31 @@ mod tests {
         let mut account = Account::from_settings(&crate::settings::Settings::default(), true, None);
         account.username = name.into();
         account
+    }
+
+    /// The credential store is read for an account that saved a secret and
+    /// for no other key: not a name being typed, not a new account, not an
+    /// account that saved nothing.
+    #[test]
+    fn the_store_is_read_only_for_an_account_that_saved_something() {
+        let mut kept = synthetic("Synthetic-Alpha");
+        kept.remember_password = true;
+        kept.remember_mfa = false;
+        let mut bare = synthetic("synthetic-beta");
+        bare.remember_password = false;
+        bare.remember_mfa = true;
+        let accounts = vec![kept.clone(), bare.clone()];
+        assert!(has_saved_password(&accounts, &kept.key()));
+        assert!(!has_saved_mfa(&accounts, &kept.key()), "no sign-in code saved");
+        assert!(!has_saved_password(&accounts, &bare.key()), "no password saved");
+        assert!(has_saved_mfa(&accounts, &bare.key()));
+        for typed in ["s", "synthetic-alph", "synthetic-gamma"] {
+            let key = (kept.uri.clone(), typed.to_owned());
+            assert!(!has_saved_password(&accounts, &key) && !has_saved_mfa(&accounts, &key), "{typed}");
+        }
+        let other_grid = (format!("{}-other", kept.uri), kept.key().1);
+        assert!(!has_saved_password(&accounts, &other_grid));
+        assert!(!has_saved_password(&[], &kept.key()));
     }
 
     /// A refused write (here a folder stands where the lock file goes: the
