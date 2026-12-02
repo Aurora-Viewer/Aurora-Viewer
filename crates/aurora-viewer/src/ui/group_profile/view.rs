@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llpanelgroup.cpp,
+//   newview/llpanelgroup.h, newview/llpanelgrouplandmoney.cpp,
+//   newview/llpanelgrouplandmoney.h, newview/llpanelgroupnotices.cpp,
+//   newview/llpanelgroupnotices.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the window shows of a group, gathered once a frame, and the head of
 //! the Aurora look, laid out like an avatar's (`widgets::hero`): the banner
 //! with the insignia, the name, the founder and the counts, the badges, the

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lldraghandle.cpp, llui/lldraghandle.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The gestures on the windows: a window dragged by its title or resized by
 //! an edge is offered a snap (`snap::find`), the windows snapped side by
 //! side are glued and move as one block. Moving only offers a snap while
@@ -343,7 +354,7 @@ impl Windows {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{GAP, default_work_area, frame, restore, set_work_area, windows};
+    use super::super::{Edges, GAP, default_work_area, frame, restore, set_window_edges, set_work_area, windows};
     use crate::ui::snap;
     use egui::{Id, Pos2, Rect, Vec2};
 
@@ -653,6 +664,7 @@ mod tests {
     #[test]
     fn a_block_stays_whole_at_the_edge_of_the_screen() {
         let mut s = Session::new();
+        set_window_edges(&s.ctx, Edges::OPEN);
         s.glue();
         let offset = s.rect(B).min - s.rect(A).min;
         let work = default_work_area(Rect::from_min_size(Pos2::ZERO, s.screen));

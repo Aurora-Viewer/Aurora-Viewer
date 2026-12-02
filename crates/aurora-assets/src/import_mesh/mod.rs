@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/lldaeloader.cpp, llprimitive/lldaeloader.h,
+//   newview/gltf/llgltfloader.cpp, newview/gltf/llgltfloader.h,
+//   newview/llmeshrepository.cpp, newview/llmeshrepository.h,
+//   llprimitive/llmodel.cpp, llprimitive/llmodel.h,
+//   newview/llmodelpreview.cpp, newview/llmodelpreview.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Mesh imports and upload preparation. Reference: LLDAELoader, LLGLTFLoader,
 //! LLModelPreview, LLModel::writeModel and LLMeshUploadThread (Firestorm,
 //! originally LGPL 2.1). Geometry parsing and processing are pure worker jobs.

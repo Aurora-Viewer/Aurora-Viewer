@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llurlentry.cpp, llui/llurlentry.h, newview/llappearancemgr.cpp,
+//   newview/llchathistory.cpp, newview/llcommandhandler.cpp,
+//   newview/llcommandhandler.h, newview/lleventnotifier.cpp,
+//   newview/llfloaterexperienceprofile.cpp, newview/llfloaterimnearbychat.cpp,
+//   newview/llfloaterjoin.cpp, newview/llfloatersearch.cpp,
+//   newview/llfloaterworldmap.cpp, newview/llgroupactions.cpp,
+//   newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
+//   newview/llnotificationhandler.h, newview/llpanelplaces.cpp,
+//   newview/llpanelprofile.cpp, newview/llpanelprofileclassifieds.cpp,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llviewerinventory.cpp,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! `secondlife:///app/...` commands written in a text (SLapps): what each
 //! one asks for, read as the Legacy Viewer's command handlers read it
 //! (LLCommandHandler subclasses: LLGroupHandler, LLParcelHandler,
