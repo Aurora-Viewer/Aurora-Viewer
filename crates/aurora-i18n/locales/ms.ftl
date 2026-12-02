@@ -758,40 +758,40 @@ director-library-too-large = Fail ini terlalu besar untuk menjadi trek atau mony
 director-library-unreadable = Fail ini bukan trek atau monumen, atau ia rosak.
 director-library-version = Fail ini dicipta oleh pelihat yang lebih baru (versi { $version }): kemaskini Aurora untuk membukanya.
 director-montage = Pemasangan
-director-montage-empty = Tiada pukulan lagi: tambah trek yang disimpan untuk mainkan mereka satu demi satu.
+director-montage-empty = Belum ada syot. Tambah trek yang disimpan untuk memainkannya satu demi satu.
 director-montage-shot-missing = hilang, dilangkau
-director-montage-shot-short = satu keyframe, dilangkau
-director-montage-shot-unusable = tidak boleh digunakan, dilewatkan
-director-montage-skipped-tip = Tembak ini dilangkau: treknya hilang, tidak boleh dibaca, atau mempunyai kurang dari dua keyframe.
-director-montage-up-tip = Alih tembakan ini lebih awal
-director-montage-down-tip = Pindah tembakan ini kemudian
-director-montage-remove-tip = Buang tangkapan ini (jejaknya tetap disimpan)
+director-montage-shot-short = hanya satu bingkai utama, dilangkau
+director-montage-shot-unusable = tidak boleh digunakan, dilangkau
+director-montage-skipped-tip = Syot ini dilangkau kerana treknya hilang, tidak boleh dibaca atau mempunyai kurang daripada dua bingkai utama.
+director-montage-up-tip = Alihkan syot ini ke kedudukan lebih awal
+director-montage-down-tip = Alihkan syot ini ke kedudukan lebih lewat
+director-montage-remove-tip = Keluarkan syot ini daripada montaj. Treknya kekal disimpan.
 director-montage-add = Tambah
-director-montage-add-tip = Tambah trek yang disimpan ini pada akhir monyet
+director-montage-add-tip = Tambah trek yang disimpan ini ke penghujung montaj
 director-montage-add-none = Simpan trek pertama: montaj memainkan trek yang disimpan.
 director-montage-total =
     { $shots ->
         [one] Jumlah { $time } s, { $shots } tembak
        *[other] Jumlah { $time } s, { $shots } shots
     }
-director-montage-play = Mainkan montasi
-director-montage-play-tip = Mainkan tembakan satu demi satu, dengan potong di antara setiap. Esc berhenti; trek yang sedang disunting kembali.
-director-montage-film = Penyuntingan Filem
-director-montage-film-tip = Rekodkan keseluruhan montasi sebagai satu filem, potong hingga potong.
-director-montage-nothing = Tiada tangkapan montaj boleh dimainkan: setiap satu memerlukan trek disimpan sekurang-kurangnya dua keyframe.
-director-montage-restricted = Kamera dihadkan (RLVa atau headset): monyet tidak boleh dimainkan.
-director-montage-name = Nama bagi monumen ini
-director-montage-bad-name = Berikan nama kepada montasi terlebih dahulu.
+director-montage-play = Mainkan montaj
+director-montage-play-tip = Mainkan syot satu demi satu, dengan potongan antara setiap syot. Tekan Esc untuk berhenti dan kembali ke trek yang sedang disunting.
+director-montage-film = Rakam montaj
+director-montage-film-tip = Rakam keseluruhan montaj sebagai satu filem yang mengekalkan setiap potongan.
+director-montage-nothing = Tiada syot dalam montaj ini boleh dimainkan. Setiap syot memerlukan trek yang disimpan dengan sekurang-kurangnya dua bingkai utama.
+director-montage-restricted = Montaj tidak dapat dimainkan kerana kamera dihadkan oleh RLVa atau set kepala.
+director-montage-name = Nama montaj ini
+director-montage-bad-name = Namakan montaj dahulu.
 director-montage-save-tip = Simpan montaj dengan nama ini (ia menyimpan nama treknya, bukan salinan).
-director-montage-none = Tiada monumen disimpan.
-director-montage-load-tip = Muatkan montasi ini (yang sedang digabungkan digantikan)
+director-montage-none = Belum ada montaj yang disimpan.
+director-montage-load-tip = Muatkan montaj ini untuk menggantikan montaj yang sedang disusun
 director-montage-delete-tip = Padam montaj ini (diminta dahulu; treknya kekal)
-director-montage-delete-confirm = Padam monyet?
-director-montage-delete-text = “{ $name }” telah dipadam dari komputer ini. Ini tidak boleh dibatalkan. Trek- treknya tetap disimpan.
-director-montage-export = Eksport Klip
-director-montage-export-tip = Simpan monyet dan trek yang dimainkan ke satu fail, untuk berkongsinya.
+director-montage-delete-confirm = Padam montaj?
+director-montage-delete-text = Montaj “{ $name }” akan dipadam daripada komputer ini. Tindakan ini tidak boleh dibuat asal. Trek montaj kekal disimpan.
+director-montage-export = Eksport montaj…
+director-montage-export-tip = Simpan montaj dan semua trek yang dimainkan dalam satu fail untuk dikongsi.
 director-montage-clear = Kosongkan
-director-montage-clear-tip = Buang setiap tangkapan dari montaj (trekok tetap disimpan)
+director-montage-clear-tip = Keluarkan semua syot daripada montaj. Trek kekal disimpan.
 director-ffmpeg-title = Rekod memerlukan ffmpeg
 director-ffmpeg-step-download = Muat turun ffmpeg dari lamannya (Laman Muat Turun).
 director-ffmpeg-step-pack = Muat turun ffmpeg (Muat turun fmpeg), atau dapatkannya dari lamannya.
@@ -15258,9 +15258,12 @@ wearable-favorites-assign = _Tambah Folder
 wearable-favorites-new-folder-prompt = Masukkan nama untuk folder Wearables Kegemaran baru:
 wearable-favorites-new-folder-default = Folder Baru
 wearable-favorites-rename-prompt = Masukkan nama baru untuk folder Wearables Kegemaran { $name }:
-wearable-favorites-delete-confirm = Padam folder Wearables Kegemaran "{ $name }?": "???" = "??": "????" = "" ="ThisThisThis removes folder and its favorite links only. This removes the folder and all its favorites. "?:??"="thisThisThisDeletesFolder and all of its favorite link.This removed the folder from the list of favorite folders.
-wearable-favorites-delete-refused = Folder "% 1" tidak dapat dibuka.{ $name }"mempunyai item inventori asal, bukan hanya pautan, jadi ia tidak dipadam. Alihkan asal keluar darinya dahulu.
-wearable-favorites-delete-unloaded = Folder "% 1" tidak dapat dibuka.{ $name }" belum selesai memuatkan, jadi ia tidak dipadam. Tunggu kandungannya dimuatkan dan cuba lagi.
+wearable-favorites-delete-confirm =
+    Padam folder Pakaian Kegemaran “{ $name }”?
+
+    Hanya folder ini dan pautan kegemarannya akan dialih keluar. Item inventori asal tidak akan dipadam.
+wearable-favorites-delete-refused = Folder “{ $name }” mengandungi item inventori asal selain pautan, jadi folder ini tidak dipadam. Alihkan item asal keluar dari folder dahulu.
+wearable-favorites-delete-unloaded = Folder “{ $name }” belum selesai dimuatkan, jadi folder ini tidak dipadam. Tunggu kandungannya selesai dimuatkan, kemudian cuba lagi.
 wearable-favorites-invalid-name =
     Tidak dapat mencipta folder Wearables Kegemaran "{ $name }".
     Folder names cannot contain / or \.
