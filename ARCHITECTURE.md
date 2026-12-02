@@ -3232,6 +3232,24 @@ track override (`Camera::set_track_view`, the camera underneath is given back on
 Done after a glide), its depth of field (`App::shape_studio_lens`, the blur
 behind the avatar) and its mouse (a drag turns, the wheel zooms). Both styles
 edit the same `Draft` and save through `State::save` under the same rights.
+The Studio's Advanced Deformation (`shape_editor/deform/`, designed by the
+author of MCD Next) adds an Advanced tab to each category: sliders that move
+joints beyond the shape's limits, saved as an invisible rigged mesh whose skin
+carries joint position overrides, which every viewer applies. `catalog.rs` maps
+each slider to joints, axes and amounts; `engine.rs` turns values into overrides
+on top of the saved shape (limits, the viewers' 0.1 mm threshold, a stable
+fingerprint, recovery of values from a worn deformer); `mesh.rs` builds the
+deformer (one tiny triangle per joint) with `import_mesh::encode`, reads its
+skin back with the mesh decoder for the preview and builds the regular mesh
+upload request; `save.rs` is the save's state machine (folders Aurora ›
+Appearance › Body Deformers, fee query, the user's yes, upload, wear with
+ATTACHMENT_ADD, then our previous deformer off, then the shape);
+`store.rs` the per-account record (`<account>/advanced_deformation.json`);
+`conflicts.rs` other worn meshes overriding the same joints; `session.rs` the
+open Studio's state and undo. The preview goes through
+`World::preview_deformation` into `Scene::skeleton_of`, standing in for our
+worn Aurora deformers. `app/deform.rs` drives it and the demo
+(`AURORA_DEMO_DEFORM`); `ui/shape_studio/advanced.rs` draws the tab and dialogs.
 
 The draft overrides only our avatar's visual parameter view in `World`; incoming
 appearances stay authoritative underneath and Cancel restores the newest one.

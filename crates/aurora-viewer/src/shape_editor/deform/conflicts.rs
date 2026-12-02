@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/lljoint.cpp, newview/llvoavatar.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+// The Advanced Deformation feature was designed by novamcdowell (McDowells),
+// Copyright (C) 2026, contributed by the author under GPL-3.0-or-later.
+
 //! Other worn attachments that move the same joints as the deformer.
 //!
 //! Several rigged attachments may override one joint; every viewer keeps

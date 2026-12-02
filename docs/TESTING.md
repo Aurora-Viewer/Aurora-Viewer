@@ -7506,6 +7506,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
 | `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
+| `AURORA_DEMO_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12563,6 +12564,26 @@ glides the camera back. Hints, Import / Export XML and Save As are the shape
 editor's own and follow the same rights. The log says
 `shape studio demo: <mode>, category <name>`. Captures from frame 700
 (`AURORA_CAPTURE_FRAMES=700`) are past the loading fade and the glide.
+
+**`AURORA_DEMO_DEFORM=<mode>`**, with `AURORA_DEMO_SHAPE_STUDIO=<category>`,
+opens the Advanced tab of that category (shape_editor/deform). The record stays
+in memory in the demo (the settings folder is shared). `unlock` shows the
+"Unlock Advanced Customization" dialog; every other mode unlocks it and sets the
+proof of concept (shoulder width 70, arm length 30, leg length 25, neck length
+20), previewed on the avatar through the same joint overrides the deformer
+carries. `asymmetric` turns symmetry off with a longer left arm; `before` turns
+the preview off (the body as saved); `conflict` attaches someone else's deformer
+moving the collars the other way and shows the shared joints notice; `off`
+turns Advanced Deformation off; `save` presses Save after 60 frames and holds
+the fee dialog (the demo's server asks L$ 10); `saved` also answers it: the
+three folders are made, the deformer is "uploaded" (its mesh held in memory),
+worn as a rigged attachment and the shape saved; `upload-fails` has the upload
+refused (the status line says so, nothing is worn, Save can be pressed again).
+What to check: the tabs, the sliders and their reset / value field / tooltip,
+the L / R rows with symmetry off, the Fitted Mesh tags, the avatar following at
+once, the dialogs in the Studio's look. The log says
+`advanced deformation demo: <mode>` and `advanced deformation: save plan …`.
+Captures from frame 700 (`AURORA_CAPTURE_FRAMES=700`).
 
 **`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**
 opens the editor with a synthetic worn shape, without reading a real inventory or
