@@ -145,6 +145,14 @@ orientation and hiding live in `block_profiles` until it becomes a drawer).
 `ui/toolbar/shortcuts.rs` holds the keyboard shortcuts of toolbar buttons,
 drawers and blocks: the keys refused at capture, the target of a press, and the
 click it gives the drawn button (or the menu's way when it is not drawn).
+`ui/toolbar/items.rs` makes buttons of inventory items (a landmark, an environment): the command
+`item:<item id>`, the item's name kept beside the button's (`ToolbarSettings::item_names`, to follow a
+rename until the button gets a name of its own), each button's state of the frame (item there, RLVa,
+inventory still loading) published for the bars, and the inventory drag handed to the bars' own drop
+path as a button of their catalogue (`ToolbarUi::carried` / `released_on`) once the pointer has left the
+window it started in; the bars' claim of that drop makes the world's drop handlers yield
+(`items::claims`). `app/toolbar_items.rs` feeds it before the bars are drawn and runs the click
+(`BarAction::InventoryItem`): the landmark's teleport, the environment applied to the agent.
 `ui/toolbar/history.rs` is the interface editor's Undo and Redo: a snapshot of
 the toolbar settings and the floating blocks' places, 100 steps each way, kept
 while the viewer runs and dropped when the interface changed with the editor

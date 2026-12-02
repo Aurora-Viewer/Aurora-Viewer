@@ -459,6 +459,8 @@ pub enum Fallback {
     /// An interface of the Interfaces block, by its key
     /// (`drawers::INTERFACE_PREFIX`), applied as its click does.
     Interface(String),
+    /// An inventory item's button (`items`), which does what its click does.
+    Item(uuid::Uuid),
 }
 
 pub fn fallback(ctx: &egui::Context, settings: &mut ToolbarSettings) -> Fallback {
@@ -507,6 +509,9 @@ fn fallback_one(ctx: &egui::Context, settings: &mut ToolbarSettings, key: String
     }
     if let Some(interface) = key.strip_prefix(drawers::INTERFACE_PREFIX) {
         return Fallback::Interface(interface.to_owned());
+    }
+    if super::items::is_item(&key) {
+        return super::items::item(&key).map_or(Fallback::None, Fallback::Item);
     }
     super::commands::request(ctx, &key);
     ctx.request_repaint();

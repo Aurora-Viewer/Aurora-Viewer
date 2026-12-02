@@ -17186,3 +17186,6 @@ ao-cycle-off = Arrêt
 ao-switches-every = Change toutes les { $time }
 ao-tile-swimming = Nage
 ao-tile-water-walk = Marcher sur l’eau
+toolbar-item-unavailable = Son élément de l’inventaire est introuvable ou dans la corbeille.
+toolbar-item-source = Élément de l’inventaire : { $name }
+toolbar-item-loading = L’inventaire est encore en cours de chargement.

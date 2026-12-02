@@ -385,13 +385,18 @@ impl ToolbarUi {
         let interface = button.command.starts_with(super::drawers::INTERFACE_PREFIX);
         let placed = settings.placed_button(&button.command, layout).cloned();
         let shown = placed.clone().unwrap_or_else(|| button.clone());
-        // a catalogue command placed somewhere takes a name of its own
-        let named = !menu_row && !interface && placed.is_some() && super::catalogue::find(&button.command).is_some();
-        let hint = super::label(&ToolButton {
-            tooltip: String::new(),
-            ..button.clone()
-        })
-        .to_owned();
+        // a catalogue command placed somewhere takes a name of its own, and
+        // so does an inventory item's button, whose default is its item's
+        let item_name = settings.item_names.get(&button.command);
+        let named =
+            !menu_row && !interface && placed.is_some() && (super::catalogue::find(&button.command).is_some() || item_name.is_some());
+        let hint = item_name.cloned().unwrap_or_else(|| {
+            super::label(&ToolButton {
+                tooltip: String::new(),
+                ..button.clone()
+            })
+            .to_owned()
+        });
         let saved = Some(super::label(&shown))
             .filter(|name| *name != hint)
             .unwrap_or_default()
@@ -410,6 +415,14 @@ impl ToolbarUi {
         window.order = egui::Order::Foreground;
         window.show(ctx, p, &mut open, |ui| {
             ui.label(egui::RichText::new(super::label(&shown)).strong());
+            // the item keeps its own name, whatever its button's
+            if let Some(item) = item_name {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-source", name = item.clone()))
+                        .small()
+                        .color(p.muted),
+                );
+            }
             ui.add_space(8.0);
             ui.add_enabled_ui(!settings.locked, |ui| {
                 if named {

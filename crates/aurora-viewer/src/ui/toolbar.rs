@@ -35,6 +35,7 @@ pub(crate) mod edit_mode;
 mod editor;
 pub(crate) mod floating;
 mod history;
+pub(crate) mod items;
 pub(crate) mod native_context;
 pub(crate) mod notecards;
 pub(crate) mod notice;
@@ -248,6 +249,11 @@ pub struct ToolbarSettings {
     /// (`shortcuts.rs`).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub shortcuts: std::collections::BTreeMap<String, crate::keybinds::Binding>,
+    /// The inventory items' buttons, by their command, and each item's own
+    /// name as last seen (`items.rs`): a button that still shows it follows
+    /// the item's renaming.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub item_names: std::collections::BTreeMap<String, String>,
     /// Explicit menu placements; commands absent here follow their native menu.
     pub menu_layout: std::collections::BTreeMap<String, Vec<String>>,
     /// None preserves the existing visible address bar.
@@ -714,6 +720,7 @@ impl ToolbarSettings {
             });
             true
         });
+        items::reconcile(self);
         // Block membership is reconciled on edits with the actual skin layout;
         // the default skin cannot validate an inherited custom bottom toolbar.
     }
@@ -923,6 +930,8 @@ pub struct ToolbarUi {
     history: history::History,
     history_request: Option<crate::keybinds::EditHistory>,
     load_back: Option<history::Load>,
+    /// The inventory drag the bars follow (`items::carry_item`).
+    item_carry: items::Carry,
 }
 
 impl ToolbarUi {
@@ -1403,10 +1412,36 @@ impl ToolbarUi {
         }
     }
 
-    /// Whether a toolbar button is being dragged: the empty toolbars show
-    /// where it can go (LLToolBarView::draw, isToolDragged).
+    /// Whether a toolbar button is being dragged, or an inventory item that
+    /// makes one (`items`): the empty toolbars show where it can go
+    /// (LLToolBarView::draw, isToolDragged).
     pub fn dragging(ctx: &egui::Context) -> bool {
-        egui::DragAndDrop::has_payload_of_type::<Drag>(ctx)
+        egui::DragAndDrop::has_payload_of_type::<Drag>(ctx) || items::cargo(ctx).is_some()
+    }
+
+    /// The button, or the block, a drag carries to the bars: their own
+    /// drag, or the inventory item that makes a button (`items`).
+    fn carried(ctx: &egui::Context) -> Option<std::sync::Arc<Drag>> {
+        egui::DragAndDrop::payload::<Drag>(ctx).or_else(|| items::cargo(ctx))
+    }
+
+    /// What was let go over `zone`, a drawer's or a floating block's panel,
+    /// this frame, taken from egui: as `Response::dnd_release_payload`, for
+    /// `carried`.
+    fn released_on(zone: &Response) -> Option<std::sync::Arc<Drag>> {
+        if zone.dnd_hover_payload::<Drag>().is_some() {
+            return zone.dnd_release_payload::<Drag>();
+        }
+        let drag = items::cargo(&zone.ctx)?;
+        if !zone.contains_pointer() {
+            return None;
+        }
+        items::claim(&zone.ctx);
+        if !zone.ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary)) {
+            return None;
+        }
+        egui::DragAndDrop::clear_payload(&zone.ctx);
+        Some(drag)
     }
 
     /// `response` covers the toolbar `bar` whose buttons stand at `rects`:
@@ -1505,6 +1540,7 @@ impl ToolbarUi {
             settings.single_gaps();
             blocks::normalize_styles(settings, layout, &moving);
             shortcuts::forget_removed(settings);
+            items::reconcile(settings);
         }
         if suspended {
             settings.locked = true;
@@ -1762,8 +1798,9 @@ impl ToolbarUi {
                 if settings.locked || drawers::is_drawer(&command) {
                     return false;
                 }
+                // an item's button without a name of its own shows its item's
                 let name: String = if name.trim().is_empty() {
-                    String::new()
+                    settings.item_names.get(&command).cloned().unwrap_or_default()
                 } else {
                     name.chars().take(80).collect()
                 };

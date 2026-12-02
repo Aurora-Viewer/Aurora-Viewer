@@ -767,7 +767,9 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
     let item = egui::DragAndDrop::payload::<InvDrag>(ctx)
         .map(|cargo| cargo.0)
         .or_else(|| egui::DragAndDrop::payload::<super::places::drag::PlaceDrag>(ctx).and_then(|cargo| cargo.target.item()))?;
-    if !drag::over_world(ctx) {
+    // (around a bar that takes the item as a button, the drop is the bar's:
+    // `toolbar::items`)
+    if !drag::over_world(ctx) || super::toolbar::items::claims(ctx) {
         return None;
     }
     ctx.input(|i| {
