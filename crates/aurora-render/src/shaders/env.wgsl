@@ -3144,6 +3144,17 @@ fn rain_terrain_bend(xy: vec2<f32>, terrain: f32) -> f32 {
     return min(abs(around * 0.25 - terrain) * 2.0, 0.25);
 }
 
+// The terrain's smooth facing at `xy`, from its heights half a metre to
+// either side (z 0: no terrain height there).
+fn rain_terrain_normal(xy: vec2<f32>) -> vec3<f32> {
+    let e = rain_terrain(xy + vec2<f32>(0.5, 0.0));
+    let w = rain_terrain(xy - vec2<f32>(0.5, 0.0));
+    let n = rain_terrain(xy + vec2<f32>(0.0, 0.5));
+    let s = rain_terrain(xy - vec2<f32>(0.0, 0.5));
+    if (min(min(e, w), min(n, s)) < -1e8) { return vec3<f32>(0.0); }
+    return normalize(vec3<f32>(w - e, s - n, 1.0));
+}
+
 fn snow_lying(world: vec3<f32>) -> f32 {
     let extent = frame.rain_wet.z;
     if (extent <= 0.0) { return 0.0; }
@@ -3426,7 +3437,17 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // was twice the puddles' then: past the memory, the snow stopped in a
     // line; and it jumped when the snow turned to rain)
     let far = frame.snow_far.x;
-    let slope = smoothstep(0.55, 0.85, n.z);
+    // On the terrain, its smooth facing (from its heights half a metre
+    // around): it is drawn in flat triangles, and on a hill near the limit
+    // each one's own facing fell either side of it, the snow lying triangle
+    // by triangle in a saw
+    var facing = n.z;
+    let terrain = rain_terrain(lies_at.xy);
+    if (terrain > -1e8 && abs(lies_at.z - terrain) < 0.1 + max(rain_terrain_bend(lies_at.xy, terrain), 0.0)) {
+        let tn = rain_terrain_normal(lies_at.xy);
+        if (tn.z > 0.0) { facing = tn.z; }
+    }
+    let slope = smoothstep(0.55, 0.85, facing);
     let lying = depth * slope;
     if (lying <= 0.002) { return vec4<f32>(0.0); }
     // the snow's own surface (Snow 004: its normal and height, a tile of
@@ -4790,7 +4811,13 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     var lift = 0.008;
     let terrain_here = rain_terrain(xy);
     if (terrain_here > -1e8 && abs(c.x - terrain_here) < 0.01) {
-        lift += max(rain_terrain_bend(xy, terrain_here), 0.0) + clamp((distance(vec3<f32>(xy, c.x), cam) - 15.0) * 0.004, 0.0, 0.1);
+        // and by how far a flat triangle of this level's cells sags under a
+        // bump of it: the coarser the ring, the more the terrain stood
+        // through it, patches and holes ring by ring round my avatar
+        let rim = rain_terrain(xy + vec2<f32>(span, 0.0)) + rain_terrain(xy - vec2<f32>(span, 0.0))
+            + rain_terrain(xy + vec2<f32>(0.0, span)) + rain_terrain(xy - vec2<f32>(0.0, span));
+        let sag = select(clamp(terrain_here - rim * 0.25, 0.0, 0.3), 0.0, rim < -1e8);
+        lift += max(rain_terrain_bend(xy, terrain_here), 0.0) + sag + clamp((distance(vec3<f32>(xy, c.x), cam) - 15.0) * 0.004, 0.0, 0.1);
     }
     out.world = vec3<f32>(xy, top + lift);
     out.clip = world_clip(out.world);
@@ -4936,7 +4963,8 @@ fn on_deep_snow(world: vec3<f32>) -> bool {
     // snow left off it: seams of bare ground across the hill)
     let terrain = rain_terrain(world.xy);
     let bend = rain_terrain_bend(world.xy, terrain);
-    if (bend >= 0.0 && abs(world.z - terrain) < 0.03 + bend) { return false; }
+    let far_off = clamp((distance(world, frame.camera_pos.xyz) - 15.0) * 0.012, 0.0, 0.4);
+    if (bend >= 0.0 && abs(world.z - terrain) < 0.03 + bend + far_off) { return false; }
     // (as high as a pile stands: `SNOW_PILE_MAX` full covers)
     return up > 0.005 && up < SNOW_DEEP_TOP * SNOW_PILE_MAX + 0.02 && snow_memory_depth(world.xy) * smoothstep(0.55, 0.85, snow_mesh_ground(world.xy).z) > SNOW_MESH_SOLID;
 }
