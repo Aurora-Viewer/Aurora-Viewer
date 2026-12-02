@@ -86,10 +86,10 @@ fn small_rotated_attachment_keeps_its_edit_bounds_at_altitude() {
 
 #[test]
 fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_altitude() {
+    use crate::scene::anchors;
     use egui::{Pos2, Shape};
 
     let mut world = world();
-    let scene = Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
     let avatar = world.objects.index_of_uuid(&world.agent_id).unwrap();
     let (root, _) = worn(&world);
     let o = world.objects.get_mut(root).unwrap();
@@ -99,22 +99,33 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
     let key = o.key;
     let start = Vec3::new(0.00022, -0.13038, -0.03169);
     let settings = BuildSettings::default();
+    let tool = BuildTool {
+        open: true,
+        selection: vec![key],
+        selection_linked: true,
+        ..Default::default()
+    };
+    for detailed in [false, true] {
+        let style = BuildSettings {
+            show_detailed_selection: detailed,
+            ..Default::default()
+        };
+        let highlights = tool.prepare_highlights(&world, &style, false);
+        let selected = if detailed { &highlights.wire } else { &highlights.contours };
+        assert_eq!(selected.get(&root), Some(&true));
+    }
     let ctx = egui::Context::default();
-    let mut cache = silhouette::Cache::default();
     let now = Instant::now();
-    let mut paint = |world: &World, cam: &Cam| {
-        let mut edges = Vec::new();
+    let paint_handles = |world: &World, cam: &Cam| {
         let mut handles = Vec::new();
         let mut center = None;
         let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
             let mut p = draw::Painter3d::new(ui.painter().clone(), cam, crate::theme::Theme::default().palette());
-            cache.draw(&p, world, &scene, &[(root, true)], false);
             manip::Manip::default().draw(&mut p, world, &settings, &[key], true, EditMode::Move, now);
             p.flush();
         }));
         for s in output.shapes {
             match s.shape {
-                Shape::LineSegment { points, stroke } if stroke.color == silhouette::color(true) => edges.extend(points),
                 Shape::LineSegment { points, .. } => handles.extend(points),
                 Shape::Circle(c) => {
                     center = Some(c.center);
@@ -125,8 +136,8 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 _ => {}
             }
         }
-        assert!(edges.len() >= 24 && handles.len() > 100, "missing cube or move handles");
-        ([edges, handles], center.expect("move handle center"))
+        assert!(handles.len() > 100, "missing move handles");
+        (handles, center.expect("move handle center"))
     };
     for orbit in [false, true] {
         let mut worst = [[0.0f32; 2]; 2];
@@ -155,28 +166,29 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 let view = glam::camera::rh::view::look_to_mat4(eye, dir, Vec3::Z);
                 let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.01);
                 let cam = Cam::for_world(eye, eye + dir * 100.0, view, proj, 1.0, [1280.0, 800.0], 1.0);
-                let (actual, center) = paint(&world, &cam);
-                // The GPU subtracts the eye from the anchor before multiplying
-                // by the prim's local model, including its rotated vertices.
-                let basis = r * a.rot;
+                let (handles, center) = paint_handles(&world, &cam);
                 let o = world.objects.get(root).unwrap();
-                let gpu = |v: Vec3| {
-                    let relative = (anchor - eye) + basis * (pos + o.rotation * (v * o.scale));
-                    cam.clip_to_screen(aurora_render::eye_view_proj(proj, view, eye, true) * relative.extend(1.0))
-                };
+                // Both selection styles draw the object's local model from its GPU anchor.
+                // Subtract the eye from the anchor first, as placed_model does in object.wgsl.
+                let (record, lp, lr) = anchors::anchored(&world, o, |_, slot| Some(u32::from(slot))).unwrap();
+                assert_eq!(record.wearer as usize, avatar);
+                assert_eq!(Some(record.slot), anchors::anchor_slot(&world.avatar_lib, 2));
+                let model = glam::Mat4::from_rotation_translation(r * a.rot, anchor - eye)
+                    * glam::Mat4::from_scale_rotation_translation(o.scale, lr, lp);
+                let vp = aurora_render::eye_view_proj(proj, view, eye, true);
+                let gpu = |v: Vec3| cam.clip_to_screen(vp * (model * v.extend(1.0)));
                 assert!(center.distance(gpu(Vec3::ZERO)) < 0.025);
-                let corners: [Pos2; 8] = std::array::from_fn(|i| {
+                let (pivot, rotation, _) = anchors::edit_transform(&world, root, now).unwrap();
+                let edit_cam = cam.relative_to(pivot);
+                let corners = (0..8).map(|i| {
                     let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
-                    gpu(Vec3::new(sign(0), sign(1), sign(2)))
-                });
-                for &v in &actual[0] {
-                    assert!(
-                        (0..8).any(|i| [1, 2, 4]
-                            .iter()
-                            .any(|bit| { geom::seg_distance(v, corners[i], corners[i ^ bit]).0 < 0.025 })),
-                        "outline vertex {v:?} left the rendered cube at {altitude} m"
-                    );
-                }
+                    let vertex = Vec3::new(sign(0), sign(1), sign(2));
+                    let projected = gpu(vertex);
+                    let edited = edit_cam.project(rotation * (vertex * o.scale)).unwrap();
+                    assert!(edited.distance(projected) < 0.025, "corner {i} left the rendered cube at {altitude} m");
+                    projected
+                }).collect();
+                let actual = [corners, handles];
                 if let Some(expected) = &reference {
                     for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
                         assert_eq!(actual.len(), expected.len());
@@ -194,7 +206,7 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 }
             }
         }
-        eprintln!("orbit={orbit}, maximum outline and handle errors in pixels at 20/3000 m: {worst:?}");
+        eprintln!("orbit={orbit}, maximum cube corner and handle errors in pixels at 20/3000 m: {worst:?}");
         assert!(worst.iter().flatten().all(|&d| d < 0.025));
     }
 }

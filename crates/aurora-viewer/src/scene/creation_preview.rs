@@ -214,7 +214,7 @@ mod tests {
         }
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "A selected invisible mesh needs wireframe draw records"
@@ -222,36 +222,36 @@ mod tests {
         let object = world.objects.get_mut(idx).unwrap();
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "Steady selection must not rebuild each frame"
         );
         let contours = HashMap::from([(idx, true)]);
-        scene.set_object_selection(&mut world, HashMap::new(), contours.clone());
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "Switching styles reuses the records"
         );
         assert_eq!(scene.selection_pulse(Instant::now(), false), 0.0, "A contour has no fill");
-        scene.set_object_selection(&mut world, HashMap::new(), Default::default());
+        scene.set_object_selection(&mut world, HashMap::new(), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "Deselection removes temporary invisible records"
         );
         world.objects.get_mut(idx).unwrap().render.needs_records = false;
-        scene.set_object_selection(&mut world, HashMap::new(), contours.clone());
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "Contour alone requests invisible records"
         );
         world.objects.get_mut(idx).unwrap().render.needs_records = false;
-        scene.set_object_selection(&mut world, HashMap::new(), contours);
+        scene.set_object_selection(&mut world, HashMap::new(), contours, true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "A steady contour reuses its records"
         );
-        scene.set_object_selection(&mut world, HashMap::new(), [(idx, false)].into());
+        scene.set_object_selection(&mut world, HashMap::new(), [(idx, false)].into(), true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "Changing the outline color reuses the same prim identity"

@@ -85,13 +85,6 @@ pub fn page(cx: &mut Cx) {
             .combo(tr!("build-ui-texture-shininess"), "", &field!(build.new_prim_shiny), &shines);
     });
     cx.group(tr!("ui-options-build-editing"), |cx| {
-        cx.keywords("selection highlight wireframe mesh silhouette outline linkset").slider(
-            tr!("ui-options-build-selection-mesh-limit"),
-            tr!("ui-options-build-selection-prim-outlines-hint"),
-            &field!(build.selection_mesh_linkset_limit),
-            0..=crate::build::MAX_SELECTION_MESH_LINKSETS,
-            "",
-        );
         // LLPanelFace::updateUI's tab choice (build/material_preview.rs)
         cx.keywords("PBR Blinn-Phong texture material").toggle(
             tr!("ui-options-build-auto-material-tab"),

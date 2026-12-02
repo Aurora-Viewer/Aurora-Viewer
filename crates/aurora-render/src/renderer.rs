@@ -1347,11 +1347,11 @@ struct Pipelines {
     /// Debug wireframe (None without POLYGON_MODE_LINE).
     debug_wire: Option<wgpu::RenderPipeline>,
     /// Selection wireframes (SilhouetteParentColor / SilhouetteChildColor).
-    select_root_wire: Option<wgpu::RenderPipeline>,
+    select_wire: SelectionWirePipelines,
+    hud_select_wire: SelectionWirePipelines,
     creation_preview: wgpu::RenderPipeline,
     physics_fill: wgpu::RenderPipeline,
     physics_wire: Option<wgpu::RenderPipeline>,
-    select_child_wire: Option<wgpu::RenderPipeline>,
     selection_mask: wgpu::RenderPipeline,
     prim_outline_root: wgpu::RenderPipeline,
     prim_outline_child: wgpu::RenderPipeline,
@@ -3078,8 +3078,8 @@ const OVERLAY_DEPTH_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
     clamp: 0.0,
 };
 
-// Outlines and posed-part masks and picks resolve the nearest surface
-// in a private copy of scene depth.
+// Posed-part masks and picks resolve their nearest surface in a private
+// copy of the post-processing depth.
 fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mask: wgpu::ColorWrites) -> PipeDesc<'_> {
     PipeDesc {
         cull: None, // the fragments retain each material's sidedness
@@ -3095,6 +3095,81 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 #[path = "pipeline_batch.rs"]
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObjectHighlight {
+    Wire,
+    BarycentricWire,
+    SolidMask,
+    LayerMask,
+}
+
+// Native lines, then edges of filled triangles. Each has child and root colors.
+type SelectionWirePipelines = [Option<[wgpu::RenderPipeline; 2]>; 2];
+pub(crate) const BARYCENTRIC_WIRE_SHADER: &str = include_str!("shaders/selection_wire.wgsl");
+
+fn object_highlight_desc(base: PipeDesc<'_>, kind: ObjectHighlight) -> PipeDesc<'_> {
+    // At a grazing angle a slope bias can span a wall in a single pixel.
+    // Filled triangles use the scene's own interpolation. Native lines on
+    // older GPUs get a small floating-point depth allowance, independent
+    // of slope, since their samples differ from a filled surface's.
+    PipeDesc {
+        cull: None,
+        polygon_line: kind == ObjectHighlight::Wire,
+        depth_write: kind == ObjectHighlight::SolidMask,
+        depth_compare: wgpu::CompareFunction::GreaterEqual,
+        depth_bias: wgpu::DepthBiasState {
+            constant: if kind == ObjectHighlight::Wire { 64 } else { 1 },
+            ..Default::default()
+        },
+        ..base
+    }
+}
+
+/// Feed synthetic vertices to the real object highlight pipeline states.
+#[cfg(test)]
+pub(crate) fn object_highlight_test_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    kind: ObjectHighlight,
+    fs: &str,
+    format: wgpu::TextureFormat,
+    write_mask: wgpu::ColorWrites,
+) -> wgpu::RenderPipeline {
+    let base = PipeDesc {
+        label: "object highlight regression",
+        vs: if matches!(kind, ObjectHighlight::Wire | ObjectHighlight::BarycentricWire) {
+            "vs_wire"
+        } else {
+            "vs"
+        },
+        fs: Some(fs),
+        vb: Vb::None,
+        cull: None,
+        blend: None,
+        write_mask,
+        depth_write: false,
+        depth_compare: wgpu::CompareFunction::GreaterEqual,
+        a2c: false,
+        samples: 1,
+        format: Some(format),
+        gbuf: None,
+        albedo: false,
+        range: None,
+        depth_format: Some(DEPTH_FORMAT),
+        depth_bias: Default::default(),
+        constants: &[],
+        polygon_line: false,
+        unclipped_depth: false,
+    };
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    make_pipeline(device, module, &layout, object_highlight_desc(base, kind))
+}
+
 #[cfg(test)]
 #[path = "part_tests.rs"]
 mod part_tests;
@@ -6183,7 +6258,11 @@ impl Backend {
             crate::oit_stochastic::without_st(&crate::object_shader_source(device.features())),
             crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
         );
-        let src = crate::blend_exact::scene_source(src, device.features());
+        let mut src = crate::blend_exact::scene_source(src, device.features());
+        let barycentric_wire = device.features().contains(wgpu::Features::SHADER_BARYCENTRICS);
+        if barycentric_wire {
+            src.push_str(BARYCENTRIC_WIRE_SHADER);
+        }
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scene"),
             source: wgpu::ShaderSource::Wgsl(src.as_str().into()),
@@ -6858,20 +6937,40 @@ impl Backend {
                 true,
             )
         });
-        let select_root_wire = line_mode.then(|| {
-            debug(
-                "select root wire",
-                &[("debug_r", 1.0), ("debug_g", 1.0), ("debug_b", 0.0), ("debug_a", 0.4)],
-                true,
-            )
-        });
-        let select_child_wire = line_mode.then(|| {
-            debug(
-                "select child wire",
-                &[("debug_r", 0.3), ("debug_g", 0.6), ("debug_b", 0.9), ("debug_a", 0.4)],
-                true,
-            )
-        });
+        let selection_wire = |format, samples| {
+            [
+                (line_mode, ObjectHighlight::Wire, "fs_debug_flat"),
+                (barycentric_wire, ObjectHighlight::BarycentricWire, "fs_selection_wire"),
+            ]
+            .map(|(supported, kind, fragment)| {
+                supported.then(|| {
+                    [
+                        (
+                            "select child wire",
+                            &[("debug_r", 0.3), ("debug_g", 0.6), ("debug_b", 0.9), ("debug_a", 0.4)][..],
+                        ),
+                        (
+                            "select root wire",
+                            &[("debug_r", 1.0), ("debug_g", 1.0), ("debug_b", 0.0), ("debug_a", 0.4)][..],
+                        ),
+                    ]
+                    .map(|(label, constants)| {
+                        pipe(object_highlight_desc(
+                            PipeDesc {
+                                format: Some(format),
+                                samples,
+                                blend: Some(alpha_blend),
+                                constants,
+                                ..base(label, "vs_main", fragment)
+                            },
+                            kind,
+                        ))
+                    })
+                })
+            })
+        };
+        let select_wire = selection_wire(HDR_FORMAT, samples);
+        let hud_select_wire = selection_wire(surface_format, 1);
         // Coverage of the selected material faces, including closed and
         // disconnected surfaces, drawn with the same posed vertices as depth.
         let selection_mask = pipe(PipeDesc {
@@ -6887,15 +6986,31 @@ impl Backend {
             },
             ..base("selected face coverage", "vs_main", "fs_selection_mask")
         });
-        let outline_ids = |label, fs| {
-            pipe(overlay_depth_desc(
-                base(label, "vs_main", fs),
-                wgpu::TextureFormat::R32Uint,
-                wgpu::ColorWrites::RED,
+        let outline_ids = |label, fs, format, write_mask, kind| {
+            pipe(object_highlight_desc(
+                PipeDesc {
+                    samples: 1,
+                    format: Some(format),
+                    write_mask,
+                    ..base(label, "vs_main", fs)
+                },
+                kind,
             ))
         };
-        let prim_outline_root = outline_ids("selected root prim ID", "fs_prim_outline_root");
-        let prim_outline_child = outline_ids("selected child prim ID", "fs_prim_outline_child");
+        let prim_outline_root = outline_ids(
+            "selected root prim ID",
+            "fs_prim_outline_root",
+            wgpu::TextureFormat::R32Uint,
+            wgpu::ColorWrites::RED,
+            ObjectHighlight::SolidMask,
+        );
+        let prim_outline_child = outline_ids(
+            "selected child prim ID",
+            "fs_prim_outline_child",
+            wgpu::TextureFormat::R32Uint,
+            wgpu::ColorWrites::RED,
+            ObjectHighlight::SolidMask,
+        );
         let transparent_prim_outlines = [
             wgpu::ColorWrites::RED,
             wgpu::ColorWrites::GREEN,
@@ -6904,14 +7019,13 @@ impl Backend {
         ]
         .map(|channel| {
             ["fs_prim_outline_transparent_root", "fs_prim_outline_transparent_child"].map(|fs| {
-                pipe(PipeDesc {
-                    depth_write: false,
-                    ..overlay_depth_desc(
-                        base("transparent selected prim", "vs_main", fs),
-                        wgpu::TextureFormat::Rgba8Uint,
-                        channel,
-                    )
-                })
+                outline_ids(
+                    "transparent selected prim",
+                    fs,
+                    wgpu::TextureFormat::Rgba8Uint,
+                    channel,
+                    ObjectHighlight::LayerMask,
+                )
             })
         });
         // The face-select pattern (LLPipeline::renderSelectedFaces) of the
@@ -7458,8 +7572,8 @@ impl Backend {
             debug_green: debug_green.resolve(&mut done),
             debug_yellow: debug_yellow.resolve(&mut done),
             debug_wire: debug_wire.resolve(&mut done),
-            select_root_wire: select_root_wire.resolve(&mut done),
-            select_child_wire: select_child_wire.resolve(&mut done),
+            select_wire: select_wire.resolve(&mut done),
+            hud_select_wire: hud_select_wire.resolve(&mut done),
             selection_mask: selection_mask.resolve(&mut done),
             prim_outline_root: prim_outline_root.resolve(&mut done),
             prim_outline_child: prim_outline_child.resolve(&mut done),
@@ -11363,7 +11477,7 @@ impl Backend {
             uploads: mut frame_uploads,
             scene,
             params,
-            lists: draw_lists,
+            lists: mut draw_lists,
             ui: mut egui_frame,
             // (taken by `render` before the frame)
             outside: _,
@@ -11494,6 +11608,9 @@ impl Backend {
             _ => None,
         };
         if let Some(s) = snapshot {
+            if !s.interface {
+                draw_lists.clear_object_highlights();
+            }
             self.begin_snapshot(s);
         } else if let Some((x, y)) = hover {
             // (window pixels: a photo frame has none of them)
@@ -11909,12 +12026,20 @@ impl Backend {
         // swapchain cannot be sampled or copied, and preserves scene captures.
         let surface_view = self.ui_blur.as_ref().map_or_else(|| present_view.clone(), |blur| blur.view.clone());
 
+        // Test coverage at the same sample positions as the scene prepass.
+        // FSR's display-depth texels repeat one render pixel's depth; testing
+        // a slanted surface at display resolution would cut holes in its mask.
+        let world_outline_size = if lists.selection_occlusion {
+            [world_size.0, world_size.1]
+        } else {
+            [post_size.0, post_size.1]
+        };
         for (outlines, idle, needed, size, transparent) in [
             (
                 &mut self.prim_outlines,
                 &mut self.prim_outlines_idle,
                 !lists.select_outline_root.is_empty() || !lists.select_outline_child.is_empty(),
-                [post_size.0, post_size.1],
+                world_outline_size,
                 false,
             ),
             (
@@ -11928,7 +12053,7 @@ impl Backend {
                 &mut self.transparent_prim_outlines,
                 &mut self.transparent_prim_outlines_idle,
                 !lists.select_outline_prims.prims.is_empty(),
-                [post_size.0, post_size.1],
+                world_outline_size,
                 true,
             ),
             (
@@ -13193,6 +13318,8 @@ impl Backend {
         let hud_debug_red_range = push(cpu, &lists.hud_debug_red);
         let hud_debug_blue_range = push(cpu, &lists.hud_debug_blue);
         let hud_select_faces_range = push(cpu, &lists.hud_select_faces);
+        let hud_wire_child = push(cpu, &lists.hud_select_child);
+        let hud_wire_root = push(cpu, &lists.hud_select_root);
         let hud_outline_root = push(cpu, &lists.hud_select_outline_root);
         let hud_outline_child = push(cpu, &lists.hud_select_outline_child);
         let hud_select_pattern_range = push(cpu, &lists.hud_select_pattern);
@@ -13208,13 +13335,9 @@ impl Backend {
         rg.select_faces = push(cpu, &lists.select_faces);
         rg.select_outline_root = push(cpu, &lists.select_outline_root);
         rg.select_outline_child = push(cpu, &lists.select_outline_child);
-        let world_outline_layers = queue_outline_layers(
-            &lists.select_outline_prims,
-            main_vp,
-            [post_size.0, post_size.1],
-            main.curvature,
-            |cmds| push(cpu, cmds),
-        );
+        let world_outline_layers = queue_outline_layers(&lists.select_outline_prims, main_vp, world_outline_size, main.curvature, |cmds| {
+            push(cpu, cmds)
+        });
         let hud_outline_layers = lists.hud_view.map_or_else(Vec::new, |view| {
             queue_outline_layers(
                 &lists.hud_select_outline_prims,
@@ -13451,6 +13574,31 @@ impl Backend {
                 pass.multi_draw_indexed_indirect(&self.indirect, r.0, r.1);
             }
         };
+        let draw_selection_wire =
+            |pass: &mut wgpu::RenderPass, pipes: &SelectionWirePipelines, child: (u64, u32), root: (u64, u32), size| {
+                if child.1 == 0 && root.1 == 0 {
+                    return;
+                }
+                // Native lines cover fewer fragments through walls. With scene
+                // depth, use the same filled triangle samples as the wall itself.
+                let [native, barycentric] = pipes;
+                let (preferred, fallback) = if lists.selection_occlusion {
+                    (barycentric, native)
+                } else {
+                    (native, barycentric)
+                };
+                let Some([child_pipe, root_pipe]) = preferred.as_ref().or(fallback.as_ref()) else {
+                    return;
+                };
+                if !lists.selection_occlusion {
+                    crate::selection::selection_viewport(pass, size, false);
+                }
+                draw(pass, child_pipe, child);
+                draw(pass, root_pipe, root);
+                if !lists.selection_occlusion {
+                    crate::selection::selection_viewport(pass, size, true);
+                }
+            };
         let draw_sided_list = |pass: &mut wgpu::RenderPass, pipes: &SidedPipelines, r: (u64, u32), first: u32, sided: &[bool]| {
             let stride = std::mem::size_of::<DrawIndexedIndirect>() as u64;
             for (run, double_sided) in blend_runs(sided, first..first + r.1) {
@@ -15467,12 +15615,13 @@ impl Backend {
             if let Some(wire) = &self.pipelines.physics_wire {
                 draw(pass, wire, rg.physics_shapes);
             }
-            if let Some(wire) = &self.pipelines.select_child_wire {
-                draw(pass, wire, rg.select_child);
-            }
-            if let Some(wire) = &self.pipelines.select_root_wire {
-                draw(pass, wire, rg.select_root);
-            }
+            draw_selection_wire(
+                pass,
+                &self.pipelines.select_wire,
+                rg.select_child,
+                rg.select_root,
+                [world_size.0, world_size.1],
+            );
             if let (true, Some(wire)) = (f.wireframe, &self.pipelines.debug_wire) {
                 for r in [
                     rg.terrain,
@@ -16503,10 +16652,10 @@ impl Backend {
                                          group: &wgpu::BindGroup,
                                          layers: &[OutlineLayer],
                                          last: bool| {
-            outlines.update(&self.queue, f.selection_scale);
+            outlines.update(&self.queue, f.selection_scale, target);
             let mut chunks = layers.chunks(4).peekable();
             while let Some(chunk) = chunks.next() {
-                let mut pass = outlines.begin_transparent(encoder, depth);
+                let mut pass = outlines.begin_transparent(encoder, depth, lists.selection_occlusion);
                 bind_mesh(&mut pass, group);
                 let [mut left, mut top, mut right, mut bottom] = [outlines.size[0], outlines.size[1], 0, 0];
                 for (layer, pipes) in chunk.iter().zip(&self.pipelines.transparent_prim_outlines) {
@@ -16531,11 +16680,16 @@ impl Backend {
             }
         };
         let world_outlines_last = !draw_huds && !draws_selection && !draws_part && !draws_fit;
+        let world_outline_depth = if lists.selection_occlusion {
+            &self.targets.depth_ss
+        } else {
+            post_depth
+        };
         if draws_solid_outlines && let Some(outlines) = &self.prim_outlines {
             draw_prim_outlines(
                 &mut encoder,
                 outlines,
-                post_depth,
+                world_outline_depth,
                 scene_target,
                 &self.groups.b,
                 rg.select_outline_root,
@@ -16547,7 +16701,7 @@ impl Backend {
             draw_transparent_outlines(
                 &mut encoder,
                 outlines,
-                post_depth,
+                world_outline_depth,
                 scene_target,
                 &self.groups.b,
                 &world_outline_layers,
@@ -17040,6 +17194,13 @@ impl Backend {
             draw(&mut pass, &self.pipelines.hud_blend, hud_blend_range);
             draw(&mut pass, &self.pipelines.hud_debug_red, hud_debug_red_range);
             draw(&mut pass, &self.pipelines.hud_debug_blue, hud_debug_blue_range);
+            draw_selection_wire(
+                &mut pass,
+                &self.pipelines.hud_select_wire,
+                hud_wire_child,
+                hud_wire_root,
+                [self.config.width, self.config.height],
+            );
         }
         // the HUD faces' pattern, whatever "Show highlight" says (as the world's
         // in the scene pass); only when

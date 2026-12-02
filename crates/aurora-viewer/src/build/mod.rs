@@ -111,7 +111,6 @@ mod selection_tests;
 #[cfg(test)]
 mod shape_capture_tests;
 pub mod shapes;
-pub mod silhouette;
 #[cfg(test)]
 mod take_tests;
 pub mod task_inventory;
@@ -138,7 +137,6 @@ pub const REGION_FLAGS_BLOCK_TERRAFORM: u32 = 1 << 6;
 /// MaxSelectDistance and MaxDragDistance defaults (settings.xml).
 pub const MAX_SELECT_DISTANCE: f32 = 128.0;
 pub const MAX_DRAG_DISTANCE: f32 = 48.0;
-pub const MAX_SELECTION_MESH_LINKSETS: u8 = 20;
 /// LLToolPlacer::raycastForNewObjPos: the simulator ray's length through
 /// an object hit while the select distance is not limited.
 const UNLIMITED_PLACEMENT_RAY: f32 = 129.0;
@@ -289,11 +287,10 @@ pub struct BuildSettings {
     pub double_click_linked: bool,
     /// RenderHighlightSelections.
     pub show_highlight: bool,
-    /// Aurora: largest selection shown with full mesh highlights, counted in linksets.
-    pub selection_mesh_linkset_limit: u8,
-    /// RenderHiddenSelections (off): the outline edges on the far side of
-    /// the selected prims too, fainter.
-    pub show_hidden_selection: bool,
+    /// Show triangle edges on selected prims. When off, outline each prim.
+    pub show_detailed_selection: bool,
+    /// Hide selection lines behind opaque scene geometry.
+    pub occlude_selection: bool,
     /// RenderLightRadius (off): the reach of the selected lights while the
     /// tools are open.
     pub show_light_radius: bool,
@@ -714,7 +711,7 @@ impl MenuOptions {
             surrounding: s.select_surrounding,
             group_owned: s.select_group_owned,
             highlight: s.show_highlight,
-            hidden_selection: s.show_hidden_selection,
+            hidden_selection: !s.occlude_selection,
             light_radius: s.show_light_radius,
             probe_volumes: s.show_probe_volumes,
         }
@@ -729,7 +726,7 @@ impl MenuOptions {
         s.select_surrounding = self.surrounding;
         s.select_group_owned = self.group_owned;
         s.show_highlight = self.highlight;
-        s.show_hidden_selection = self.hidden_selection;
+        s.occlude_selection = !self.hidden_selection;
         s.show_light_radius = self.light_radius;
         s.show_probe_volumes = self.probe_volumes;
     }
@@ -1006,8 +1003,8 @@ impl Default for BuildSettings {
             ctrl_right_click: CtrlRightClick::Edit,
             double_click_linked: true,
             show_highlight: true,
-            selection_mesh_linkset_limit: 10,
-            show_hidden_selection: false,
+            show_detailed_selection: true,
+            occlude_selection: false,
             show_light_radius: false,
             show_probe_volumes: false,
             create_shape: 0,
@@ -1194,6 +1191,8 @@ pub(crate) fn rekey_map<V>(map: &mut HashMap<ObjKey, V>, pairs: &[(ObjKey, ObjKe
 }
 
 pub struct BuildTool {
+    /// Capability of the active renderer, including after device recovery.
+    pub wireframe_supported: bool,
     /// The asset ids our inventory lets be exported, for Build › General's
     /// Export box, with the inventory generation and agent they were read
     /// for: rebuilt when the inventory changes, never walked each frame.
@@ -1295,9 +1294,6 @@ pub struct BuildTool {
     color_preview: Vec<NetCommand>,
     pub manip: manip::Manip,
     pub land: land::LandTool,
-    pub silhouettes: silhouette::Cache,
-    /// Ordered prims for the detailed overlay, prepared with the GPU selection once per frame.
-    detailed_highlights: Vec<(usize, bool)>,
     /// Objects created / duplicated with FLAGS_CREATE_SELECTED: select them
     /// when they arrive (LLViewerObjectList). (Sent at, objects already flagged.)
     pending_create: Option<(Instant, HashSet<Uuid>)>,
@@ -1351,6 +1347,7 @@ pub struct BuildTool {
 impl Default for BuildTool {
     fn default() -> Self {
         BuildTool {
+            wireframe_supported: true,
             export_assets: None,
             wheel_selection: cycle::Wheel::default(),
             material_preview_faces: HashMap::new(),
@@ -1399,8 +1396,6 @@ impl Default for BuildTool {
             color_preview: Vec::new(),
             manip: manip::Manip::default(),
             land: land::LandTool::default(),
-            silhouettes: silhouette::Cache::default(),
-            detailed_highlights: Vec::new(),
             pending_create: None,
             shape_capture: false,
             new_defaults_pending: 0,
@@ -1438,8 +1433,9 @@ pub fn root_of(world: &World, mut idx: usize) -> usize {
 
 #[derive(Default)]
 pub struct ObjectHighlights {
+    /// Auxiliary highlights shown without a Build selection still follow scene depth.
+    pub through_walls: bool,
     pub wire: HashMap<usize, bool>,
-    pub flexible: HashSet<usize>,
     /// Object index to root (true) or child (false), also in Edit linked mode.
     pub contours: HashMap<usize, bool>,
 }
@@ -2127,15 +2123,14 @@ impl BuildTool {
 
     /// Selected roots (whole linksets), latest first.
     pub fn roots(&self, world: &World) -> Vec<usize> {
-        self.selected_roots(world).collect()
-    }
-
-    fn selected_roots<'a>(&'a self, world: &'a World) -> impl Iterator<Item = usize> + 'a {
         let mut seen = crate::fast_hash::FastSet::default();
-        self.selection.iter().filter_map(move |key| {
-            let root = root_of(world, world.objects.index_of(key)?);
-            seen.insert(root).then_some(root)
-        })
+        self.selection
+            .iter()
+            .filter_map(|key| {
+                let root = root_of(world, world.objects.index_of(key)?);
+                seen.insert(root).then_some(root)
+            })
+            .collect()
     }
 
     /// Bounds of the selection, oriented like its primary object.
@@ -3476,50 +3471,37 @@ impl BuildTool {
         }
     }
 
-    /// Count roots before expanding linksets so editing several parts of one
-    /// object still uses a single slot. Each outlined prim keeps its role.
-    pub fn prepare_highlights(&mut self, world: &World, s: &BuildSettings, bare: bool) -> ObjectHighlights {
-        self.detailed_highlights.clear();
+    /// Gather the selected geometry in its chosen style, preserving the root
+    /// or child colour even when individual linked parts are selected.
+    pub fn prepare_highlights(&self, world: &World, s: &BuildSettings, bare: bool) -> ObjectHighlights {
         let mut highlights = ObjectHighlights::default();
         if bare {
             return highlights;
         }
         if !self.face_mode() && (self.open || self.menu_selection) && s.show_highlight {
-            let limit = usize::from(s.selection_mesh_linkset_limit);
-            let contours_only = self.selection.len() > limit && self.selected_roots(world).nth(limit).is_some();
             let selected = highlighted_of(world, &self.selection, self.selection_linked);
-            if contours_only {
-                highlights.contours.extend(selected);
+            highlights.through_walls = !selected.is_empty() && !s.occlude_selection;
+            if self.wireframe_supported && s.show_detailed_selection {
+                highlights.wire.extend(selected);
             } else {
-                self.detailed_highlights = selected;
+                highlights.contours.extend(selected);
             }
             let pipette = &self.ui.color_picker;
             let sampled = pipette
                 .sampled
                 .filter(|_| pipette.pipette)
                 .and_then(|id| world.objects.index_of_uuid(&id));
-            for p in self.replacement_highlight(world).into_iter().chain(sampled.map(|i| (i, true))) {
-                if !highlights.contours.contains_key(&p.0) && !self.detailed_highlights.iter().any(|q| q.0 == p.0) {
-                    self.detailed_highlights.push(p);
+            for (idx, root) in self.replacement_highlight(world).into_iter().chain(sampled.map(|i| (i, true))) {
+                if !highlights.contours.contains_key(&idx) {
+                    highlights.wire.entry(idx).or_insert(root);
                 }
             }
         }
         // About Land's "Show" highlights have an independent lifetime.
         if !world.land.highlight.is_empty() {
-            let mut seen: HashSet<_> = self.detailed_highlights.iter().map(|p| p.0).collect();
-            self.detailed_highlights.extend(
-                land_highlighted(world)
-                    .into_iter()
-                    .filter(|p| !highlights.contours.contains_key(&p.0) && seen.insert(p.0)),
-            );
-        }
-        for &(idx, root) in &self.detailed_highlights {
-            if let Some(o) = world.objects.get(idx) {
-                if o.volume.sculpt.is_some() {
-                    highlights.wire.insert(idx, root);
-                }
-                if o.is_flexible() {
-                    highlights.flexible.insert(idx);
+            for (idx, root) in land_highlighted(world) {
+                if !highlights.contours.contains_key(&idx) {
+                    highlights.wire.entry(idx).or_insert(root);
                 }
             }
         }
@@ -3663,34 +3645,15 @@ impl BuildTool {
             .draw_world_guides(&p, world, s, &self.selection, self.selection_linked, self.effective_mode(mods));
     }
 
-    /// Selection outlines, manipulators, land brush and selection rectangle
-    /// over the scene.
-    pub fn draw_overlay(
-        &mut self,
-        ctx: &egui::Context,
-        pal: &crate::theme::Palette,
-        world: &World,
-        scene: &crate::scene::Scene,
-        s: &BuildSettings,
-        mods: Mods,
-    ) {
-        if !self.open && !self.menu_selection && world.land.highlight.is_empty() {
+    /// Manipulators, land brush and selection rectangle over the scene.
+    pub fn draw_overlay(&mut self, ctx: &egui::Context, pal: &crate::theme::Palette, world: &World, s: &BuildSettings, mods: Mods) {
+        if !self.open || self.replacement_active() || self.ui.color_picker.pipette {
             return;
         }
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::unique("build_overlay")));
         let cam = self.cam;
         let mut p = draw::Painter3d::new(painter, &cam, *pal);
         let now = Instant::now();
-        if !self.detailed_highlights.is_empty() {
-            self.silhouettes
-                .draw(&p, world, scene, &self.detailed_highlights, s.show_hidden_selection);
-        }
-        if !self.open && !self.menu_selection {
-            return;
-        }
-        if !self.open || self.replacement_active() || self.ui.color_picker.pipette {
-            return;
-        }
         if s.show_light_radius {
             self.light_radius_draw(&p, world, now);
         }

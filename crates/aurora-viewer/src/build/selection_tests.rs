@@ -140,10 +140,10 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     tool.cam = geom::Cam::new(eye, position, projection * view, 1.0, 800.0, 800.0, 1.0);
     world.agent.position = eye;
     settings.snap = false;
+    settings.show_detailed_selection = true;
     tool.click_select(&mut world, &settings, Some(idx), false);
-    tool.prepare_highlights(&world, &settings, false);
-    let before = tool.detailed_highlights.clone();
-    assert!(before.iter().any(|p| p.0 == idx));
+    let before = tool.prepare_highlights(&world, &settings, false).wire;
+    assert!(before.contains_key(&idx));
     let handle = position + Vec3::Z * tool.cam.meters_for_pixels(position, 50.0) * 0.9;
     let cursor = tool.cam.project_px(handle).unwrap();
     assert!(tool.mouse_down(&mut world, &mut settings, None, None, None, cursor, Mods::default()));
@@ -156,47 +156,45 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
         Mods::default(),
     );
     assert!(tool.manip.dragging(), "The regression must exercise an active manipulation");
-    tool.prepare_highlights(&world, &settings, false);
-    assert_eq!(tool.detailed_highlights, before);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire, before);
     settings.show_highlight = false;
-    tool.prepare_highlights(&world, &settings, false);
-    assert!(tool.detailed_highlights.is_empty());
+    assert!(tool.prepare_highlights(&world, &settings, false).wire.is_empty());
 }
 
 #[test]
-fn selection_mesh_limit_counts_linksets_and_switches_back_at_the_limit() {
+fn selected_mesh_or_contour_follows_the_preference_for_every_prim() {
     let (mut world, mut tool, mut settings) = fixture();
     let root = object(&world, 99610);
     let child = object(&world, 99611);
     let other = object(&world, 99614);
-    settings.selection_mesh_linkset_limit = 1;
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
-    assert_eq!(tool.detailed_highlights, [(root, true), (child, false)]);
-
     tool.click_select(&mut world, &settings, Some(other), true);
     let all = HashMap::from([(root, true), (child, false), (other, true)]);
-    let highlights = tool.prepare_highlights(&world, &settings, false);
-    assert_eq!(highlights.contours, all);
-    assert!(highlights.wire.is_empty() && highlights.flexible.is_empty() && tool.detailed_highlights.is_empty());
-    settings.selection_mesh_linkset_limit = 2;
-    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
-    assert_eq!(tool.detailed_highlights.len(), 3);
-
-    tool.set_edit_linked(&mut world, &mut settings, true);
-    settings.selection_mesh_linkset_limit = 1;
+    for occlude in [false, true] {
+        settings.occlude_selection = occlude;
+        settings.show_detailed_selection = true;
+        let detailed = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(detailed.through_walls, !occlude);
+        assert_eq!(detailed.wire, all);
+        assert!(detailed.contours.is_empty());
+        settings.show_detailed_selection = false;
+        let light = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(light.through_walls, !occlude);
+        assert_eq!(light.contours, all);
+        assert!(light.wire.is_empty());
+    }
+    tool.wireframe_supported = false;
+    settings.show_detailed_selection = true;
     assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
-    tool.click_select(&mut world, &settings, Some(other), true);
-    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
-    assert_eq!(tool.detailed_highlights.len(), 2);
-
-    settings.selection_mesh_linkset_limit = 0;
+    tool.wireframe_supported = true;
+    settings.show_detailed_selection = false;
+    tool.set_edit_linked(&mut world, &mut settings, true);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
     tool.click_select(&mut world, &settings, Some(child), false);
     assert_eq!(
         tool.prepare_highlights(&world, &settings, false).contours,
         HashMap::from([(child, false)])
     );
-    assert!(tool.detailed_highlights.is_empty());
     assert!(tool.prepare_highlights(&world, &settings, true).contours.is_empty());
     let key = world.objects.get(root).unwrap().key;
     world.land.highlight.insert((key.region, key.local_id));
@@ -204,9 +202,18 @@ fn selection_mesh_limit_counts_linksets_and_switches_back_at_the_limit() {
         tool.prepare_highlights(&world, &settings, false).contours,
         HashMap::from([(child, false)])
     );
-    assert_eq!(tool.detailed_highlights, [(root, true)]);
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true)])
+    );
     settings.show_highlight = false;
+    settings.occlude_selection = false;
+    assert!(!tool.prepare_highlights(&world, &settings, false).through_walls);
     assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true), (child, false)])
+    );
 }
 
 #[test]
@@ -655,10 +662,11 @@ fn face_highlights_replace_whole_object_outlines_only_in_face_mode() {
     tool.face_click(&mut world, Some(idx), Some(1), false);
     tool.face_click(&mut world, Some(idx), Some(3), true);
     assert_eq!(tool.face_selection(&world, &settings)[&idx], (1 << 1) | (1 << 3));
-    settings.selection_mesh_linkset_limit = 0;
-    let highlights = tool.prepare_highlights(&world, &settings, false);
-    assert!(highlights.wire.is_empty() && highlights.flexible.is_empty() && highlights.contours.is_empty());
-    assert!(tool.detailed_highlights.is_empty());
+    for detailed in [false, true] {
+        settings.show_detailed_selection = detailed;
+        let highlights = tool.prepare_highlights(&world, &settings, false);
+        assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    }
     settings.show_highlight = false;
     assert!(tool.face_selection(&world, &settings).is_empty());
     // the face-select pattern is not gated by Show highlight
@@ -1342,19 +1350,26 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     // Build › Options reads and writes the same switches
     let mut options = MenuOptions::of(&settings);
     assert!(!options.group_owned && options.highlight && !options.probe_volumes);
+    assert!(options.hidden_selection && !settings.occlude_selection);
+    options.hidden_selection = false;
     options.locked_only = true;
     options.light_radius = true;
     options.probe_volumes = true;
     options.apply(&mut settings);
     assert!(settings.select_locked_only && settings.show_light_radius && settings.show_probe_volumes);
+    assert!(settings.occlude_selection);
     assert_eq!(MenuOptions::of(&settings), options);
     // saved, except the probe volumes (Persist=0)
     let restored: BuildSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
     assert!(restored.select_locked_only && restored.show_light_radius && !restored.select_group_owned);
+    assert!(restored.occlude_selection && !MenuOptions::of(&restored).hidden_selection);
+    options.hidden_selection = true;
+    options.apply(&mut settings);
+    assert!(!settings.occlude_selection);
     assert!(!restored.show_probe_volumes);
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
-    assert!(!old.show_hidden_selection && !old.show_light_radius);
+    assert!(!old.occlude_selection && !old.show_light_radius);
 }
 
 #[test]
@@ -1390,11 +1405,13 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..5],
+        Layout::default().in_panel(Panel::Settings)[..7],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::ShowDetailedSelection,
+            Item::OccludeSelection,
             Item::LandGroup,
             Item::FollowEdit
         ]
@@ -2517,7 +2534,7 @@ fn rlva_rectangles_follow_fartouch_and_select_nothing_under_interact() {
 
 #[test]
 fn large_selections_keep_face_counts_and_follow_mesh_arrival_and_shape_changes() {
-    let (mut world, mut tool, _) = fixture();
+    let (mut world, mut tool, mut settings) = fixture();
     let handle = world.main_region.unwrap();
     let prim = cycle_update(99614);
     let mesh = uuid::Uuid::from_u128(52);
@@ -2538,6 +2555,13 @@ fn large_selections_keep_face_counts_and_follow_mesh_arrival_and_shape_changes()
         .collect();
     world.apply(NetEvent::ObjectUpdates { handle, objects });
     tool.selection = (980_000..981_030).map(|local_id| ObjKey { region: handle, local_id }).collect();
+    settings.show_detailed_selection = true;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire.len(), tool.selection.len());
+    settings.show_detailed_selection = false;
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours.len(),
+        tool.selection.len()
+    );
     let first = world.objects.index_of(&tool.selection[0]).unwrap();
     let second = world.objects.index_of(&tool.selection[1]).unwrap();
 

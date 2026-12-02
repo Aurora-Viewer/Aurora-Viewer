@@ -13088,6 +13088,7 @@ impl App {
             if bare {
                 self.scene.fit_clip = None;
             }
+            self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
             let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
@@ -13099,9 +13100,11 @@ impl App {
                     }
                 }
             }
+            if !self.build.wireframe_supported {
+                highlights.contours.extend(highlights.wire.drain());
+            }
             self.scene
-                .set_object_selection(&mut self.world, highlights.wire, highlights.contours);
-            self.scene.selection_silhouettes = highlights.flexible;
+                .set_object_selection(&mut self.world, highlights.wire, highlights.contours, !highlights.through_walls);
             // Use face coverage while highlighting local appearances. Actual
             // build selection, wire outlines and edits stay untouched; its
             // ordinary face overlay returns when the mode is switched off.
@@ -21178,7 +21181,7 @@ impl App {
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.scene, &self.settings.build, mods);
+                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
                     let mut env = crate::build::ui::Env {
@@ -24232,7 +24235,7 @@ impl ApplicationHandler for App {
                 let b = &mut self.settings.build;
                 for option in list.split(',').map(str::trim) {
                     match option {
-                        "hidden" => b.show_hidden_selection = true,
+                        "hidden" => b.occlude_selection = false,
                         "light" => b.show_light_radius = true,
                         "probes" => b.show_probe_volumes = true,
                         "locked" => b.select_locked_only = true,

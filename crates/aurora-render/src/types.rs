@@ -846,19 +846,21 @@ pub struct DrawLists {
     pub debug_yellow: Vec<DrawCmd>,
     /// Parcel ownership and property lines, on existing terrain geometry.
     pub land_overlay: Vec<DrawCmd>,
-    /// Build tools: wireframe of the selected mesh / sculpted objects
-    /// (LLSelectMgr::renderOneSilhouette draws meshes as wireframes), root
-    /// in yellow, other prims of the linkset in blue.
+    /// Hide build highlights behind scene depth. Applies to world and HUD objects.
+    pub selection_occlusion: bool,
+    /// Detailed build selection, root in yellow and linked children in blue.
     pub select_root: Vec<DrawCmd>,
     pub select_child: Vec<DrawCmd>,
+    pub hud_select_root: Vec<DrawCmd>,
+    pub hud_select_child: Vec<DrawCmd>,
     /// Build selection outlines. All faces of a prim share its record identity
     /// and use the colour of its root or child role.
     pub select_outline_root: Vec<DrawCmd>,
     pub select_outline_child: Vec<DrawCmd>,
     pub hud_select_outline_root: Vec<DrawCmd>,
     pub hud_select_outline_child: Vec<DrawCmd>,
-    /// Prims with a blended, hidden or zero-alpha masked face keep all their
-    /// faces together to retain their silhouette when another prim overlaps it.
+    /// Independently outlined prims: every prim when showing through walls,
+    /// or prims with transparent faces when testing against scene depth.
     pub select_outline_prims: OutlinePrims,
     pub hud_select_outline_prims: OutlinePrims,
     /// Selected texture faces (LLPipeline::renderSelectedFaces).
@@ -930,6 +932,22 @@ pub struct ImpostorSprite {
 }
 
 impl DrawLists {
+    /// Remove build object decorations from a photo while retaining HUD
+    /// attachments and the other lists used by photo tools.
+    pub(crate) fn clear_object_highlights(&mut self) {
+        self.selection_occlusion = false;
+        self.select_root.clear();
+        self.select_child.clear();
+        self.hud_select_root.clear();
+        self.hud_select_child.clear();
+        self.select_outline_root.clear();
+        self.select_outline_child.clear();
+        self.hud_select_outline_root.clear();
+        self.hud_select_outline_child.clear();
+        self.select_outline_prims.clear();
+        self.hud_select_outline_prims.clear();
+    }
+
     /// Remove viewer dressing while retaining geometry, particles and required vision restrictions.
     pub(crate) fn strip_viewer_overlays(&mut self) {
         self.hud_view = None;
@@ -944,14 +962,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
-        self.select_outline_root.clear();
-        self.select_outline_child.clear();
-        self.hud_select_outline_root.clear();
-        self.hud_select_outline_child.clear();
-        self.select_outline_prims.clear();
-        self.hud_select_outline_prims.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -1012,8 +1023,11 @@ impl DrawLists {
         self.debug_green.clone_from(&src.debug_green);
         self.debug_yellow.clone_from(&src.debug_yellow);
         self.land_overlay.clone_from(&src.land_overlay);
+        self.selection_occlusion = src.selection_occlusion;
         self.select_root.clone_from(&src.select_root);
         self.select_child.clone_from(&src.select_child);
+        self.hud_select_root.clone_from(&src.hud_select_root);
+        self.hud_select_child.clone_from(&src.hud_select_child);
         self.select_outline_root.clone_from(&src.select_outline_root);
         self.select_outline_child.clone_from(&src.select_outline_child);
         self.hud_select_outline_root.clone_from(&src.hud_select_outline_root);
@@ -1082,14 +1096,7 @@ impl DrawLists {
         self.debug_green.clear();
         self.debug_yellow.clear();
         self.land_overlay.clear();
-        self.select_root.clear();
-        self.select_child.clear();
-        self.select_outline_root.clear();
-        self.select_outline_child.clear();
-        self.hud_select_outline_root.clear();
-        self.hud_select_outline_child.clear();
-        self.select_outline_prims.clear();
-        self.hud_select_outline_prims.clear();
+        self.clear_object_highlights();
         self.select_faces.clear();
         self.hud_select_faces.clear();
         self.select_pattern.clear();
@@ -3100,7 +3107,10 @@ mod tests {
         scene.blend_double_sided.extend([true, false, true]);
         scene.blend_depth = 1;
         scene.glow.push(cmd(4));
+        scene.selection_occlusion = true;
         scene.select_root.push(cmd(5));
+        scene.hud_select_root.push(cmd(38));
+        scene.hud_select_child.push(cmd(39));
         scene.select_outline_root.push(cmd(32));
         scene.select_outline_child.push(cmd(33));
         scene.hud_select_outline_root.push(cmd(34));
@@ -3159,6 +3169,8 @@ mod tests {
         assert_eq!(packet.blend_double_sided, [true, false, true]);
         assert_eq!(packet.blend_depth, 1);
         assert_eq!((packet.terrain.len(), packet.glow.len(), packet.select_root.len()), (1, 1, 1));
+        assert!(packet.selection_occlusion);
+        assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
         assert_eq!(packet.select_faces[0].record, 6);
@@ -3179,6 +3191,11 @@ mod tests {
         // what the earlier frame held is gone, its memory is reused
         assert!(packet.opaque.is_empty());
         assert_eq!((packet.blend.as_ptr(), packet.blend.capacity()), (blend_memory, blend_room));
+        scene.clear_object_highlights();
+        assert!(scene.select_root.is_empty() && scene.hud_select_child.is_empty());
+        assert!(scene.select_outline_prims.prims.is_empty() && scene.hud_select_outline_prims.prims.is_empty());
+        assert_eq!(scene.hud_opaque[0].record, 20, "a photo may include HUD attachments");
+        assert_eq!(scene.select_faces[0].record, 6, "other photo tool masks are independent");
         // the scene builds the next frame: the packet does not follow
         scene.clear();
         scene.blend.push(cmd(1));
@@ -3194,6 +3211,7 @@ mod tests {
         assert_eq!(packet.creation_preview[0].record, 25);
         assert!(scene.hud_debug_blue.is_empty());
         assert!(scene.select_faces.is_empty());
+        assert!(!scene.selection_occlusion && scene.hud_select_root.is_empty() && scene.hud_select_child.is_empty());
         assert!(scene.select_outline_root.is_empty() && scene.select_outline_child.is_empty());
         assert!(scene.hud_select_outline_root.is_empty() && scene.hud_select_outline_child.is_empty());
         assert!(scene.select_outline_prims.prims.is_empty() && scene.select_outline_prims.draws.is_empty());

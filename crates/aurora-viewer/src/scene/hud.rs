@@ -79,6 +79,7 @@ impl Scene {
     }
 
     fn build_huds_in(&mut self, world: &World, size: [u32; 2], visible: bool, model: impl Fn(u32) -> Option<Mat4>, face_sort: bool) {
+        self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.hud_view = None;
         self.lists.hud_opaque.clear();
         self.lists.hud_blend.clear();
@@ -86,6 +87,8 @@ impl Scene {
         self.lists.hud_debug_blue.clear();
         self.hud_own.clear();
         self.lists.hud_select_faces.clear();
+        self.lists.hud_select_root.clear();
+        self.lists.hud_select_child.clear();
         self.lists.hud_select_outline_root.clear();
         self.lists.hud_select_outline_child.clear();
         self.lists.hud_select_outline_prims.clear();
@@ -142,7 +145,21 @@ impl Scene {
                 } else {
                     &mut self.lists.hud_select_outline_child
                 };
-                g.collect_outline(root, solid, &mut self.lists.hud_select_outline_prims, g.faces.iter().map(|f| f.cmd));
+                g.collect_outline(
+                    root,
+                    self.selection_occlusion,
+                    solid,
+                    &mut self.lists.hud_select_outline_prims,
+                    g.faces.iter().map(|f| f.cmd),
+                );
+            }
+            if let Some(&root) = self.selection_wire.get(&idx) {
+                let wire = if root {
+                    &mut self.lists.hud_select_root
+                } else {
+                    &mut self.lists.hud_select_child
+                };
+                wire.extend(g.faces.iter().map(|f| f.cmd));
             }
             let give_target = self.give_marks.1.contains(&idx);
             for (face_order, face) in g.faces.iter().enumerate() {
@@ -369,7 +386,7 @@ mod tests {
         scene.gpu[other].faces[0].pass = Pass::MaskTwoSided;
         scene.index_objects();
         scene.set_face_selection(&mut world, [(idx, 1 << 2)].into());
-        scene.set_object_selection(&mut world, Default::default(), [(idx, true), (other, false)].into());
+        scene.set_object_selection(&mut world, Default::default(), [(idx, true), (other, false)].into(), true);
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
         assert!(scene.lists.hud_opaque.iter().any(|cmd| cmd.record == 99));
         assert!(scene.lists.hud_select_outline_root.is_empty());
@@ -399,12 +416,45 @@ mod tests {
             [99, 100]
         );
         assert!(scene.lists.hud_select_outline_child.is_empty());
-        scene.set_object_selection(&mut world, Default::default(), Default::default());
+        scene.set_object_selection(&mut world, Default::default(), Default::default(), true);
         scene.build_huds(&world, [1280, 800], true, |_| Some(Mat4::IDENTITY));
         assert!(scene.lists.hud_select_outline_root.is_empty() && scene.lists.hud_select_outline_child.is_empty());
         assert!(scene.lists.hud_select_outline_prims.prims.is_empty() && scene.lists.hud_select_outline_prims.draws.is_empty());
         let remaining: Vec<_> = scene.lists.hud_select_faces.iter().map(|cmd| cmd.record).collect();
         assert_eq!(remaining, [12]);
+    }
+
+    #[test]
+    fn hud_selection_can_reveal_overlapping_solid_prims_in_either_style() {
+        let (mut world, mut scene, root, child) = crate::scene::picking::tests::scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        for (idx, record) in [(root, 10), (child, 20)] {
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = Vec3::ZERO;
+            g.radius = 1.0;
+            g.faces[0].cmd.record = record;
+        }
+        scene.index_objects();
+        let both: std::collections::HashMap<_, _> = [(root, true), (child, false)].into();
+        for occlude in [true, false] {
+            scene.set_object_selection(&mut world, Default::default(), both.clone(), occlude);
+            scene.build_huds(&world, [800, 600], true, |_| None);
+            let lists = &scene.lists;
+            assert_eq!(lists.selection_occlusion, occlude);
+            assert_eq!(lists.hud_select_outline_root.len(), usize::from(occlude));
+            assert_eq!(lists.hud_select_outline_child.len(), usize::from(occlude));
+            assert_eq!(lists.hud_select_outline_prims.prims.len(), if occlude { 0 } else { 2 });
+            assert!(lists.hud_select_root.is_empty() && lists.hud_select_child.is_empty());
+        }
+        scene.set_object_selection(&mut world, both, Default::default(), false);
+        scene.build_huds(&world, [800, 600], true, |_| None);
+        assert_eq!(scene.lists.hud_select_root[0].record, 10);
+        assert_eq!(scene.lists.hud_select_child[0].record, 20);
+        assert!(scene.lists.hud_select_outline_prims.prims.is_empty());
+        scene.build_huds(&world, [800, 600], false, |_| None);
+        assert!(scene.lists.hud_select_root.is_empty() && scene.lists.hud_select_child.is_empty());
     }
 
     #[test]

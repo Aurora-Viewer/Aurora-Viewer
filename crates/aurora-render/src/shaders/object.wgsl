@@ -3335,10 +3335,14 @@ override debug_g: f32 = 0.0;
 override debug_b: f32 = 0.0;
 override debug_a: f32 = 0.35;
 
-@fragment
-fn fs_debug_flat(in: VsOut) -> @location(0) vec4<f32> {
+fn debug_flat_color(in: VsOut) -> vec4<f32> {
     portal_clip(records[in.record], in.world_pos);
     return vec4<f32>(debug_r, debug_g, debug_b, debug_a);
+}
+
+@fragment
+fn fs_debug_flat(in: VsOut) -> @location(0) vec4<f32> {
+    return debug_flat_color(in);
 }
 
 @fragment

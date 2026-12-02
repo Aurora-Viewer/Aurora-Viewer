@@ -59,7 +59,7 @@ impl PrimOutlines {
         });
         let parameters = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("selected prim outline parameters"),
-            size: 16,
+            size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -106,7 +106,7 @@ impl PrimOutlines {
                 },
             ],
         });
-        // Match SilhouetteChildColor (SL-MidBlue) in build/silhouette.rs.
+        // Match SilhouetteChildColor (SL-MidBlue).
         let srgb = [0.3_f32, 0.6, 0.9];
         let child_color = if format.is_srgb() {
             srgb.map(|c| ((c + 0.055) / 1.055).powf(2.4))
@@ -135,10 +135,19 @@ impl PrimOutlines {
         self.mask_pass(encoder, depth, true)
     }
 
-    pub fn begin_transparent<'a>(&self, encoder: &'a mut wgpu::CommandEncoder, source_depth: &wgpu::TextureView) -> wgpu::RenderPass<'a> {
+    pub fn begin_transparent<'a>(
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        source_depth: &wgpu::TextureView,
+        occlusion: bool,
+    ) -> wgpu::RenderPass<'a> {
         // Each channel contains screen-disjoint prims. Faces of one prim all
         // write the same label, so no selected surface has to hide another.
-        self.mask_pass(encoder, source_depth, false)
+        let mut pass = self.mask_pass(encoder, source_depth, false);
+        if !occlusion {
+            super::selection_viewport(&mut pass, self.size, false);
+        }
+        pass
     }
 
     fn mask_pass<'a>(&self, encoder: &'a mut wgpu::CommandEncoder, depth: &wgpu::TextureView, write_depth: bool) -> wgpu::RenderPass<'a> {
@@ -187,13 +196,19 @@ impl PrimOutlines {
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
         scissor: [u32; 4],
     ) {
-        self.update(queue, scale);
+        self.update(queue, scale, target);
         self.composite(encoder, target, timestamps, scissor);
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, scale: f32) {
+    pub fn update(&self, queue: &wgpu::Queue, scale: f32, target: &wgpu::TextureView) {
         let [r, g, b] = self.child_color;
-        queue.write_buffer(&self.parameters, 0, bytemuck::bytes_of(&[r, g, b, scale.clamp(0.75, 3.0)]));
+        let rx = self.size[0] as f32 / target.texture().width() as f32;
+        let ry = self.size[1] as f32 / target.texture().height() as f32;
+        queue.write_buffer(
+            &self.parameters,
+            0,
+            bytemuck::bytes_of(&[r, g, b, scale.clamp(0.75, 3.0), rx, ry, 0.0, 0.0]),
+        );
     }
 
     pub fn composite(
@@ -220,8 +235,33 @@ impl PrimOutlines {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.composite);
-        pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        let [x, y, w, h] = display_scissor(scissor, self.size, [target.texture().width(), target.texture().height()]);
+        pass.set_scissor_rect(x, y, w, h);
         pass.set_bind_group(0, &self.group, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// A conservatively rounded display rectangle for a region of the ID mask.
+fn display_scissor([x, y, w, h]: [u32; 4], mask: [u32; 2], display: [u32; 2]) -> [u32; 4] {
+    if mask == display {
+        return [x, y, w, h];
+    }
+    let axis = |start, len, src: u32, dst: u32| {
+        let lo = u64::from(start) * u64::from(dst) / u64::from(src);
+        let hi = (u64::from(start + len) * u64::from(dst)).div_ceil(u64::from(src));
+        (lo as u32, (hi - lo) as u32)
+    };
+    let (x, w) = axis(x, w, mask[0], display[0]);
+    let (y, h) = axis(y, h, mask[1], display[1]);
+    [x, y, w, h]
+}
+
+#[test]
+fn composition_covers_the_whole_mask_region_at_fractional_ratios() {
+    let mask = [5, 7];
+    let display = [9, 10];
+    assert_eq!(display_scissor([1, 2, 3, 5], mask, display), [1, 2, 7, 8]);
+    assert_eq!(display_scissor([4, 6, 1, 1], mask, display), [7, 8, 2, 2]);
+    assert_eq!(display_scissor([0, 0, 5, 7], mask, display), [0, 0, 9, 10]);
 }

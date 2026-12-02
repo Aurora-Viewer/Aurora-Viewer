@@ -3504,6 +3504,11 @@ impl Settings {
             crate::tolerant::backup(path);
             return None;
         };
+        // A zero limit explicitly selected outlines even for a single prim.
+        let build = &value["build"];
+        if build.get("show_detailed_selection").is_none() && build["selection_mesh_linkset_limit"].as_u64() == Some(0) {
+            read.value.build.show_detailed_selection = false;
+        }
         if version <= SETTINGS_VERSION as u64 && value.get("gamepad").is_none() && read.value.joystick.enabled {
             read.value.pending_legacy_gamepad = Some(read.value.joystick.clone());
             let mut preset = crate::joystick::Settings::default();
@@ -4133,7 +4138,6 @@ impl Settings {
             0.0
         };
         b.new_prim_shiny = b.new_prim_shiny.min(3);
-        b.selection_mesh_linkset_limit = b.selection_mesh_linkset_limit.min(crate::build::MAX_SELECTION_MESH_LINKSETS);
         // unclamped in the Legacy Viewer, whose Phototools go to 8
         self.tree_lod_factor = if self.tree_lod_factor.is_finite() {
             self.tree_lod_factor.clamp(0.0, 8.0)
@@ -4942,15 +4946,39 @@ mod tests {
     }
 
     #[test]
-    fn selection_mesh_linkset_limit_defaults_persists_and_clamps() {
-        let old: Settings = serde_json::from_str(r#"{"build": {}}"#).expect("old build preferences");
-        assert_eq!(old.build.selection_mesh_linkset_limit, 10);
-        for (saved, expected) in [(0, 0), (3, 3), (20, 20), (21, 20)] {
-            let mut settings = old.clone();
-            settings.build.selection_mesh_linkset_limit = saved;
-            let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
-            let restored: Settings = serde_json::from_slice(&bytes).expect("restore preferences");
-            assert_eq!(restored.sanitized().build.selection_mesh_linkset_limit, expected);
+    fn selection_detail_and_occlusion_persist_independently() {
+        let load = |build| {
+            let document = serde_json::json!({ "build": build });
+            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+        };
+        let mut settings = load(serde_json::json!({}));
+        assert!(settings.build.show_detailed_selection);
+        assert!(!settings.build.occlude_selection);
+        assert!(
+            !load(serde_json::json!({"selection_mesh_linkset_limit": 0}))
+                .build
+                .show_detailed_selection
+        );
+        assert!(
+            load(serde_json::json!({"selection_mesh_linkset_limit": 20}))
+                .build
+                .show_detailed_selection
+        );
+        assert!(
+            load(serde_json::json!({"selection_mesh_linkset_limit": 0, "show_detailed_selection": true}))
+                .build
+                .show_detailed_selection
+        );
+        for detailed in [false, true] {
+            for occluded in [false, true] {
+                settings.build.show_detailed_selection = detailed;
+                settings.build.occlude_selection = occluded;
+                let saved = serde_json::to_value(settings.to_saved()).unwrap();
+                assert!(saved["build"].get("selection_mesh_linkset_limit").is_none());
+                let restored = load(saved["build"].clone());
+                assert_eq!(restored.build.show_detailed_selection, detailed);
+                assert_eq!(restored.build.occlude_selection, occluded);
+            }
         }
     }
 

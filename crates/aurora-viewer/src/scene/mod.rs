@@ -574,10 +574,19 @@ impl ObjGpu {
         }
     }
 
-    fn collect_outline(&self, root: bool, solid: &mut Vec<DrawCmd>, prims: &mut OutlinePrims, draws: impl Iterator<Item = DrawCmd>) {
-        if self.faces.iter().any(|f| {
-            matches!(f.pass, Pass::Blend | Pass::Hidden) || (matches!(f.pass, Pass::Mask | Pass::MaskTwoSided) && f.te_alpha < 0.004)
-        }) {
+    fn collect_outline(
+        &self,
+        root: bool,
+        occlude: bool,
+        solid: &mut Vec<DrawCmd>,
+        prims: &mut OutlinePrims,
+        draws: impl Iterator<Item = DrawCmd>,
+    ) {
+        if !occlude
+            || self.faces.iter().any(|f| {
+                matches!(f.pass, Pass::Blend | Pass::Hidden) || (matches!(f.pass, Pass::Mask | Pass::MaskTwoSided) && f.te_alpha < 0.004)
+            })
+        {
             // Posed or shader-deformed geometry can extend beyond its CPU
             // culling sphere. Let such a prim have its own viewport.
             let bounds = if self.rigged
@@ -1140,9 +1149,11 @@ pub struct Scene {
     /// When the objects a move of their own holds out of the rain's shelter
     /// map come back into it (shelter_hold.rs).
     shelter_holds: shelter_hold::Holds,
-    /// Build tools: selected mesh / sculpted objects drawn as wireframes
-    /// (object index -> root color).
+    /// Detailed Build selection: draw each prim's mesh as a wireframe
+    /// (object index -> root colour).
     pub selection_wire: HashMap<usize, bool>,
+    /// Apply world or HUD scene depth to Build's object highlights.
+    selection_occlusion: bool,
     /// Outlined prims, including invisible faces (object index -> root color).
     pub selection_contours: HashMap<usize, bool>,
     /// Four cached levels held only for the mesh currently being inspected.
@@ -1150,8 +1161,6 @@ pub struct Scene {
     /// Temporary build-tool overrides, never saved or sent to the simulator.
     mesh_lod_overrides: HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: HashMap<crate::world::objects::ObjKey, mesh_inspection::LodReset>,
-    /// Selected prims whose deformed silhouette is prepared with their mesh.
-    pub selection_silhouettes: HashSet<usize>,
     /// Selected texture-entry bits for each prim; all 45 TE slots must fit.
     pub selection_faces: HashMap<usize, u64>,
     /// The faces of `selection_faces` picked in the build tool's Select face
@@ -1782,7 +1791,8 @@ impl Scene {
 
     /// Either object highlight needs records even for fully transparent faces.
     /// Switching styles reuses those records, still hidden in ordinary passes.
-    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>) {
+    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>, occlude: bool) {
+        self.selection_occlusion = occlude;
         if self.selection_wire == wire && self.selection_contours == contours {
             return;
         }
@@ -1991,11 +2001,11 @@ impl Scene {
             mirror_objects: Default::default(),
             shelter_holds: Default::default(),
             selection_wire: Default::default(),
+            selection_occlusion: false,
             selection_contours: Default::default(),
             inspected_mesh: None,
             mesh_lod_overrides: HashMap::new(),
             mesh_lod_resets: HashMap::new(),
-            selection_silhouettes: Default::default(),
             selection_faces: Default::default(),
             pattern_faces: Default::default(),
             face_pattern: Default::default(),
@@ -5314,6 +5324,7 @@ impl Scene {
     pub fn build_lists(&mut self, renderer: &mut Renderer, view: &CullView, shadows: bool) {
         let t0 = Instant::now();
         self.lists.clear();
+        self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
         self.last_cull = Some(*view);
         let gpu_mode = renderer.gpu_culling();
@@ -5825,6 +5836,7 @@ impl Scene {
                 };
                 g.collect_outline(
                     root,
+                    self.selection_occlusion,
                     solid,
                     &mut l.select_outline_prims,
                     g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, sr)),
@@ -8670,7 +8682,7 @@ mod tests {
                 };
                 let mut solid = Vec::new();
                 let mut prims = OutlinePrims::default();
-                g.collect_outline(false, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
+                g.collect_outline(false, true, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
                 assert_eq!(prims.prims.len(), usize::from(independent));
                 assert_eq!(prims.draws.len(), usize::from(independent));
                 assert_eq!(solid.len(), usize::from(!independent));
