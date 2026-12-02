@@ -4894,6 +4894,7 @@ impl App {
                 self.interactions.on_contents(object, items);
                 if let Ok(items) = result {
                     self.build.on_task_inventory(&self.world, object, serial, items);
+                    self.recompile_follow(object);
                     self.flush_build();
                 } else if let Err(reason) = result {
                     self.build.replacement_task_inventory_error(object, reason);

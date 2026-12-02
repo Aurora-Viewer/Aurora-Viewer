@@ -64,6 +64,18 @@ pub struct TaskInventory {
     /// Reset every script once the listing comes ("Reset scripts"
     /// pressed before it was known).
     pub reset_pending: bool,
+    /// Asked for again while a request was under way (after a save): the
+    /// answer under way may list the contents from before, so they are
+    /// asked once more when it comes.
+    again: bool,
+}
+
+impl TaskInventory {
+    /// A listing answers every request made so far: none under way, none
+    /// waiting to be sent again.
+    pub fn settled(&self) -> bool {
+        !self.loading && !self.again && self.requested.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +137,10 @@ impl BuildTool {
         // asked again when the properties announce another serial (once)
         let stale = (serial.is_some() && serial != inv.asked_serial) || inv.requested.is_none();
         let waiting = inv.loading && inv.requested.is_some_and(|t| t.elapsed() < RETRY);
+        if waiting && force {
+            inv.again = true;
+            return;
+        }
         if waiting || !(force || stale) {
             return;
         }
@@ -147,6 +163,7 @@ impl BuildTool {
         }
         inv.items = items;
         inv.loading = false;
+        let again = std::mem::take(&mut inv.again);
         // A newer successful listing supersedes an earlier request error.
         if let Some(job) = self.replacement.job.as_mut()
             && job.inventory_error.as_ref().is_some_and(|(id, _)| *id == object_id)
@@ -189,6 +206,9 @@ impl BuildTool {
                 keep.extend(job.objects());
             }
             self.contents.objects.retain(|k, _| keep.contains(k));
+        }
+        if again && let Some(idx) = world.objects.index_of_uuid(&object_id) {
+            self.request_contents(world, idx, true);
         }
     }
 
@@ -522,6 +542,29 @@ impl BuildTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contents_asked_again_while_a_listing_is_under_way_are_asked_once_more() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        // a save under way: asked again before the first answer came
+        build.request_contents(&world, idx, true);
+        assert_eq!(requests(&build), 1);
+        assert!(!build.contents.objects[&object].settled());
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert_eq!(requests(&build), 2, "the answer under way may predate the save");
+        assert!(!build.contents.objects[&object].settled());
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert_eq!(requests(&build), 2);
+        assert!(build.contents.objects[&object].settled());
+    }
 
     #[test]
     fn script_description_date() {

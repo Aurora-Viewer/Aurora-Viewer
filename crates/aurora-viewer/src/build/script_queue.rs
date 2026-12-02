@@ -167,7 +167,10 @@ impl ScriptQueue {
                 let Some(idx) = world.objects.index_of_uuid(&id) else {
                     continue;
                 };
-                build.request_contents(world, idx, false);
+                // a recompile lists the contents afresh: its saves give the
+                // scripts other item ids, which an older listing does not know
+                let compile = matches!(self.kind, QueueKind::Compile(_));
+                build.request_contents(world, idx, compile);
                 self.lines.push(aurora_i18n::tr!("script-queue-loading", object = name.clone()));
                 self.current = Some((id, name, now));
                 continue;
@@ -180,7 +183,7 @@ impl ScriptQueue {
                 .contents
                 .objects
                 .get(&id)
-                .is_some_and(|inv| !inv.loading && inv.requested.is_some());
+                .is_some_and(|inv| inv.settled());
             if !listed {
                 if now.duration_since(since) > FETCH_TIMEOUT {
                     self.lines.push(aurora_i18n::tr!("script-queue-timeout", object = name));

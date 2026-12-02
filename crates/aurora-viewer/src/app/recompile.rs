@@ -183,6 +183,35 @@ impl App {
             .is_some_and(|r| r.experiences(request, result.clone(), Instant::now()))
     }
 
+    /// A listing of an object's contents: the recompile's rows of that
+    /// object follow their scripts, as a save lists a script under another
+    /// item id (seen on the grid on 2026-12-02); a row whose script cannot
+    /// be told (gone, or its name twice) keeps its item.
+    pub(super) fn recompile_follow(&mut self, object: Uuid) {
+        let Some(r) = self.object_menu.recompile.as_mut() else { return };
+        let Some(inv) = self.build.contents.objects.get(&object) else { return };
+        let scripts: Vec<(Uuid, &str)> = inv
+            .items
+            .iter()
+            .filter(|it| it.asset_type == 10)
+            .map(|it| (it.item_id, it.name.as_str()))
+            .collect();
+        for row in r.rows.iter_mut().filter(|row| row.target.object == object) {
+            if let Some(item) = crate::build::recompile::find_again(row.target.item, &row.script, scripts.iter().copied())
+                && item != row.target.item
+            {
+                log::info!(
+                    "recompile: \"{}\" of object {} follows its new item {} (was {})",
+                    row.script,
+                    object,
+                    item,
+                    row.target.item
+                );
+                row.target.item = item;
+            }
+        }
+    }
+
     /// The window's buttons.
     pub(super) fn recompile_events(&mut self, events: Vec<QueueEvent>) {
         for event in events {
