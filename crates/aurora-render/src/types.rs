@@ -3005,8 +3005,12 @@ pub struct RenderStats {
     /// GPU draw lists: objects in view (a frame or two late).
     pub visible_objects: Option<u32>,
     /// GPU time by kind of element (ms), in [`GpuElement::ALL`] order;
-    /// None without in-pass timestamps.
+    /// None without timestamps between passes.
     pub gpu_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// `gpu_elements` are timed pass by pass (Apple GPUs: no timestamps
+    /// inside a pass): the terrain and sky are in the objects' time, the
+    /// water surface, glow and wet ground in the blended faces'.
+    pub gpu_by_pass: bool,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a

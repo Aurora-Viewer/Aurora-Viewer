@@ -472,6 +472,9 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
                     &colors,
                     f64::from(total.max(s.frame_ms)),
                 );
+                if s.parts.gpu_by_pass {
+                    draw::text(ui, tr!("monitor-gpu-by-pass"), draw::SMALL, p.muted_dim);
+                }
             }
             None => {
                 // the whole frame's time where the GPU cannot time its

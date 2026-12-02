@@ -1600,9 +1600,17 @@ struct GpuTimer {
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
-    /// Marks between and inside passes are written
-    /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
+    /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
+    /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
+    /// sample only at a pass's boundaries: a mark between passes is the end
+    /// of the pass before it (the Metal backend of `Aurora-Viewer/wgpu`),
+    /// and those inside a pass take the mark before them
+    /// ([`fill_unwritten_marks`]), so a pass's time goes whole to one
+    /// element.
+    pass_marks: bool,
+    /// The marks each slot's frame wrote (bit per timestamp).
+    slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
@@ -1878,6 +1886,80 @@ const GPU_WEATHER: [(u32, u32); 8] = [
     (MARK_FOG_BEGIN, MARK_FOG_END),
     (MARK_DEBRIS_BEGIN, MARK_FOG_BEGIN),
 ];
+/// The frame's timestamps in the order the GPU writes them (every mark
+/// is written each frame, empty spans included), with the stochastic
+/// transparency off; on, its marks come between `MARK_GLOW_END` and
+/// `MARK_BLEND_END`, inside the same element.
+const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
+    0,
+    MARK_SHADOW_BEGIN,
+    MARK_SHADOW_C0_END,
+    MARK_SHADOW_C1_END,
+    MARK_SHELTER_BEGIN,
+    MARK_SHELTER_END,
+    MARK_SHADOWS_END,
+    MARK_WEATHER_MEMORY_BEGIN,
+    MARK_WEATHER_MEMORY_END,
+    MARK_SNOW_DEPTH_BEGIN,
+    MARK_DEPTH_END,
+    MARK_SSAO_END,
+    MARK_TRACE_BEGIN,
+    MARK_CONTACT_END,
+    MARK_SOFT_END,
+    MARK_WATER_AIR_BEGIN,
+    MARK_WATER_AIR_END,
+    MARK_REFL_END,
+    MARK_SCENE_BEGIN,
+    MARK_WATER_INTERFACE_END,
+    MARK_DEPTH_MSAA_END,
+    MARK_AURORA_END,
+    MARK_CLOUDS_END,
+    MARK_DEBRIS_BEGIN,
+    MARK_FOG_BEGIN,
+    MARK_FOG_END,
+    MARK_SKY_END,
+    MARK_TERRAIN_END,
+    MARK_OBJECTS_END,
+    MARK_FAR_BEGIN,
+    MARK_SCENE_A_END,
+    MARK_SNOW_END,
+    MARK_COPY_END,
+    MARK_WET_BEGIN,
+    MARK_SSR_END,
+    MARK_WATER_END,
+    MARK_GLOW_END,
+    MARK_BLEND_END,
+    MARK_RAIN_BEGIN,
+    MARK_RAIN_END,
+    MARK_ST_BEGIN,
+    MARK_ST_ALPHA_END,
+    MARK_ST_DEPTH_END,
+    MARK_ST_ACCUM_END,
+    MARK_ST_COMPOSITE_END,
+    MARK_SCENE_END,
+    MARK_BLOOM_BEGIN,
+    MARK_BLOOM_END,
+    1,
+];
+
+/// Without the marks inside passes (Apple GPUs, `GpuTimer::pass_marks`):
+/// each timestamp the frame did not write (bit clear in `written`), or one
+/// earlier than the mark before it, takes the mark before it in
+/// [`MARK_ORDER`]. A pass's time then goes whole to the element its range
+/// ends in (`scene a` to the objects, `scene b` to the blended faces), and
+/// no stale value of an earlier frame is read.
+fn fill_unwritten_marks(ts: &mut [u64; GPU_TIMESTAMPS as usize], written: u64) {
+    let mut last = ts[0];
+    for &m in &MARK_ORDER {
+        let at = ts[m as usize];
+        if written & 1 << m != 0 && at >= last && at != u64::MAX {
+            last = at;
+        } else {
+            ts[m as usize] = last;
+        }
+    }
+}
+
 /// GPU time ranges `(from, to)` of each kind of element, in
 /// [`GpuElement::ALL`] order; together they cover the whole frame.
 const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
@@ -1937,9 +2019,8 @@ impl GpuTimer {
         };
         let slot_sets: Vec<wgpu::QuerySet> = if metal { (0..3).map(|_| new_set()).collect() } else { Vec::new() };
         let query_set = slot_sets.first().cloned().unwrap_or_else(new_set);
-        let marks = device
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+        let marks = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let pass_marks = marks && device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("timestamp resolve"),
             size: GPU_TIMESTAMPS as u64 * 8,
@@ -1984,6 +2065,8 @@ impl GpuTimer {
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
             marks,
+            pass_marks,
+            slot_written: Default::default(),
             slot_sets,
             awaiting: Vec::new(),
             resolved: Vec::new(),
@@ -2017,7 +2100,10 @@ impl GpuTimer {
         for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
-                    let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    if self.marks && !self.pass_marks {
+                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
@@ -16055,14 +16141,20 @@ impl Backend {
             .as_ref()
             .filter(|t| t.marks && timer_slot.is_some())
             .map(|t| &t.query_set);
+        let pass_marks = self.timer.as_ref().filter(|t| t.pass_marks).and(marks);
+        // the marks written (bits; 0 and 1 are passes'): without the marks
+        // inside passes, those take the one before them
+        let marks_written = std::cell::Cell::new(0b11u64);
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         let pass_mark = |pass: &mut wgpu::RenderPass, i: u32| {
-            if let Some(q) = marks {
+            if let Some(q) = pass_marks {
                 pass.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         // ---- shadows
@@ -20312,6 +20404,7 @@ impl Backend {
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_written[slot].set(marks_written.get());
             // Metal: read later, once the GPU has finished this frame
             if t.slot_sets.is_empty() {
                 encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
@@ -20790,6 +20883,7 @@ impl Backend {
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
             .map(|(bytes, pixels)| (bytes + self.taa_bytes) as f32 / pixels as f32);
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
@@ -21825,61 +21919,38 @@ mod tests {
         assert_eq!((records(&rigged), rest.len()), (vec![1, 2], 0));
     }
 
-    /// The frame's timestamps in the order the GPU writes them (every mark
-    /// is written each frame, empty spans included), with the stochastic
-    /// transparency off; on, its marks come between `MARK_GLOW_END` and
-    /// `MARK_BLEND_END`, inside the same element.
-    const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
-        0,
-        MARK_SHADOW_BEGIN,
-        MARK_SHADOW_C0_END,
-        MARK_SHADOW_C1_END,
-        MARK_SHELTER_BEGIN,
-        MARK_SHELTER_END,
-        MARK_SHADOWS_END,
-        MARK_WEATHER_MEMORY_BEGIN,
-        MARK_WEATHER_MEMORY_END,
-        MARK_SNOW_DEPTH_BEGIN,
-        MARK_DEPTH_END,
-        MARK_SSAO_END,
-        MARK_TRACE_BEGIN,
-        MARK_CONTACT_END,
-        MARK_SOFT_END,
-        MARK_WATER_AIR_BEGIN,
-        MARK_WATER_AIR_END,
-        MARK_REFL_END,
-        MARK_SCENE_BEGIN,
-        MARK_WATER_INTERFACE_END,
-        MARK_DEPTH_MSAA_END,
-        MARK_AURORA_END,
-        MARK_CLOUDS_END,
-        MARK_DEBRIS_BEGIN,
-        MARK_FOG_BEGIN,
-        MARK_FOG_END,
-        MARK_SKY_END,
-        MARK_TERRAIN_END,
-        MARK_OBJECTS_END,
-        MARK_FAR_BEGIN,
-        MARK_SCENE_A_END,
-        MARK_SNOW_END,
-        MARK_COPY_END,
-        MARK_WET_BEGIN,
-        MARK_SSR_END,
-        MARK_WATER_END,
-        MARK_GLOW_END,
-        MARK_BLEND_END,
-        MARK_RAIN_BEGIN,
-        MARK_RAIN_END,
-        MARK_ST_BEGIN,
-        MARK_ST_ALPHA_END,
-        MARK_ST_DEPTH_END,
-        MARK_ST_ACCUM_END,
-        MARK_ST_COMPOSITE_END,
-        MARK_SCENE_END,
-        MARK_BLOOM_BEGIN,
-        MARK_BLOOM_END,
-        1,
-    ];
+    #[test]
+    fn unwritten_marks_take_the_one_before_them() {
+        // the scene's sky, terrain and objects are inside its pass: they
+        // take the fog's end, so the opaque scene's time goes to the objects
+        let mut ts = [999u64; GPU_TIMESTAMPS as usize];
+        let mut written = 0u64;
+        for (k, &m) in MARK_ORDER.iter().enumerate() {
+            if ![MARK_SKY_END, MARK_TERRAIN_END, MARK_OBJECTS_END].contains(&m) {
+                ts[m as usize] = 1000 + 10 * k as u64;
+                written |= 1 << m;
+            }
+        }
+        // a mark earlier than the one before it is not taken either
+        ts[MARK_COPY_END as usize] = 5;
+        fill_unwritten_marks(&mut ts, written);
+        let fog_end = ts[MARK_FOG_END as usize];
+        assert_eq!(
+            [
+                ts[MARK_SKY_END as usize],
+                ts[MARK_TERRAIN_END as usize],
+                ts[MARK_OBJECTS_END as usize]
+            ],
+            [fog_end; 3]
+        );
+        let copy = MARK_ORDER.iter().position(|&m| m == MARK_COPY_END).expect("the copy is a mark");
+        assert_eq!(ts[MARK_COPY_END as usize], ts[MARK_ORDER[copy - 1] as usize]);
+        let objects = GPU_ELEMENTS[3].iter().map(|&(a, b)| ts[b as usize] - ts[a as usize]).sum::<u64>();
+        assert_eq!(
+            objects,
+            ts[MARK_SCENE_A_END as usize] - fog_end + ts[MARK_SCENE_BEGIN as usize] - ts[MARK_REFL_END as usize]
+        );
+    }
 
     /// The steps of `MARK_ORDER` a range covers.
     fn steps(range: (u32, u32)) -> std::ops::Range<usize> {
