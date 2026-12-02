@@ -305,6 +305,9 @@ enum LeaveState {
     Returned,
     /// `Host` stopped waiting: the thread drops the backend itself.
     LeftBehind,
+    /// The thread ended by a panic: its backend dropped as it unwound, on a
+    /// device that may be lost without the renderer knowing yet.
+    Panicked,
 }
 
 impl Leave {
@@ -334,6 +337,16 @@ impl Leave {
     /// `Host`'s drop left the thread behind in the driver.
     pub(crate) fn left_behind(&self) -> bool {
         *self.0.lock() == LeaveState::LeftBehind
+    }
+
+    /// `Host`'s drop found the thread ended by a panic.
+    fn host_saw_panic(&self) {
+        *self.0.lock() = LeaveState::Panicked;
+    }
+
+    /// The thread ended by a panic (`Host`'s drop).
+    pub(crate) fn panicked(&self) -> bool {
+        *self.0.lock() == LeaveState::Panicked
     }
 }
 
@@ -469,7 +482,10 @@ impl Drop for Host {
                         drop(keep);
                     }
                     Ok(None) => {}
-                    Err(_) => log::error!("render thread ended by a panic"),
+                    Err(_) => {
+                        log::error!("render thread ended by a panic");
+                        leave.host_saw_panic();
+                    }
                 }
             }
         }
@@ -559,6 +575,19 @@ mod tests {
             let thread_returned = thread.join().expect("thread");
             assert_ne!(host_left, thread_returned, "one side and only one drops the backend");
         }
+    }
+
+    /// #5440: a render thread that ended by a panic reads as such once
+    /// `Host`'s drop joined it, so the renderer keeps a device Virtual
+    /// Desktop's runtime made; one that just returned reads as neither.
+    #[test]
+    fn a_panicked_render_thread_is_seen_after_the_join() {
+        let leave = Leave::default();
+        assert!(leave.thread_returns());
+        assert!(!leave.panicked() && !leave.left_behind());
+        leave.host_saw_panic();
+        assert!(leave.panicked());
+        assert!(!leave.left_behind());
     }
 
     /// Wait for a state the other thread reaches, without assuming how long

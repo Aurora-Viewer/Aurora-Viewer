@@ -403,10 +403,11 @@ pub struct Renderer {
 
 /// Whether a device Virtual Desktop's runtime made is kept for the rest of
 /// the process: lost, or its render thread left behind in the driver, which
-/// a lost device is about to follow (`render_thread::Host`'s drop).
+/// a lost device is about to follow, or ended by a panic, which may come from
+/// a loss not yet reported (`render_thread::Host`'s drop).
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-fn keeps_runtime_device(lost: bool, left_behind: bool) -> bool {
-    lost || left_behind
+fn keeps_runtime_device(lost: bool, thread_unsure: bool) -> bool {
+    lost || thread_unsure
 }
 
 /// A device made by Virtual Desktop's OpenXR runtime (VDXR), with its Vulkan
@@ -447,9 +448,10 @@ impl RuntimeDevice {
     }
 
     /// The renderer, or its start, ends: kept if the device is lost, or
-    /// its render thread was left behind; otherwise these references just go.
-    fn release(self, left_behind: bool) {
-        if !keeps_runtime_device(self.lost.get(), left_behind) {
+    /// its render thread was left behind or ended by a panic; otherwise these
+    /// references just go.
+    fn release(self, thread_unsure: bool) {
+        if !keeps_runtime_device(self.lost.get(), thread_unsure) {
             return;
         }
         log::warn!("GPU device lost: the device Virtual Desktop's runtime made is left to the process");
@@ -460,8 +462,8 @@ impl RuntimeDevice {
 }
 
 /// `Renderer::new`'s hold on a device of Virtual Desktop's runtime: a start
-/// that fails on a lost device, by an error or a panic, keeps it as the
-/// renderer's drop would. Taken by the renderer once made.
+/// that fails on a device already marked lost keeps it as the renderer's drop
+/// would. Taken by the renderer once made.
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 struct StartHold(Option<RuntimeDevice>);
 
@@ -484,7 +486,7 @@ impl Drop for Renderer {
         drop(unsafe { std::mem::ManuallyDrop::take(&mut self.host) });
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         if let Some(runtime) = self.runtime_device.take() {
-            runtime.release(watch.is_some_and(|w| w.left_behind()));
+            runtime.release(watch.is_some_and(|w| w.left_behind() || w.panicked()));
         }
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = watch;
@@ -2838,8 +2840,8 @@ mod tests {
     use super::*;
 
     /// A device of Virtual Desktop's runtime is kept once lost, or once its
-    /// render thread was left behind in the driver; a renderer closed
-    /// normally lets it go (#5440).
+    /// render thread was left behind in the driver or ended by a panic; a
+    /// renderer closed normally lets it go (#5440).
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     #[test]
     fn a_runtime_device_is_kept_when_lost_or_left_behind() {
