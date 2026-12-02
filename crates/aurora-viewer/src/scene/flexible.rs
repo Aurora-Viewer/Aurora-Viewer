@@ -28,7 +28,6 @@
 //! `AURORA_FLEXI_CULL=0` sweeps every one each frame, as before.
 
 use super::*;
-use crate::build::silhouette::{self, Topology};
 use aurora_prim::flexible::Flexible;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -124,24 +123,19 @@ pub(super) struct State {
     id: Uuid,
     pub(super) sim: Flexible,
     last: Instant,
-    outline: Option<Topology>,
 }
 
 impl Scene {
     /// LLVolumeImplFlexible::getPivotPosition / getAnchorPosition: the
     /// negative-Z end, independent of the bent geometry's bounds.
-    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<Vec3> {
+    pub fn object_edit_pivot(world: &World, idx: usize, now: Instant) -> Option<glam::DVec3> {
         let o = world.objects.get(idx)?;
-        let (pos, rot, _) = Self::object_transform(world, idx, now, 0)?;
+        let (pos, rot, _) = super::anchors::edit_transform(world, idx, now)?;
         Some(if o.is_flexible() {
-            pos - rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)
+            pos - (rot * Vec3::Z * (world.visual_scale(idx).z * 0.5)).as_dvec3()
         } else {
             pos
         })
-    }
-
-    pub(crate) fn flexible_outline(&self, idx: usize) -> Option<&Topology> {
-        self.flexibles.get(&idx)?.outline.as_ref()
     }
 
     pub(super) fn sync_flexibles(&mut self, renderer: &mut Renderer, world: &World, synced: &[usize], now: Instant, view: &CullView) {
@@ -159,7 +153,6 @@ impl Scene {
                 id: o.full_id,
                 sim: Flexible::new(p.softness, world.visual_scale(idx).z, pos, rot),
                 last: now,
-                outline: None,
             });
         }
         let views = FlexiViews {
@@ -201,8 +194,7 @@ impl Scene {
                     region.map_or(Vec3::ZERO, |r| r.wind.velocity(sample - offset, r.heightmap.size_x as f32))
                 }
             });
-            // (a selected one keeps its outline in step with its mesh)
-            if cull && !hud && !self.selection_silhouettes.contains(&idx) {
+            if cull && !hud {
                 let water = region.and_then(|r| r.info.as_ref()).map(|i| i.water_height);
                 if !views.show(pos, flexi_bounds(scale), water) {
                     held.fetch_add(1, Ordering::Relaxed);
@@ -216,16 +208,13 @@ impl Scene {
                 &path,
                 scale,
             );
-            // Only selected flexies need silhouette topology. Build it
-            // from the exact rendered mesh on the same thread.
-            let outline = self.selection_silhouettes.contains(&idx).then(|| silhouette::from_mesh(&mesh));
             let (faces, min, max) = jobs::volume_to_faces(&mesh);
             let prepared = jobs::PreparedGeom::new(faces, min, max, true, None);
-            Some((idx, key, prepared, outline, pos, rot, scale))
+            Some((idx, key, prepared, pos, rot, scale))
         });
         self.stats.flexies = updates.len();
         self.stats.flexies_held = held.into_inner();
-        for (idx, key, prepared, outline, pos, rot, scale) in updates {
+        for (idx, key, prepared, pos, rot, scale) in updates {
             let Some(GeomEntry {
                 state: GeomState::Ready(geom),
                 ..
@@ -255,9 +244,6 @@ impl Scene {
             geom.min = prepared.min;
             geom.max = prepared.max;
             geom.pick_faces = prepared.pick_faces;
-            if let Some(state) = self.flexibles.get_mut(&idx) {
-                state.outline = outline;
-            }
             let model = Mat4::from_scale_rotation_translation(scale, rot, pos);
             let g = &mut self.gpu[idx];
             g.center = model.transform_point3((geom.min + geom.max) * 0.5);

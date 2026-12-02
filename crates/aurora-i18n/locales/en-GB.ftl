@@ -308,6 +308,8 @@ common-favorites = Favourites
 
 ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still refuses to cancel those, and RLVa restrictions can still hide the button
 
+ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
+
 ui-options-high-contrast-help = For poor vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin's colours. Every text reaches at least 7:1 against its background.
 
 ui-options-high-contrast-skin = While high contrast is on (Accessibility), it replaces the skin's colours.

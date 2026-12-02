@@ -26,6 +26,7 @@ mod action_tests;
 pub mod actions;
 pub mod asset_ids;
 pub mod background;
+mod common_folders;
 pub mod demo;
 pub mod items;
 mod lost;
@@ -76,6 +77,8 @@ pub struct Inventory {
     pub(crate) retrying_folders: HashSet<Uuid>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
+    /// The common system folders were looked for this login (`take_common_folders`).
+    pub(crate) common_folders_checked: bool,
     /// Bumped whenever folders or items change (cached views rebuild).
     pub generation: u64,
     /// Link originals the server answered do not exist: broken links, which outfits skip instead
