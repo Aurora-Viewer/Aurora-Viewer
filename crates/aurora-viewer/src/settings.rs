@@ -3504,11 +3504,6 @@ impl Settings {
             crate::tolerant::backup(path);
             return None;
         };
-        // A zero limit explicitly selected outlines even for a single prim.
-        let build = &value["build"];
-        if build.get("show_detailed_selection").is_none() && build["selection_mesh_linkset_limit"].as_u64() == Some(0) {
-            read.value.build.show_detailed_selection = false;
-        }
         if version <= SETTINGS_VERSION as u64 && value.get("gamepad").is_none() && read.value.joystick.enabled {
             read.value.pending_legacy_gamepad = Some(read.value.joystick.clone());
             let mut preset = crate::joystick::Settings::default();
@@ -4951,24 +4946,16 @@ mod tests {
             let document = serde_json::json!({ "build": build });
             Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
         };
-        let mut settings = load(serde_json::json!({}));
-        assert!(settings.build.show_detailed_selection);
-        assert!(!settings.build.occlude_selection);
-        assert!(
-            !load(serde_json::json!({"selection_mesh_linkset_limit": 0}))
-                .build
-                .show_detailed_selection
-        );
-        assert!(
-            load(serde_json::json!({"selection_mesh_linkset_limit": 20}))
-                .build
-                .show_detailed_selection
-        );
-        assert!(
-            load(serde_json::json!({"selection_mesh_linkset_limit": 0, "show_detailed_selection": true}))
-                .build
-                .show_detailed_selection
-        );
+        for build in [
+            serde_json::json!({}),
+            serde_json::json!({"selection_mesh_linkset_limit": 0}),
+            serde_json::json!({"selection_mesh_linkset_limit": 20}),
+        ] {
+            let settings = load(build);
+            assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        }
+        let mut settings = Settings::default();
+        assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
         for detailed in [false, true] {
             for occluded in [false, true] {
                 settings.build.show_detailed_selection = detailed;

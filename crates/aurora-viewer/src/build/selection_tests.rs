@@ -1350,26 +1350,26 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     // Build › Options reads and writes the same switches
     let mut options = MenuOptions::of(&settings);
     assert!(!options.group_owned && options.highlight && !options.probe_volumes);
-    assert!(options.hidden_selection && !settings.occlude_selection);
-    options.hidden_selection = false;
+    assert!(!options.hidden_selection && settings.occlude_selection);
+    options.hidden_selection = true;
     options.locked_only = true;
     options.light_radius = true;
     options.probe_volumes = true;
     options.apply(&mut settings);
     assert!(settings.select_locked_only && settings.show_light_radius && settings.show_probe_volumes);
-    assert!(settings.occlude_selection);
+    assert!(!settings.occlude_selection);
     assert_eq!(MenuOptions::of(&settings), options);
     // saved, except the probe volumes (Persist=0)
     let restored: BuildSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
     assert!(restored.select_locked_only && restored.show_light_radius && !restored.select_group_owned);
-    assert!(restored.occlude_selection && !MenuOptions::of(&restored).hidden_selection);
-    options.hidden_selection = true;
+    assert!(!restored.occlude_selection && MenuOptions::of(&restored).hidden_selection);
+    options.hidden_selection = false;
     options.apply(&mut settings);
-    assert!(!settings.occlude_selection);
+    assert!(settings.occlude_selection);
     assert!(!restored.show_probe_volumes);
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
-    assert!(!old.occlude_selection && !old.show_light_radius);
+    assert!(old.occlude_selection && !old.show_light_radius);
 }
 
 #[test]

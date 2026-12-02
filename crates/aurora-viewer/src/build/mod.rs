@@ -1004,7 +1004,7 @@ impl Default for BuildSettings {
             double_click_linked: true,
             show_highlight: true,
             show_detailed_selection: true,
-            occlude_selection: false,
+            occlude_selection: true,
             show_light_radius: false,
             show_probe_volumes: false,
             create_shape: 0,
