@@ -954,7 +954,7 @@ fn build_mode(
     }
     // Aurora's own advanced search and Wardrobe rows run in the list they
     // were asked from: the texture picker's list has neither (nor has the
-    // Legacy Viewer the entries)
+    // Firestorm the entries)
     if st.ui_id != super::picker_menu::PICKER || all {
         extra::similar(&mut c, &organize, inv, id, single, all);
         extra::wardrobe(&mut c, &organize, inv, id, single, all);
