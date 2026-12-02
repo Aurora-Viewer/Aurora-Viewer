@@ -455,8 +455,11 @@ pub(super) fn menu_options(
             *action = BarAction::ShowBugButton(!st.show_bug_report);
         }
         // its own island, no block of a bar: no block settings
-        crate::ui::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-        toolbar.button_edit_option(ui, p, &button, locked);
+        // locked, its settings are gone (human request, 2026-11-29)
+        if !locked {
+            crate::ui::toolbar::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+            toolbar.button_edit_option(ui, p, &button, locked);
+        }
         crate::ui::toolbar::native_context::start_group(ui, p);
         toolbar.interface_edit_menu(ui, p, Some("aurora_menu"));
     });
