@@ -40,7 +40,7 @@ use uuid::Uuid;
 
 /// WearFolderLimit (app_settings/settings.xml): the most items a folder may
 /// hold to become an outfit.
-const WEAR_FOLDER_LIMIT: usize = 125;
+pub(super) const WEAR_FOLDER_LIMIT: usize = 125;
 
 #[derive(Debug)]
 pub enum Paste {
@@ -207,12 +207,6 @@ fn as_outfit(inv: &Inventory, id: Uuid) -> Option<Vec<OutfitLink>> {
     Some(links)
 }
 
-/// can_move_to_my_outfits_as_outfit: whether the folder `id` can become an
-/// outfit, for the moves of `outfit_folders::movable`.
-pub(super) fn makes_outfit(inv: &Inventory, id: Uuid) -> bool {
-    as_outfit(inv, id).is_some()
-}
-
 fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected: &HashSet<Uuid>) -> Result<Mutation, String> {
     if !outfit_folders::container(inv, to) {
         return Err(aurora_i18n::tr!("world-outfit-folders-cannot-move-here").into());
@@ -228,8 +222,15 @@ fn into_container(inv: &Inventory, ids: &[Uuid], to: Uuid, cut: bool, protected:
         if id == to || actions::under(inv, to, id) {
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
-        let group = outfit_folders::group_fits(inv, id);
         let movable = cut && actions::relocatable(inv, id, protected);
+        // A cut group of My Outfits moves on the rule of the moves
+        // (`outfit_folders::movable`); a folder brought in or copied must
+        // have been read, to know what it brings.
+        let group = if movable && outfit_folders::is_group(inv, id) {
+            outfit_folders::group_fits(inv, id)
+        } else {
+            outfit_folders::group_fits_read(inv, id)
+        };
         if movable && (outfit_folder(inv, id) || group) {
             if f.info.parent != to {
                 change.operations.push(Operation::Patch {
