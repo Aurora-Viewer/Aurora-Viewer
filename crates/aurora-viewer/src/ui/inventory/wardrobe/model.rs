@@ -81,7 +81,7 @@ impl Tile {
     }
 }
 
-type GroupsKey = ((u64, Browse, usize), std::rc::Rc<Vec<Group>>);
+type GroupsKey = ((u64, Browse, usize), std::sync::Arc<Vec<Group>>);
 
 /// What a card shows as its picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -340,14 +340,14 @@ impl Model {
 
     /// [`groups`], kept until the tiles, the way of browsing or the known
     /// names change: the rail and the filters ask for it every frame.
-    pub fn groups(&self, browse: Browse, names: &HashMap<Uuid, String>) -> std::rc::Rc<Vec<Group>> {
+    pub fn groups(&self, browse: Browse, names: &HashMap<Uuid, String>) -> std::sync::Arc<Vec<Group>> {
         let key = (self.generation, browse, names.len());
         if let Some((kept, list)) = self.groups.borrow().as_ref()
             && *kept == key
         {
             return list.clone();
         }
-        let list = std::rc::Rc::new(groups(self, browse, names));
+        let list = std::sync::Arc::new(groups(self, browse, names));
         self.groups.replace(Some((key, list.clone())));
         list
     }
