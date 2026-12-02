@@ -3499,7 +3499,9 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         // its bumps over the surface's own facing (the snow lies level-ish)
         // (half as strong as it was: fresh powder is soft, not a crust
         // of sculpted lumps)
-        sn = normalize(up_n + vec3<f32>(tn.xy * 0.35, 0.0));
+        // (over its own facing, deep snow's mounds and edges, not the ground's
+        // under it: lit by the ground's, all its shape was lost)
+        sn = normalize(lit_n + vec3<f32>(tn.xy * 0.35, 0.0));
         // soft rolls over the whole field, about half a metre across, as
         // fresh snow lies (a snowfield, not a flat textured sheet)
         let r0 = snow_pillow(xy);
