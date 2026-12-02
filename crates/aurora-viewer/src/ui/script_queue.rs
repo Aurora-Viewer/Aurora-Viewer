@@ -21,9 +21,13 @@
 //! errors as text that can be selected and copied (Firestorm's list cannot
 //! be copied from), a button to copy the row and one to open the script,
 //! with "Copy report", "Open failed" and "Recompile failed" at the foot.
+//! Its rows hang under their objects, a tree that folds: each object says
+//! how far it is, with its own Recompile (its target in a menu beside it)
+//! and a button that takes it out of the list. An object opens by itself
+//! when one of its scripts fails.
 
 use super::widgets;
-use crate::build::recompile::{Outcome, Recompile, Step, outcome_label};
+use crate::build::recompile::{Listing, Object, Outcome, Recompile, Step, outcome_label};
 use crate::build::script_queue::ScriptQueue;
 use crate::theme::Palette;
 use aurora_net::scripts::CompileTarget;
@@ -32,13 +36,18 @@ use egui::{RichText, Vec2};
 /// What the recompile's buttons ask of the app (copying is done here).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueEvent {
-    /// Open the script of that row, with its errors.
-    Open(usize),
+    /// Open the script of that row (its id), with its errors.
+    Open(u64),
     OpenFailed,
     RetryFailed,
-    /// Every script again, for that target: the queue starts over, its
-    /// objects listed again.
-    Recompile(aurora_net::scripts::CompileTarget),
+    /// Every object again, for that target, its contents listed afresh.
+    Recompile(CompileTarget),
+    /// One object again: for its own target (its failures when it has
+    /// some, else all of it), or all of it for the target picked in its
+    /// menu.
+    RecompileObject(uuid::Uuid, Option<CompileTarget>),
+    /// The object goes from the list (the last one closes the window).
+    RemoveObject(uuid::Uuid),
 }
 
 /// Draw the window; false once it is closed (the queue stops there, like
@@ -69,7 +78,7 @@ pub fn show(
     widgets::Floater::new(&id, queue.kind.title(), pos, size).show(ctx, p, &mut open, |ui| {
         let (mut list, foot) = widgets::above_footer(ui);
         match recompile {
-            Some(r) => rows(&mut list, p, queue, r, &mut events),
+            Some(r) => tree(&mut list, p, r, lua_scripts, &mut events),
             None => {
                 egui::ScrollArea::vertical()
                     .max_height(list.available_height())
@@ -135,7 +144,6 @@ fn recompile_button(
         .data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id))
         .filter(|(beside, _)| *beside == current)
         .map_or(current, |(_, chosen)| chosen);
-    let lua = |t: CompileTarget| matches!(t, CompileTarget::LslLuau | CompileTarget::Luau);
     if !lua_scripts && lua(chosen) {
         chosen = CompileTarget::Mono;
     }
@@ -143,13 +151,7 @@ fn recompile_button(
     let label = if failed_only {
         aurora_i18n::tr!("script-queue-retry-failed").to_string()
     } else {
-        let short = match chosen {
-            CompileTarget::Mono => aurora_i18n::tr!("script-queue-target-mono"),
-            CompileTarget::Lsl2 => aurora_i18n::tr!("script-queue-target-lsl2"),
-            CompileTarget::LslLuau => aurora_i18n::tr!("script-queue-target-lsl-luau"),
-            CompileTarget::Luau => aurora_i18n::tr!("script-queue-target-luau"),
-        };
-        aurora_i18n::tr!("script-queue-recompile-for", target = short.to_string()).to_string()
+        aurora_i18n::tr!("script-queue-recompile-for", target = short_target(chosen)).to_string()
     };
     let open_id = id.with("open");
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
@@ -162,26 +164,51 @@ fn recompile_button(
         });
     }
     let arrow = arrow.on_hover_text(aurora_i18n::tr!("script-queue-recompile-target-hint"));
-    let full = |t: CompileTarget| match t {
-        CompileTarget::Mono => aurora_i18n::tr!("script-target-mono"),
-        CompileTarget::Lsl2 => aurora_i18n::tr!("script-target-lsl2"),
-        CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
-        CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
-    };
-    let still_open = crate::ui::menu::dropdown(&arrow, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-        for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
-            if lua(t) && !lua_scripts {
-                continue;
-            }
-            if crate::ui::menu::check(ui, p, "file-code-filled", full(t), chosen == t, true) {
-                chosen = t;
-            }
-        }
-    });
+    let still_open = target_menu(&arrow, p, chosen, lua_scripts, |t| chosen = t);
     ui.data_mut(|d| {
         d.insert_temp(id, (current, chosen));
         d.insert_temp(open_id, still_open);
     });
+}
+
+/// The targets as a menu under `arrow`, `chosen` ticked; `pick` gets the
+/// one clicked. The Lua targets only where the region runs SLua. True
+/// while the menu is open.
+fn target_menu(arrow: &egui::Response, p: &Palette, chosen: CompileTarget, lua_scripts: bool, mut pick: impl FnMut(CompileTarget)) -> bool {
+    crate::ui::menu::dropdown(arrow, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        for t in [CompileTarget::Mono, CompileTarget::Lsl2, CompileTarget::LslLuau, CompileTarget::Luau] {
+            if lua(t) && !lua_scripts {
+                continue;
+            }
+            if crate::ui::menu::check(ui, p, "file-code-filled", full_target(t), chosen == t, true) {
+                pick(t);
+            }
+        }
+    })
+}
+
+fn lua(t: CompileTarget) -> bool {
+    matches!(t, CompileTarget::LslLuau | CompileTarget::Luau)
+}
+
+/// A target in a word, for a button ("Mono", "Legacy").
+fn short_target(t: CompileTarget) -> String {
+    match t {
+        CompileTarget::Mono => aurora_i18n::tr!("script-queue-target-mono"),
+        CompileTarget::Lsl2 => aurora_i18n::tr!("script-queue-target-lsl2"),
+        CompileTarget::LslLuau => aurora_i18n::tr!("script-queue-target-lsl-luau"),
+        CompileTarget::Luau => aurora_i18n::tr!("script-queue-target-luau"),
+    }
+    .to_string()
+}
+
+fn full_target(t: CompileTarget) -> &'static str {
+    match t {
+        CompileTarget::Mono => aurora_i18n::tr!("script-target-mono"),
+        CompileTarget::Lsl2 => aurora_i18n::tr!("script-target-lsl2"),
+        CompileTarget::LslLuau => aurora_i18n::tr!("script-target-lsl-luau"),
+        CompileTarget::Luau => aurora_i18n::tr!("script-target-luau"),
+    }
 }
 
 /// Forget the chosen target once the window is closed.
@@ -201,8 +228,8 @@ fn window_id(slot: usize) -> String {
     }
 }
 
-/// The recompile's rows: how far it is, then each script and its result.
-fn rows(ui: &mut egui::Ui, p: &Palette, queue: &ScriptQueue, r: &Recompile, events: &mut Vec<QueueEvent>) {
+/// The recompile: how far it is, then its objects, each with its scripts.
+fn tree(ui: &mut egui::Ui, p: &Palette, r: &Recompile, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
     let finished = r.rows.iter().filter(|row| row.outcome.is_some()).count();
     let count = |f: fn(&Outcome) -> bool| r.rows.iter().filter(|row| row.outcome.as_ref().is_some_and(f)).count();
     let summary = aurora_i18n::tr!(
@@ -218,72 +245,167 @@ fn rows(ui: &mut egui::Ui, p: &Palette, queue: &ScriptQueue, r: &Recompile, even
     };
     let width = ui.available_width();
     widgets::progress(ui, p, "script_queue_progress", fraction, width, &summary, None);
-    // the listing's own lines (loading, timeouts) while objects are listed
-    if !queue.done
-        && let Some(line) = queue.lines.last()
-    {
-        ui.label(RichText::new(line).size(12.0).color(p.muted));
-    }
     ui.add_space(4.0);
     egui::ScrollArea::vertical()
         .max_height(ui.available_height())
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for (i, row) in r.rows.iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        let color = match &row.outcome {
-                            Some(Outcome::Compiled { .. }) => p.success,
-                            Some(Outcome::Failed { .. } | Outcome::Error(_)) => p.danger,
-                            Some(Outcome::Skipped(_)) | None => p.muted,
-                        };
-                        let status = match (&row.outcome, r.step_of(i)) {
-                            (None, Step::Waiting) => outcome_label(None, r.target),
-                            (None, Step::Checking) => aurora_i18n::tr!("script-queue-compile-checking").into(),
-                            (None, Step::Loading) => aurora_i18n::tr!("script-queue-compile-loading").into(),
-                            (None, Step::Preprocessing) => aurora_i18n::tr!("script-queue-compile-preprocessing").into(),
-                            (None, Step::Compiling) => aurora_i18n::tr!("script-queue-compile-compiling").into(),
-                            (Some(outcome), _) => outcome_label(Some(outcome), r.target),
-                        };
-                        let name = format!("{} › {}", row.object, row.script);
-                        if ui
-                            .add(egui::Label::new(RichText::new(name).size(12.5).color(p.ink)).sense(egui::Sense::click()))
-                            .on_hover_text(aurora_i18n::tr!("script-queue-open"))
-                            .clicked()
-                        {
-                            events.push(QueueEvent::Open(i));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("script-queue-open"), true) {
-                                events.push(QueueEvent::Open(i));
-                            }
-                            let copy = row.outcome.is_some();
-                            if widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("script-queue-copy"), copy) {
-                                ui.ctx().copy_text(row.text(r.target));
-                            }
-                            ui.label(RichText::new(status).size(12.0).color(color));
-                        });
-                    });
-                    // the compiler's errors and the preprocessor's warnings,
-                    // as text that can be selected and copied
-                    let (errors, warnings): (&[String], &[String]) = match &row.outcome {
-                        Some(Outcome::Failed { errors, warnings }) => (errors, warnings),
-                        Some(Outcome::Compiled { warnings }) => (&[], warnings),
-                        _ => (&[], &[]),
-                    };
-                    for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
-                        for line in lines {
-                            ui.add(
-                                egui::Label::new(RichText::new(line).monospace().size(12.0).color(color))
-                                    .selectable(true)
-                                    .wrap(),
-                            );
-                        }
-                    }
-                });
-                ui.add_space(2.0);
+            for o in &r.objects {
+                ui.push_id(o.id, |ui| object(ui, p, r, o, lua_scripts, events));
             }
         });
+}
+
+/// An object of the tree: its header (name, how far, its buttons), then,
+/// unfolded, its scripts.
+fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
+    let rows: Vec<_> = r.object_rows(o.id).collect();
+    let total = rows.len();
+    let done = rows.iter().filter(|(_, row)| row.outcome.is_some()).count();
+    let compiled = rows
+        .iter()
+        .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Compiled { .. })))
+        .count();
+    let failed = rows
+        .iter()
+        .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Failed { .. } | Outcome::Error(_))))
+        .count();
+    let listing = matches!(o.listing, Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_));
+    let status = match o.listing {
+        Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_) => aurora_i18n::tr!("script-queue-object-listing").to_string(),
+        Listing::Missed => aurora_i18n::tr!("script-queue-object-missed").to_string(),
+        Listing::Listed if total == 0 => aurora_i18n::tr!("script-queue-object-none").to_string(),
+        Listing::Listed => {
+            let mut text = if done < total {
+                aurora_i18n::tr!("script-queue-object-progress", finished = done, total = total).to_string()
+            } else {
+                aurora_i18n::tr!("script-queue-object-compiled", compiled = compiled, total = total).to_string()
+            };
+            if failed > 0 {
+                text.push_str(" · ");
+                text.push_str(&aurora_i18n::tr!("script-queue-object-failed", failed = failed));
+            }
+            text
+        }
+    };
+    let color = if failed > 0 || matches!(o.listing, Listing::Missed) {
+        p.danger
+    } else if total > 0 && compiled == total {
+        p.success
+    } else {
+        p.muted
+    };
+    let id = ui.make_persistent_id("object");
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    // an object opens by itself when one of its scripts fails
+    let seen_id = id.with("failed");
+    let seen = ui.data(|d| d.get_temp::<usize>(seen_id)).unwrap_or(0);
+    if failed > seen {
+        state.set_open(true);
+    }
+    ui.data_mut(|d| d.insert_temp(seen_id, failed));
+    let name = if o.compile == r.target {
+        o.name.clone()
+    } else {
+        format!("{} · {}", o.name, short_target(o.compile))
+    };
+    let header = state.show_header(ui, |ui| {
+        ui.label(RichText::new(name).size(12.5).strong().color(p.ink));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let remove = aurora_i18n::tr!("script-queue-object-remove", object = o.name.clone());
+            if widgets::icon_button(ui, p, "x", &remove, true) {
+                events.push(QueueEvent::RemoveObject(o.id));
+            }
+            let retry = rows.iter().any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable));
+            let open_id = id.with("menu");
+            let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+            let (face, arrow) = widgets::split_action_button(ui, p, "object_recompile", "refresh", "", !listing, open, 22.0);
+            let tip = if retry {
+                aurora_i18n::tr!("script-queue-object-recompile-failed", object = o.name.clone(), target = short_target(o.compile))
+            } else {
+                aurora_i18n::tr!("script-queue-object-recompile", object = o.name.clone(), target = short_target(o.compile))
+            };
+            if face.on_hover_text(tip).clicked() {
+                events.push(QueueEvent::RecompileObject(o.id, None));
+            }
+            let arrow = arrow.on_hover_text(aurora_i18n::tr!("script-queue-object-target-hint", object = o.name.clone()));
+            let mut picked = None;
+            let still_open = target_menu(&arrow, p, o.compile, lua_scripts, |t| picked = Some(t));
+            if let Some(t) = picked
+                && !listing
+            {
+                events.push(QueueEvent::RecompileObject(o.id, Some(t)));
+            }
+            ui.data_mut(|d| d.insert_temp(open_id, still_open && picked.is_none()));
+            ui.label(RichText::new(status).size(12.0).color(color));
+        });
+    });
+    header.body(|ui| {
+        for (i, row) in rows {
+            ui.push_id(row.id, |ui| script_row(ui, p, r, i, row, events));
+        }
+    });
+}
+
+/// A script of an object: its name (a click opens it), its result with
+/// Copy and Open, then its errors and warnings as text to select.
+fn script_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    r: &Recompile,
+    i: usize,
+    row: &crate::build::recompile::Row,
+    events: &mut Vec<QueueEvent>,
+) {
+    ui.horizontal(|ui| {
+        let color = match &row.outcome {
+            Some(Outcome::Compiled { .. }) => p.success,
+            Some(Outcome::Failed { .. } | Outcome::Error(_)) => p.danger,
+            Some(Outcome::Skipped(_)) | None => p.muted,
+        };
+        let status = match (&row.outcome, r.step_of(i)) {
+            (None, Step::Waiting) => outcome_label(None, row.compile),
+            (None, Step::Checking) => aurora_i18n::tr!("script-queue-compile-checking").into(),
+            (None, Step::Loading) => aurora_i18n::tr!("script-queue-compile-loading").into(),
+            (None, Step::Preprocessing) => aurora_i18n::tr!("script-queue-compile-preprocessing").into(),
+            (None, Step::Compiling) => aurora_i18n::tr!("script-queue-compile-compiling").into(),
+            (Some(outcome), _) => outcome_label(Some(outcome), row.compile),
+        };
+        if ui
+            .add(egui::Label::new(RichText::new(&row.script).size(12.5).color(p.ink)).sense(egui::Sense::click()))
+            .on_hover_text(aurora_i18n::tr!("script-queue-open"))
+            .clicked()
+        {
+            events.push(QueueEvent::Open(row.id));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("script-queue-open"), true) {
+                events.push(QueueEvent::Open(row.id));
+            }
+            let copy = row.outcome.is_some();
+            if widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("script-queue-copy"), copy) {
+                ui.ctx().copy_text(row.text());
+            }
+            ui.label(RichText::new(status).size(12.0).color(color));
+        });
+    });
+    // the compiler's errors and the preprocessor's warnings, as text that
+    // can be selected and copied
+    let (errors, warnings): (&[String], &[String]) = match &row.outcome {
+        Some(Outcome::Failed { errors, warnings }) => (errors, warnings),
+        Some(Outcome::Compiled { warnings }) => (&[], warnings),
+        _ => (&[], &[]),
+    };
+    for (lines, color) in [(errors, p.danger), (warnings, p.amber)] {
+        for line in lines {
+            ui.add(
+                egui::Label::new(RichText::new(line).monospace().size(12.0).color(color))
+                    .selectable(true)
+                    .wrap(),
+            );
+        }
+    }
+    ui.add_space(2.0);
 }
 
 #[cfg(test)]
@@ -305,6 +427,79 @@ mod tests {
             },
             |queue, ctx, p| {
                 show(ctx, p, 0, queue, None, false);
+            },
+        );
+    }
+
+    /// A recompile of three objects: one listed with a failure (opened by
+    /// itself), one for another target, one still listing.
+    fn recompile() -> (ScriptQueue, Recompile) {
+        use crate::build::recompile::{Candidate, Redo};
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+        let mut r = Recompile::new(CompileTarget::Mono, Default::default(), Uuid::from_u128(7), "Pip".into());
+        let objects = [(100, "Door", CompileTarget::Mono, 3), (200, "Lamp", CompileTarget::Lsl2, 2), (300, "Bell", CompileTarget::Mono, 0)];
+        for (n, name, compile, scripts) in objects {
+            let id = Uuid::from_u128(n);
+            r.queue_object(id, name.into(), compile, Redo::All);
+            if scripts == 0 {
+                continue;
+            }
+            let list = (0..scripts)
+                .map(|s| Candidate {
+                    target: ScriptTarget {
+                        object: id,
+                        item: Uuid::from_u128(n + s + 1),
+                    },
+                    object: name.into(),
+                    name: format!("script {s}.lsl"),
+                    flags: 0,
+                    can_edit: true,
+                    experiences: false,
+                })
+                .collect();
+            r.listed(id, list);
+        }
+        r.poll(std::time::Instant::now(), |_| None);
+        r.rows[0].outcome = Some(Outcome::Compiled { warnings: vec![] });
+        r.rows[1].outcome = Some(Outcome::Failed {
+            errors: vec!["(12, 4) : ERROR : Syntax error".into()],
+            warnings: vec![],
+        });
+        let queue = ScriptQueue::new(QueueKind::Compile(CompileTarget::Mono), Vec::new());
+        (queue, r)
+    }
+
+    #[test]
+    fn the_recompile_tree_keeps_its_size() {
+        crate::ui::widgets::steady_tests::assert_window_steady(
+            "script_queue",
+            &[Vec2::new(540.0, 460.0), Vec2::new(300.0, 260.0)],
+            aurora_i18n::tr!("common-close"),
+            recompile,
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+        );
+    }
+
+    #[test]
+    fn an_object_with_a_failure_opens_and_one_for_another_target_says_it() {
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            "script_queue",
+            &[Vec2::new(540.0, 460.0)],
+            &[(1.0, 1.0)],
+            recompile,
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+            |_, _, case, _, texts| {
+                let drawn = |text: &str| texts.iter().filter(|t| t.source == text).count();
+                assert_eq!(drawn("(12, 4) : ERROR : Syntax error"), 1, "{case}: the door opened by itself");
+                assert_eq!(drawn("script 0.lsl"), 1, "{case}: the lamp stays folded");
+                assert_eq!(drawn("Lamp · Legacy"), 1, "{case}: the lamp's own target");
+                assert_eq!(drawn("Door"), 1, "{case}: the window's target is not repeated");
+                assert_eq!(drawn(aurora_i18n::tr!("script-queue-object-listing")), 1, "{case}: the bell is listing");
             },
         );
     }

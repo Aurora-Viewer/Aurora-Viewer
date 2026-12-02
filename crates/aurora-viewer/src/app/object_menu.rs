@@ -50,7 +50,9 @@ pub(super) struct ObjectMenu {
     /// The question asked before an action, and its "ignore" box.
     confirm: Option<(Confirm, bool)>,
     /// The script actions under way, each in its own window (Firestorm
-    /// opens a queue floater per action, with an id of its own).
+    /// opens a queue floater per action, with an id of its own); but one
+    /// window for recompiles, which takes every object recompiled while it
+    /// is open as a node of its tree.
     pub(super) queues: Vec<QueueWindow>,
     /// Scripts of a recompile to open once their object is listed again.
     pub(super) opening: Vec<super::recompile::Opening>,
@@ -557,6 +559,14 @@ impl App {
             }
             Confirm::Drop(key) => self.drop_attachment(key),
             Confirm::Scripts(kind, objects) => {
+                if let QueueKind::Compile(target) = kind
+                    && let Some(slot) = self.object_menu.queues.iter().find(|w| w.recompile.is_some()).map(|w| w.slot)
+                {
+                    for (id, name) in objects {
+                        self.recompile_queue(slot, id, name, target, crate::build::recompile::Redo::All);
+                    }
+                    return;
+                }
                 let slot = (0..)
                     .find(|n| !self.object_menu.queues.iter().any(|w| w.slot == *n))
                     .unwrap_or_default();
@@ -568,37 +578,24 @@ impl App {
 
     fn queue_window(&self, slot: usize, kind: QueueKind, objects: Vec<(Uuid, String)>) -> QueueWindow {
         let recompile = match kind {
-            QueueKind::Compile(target) => Some(crate::build::recompile::Recompile::new(
-                target,
-                self.settings.script_editor.clone(),
-                self.world.agent_id,
-                self.world.social.name_of(&self.world.agent_id),
-            )),
+            QueueKind::Compile(target) => {
+                let mut r = crate::build::recompile::Recompile::new(
+                    target,
+                    self.settings.script_editor.clone(),
+                    self.world.agent_id,
+                    self.world.social.name_of(&self.world.agent_id),
+                );
+                for (id, name) in &objects {
+                    r.queue_object(*id, name.clone(), target, crate::build::recompile::Redo::All);
+                }
+                Some(r)
+            }
             _ => None,
         };
         QueueWindow {
             slot,
             queue: ScriptQueue::new(kind, objects),
             recompile,
-        }
-    }
-
-    /// A recompile's window starts over for the objects it was started
-    /// for, every script for `target` (its Recompile button).
-    pub(super) fn queue_restart(&mut self, slot: usize, target: aurora_net::scripts::CompileTarget) {
-        let Some(objects) = self
-            .object_menu
-            .queues
-            .iter()
-            .find(|w| w.slot == slot)
-            .map(|w| w.queue.started_for.clone())
-        else {
-            return;
-        };
-        self.object_menu.opening.retain(|o| o.slot != slot);
-        let window = self.queue_window(slot, QueueKind::Compile(target), objects);
-        if let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) {
-            *w = window;
         }
     }
 
@@ -803,7 +800,8 @@ impl App {
             let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { continue };
             w.queue.step(&mut self.build, &self.world, Instant::now());
             let found = std::mem::take(&mut w.queue.found);
-            self.recompile_step(slot, found);
+            let missed = std::mem::take(&mut w.queue.missed);
+            self.recompile_step(slot, found, missed);
             let Some(w) = self.object_menu.queues.iter().find(|w| w.slot == slot) else { continue };
             let (open, events) = ui::script_queue::show(ctx, p, slot, &w.queue, w.recompile.as_ref(), lua);
             if !open {
@@ -814,6 +812,17 @@ impl App {
                 continue;
             }
             self.recompile_events(slot, events);
+            // the last object taken out closes the window
+            if self
+                .object_menu
+                .queues
+                .iter()
+                .any(|w| w.slot == slot && w.recompile.as_ref().is_some_and(|r| r.objects.is_empty()))
+            {
+                ui::script_queue::forget_target(ctx, slot);
+                self.object_menu.queues.retain(|w| w.slot != slot);
+                self.object_menu.opening.retain(|o| o.slot != slot);
+            }
         }
         self.recompile_opening();
         self.flush_build();

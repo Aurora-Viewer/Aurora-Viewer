@@ -43,7 +43,13 @@
 //!   saving it without one, which would drop its experience;
 //! - each script is one row with its own result (`Row`), its errors kept as
 //!   text that can be copied and its script opened from there (the window,
-//!   `ui::script_queue`), where Firestorm only appends lines to a list.
+//!   `ui::script_queue`), where Firestorm only appends lines to a list;
+//! - one recompile holds every object recompiled since its window opened,
+//!   as a tree (`Object`), where Firestorm opens a floater per action: an
+//!   object is added, recompiled again (all of it, or its failures) for a
+//!   target of its own, or taken out, while the others go on. Every run of
+//!   an object lists its contents afresh, as a save gives a script another
+//!   item id.
 
 use crate::ui::scripts::preprocessor::{self, Environment, Include, Job};
 use crate::ui::scripts::settings::ScriptSettings;
@@ -115,6 +121,11 @@ pub enum Step {
 /// One script of the queue and its result.
 #[derive(Debug, Clone)]
 pub struct Row {
+    /// Stays the row's while rows of other objects come and go (the
+    /// window's buttons and a script waiting to open name it).
+    pub id: u64,
+    /// What it is compiled for: its object's target.
+    pub compile: CompileTarget,
     pub target: ScriptTarget,
     pub object: String,
     pub script: String,
@@ -130,12 +141,12 @@ pub struct Row {
 impl Row {
     /// The row as plain text, for the clipboard: the script, then its
     /// result, then each error or warning on a line of its own.
-    pub fn text(&self, target: CompileTarget) -> String {
+    pub fn text(&self) -> String {
         let mut out = format!(
             "{} › {}: {}",
             self.object,
             self.script,
-            outcome_label(self.outcome.as_ref(), target)
+            outcome_label(self.outcome.as_ref(), self.compile)
         );
         if let Some(Outcome::Compiled { warnings } | Outcome::Failed { warnings, .. }) = &self.outcome {
             if let Some(Outcome::Failed { errors, .. }) = &self.outcome {
@@ -221,10 +232,52 @@ struct PendingInclude {
     reply: mpsc::Sender<Result<Include, String>>,
 }
 
+/// What an object's next listing does to its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redo {
+    /// Its scripts as listed now, every one of them compiled.
+    All,
+    /// Only the scripts that failed, found again in the listing.
+    Failed,
+}
+
+/// Where an object's listing stands.
+#[derive(Debug, Clone)]
+pub enum Listing {
+    /// Its contents are asked for.
+    Asked(Redo),
+    /// Listed, waiting for its turn at the next poll.
+    Ready(Redo, Vec<Candidate>),
+    /// Listed while one of its scripts was under way, whose save may give
+    /// that script another item id after the listing: listed once more
+    /// when it ends.
+    Stale(Redo),
+    Listed,
+    /// Its contents did not come in time, or it is gone.
+    Missed,
+}
+
+/// An object of the recompile: a node of the window's tree.
+#[derive(Debug, Clone)]
+pub struct Object {
+    pub id: Uuid,
+    pub name: String,
+    /// The target of its last run (the window's own, or the one picked in
+    /// the right-click menu or in the object's own menu).
+    pub compile: CompileTarget,
+    pub listing: Listing,
+}
+
 /// The scripts of a recompile and the one being worked on.
 pub struct Recompile {
+    /// The window's target: Recompile at its foot runs every object for it.
     pub target: CompileTarget,
     pub rows: Vec<Row>,
+    /// The objects, in the order they came.
+    pub objects: Vec<Object>,
+    /// Objects to list again (`Listing::Stale`), taken by the app.
+    pub relist: Vec<(Uuid, String)>,
+    next_id: u64,
     settings: ScriptSettings,
     environment: Environment,
     current: Option<Current>,
@@ -239,6 +292,9 @@ impl Recompile {
         Recompile {
             target,
             rows: Vec::new(),
+            objects: Vec::new(),
+            relist: Vec::new(),
+            next_id: 0,
             settings,
             environment: Environment { agent, agent_name },
             current: None,
@@ -248,23 +304,157 @@ impl Recompile {
         }
     }
 
-    /// The scripts of one more object, in the order of its contents.
-    pub fn add(&mut self, scripts: impl IntoIterator<Item = Candidate>) {
-        self.rows.extend(scripts.into_iter().map(|c| Row {
-            target: c.target,
-            object: c.object,
-            script: c.name,
-            preprocessed: false,
-            outcome: None,
-            flags: c.flags,
-            can_edit: c.can_edit,
-            experiences: c.experiences,
-        }));
+    /// Scripts for `compile`, in the order of their object's contents.
+    fn add(&mut self, compile: CompileTarget, scripts: impl IntoIterator<Item = Candidate>) {
+        for c in scripts {
+            self.next_id += 1;
+            self.rows.push(Row {
+                id: self.next_id,
+                compile,
+                target: c.target,
+                object: c.object,
+                script: c.name,
+                preprocessed: false,
+                outcome: None,
+                flags: c.flags,
+                can_edit: c.can_edit,
+                experiences: c.experiences,
+            });
+        }
     }
 
-    /// Every script has a result.
+    /// An object is (again) to be recompiled for `compile`: it waits for
+    /// its contents, listed afresh ([`Recompile::listed`]). A new object
+    /// goes at the end of the tree; one already there keeps its place.
+    pub fn queue_object(&mut self, id: Uuid, name: String, compile: CompileTarget, redo: Redo) {
+        match self.objects.iter_mut().find(|o| o.id == id) {
+            Some(o) => {
+                o.name = name;
+                o.compile = compile;
+                o.listing = Listing::Asked(redo);
+            }
+            None => self.objects.push(Object {
+                id,
+                name,
+                compile,
+                listing: Listing::Asked(redo),
+            }),
+        }
+    }
+
+    /// An object's contents as listed now: its rows follow at the next
+    /// poll. Listed while one of its scripts is under way, it is listed
+    /// once more when that script ends.
+    pub fn listed(&mut self, id: Uuid, scripts: Vec<Candidate>) {
+        let busy = self.busy(id);
+        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id)
+            && let Listing::Asked(redo) = o.listing
+        {
+            o.listing = if busy { Listing::Stale(redo) } else { Listing::Ready(redo, scripts) };
+        }
+    }
+
+    /// An object's contents did not come (or it is gone): its rows stay
+    /// as they were.
+    pub fn missed(&mut self, id: Uuid) {
+        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id)
+            && matches!(o.listing, Listing::Asked(_))
+        {
+            o.listing = Listing::Missed;
+        }
+    }
+
+    /// An object taken out of the tree with its rows. A script of it under
+    /// way is let go: a save already sent is done all the same, and its
+    /// answer is no longer the queue's.
+    pub fn remove_object(&mut self, id: Uuid) {
+        self.drop_rows(id);
+        self.objects.retain(|o| o.id != id);
+    }
+
+    /// One of the object's scripts is under way.
+    pub fn busy(&self, id: Uuid) -> bool {
+        self.current.as_ref().is_some_and(|c| self.rows[c.row].target.object == id)
+    }
+
+    /// The rows of an object, with their places.
+    pub fn object_rows(&self, id: Uuid) -> impl Iterator<Item = (usize, &Row)> {
+        self.rows.iter().enumerate().filter(move |(_, r)| r.target.object == id)
+    }
+
+    /// The row of that id.
+    pub fn row(&self, id: u64) -> Option<&Row> {
+        self.rows.iter().find(|r| r.id == id)
+    }
+
+    pub fn row_mut(&mut self, id: u64) -> Option<&mut Row> {
+        self.rows.iter_mut().find(|r| r.id == id)
+    }
+
+    /// The rows of an object go, the places of the others kept in step.
+    fn drop_rows(&mut self, object: Uuid) {
+        if self.busy(object) {
+            self.current = None;
+            self.includes.clear();
+        }
+        let mut kept = 0;
+        let places: Vec<Option<usize>> = self
+            .rows
+            .iter()
+            .map(|r| {
+                (r.target.object != object).then(|| {
+                    kept += 1;
+                    kept - 1
+                })
+            })
+            .collect();
+        self.rows.retain(|r| r.target.object != object);
+        if let Some(c) = self.current.as_mut() {
+            c.row = places[c.row].expect("the current row is kept");
+        }
+        self.warnings = std::mem::take(&mut self.warnings)
+            .into_iter()
+            .filter_map(|(row, w)| places[row].map(|n| (n, w)))
+            .collect();
+    }
+
+    /// The listing of an object takes effect: its rows as listed (`All`),
+    /// or its failures found again and run once more (`Failed`; a script
+    /// gone since says so).
+    fn apply(&mut self, at: usize, redo: Redo, scripts: Vec<Candidate>) {
+        let (id, compile) = (self.objects[at].id, self.objects[at].compile);
+        match redo {
+            Redo::All => {
+                self.drop_rows(id);
+                self.add(compile, scripts);
+            }
+            Redo::Failed => {
+                for row in self.rows.iter_mut().filter(|r| r.target.object == id) {
+                    if !row.outcome.as_ref().is_some_and(Outcome::retryable) {
+                        continue;
+                    }
+                    let found = find_again(row.target.item, &row.script, scripts.iter().map(|c| (c.target.item, c.name.as_str())));
+                    let Some(c) = found.and_then(|item| scripts.iter().find(|c| c.target.item == item)) else {
+                        row.outcome = Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into()));
+                        continue;
+                    };
+                    row.target = c.target;
+                    row.flags = c.flags;
+                    row.can_edit = c.can_edit;
+                    row.experiences = c.experiences;
+                    row.compile = compile;
+                    row.preprocessed = false;
+                    row.outcome = None;
+                }
+            }
+        }
+    }
+
+    /// Every object is listed and every script has a result.
     pub fn finished(&self) -> bool {
-        self.current.is_none() && self.rows.iter().all(|r| r.outcome.is_some())
+        self.current.is_none()
+            && self.rows.iter().all(|r| r.outcome.is_some())
+            && self.objects.iter().all(|o| matches!(o.listing, Listing::Listed | Listing::Missed))
     }
 
     /// Where the script of `row` stands.
@@ -290,20 +480,24 @@ impl Recompile {
             })
     }
 
-    /// The failed scripts go through again (the sources fixed since).
-    pub fn retry_failed(&mut self) {
-        for row in &mut self.rows {
-            if row.outcome.as_ref().is_some_and(Outcome::retryable) {
-                row.outcome = None;
-                row.preprocessed = false;
-            }
-        }
-    }
-
     /// One frame: the next script is started, the current one moves on when
     /// its answer is there, and what to send is returned. `running` reads a
     /// script's running state from the replies (None until it came).
     pub fn poll(&mut self, now: Instant, running: impl Fn(ScriptTarget) -> Option<bool>) -> Vec<Need> {
+        for at in 0..self.objects.len() {
+            if let Listing::Stale(redo) = self.objects[at].listing
+                && !self.busy(self.objects[at].id)
+            {
+                self.objects[at].listing = Listing::Asked(redo);
+                self.relist.push((self.objects[at].id, self.objects[at].name.clone()));
+            }
+            if matches!(self.objects[at].listing, Listing::Ready(..)) && !self.busy(self.objects[at].id) {
+                let Listing::Ready(redo, scripts) = std::mem::replace(&mut self.objects[at].listing, Listing::Listed) else {
+                    unreachable!()
+                };
+                self.apply(at, redo, scripts);
+            }
+        }
         loop {
             let Some(current) = self.current.as_mut() else {
                 let Some(row) = self.rows.iter().position(|r| r.outcome.is_none()) else {
@@ -356,7 +550,7 @@ impl Recompile {
                         Ok(Ok(output)) => {
                             let request = Uuid::new_v4();
                             let options = ScriptOptions {
-                                compile: self.target,
+                                compile: self.rows[current.row].compile,
                                 running: current.running,
                                 experience: current.experience,
                             };
@@ -399,7 +593,7 @@ impl Recompile {
             self.rows[row].outcome = Some(Outcome::Skipped(Skip::Permissions));
             return;
         }
-        if !compatible(self.target, r.flags) {
+        if !compatible(r.compile, r.flags) {
             self.rows[row].outcome = Some(Outcome::Skipped(Skip::Language));
             return;
         }
@@ -478,7 +672,7 @@ impl Recompile {
         };
         let row = &mut self.rows[current.row];
         current.since = now;
-        if preprocesses(&self.settings, self.target, row.flags) {
+        if preprocesses(&self.settings, row.compile, row.flags) {
             row.preprocessed = true;
             current.stage = Stage::Processing(preprocessor::start(
                 preprocessor::decode(&source),
@@ -494,7 +688,7 @@ impl Recompile {
                 request,
                 target: row.target,
                 options: ScriptOptions {
-                    compile: self.target,
+                    compile: row.compile,
                     running: current.running,
                     experience: current.experience,
                 },
@@ -527,7 +721,7 @@ impl Recompile {
     pub fn report(&self) -> String {
         let mut out = String::new();
         for row in &self.rows {
-            out.push_str(&row.text(self.target));
+            out.push_str(&row.text());
             out.push('\n');
         }
         out
@@ -656,7 +850,7 @@ mod tests {
     #[test]
     fn scripts_without_rights_or_of_the_other_language_are_skipped_without_a_request() {
         let mut q = queue(CompileTarget::Mono, false);
-        q.add([script(1, 0, false, false), script(2, SLUA, true, false)]);
+        q.add(q.target, [script(1, 0, false, false), script(2, SLUA, true, false)]);
         assert!(q.poll(Instant::now(), |_| None).is_empty());
         assert!(q.finished());
         assert_eq!(q.rows[0].outcome, Some(Outcome::Skipped(Skip::Permissions)));
@@ -670,7 +864,7 @@ mod tests {
     fn a_script_is_saved_again_as_it_is_and_keeps_its_running_state() {
         let now = Instant::now();
         let mut q = queue(CompileTarget::Lsl2, false);
-        q.add([script(1, 0, true, false)]);
+        q.add(q.target, [script(1, 0, true, false)]);
         let target = q.rows[0].target;
         assert_eq!(q.poll(now, |_| None), vec![Need::AskRunning(target)]);
         // nothing more until the running state is known
@@ -708,7 +902,7 @@ mod tests {
     fn a_failure_keeps_its_errors_for_the_clipboard_and_can_run_again() {
         let now = Instant::now();
         let mut q = queue(CompileTarget::Mono, false);
-        q.add([script(1, 0, true, false), script(2, 0, true, false)]);
+        q.add(q.target, [script(1, 0, true, false), script(2, 0, true, false)]);
         for compiled in [false, true] {
             next(&mut q, now);
             let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
@@ -729,10 +923,119 @@ mod tests {
         let report = q.report();
         assert!(report.contains("Door › Script 1: "));
         assert!(report.contains("\n    (3, 4) : ERROR : Syntax error\n"));
-        // only the failure goes through again
-        q.retry_failed();
+        // only the failure goes through again, found in a fresh listing
+        // under the item id its save gave it
+        let door = Uuid::from_u128(100);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::Failed);
+        assert!(!q.finished(), "the object is listed first");
+        let mut moved = script(1, 0, true, false);
+        moved.target.item = Uuid::from_u128(11);
+        q.listed(door, vec![moved, script(2, 0, true, false)]);
+        let needs = next(&mut q, now);
         assert!(q.rows[0].outcome.is_none() && q.rows[1].outcome.is_some());
-        assert_eq!(next(&mut q, now), vec![Need::AskRunning(q.rows[0].target)]);
+        assert_eq!(q.rows[0].target.item, Uuid::from_u128(11));
+        assert_eq!(needs, vec![Need::AskRunning(q.rows[0].target)]);
+    }
+
+    /// Runs the script under way to a save, compiled.
+    fn compile_current(q: &mut Recompile, now: Instant) -> ScriptOptions {
+        let [Need::Load { request, .. }] = next(q, now)[..] else {
+            panic!()
+        };
+        q.loaded(request, Ok("x".into()), now);
+        let [Need::Save { request, options, .. }] = next(q, now)[..] else {
+            panic!()
+        };
+        q.saved(request, &saved(true, &[]));
+        options
+    }
+
+    fn object(n: u128, scripts: &[u128]) -> (Uuid, Vec<Candidate>) {
+        let id = Uuid::from_u128(n);
+        let list = scripts
+            .iter()
+            .map(|s| Candidate {
+                target: ScriptTarget {
+                    object: id,
+                    item: Uuid::from_u128(*s),
+                },
+                object: format!("Object {n}"),
+                ..script(*s, 0, true, false)
+            })
+            .collect();
+        (id, list)
+    }
+
+    #[test]
+    fn each_object_compiles_for_its_own_target_and_can_be_taken_out() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, door_scripts) = object(100, &[1, 2]);
+        let (lamp, lamp_scripts) = object(200, &[3]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.queue_object(lamp, "Lamp".into(), CompileTarget::Lsl2, Redo::All);
+        q.listed(door, door_scripts);
+        q.listed(lamp, lamp_scripts);
+        // the door's first script, then the door goes while its second is
+        // under way: the lamp's row keeps going, in its new place
+        next(&mut q, now);
+        assert_eq!(compile_current(&mut q, now).compile, CompileTarget::Mono);
+        assert_eq!(next(&mut q, now), vec![Need::AskRunning(q.rows[1].target)]);
+        assert!(q.busy(door));
+        q.remove_object(door);
+        assert!(!q.busy(door) && q.objects.len() == 1);
+        assert_eq!(q.rows.len(), 1);
+        next(&mut q, now);
+        assert_eq!(compile_current(&mut q, now).compile, CompileTarget::Lsl2, "the lamp's own target");
+        assert!(q.finished());
+    }
+
+    #[test]
+    fn an_object_listed_again_while_its_script_is_under_way_waits_for_it() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts.clone());
+        next(&mut q, now);
+        let first = q.rows[0].id;
+        // listed again for Legacy, with a script added since
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        let (_, again) = object(100, &[1, 2, 4]);
+        q.listed(door, again.clone());
+        assert!(matches!(q.objects[0].listing, Listing::Stale(Redo::All)));
+        assert_eq!(compile_current(&mut q, now).compile, CompileTarget::Mono, "the run under way ends as it began");
+        assert_eq!(q.rows.len(), 2, "the listing may be from before that save");
+        q.poll(now, |_| None);
+        assert_eq!(q.relist, vec![(door, "Door".to_string())], "so it is listed once more");
+        assert_eq!(q.rows.len(), 2);
+        q.relist.clear();
+        q.listed(door, again);
+        q.poll(now, |_| None);
+        assert_eq!(q.rows.len(), 3, "then the fresh listing replaces the rows");
+        assert!(q.rows.iter().all(|r| r.compile == CompileTarget::Lsl2 && r.id != first));
+        compile_current(&mut q, now);
+        for _ in 0..2 {
+            next(&mut q, now);
+            compile_current(&mut q, now);
+        }
+        assert!(q.finished());
+        // a failure whose script is gone from the listing says so
+        q.rows[0].outcome = Some(Outcome::Error("x".into()));
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::Failed);
+        q.listed(door, vec![]);
+        q.poll(now, |_| None);
+        assert_eq!(q.rows[0].outcome, Some(Outcome::Error(aurora_i18n::tr!("script-queue-script-gone").into())));
+    }
+
+    #[test]
+    fn an_object_whose_contents_do_not_come_keeps_its_rows() {
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, _) = object(100, &[]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        assert!(!q.finished());
+        q.missed(door);
+        assert!(q.finished() && matches!(q.objects[0].listing, Listing::Missed));
     }
 
     #[test]
@@ -759,7 +1062,7 @@ mod tests {
             (with(true), None),
         ] {
             let mut q = queue(CompileTarget::Mono, false);
-            q.add([script(1, 0, true, true)]);
+            q.add(q.target, [script(1, 0, true, true)]);
             next(&mut q, now);
             let [Need::Experiences { request, .. }] = next(&mut q, now)[..] else {
                 panic!()
@@ -784,7 +1087,7 @@ mod tests {
     fn with_the_preprocessor_includes_are_read_again_from_the_original_source() {
         let now = Instant::now();
         let mut q = queue(CompileTarget::Mono, true);
-        q.add([script(1, 0, true, false)]);
+        q.add(q.target, [script(1, 0, true, false)]);
         next(&mut q, now);
         let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
             panic!()
@@ -814,7 +1117,7 @@ mod tests {
     fn a_step_without_an_answer_times_out() {
         let now = Instant::now();
         let mut q = queue(CompileTarget::Mono, false);
-        q.add([script(1, 0, true, false)]);
+        q.add(q.target, [script(1, 0, true, false)]);
         q.poll(now, |_| None);
         q.poll(now + STEP_TIMEOUT + Duration::from_secs(1), |_| None);
         assert!(matches!(q.rows[0].outcome, Some(Outcome::Error(_))));

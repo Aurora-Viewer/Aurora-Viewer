@@ -126,9 +126,9 @@ pub struct ScriptQueue {
     /// A recompile's scripts as their objects are listed: the object, its
     /// name and its scripts (item and name), taken by the app.
     pub found: Vec<(Uuid, String, Vec<(Uuid, String)>)>,
-    /// The objects it was started for, to start it again (a recompile's
-    /// Recompile button).
-    pub started_for: Vec<(Uuid, String)>,
+    /// A recompile's objects whose contents did not come in time, or that
+    /// are gone, taken by the app.
+    pub missed: Vec<Uuid>,
     objects: VecDeque<(Uuid, String)>,
     /// The object whose inventory is awaited, and since when.
     current: Option<(Uuid, String, Instant)>,
@@ -143,9 +143,27 @@ impl ScriptQueue {
             lines: vec![line],
             done: false,
             found: Vec::new(),
-            started_for: objects.clone(),
+            missed: Vec::new(),
             objects: objects.into(),
             current: None,
+        }
+    }
+
+    /// One more object for a recompile's window, listed afresh; nothing
+    /// when it is already waiting for its listing.
+    pub fn add(&mut self, id: Uuid, name: String) {
+        let waiting = self.current.as_ref().is_some_and(|(c, ..)| *c == id) || self.objects.iter().any(|(o, _)| *o == id);
+        if !waiting {
+            self.objects.push_back((id, name));
+            self.done = false;
+        }
+    }
+
+    /// An object taken out of a recompile's window: not listed any more.
+    pub fn remove(&mut self, id: Uuid) {
+        self.objects.retain(|(o, _)| *o != id);
+        if self.current.as_ref().is_some_and(|(c, ..)| *c == id) {
+            self.current = None;
         }
     }
 
@@ -165,6 +183,7 @@ impl ScriptQueue {
                 };
                 // an object gone since is skipped without a line
                 let Some(idx) = world.objects.index_of_uuid(&id) else {
+                    self.missed.push(id);
                     continue;
                 };
                 // a recompile lists the contents afresh: its saves give the
@@ -176,6 +195,7 @@ impl ScriptQueue {
                 continue;
             };
             let Some(idx) = world.objects.index_of_uuid(&id) else {
+                self.missed.push(id);
                 self.current = None;
                 continue;
             };
@@ -187,6 +207,7 @@ impl ScriptQueue {
             if !listed {
                 if now.duration_since(since) > FETCH_TIMEOUT {
                     self.lines.push(aurora_i18n::tr!("script-queue-timeout", object = name));
+                    self.missed.push(id);
                     self.current = None;
                     continue;
                 }

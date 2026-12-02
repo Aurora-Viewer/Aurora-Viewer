@@ -4852,13 +4852,14 @@ pub fn split_action_button(
     const ICON: f32 = 15.0;
     const GAP: f32 = 7.0;
     const CHEVRON: f32 = 13.0;
-    const ARROW: f32 = 26.0;
+    let arrow_w = if label.is_empty() { 20.0 } else { 26.0 };
     let ink = if enabled { p.ink } else { p.muted_dim };
     let font = egui::FontId::proportional(12.5);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
-    let content = ICON + GAP + galley.size().x;
-    let face_w = content + 22.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(face_w + ARROW, height), Sense::hover());
+    // an empty label draws the icon alone, for a narrow button in a row
+    let content = if label.is_empty() { ICON } else { ICON + GAP + galley.size().x };
+    let face_w = content + if label.is_empty() { 14.0 } else { 22.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(face_w + arrow_w, height), Sense::hover());
     let face_rect = egui::Rect::from_min_size(rect.min, Vec2::new(face_w, height));
     let arrow_rect = egui::Rect::from_min_max(egui::pos2(face_rect.max.x, rect.min.y), rect.max);
     let face_sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -4890,8 +4891,10 @@ pub fn split_action_button(
         let r = egui::Rect::from_center_size(egui::pos2(left + ICON / 2.0, rect.center().y), Vec2::splat(ICON));
         ui.painter().image(texture.id(), r, uv, ink);
     }
-    let text = row_text_origin(ui.painter(), &galley, left + ICON + GAP, rect.center().y);
-    ui.painter().galley(text, galley, ink);
+    if !label.is_empty() {
+        let text = row_text_origin(ui.painter(), &galley, left + ICON + GAP, rect.center().y);
+        ui.painter().galley(text, galley, ink);
+    }
     if let Some(texture) = super::icons::global("chevron-down") {
         let r = egui::Rect::from_center_size(arrow_rect.center(), Vec2::splat(CHEVRON));
         ui.painter().image(texture.id(), r, uv, p.ink);

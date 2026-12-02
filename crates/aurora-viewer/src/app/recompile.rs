@@ -16,12 +16,13 @@
 //! checked again when it is sent; and the answers to its own requests,
 //! taken before the editors see them. The window's buttons open a script
 //! (with its compile errors, so that a click goes to the line) or run the
-//! failures again. Several recompiles run at once, one per window
-//! (`slot`), as Firestorm opens a queue floater per action; an answer goes
-//! to the recompile whose request it is.
+//! failures again. One window holds every recompile, its objects a tree:
+//! the right-click menu adds an object to it, an object's own buttons run
+//! it again or take it out, and every run of an object lists its contents
+//! afresh. The window is found by its `slot`, as each queue has one.
 
 use super::*;
-use crate::build::recompile::{Candidate, Need, Outcome, Recompile};
+use crate::build::recompile::{Candidate, Need, Outcome, Recompile, Redo};
 use crate::ui::script_queue::QueueEvent;
 use aurora_net::build::BuildCmd;
 use aurora_net::scripts::{ScriptSaved, ScriptTarget};
@@ -39,9 +40,17 @@ impl App {
     /// One frame of the recompile: the scripts listed since the last one
     /// join it, then what it asks for is sent. The recompile stays in its
     /// place while sending: the demo answers a command at once.
-    pub(super) fn recompile_step(&mut self, slot: usize, found: Vec<(Uuid, String, Vec<(Uuid, String)>)>) {
-        if self.recompile_ref(slot).is_none() {
-            return;
+    pub(super) fn recompile_step(&mut self, slot: usize, found: Vec<(Uuid, String, Vec<(Uuid, String)>)>, missed: Vec<Uuid>) {
+        let Some(r) = self.recompile_mut(slot) else { return };
+        for id in missed {
+            r.missed(id);
+        }
+        // listed while a script of theirs was saving: once more
+        let relist = std::mem::take(&mut r.relist);
+        if let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) {
+            for (id, name) in relist {
+                w.queue.add(id, name);
+            }
         }
         for (object, name, scripts) in found {
             let candidates: Vec<Candidate> = scripts
@@ -66,7 +75,7 @@ impl App {
                 })
                 .collect();
             if let Some(r) = self.recompile_mut(slot) {
-                r.add(candidates);
+                r.listed(object, candidates);
             }
         }
         let running = &self.build.contents.running;
@@ -230,27 +239,83 @@ impl App {
         }
     }
 
+    /// An object of the window in `slot` waits for a fresh listing of its
+    /// contents, then is recompiled for `compile` (all of it, or its
+    /// failures).
+    pub(super) fn recompile_queue(&mut self, slot: usize, id: Uuid, name: String, compile: aurora_net::scripts::CompileTarget, redo: Redo) {
+        let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { return };
+        let Some(r) = w.recompile.as_mut() else { return };
+        r.queue_object(id, name.clone(), compile, redo);
+        w.queue.add(id, name);
+    }
+
+    /// The objects of the window with failures, and their targets.
+    fn recompile_failing(&self, slot: usize, only: Option<Uuid>) -> Vec<(Uuid, String, aurora_net::scripts::CompileTarget)> {
+        let Some(r) = self.recompile_ref(slot) else { return Vec::new() };
+        r.objects
+            .iter()
+            .filter(|o| only.is_none_or(|id| id == o.id))
+            .filter(|o| r.object_rows(o.id).any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable)))
+            .map(|o| (o.id, o.name.clone(), o.compile))
+            .collect()
+    }
+
     /// The buttons of the window in `slot`.
     pub(super) fn recompile_events(&mut self, slot: usize, events: Vec<QueueEvent>) {
         for event in events {
             match event {
                 QueueEvent::Open(row) => self.recompile_open(slot, row),
                 QueueEvent::OpenFailed => {
-                    let failed: Vec<usize> = self
+                    let failed: Vec<u64> = self
                         .recompile_ref(slot)
                         .into_iter()
-                        .flat_map(|r| r.rows.iter().enumerate())
-                        .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Failed { .. })))
-                        .map(|(i, _)| i)
+                        .flat_map(|r| r.rows.iter())
+                        .filter(|row| matches!(row.outcome, Some(Outcome::Failed { .. })))
+                        .map(|row| row.id)
                         .collect();
                     for row in failed {
                         self.recompile_open(slot, row);
                     }
                 }
-                QueueEvent::Recompile(target) => self.queue_restart(slot, target),
+                // every object, for the window's target
+                QueueEvent::Recompile(target) => {
+                    let Some(r) = self.recompile_mut(slot) else { continue };
+                    r.target = target;
+                    let objects: Vec<(Uuid, String)> = r.objects.iter().map(|o| (o.id, o.name.clone())).collect();
+                    for (id, name) in objects {
+                        self.recompile_queue(slot, id, name, target, Redo::All);
+                    }
+                }
                 QueueEvent::RetryFailed => {
-                    if let Some(r) = self.recompile_mut(slot) {
-                        r.retry_failed();
+                    for (id, name, compile) in self.recompile_failing(slot, None) {
+                        self.recompile_queue(slot, id, name, compile, Redo::Failed);
+                    }
+                }
+                // its own target: its failures if it has some, else all
+                QueueEvent::RecompileObject(id, None) => {
+                    let failing = self.recompile_failing(slot, Some(id));
+                    let Some(o) = self.recompile_ref(slot).and_then(|r| r.objects.iter().find(|o| o.id == id)) else {
+                        continue;
+                    };
+                    let (name, compile) = (o.name.clone(), o.compile);
+                    let redo = if failing.is_empty() { Redo::All } else { Redo::Failed };
+                    self.recompile_queue(slot, id, name, compile, redo);
+                }
+                QueueEvent::RecompileObject(id, Some(target)) => {
+                    let Some(name) = self
+                        .recompile_ref(slot)
+                        .and_then(|r| r.objects.iter().find(|o| o.id == id))
+                        .map(|o| o.name.clone())
+                    else {
+                        continue;
+                    };
+                    self.recompile_queue(slot, id, name, target, Redo::All);
+                }
+                QueueEvent::RemoveObject(id) => {
+                    let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else { continue };
+                    w.queue.remove(id);
+                    if let Some(r) = w.recompile.as_mut() {
+                        r.remove_object(id);
                     }
                 }
             }
@@ -263,8 +328,8 @@ impl App {
     /// from, and an item listed since under another id would be asked for
     /// by an id the simulator no longer knows (no text, no experience, no
     /// running state).
-    fn recompile_open(&mut self, slot: usize, row: usize) {
-        let Some(target) = self.recompile_ref(slot).and_then(|r| r.rows.get(row)).map(|r| r.target) else {
+    fn recompile_open(&mut self, slot: usize, row: u64) {
+        let Some(target) = self.recompile_ref(slot).and_then(|r| r.row(row)).map(|r| r.target) else {
             return;
         };
         if target.object.is_nil() {
@@ -298,7 +363,7 @@ impl App {
         }
         let now = Instant::now();
         for o in std::mem::take(&mut self.object_menu.opening) {
-            let Some(row) = self.recompile_ref(o.slot).and_then(|r| r.rows.get(o.row)) else {
+            let Some(row) = self.recompile_ref(o.slot).and_then(|r| r.row(o.row)) else {
                 continue;
             };
             let (target, name) = (row.target, row.script.clone());
@@ -339,7 +404,7 @@ impl App {
                             item,
                             target.item
                         );
-                        if let Some(row) = self.recompile_mut(o.slot).and_then(|r| r.rows.get_mut(o.row)) {
+                        if let Some(row) = self.recompile_mut(o.slot).and_then(|r| r.row_mut(o.row)) {
                             row.target = found;
                         }
                     }
@@ -356,8 +421,8 @@ impl App {
         }
     }
 
-    fn recompile_open_now(&mut self, slot: usize, row: usize, target: ScriptTarget) {
-        let errors = match self.recompile_ref(slot).and_then(|r| r.rows.get(row)).and_then(|r| r.outcome.as_ref()) {
+    fn recompile_open_now(&mut self, slot: usize, row: u64, target: ScriptTarget) {
+        let errors = match self.recompile_ref(slot).and_then(|r| r.row(row)).and_then(|r| r.outcome.as_ref()) {
             Some(Outcome::Failed { errors, .. }) => Some(errors.clone()),
             _ => None,
         };
@@ -378,7 +443,8 @@ const OPEN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 pub(super) struct Opening {
     /// The window of the recompile.
     pub(super) slot: usize,
-    row: usize,
+    /// The row's id ([`crate::build::recompile::Row::id`]).
+    row: u64,
     asked: Option<Instant>,
     since: Instant,
 }
