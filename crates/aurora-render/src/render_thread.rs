@@ -330,6 +330,11 @@ impl Leave {
         *state = LeaveState::LeftBehind;
         true
     }
+
+    /// `Host`'s drop left the thread behind in the driver.
+    pub(crate) fn left_behind(&self) -> bool {
+        *self.0.lock() == LeaveState::LeftBehind
+    }
 }
 
 /// AURORA_RENDER_THREAD=0 turns the render thread off (comparison,
@@ -393,6 +398,14 @@ impl Host {
 
     pub fn threaded(&self) -> bool {
         matches!(self, Host::Thread { .. })
+    }
+
+    /// The render thread's leaving, to read after the host is dropped.
+    pub(crate) fn leave_watch(&self) -> Option<Leave> {
+        match self {
+            Host::Thread { leave, .. } => Some(leave.clone()),
+            Host::Inline(..) => None,
+        }
     }
 }
 

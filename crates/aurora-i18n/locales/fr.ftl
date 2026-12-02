@@ -16145,6 +16145,7 @@ import-local-stage-upload-help = Conserver les aperçus locaux et préparer l’
 
 vr-view = Vue VR
 vr-unavailable = La VR est indisponible. Vérifiez que le runtime OpenXR et le casque sont connectés.
+vr-next-start = La VR est désactivée pour le reste de cette session : votre logiciel de VR s'est fermé, ou la carte graphique qu'il utilisait a été perdue. La VR revient au prochain démarrage d'Aurora.
 vr-restart-title = Casque connecté
 vr-restart-body = Votre casque a été connecté après le démarrage d'Aurora. Aurora prépare la VR à son démarrage : redémarrez-le pour utiliser la VR. Il passera en VR tout seul une fois de retour dans le monde.
 vr-restart-body-set-up = Aurora prépare la VR à son démarrage, et seulement une fois que vous l'avez utilisée : redémarrez-le pour utiliser la VR. Il passera en VR tout seul une fois de retour dans le monde. Désormais, Aurora chargera aussi votre logiciel de VR (SteamVR, par exemple) à chaque démarrage : Préférences › Caméra › VR › Préparer la VR au démarrage le désactive.

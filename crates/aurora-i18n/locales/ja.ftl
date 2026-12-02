@@ -15934,6 +15934,7 @@ import-local-stage-upload-help = 非表示を含むチェック済みファイ�
 
 vr-view = VR表示
 vr-unavailable = VRを利用できません。OpenXRランタイムとヘッドセットの接続を確認してください。
+vr-next-start = このセッションの残りの間、VRはオフです。VRソフトウェアが終了したか、使用していたグラフィックカードが失われました。VRはAuroraの次回の起動から再び使えます。
 vr-restart-title = ヘッドセットが接続されました
 vr-restart-body = ヘッドセットはAuroraの起動後に接続されました。AuroraはVRを起動時に準備するため、VRを使うには再起動してください。ワールドに戻ると自動的にVRに入ります。
 vr-restart-body-set-up = AuroraはVRを一度使ったあとにだけ、起動時にVRを準備します。VRを使うには再起動してください。ワールドに戻ると自動的にVRに入ります。今後は起動のたびにVRソフトウェア（SteamVRなど）も読み込みます。設定 › カメラ › VR › 起動時にVRを準備 でオフにできます。
