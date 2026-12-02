@@ -107,11 +107,13 @@ fn function_key(key: egui::Key) -> bool {
 }
 
 /// The text at `at` is the one an Alt key (Option on macOS) typed:
-/// egui-winit sends the key, then its text. It goes with the key, which the
-/// list reads as a chord: a run of typed text before or after it is apart.
+/// egui-winit sends the key, then its text, with nothing between. It goes
+/// with the key, which the list reads as a chord: a run of typed text
+/// before or after it is apart, and so is a text after the key's release
+/// (a key egui has no name for, numpad `*`, sends its text alone).
 fn after_alt(events: &[Event], at: usize) -> bool {
-    events[..at].iter().rev().find(|e| press_kind_only(e).is_some()).is_some_and(|e| {
-        matches!(e, Event::Key { key, modifiers, .. }
+    at.checked_sub(1).and_then(|before| events.get(before)).is_some_and(|e| {
+        matches!(e, Event::Key { key, pressed: true, modifiers, .. }
             if modifiers.alt && !modifiers.ctrl && !modifiers.command && !acts(*key) && !function_key(*key))
     })
 }
@@ -329,7 +331,10 @@ mod tests {
             Event::Ime(egui::ImeEvent::Commit("あ".into())),
         ];
         let alt_d = vec![Event::ModifiersChanged(Modifiers::ALT), alt(Key::D), release(Key::D)];
-        assert_eq!(passes([alt_d.clone(), ime.clone()].concat()), vec![alt_d, ime]);
+        assert_eq!(passes([alt_d.clone(), ime.clone()].concat()), vec![alt_d.clone(), ime]);
+        // nor a key's text that came alone (numpad `*`, no egui key)
+        let star = vec![Event::ModifiersChanged(Modifiers::NONE), Event::Text("*".into())];
+        assert_eq!(passes([alt_d.clone(), star.clone()].concat()), vec![alt_d, star]);
         // a text after Enter or F2 (an input method's) is not theirs
         assert_eq!(passes(vec![key(Key::Enter), Event::Text("a".into())]).len(), 2);
         assert_eq!(passes(vec![key(Key::F2), Event::Text("a".into())]).len(), 2);
