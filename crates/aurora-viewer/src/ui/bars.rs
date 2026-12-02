@@ -491,6 +491,7 @@ pub struct MenuToggles {
     pub water_walk: bool,
     pub chat_bar: bool,
     pub gaming_mode: bool,
+    pub combat_mode: bool,
     pub photo_roll_empty: bool,
 }
 
@@ -1837,16 +1838,10 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             window_entry(ui, p, panels, action, "quickprefs");
             command_entry(ui, p, panels, action, "gaming_mode", Some(st.toggles.gaming_mode));
             let toolbox = aurora_i18n::tr!("dev-toolbox-menu");
-            menu::identified(ui, "combat", |ui| {
-                flip_window(
-                    ui,
-                    p,
-                    "swords",
-                    aurora_i18n::tr!("combat-title"),
-                    crate::ui::combat_window::WINDOW,
-                    &mut panels.combat,
-                )
-            });
+            // the fork's Combat window and its master switch: the toolbar's
+            // own commands, so the interface editor lists each once
+            window_entry(ui, p, panels, action, "combat");
+            command_entry(ui, p, panels, action, "combat_mode", Some(st.toggles.combat_mode));
             menu::identified(ui, "toolbox", |ui| {
                 flip_window(
                     ui,

@@ -20759,6 +20759,7 @@ impl App {
                         water_walk: self.toolbar_ui.water_walk_active,
                         chat_bar: self.chat_ui.bar_shown(),
                         gaming_mode: self.gaming_mode.on,
+                        combat_mode: self.settings.combat.enabled,
                         photo_roll_empty: self.snapshots.reel.reel.is_empty(),
                     },
                     double_click: self.double_click_action(),

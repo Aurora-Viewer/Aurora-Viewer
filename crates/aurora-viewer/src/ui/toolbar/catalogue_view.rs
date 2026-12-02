@@ -148,8 +148,6 @@ pub(super) fn category(command: &str) -> Category {
         | "hide_interface"
         | "huds"
         | "gaming_mode"
-        | "combat"
-        | "combat_mode"
         | "toolbar_separator"
         | "toolbar_divider"
         | "toolbar_floating"
@@ -168,6 +166,8 @@ pub(super) fn category(command: &str) -> Category {
         | "bar_music"
         | "bar_volume" => Interface,
         "performance" | "beacons" | "settings_debug" | "statistics" | "soundexplorer" | "assetblacklist" | "omnifilter" | "RFO" => Advanced,
+        // the fork's Combat window and its master switch
+        "combat" | "combat_mode" => Advanced,
         "report_bug" | "reporter" | "gridstatus" | "howto" => Help,
         _ => Custom,
     }
@@ -231,6 +231,8 @@ pub(super) fn alias(command: &str) -> Option<&'static str> {
         "menu:common-world/photo_roll" => "photo_roll",
         "menu:common-advanced/quickprefs" => "quickprefs",
         "menu:common-advanced/gaming_mode" => "gaming_mode",
+        "menu:common-advanced/combat" => "combat",
+        "menu:common-advanced/combat_mode" => "combat_mode",
         "menu:common-contents/inventory_dual" => "inventory_dual",
         "menu:common-contents/texture_library" => "texture_library",
         "menu:common-contents/webbrowser" => "webbrowser",
@@ -300,6 +302,8 @@ fn primary(command: &str) -> bool {
             | "aurora_menu"
             | "report_bug"
             | "performance"
+            | "combat"
+            | "combat_mode"
             | "voice"
             | "group_titles"
             | "landmark_here"
@@ -400,7 +404,8 @@ mod tests {
         let tiles = entries(&Layout::default(), &ToolbarSettings::default(), &Default::default());
         let main: Vec<_> = tiles.iter().filter(|tile| tile.in_view(false, "")).collect();
         assert!(
-            (20..=50).contains(&main.len()),
+            // main's limit of 50, plus the fork's Combat and Combat mode
+            (20..=52).contains(&main.len()),
             "the first view should stay manageable: {}",
             main.len()
         );
@@ -427,6 +432,14 @@ mod tests {
             assert_ne!(category(command.id), Category::Custom, "{}", command.id);
         }
         assert_eq!(alias("menu:common-world/common-about-land"), Some("aboutland"));
+        // the fork's Combat rows of the Advanced menu are its toolbar commands
+        assert_eq!(alias("menu:common-advanced/combat"), Some("combat"));
+        assert_eq!(alias("menu:common-advanced/combat_mode"), Some("combat_mode"));
+        // both show at the Main level, under Advanced tools
+        for id in ["combat", "combat_mode", "menu:common-advanced/combat"] {
+            assert!(primary(id), "{id}");
+            assert_eq!(category(id), Category::Advanced, "{id}");
+        }
         assert_eq!(alias("menu:common-me/avatar-health-menu/avatar-health-stop-animations"), None);
         assert_eq!(category("skin_custom_command"), Category::Custom);
     }
