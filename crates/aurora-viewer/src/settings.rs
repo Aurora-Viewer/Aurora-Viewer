@@ -4133,6 +4133,7 @@ impl Settings {
             0.0
         };
         b.new_prim_shiny = b.new_prim_shiny.min(3);
+        b.selection_mesh_linkset_limit = b.selection_mesh_linkset_limit.min(crate::build::MAX_SELECTION_MESH_LINKSETS);
         // unclamped in the Legacy Viewer, whose Phototools go to 8
         self.tree_lod_factor = if self.tree_lod_factor.is_finite() {
             self.tree_lod_factor.clamp(0.0, 8.0)
@@ -4938,6 +4939,19 @@ mod tests {
         let repaired = invalid.sanitized();
         assert_eq!(repaired.avatar_rotate_threshold_slow, 60.0);
         assert_eq!(repaired.avatar_rotate_threshold_fast, 2.0);
+    }
+
+    #[test]
+    fn selection_mesh_linkset_limit_defaults_persists_and_clamps() {
+        let old: Settings = serde_json::from_str(r#"{"build": {}}"#).expect("old build preferences");
+        assert_eq!(old.build.selection_mesh_linkset_limit, 10);
+        for (saved, expected) in [(0, 0), (3, 3), (20, 20), (21, 20)] {
+            let mut settings = old.clone();
+            settings.build.selection_mesh_linkset_limit = saved;
+            let bytes = serde_json::to_vec(&settings.to_saved()).expect("save preferences");
+            let restored: Settings = serde_json::from_slice(&bytes).expect("restore preferences");
+            assert_eq!(restored.sanitized().build.selection_mesh_linkset_limit, expected);
+        }
     }
 
     #[test]

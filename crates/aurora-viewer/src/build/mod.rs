@@ -138,6 +138,7 @@ pub const REGION_FLAGS_BLOCK_TERRAFORM: u32 = 1 << 6;
 /// MaxSelectDistance and MaxDragDistance defaults (settings.xml).
 pub const MAX_SELECT_DISTANCE: f32 = 128.0;
 pub const MAX_DRAG_DISTANCE: f32 = 48.0;
+pub const MAX_SELECTION_MESH_LINKSETS: u8 = 20;
 /// LLToolPlacer::raycastForNewObjPos: the simulator ray's length through
 /// an object hit while the select distance is not limited.
 const UNLIMITED_PLACEMENT_RAY: f32 = 129.0;
@@ -288,6 +289,8 @@ pub struct BuildSettings {
     pub double_click_linked: bool,
     /// RenderHighlightSelections.
     pub show_highlight: bool,
+    /// Aurora: largest selection shown with full mesh highlights, counted in linksets.
+    pub selection_mesh_linkset_limit: u8,
     /// RenderHiddenSelections (off): the outline edges on the far side of
     /// the selected prims too, fainter.
     pub show_hidden_selection: bool,
@@ -1003,6 +1006,7 @@ impl Default for BuildSettings {
             ctrl_right_click: CtrlRightClick::Edit,
             double_click_linked: true,
             show_highlight: true,
+            selection_mesh_linkset_limit: 10,
             show_hidden_selection: false,
             show_light_radius: false,
             show_probe_volumes: false,
@@ -1292,6 +1296,8 @@ pub struct BuildTool {
     pub manip: manip::Manip,
     pub land: land::LandTool,
     pub silhouettes: silhouette::Cache,
+    /// Ordered prims for the detailed overlay, prepared with the GPU selection once per frame.
+    detailed_highlights: Vec<(usize, bool)>,
     /// Objects created / duplicated with FLAGS_CREATE_SELECTED: select them
     /// when they arrive (LLViewerObjectList). (Sent at, objects already flagged.)
     pending_create: Option<(Instant, HashSet<Uuid>)>,
@@ -1394,6 +1400,7 @@ impl Default for BuildTool {
             manip: manip::Manip::default(),
             land: land::LandTool::default(),
             silhouettes: silhouette::Cache::default(),
+            detailed_highlights: Vec::new(),
             pending_create: None,
             shape_capture: false,
             new_defaults_pending: 0,
@@ -1427,6 +1434,13 @@ pub fn root_of(world: &World, mut idx: usize) -> usize {
         }
     }
     idx
+}
+
+#[derive(Default)]
+pub struct ObjectHighlights {
+    pub wire: HashMap<usize, bool>,
+    pub flexible: HashSet<usize>,
+    pub contours: HashSet<usize>,
 }
 
 /// The three spaces a selection lives in (ESelectType of llselectmgr.h):
@@ -1618,6 +1632,7 @@ fn rect_deselect(mods: Mods) -> bool {
 /// whole linksets, or the selected prims with "Edit linked".
 pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<(usize, bool)> {
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
     for key in selection {
         let Some(idx) = world.objects.index_of(key) else {
             continue;
@@ -1627,8 +1642,8 @@ pub fn highlighted_of(world: &World, selection: &[ObjKey], linked: bool) -> Vec<
             out.push((idx, root));
         } else {
             let root = root_of(world, idx);
-            for p in family(world, root) {
-                if !out.iter().any(|(i, _)| *i == p) {
+            if !seen.contains(&root) {
+                for p in family(world, root).into_iter().filter(|&p| seen.insert(p)) {
                     out.push((p, p == root));
                 }
             }
@@ -1796,18 +1811,23 @@ impl BuildTool {
     /// color): whole linksets, or the selected prims with "Edit linked".
     pub fn highlighted(&self, world: &World) -> Vec<(usize, bool)> {
         let mut out = highlighted_of(world, &self.selection, self.selection_linked);
+        if let Some((idx, root)) = self.replacement_highlight(world)
+            && !out.iter().any(|(i, _)| *i == idx)
+        {
+            out.push((idx, root));
+        }
+        out
+    }
+
+    fn replacement_highlight(&self, world: &World) -> Option<(usize, bool)> {
         let source = self
             .replacement
             .draft
             .as_ref()
             .and_then(|d| d.source)
             .or_else(|| self.replacement.job.as_ref().filter(|j| !j.stage.terminal()).map(|j| j.source));
-        if let Some(idx) = source.and_then(|id| world.objects.index_of_uuid(&id))
-            && !out.iter().any(|(i, _)| *i == idx)
-        {
-            out.push((idx, world.objects.get(idx).is_some_and(|o| o.parent_id == 0)));
-        }
-        out
+        let idx = world.objects.index_of_uuid(&source?)?;
+        Some((idx, world.objects.get(idx)?.parent_id == 0))
     }
 
     /// Whether editing this selection can change the camera's focus object.
@@ -2108,17 +2128,15 @@ impl BuildTool {
 
     /// Selected roots (whole linksets), latest first.
     pub fn roots(&self, world: &World) -> Vec<usize> {
-        let mut out = Vec::new();
+        self.selected_roots(world).collect()
+    }
+
+    fn selected_roots<'a>(&'a self, world: &'a World) -> impl Iterator<Item = usize> + 'a {
         let mut seen = HashSet::new();
-        for key in &self.selection {
-            if let Some(idx) = world.objects.index_of(key) {
-                let r = root_of(world, idx);
-                if seen.insert(r) {
-                    out.push(r);
-                }
-            }
-        }
-        out
+        self.selection.iter().filter_map(move |key| {
+            let root = root_of(world, world.objects.index_of(key)?);
+            seen.insert(root).then_some(root)
+        })
     }
 
     /// Bounds of the selection, oriented like its primary object.
@@ -3459,37 +3477,54 @@ impl BuildTool {
         }
     }
 
-    /// The outlined prims: the selection while the tools show it, and the
-    /// objects About Land's "Show" highlights (LLSelectMgr's highlighted
-    /// objects, drawn whether the tools are open or not).
-    fn outlined(&self, world: &World, s: &BuildSettings) -> Vec<(usize, bool)> {
-        let mut prims = if self.face_mode() || !(self.open || self.menu_selection) || !s.show_highlight {
-            Vec::new()
-        } else {
-            self.color_highlighted(world)
-        };
-        for p in land_highlighted(world) {
-            if !prims.iter().any(|(i, _)| *i == p.0) {
-                prims.push(p);
+    /// Aurora switches large selections to the photo isolation contour. Count roots before
+    /// expanding linksets so editing several parts of one object still uses a single slot.
+    pub fn prepare_highlights(&mut self, world: &World, s: &BuildSettings, bare: bool) -> ObjectHighlights {
+        self.detailed_highlights.clear();
+        let mut highlights = ObjectHighlights::default();
+        if bare {
+            return highlights;
+        }
+        if !self.face_mode() && (self.open || self.menu_selection) && s.show_highlight {
+            let limit = usize::from(s.selection_mesh_linkset_limit);
+            let contours_only = self.selection.len() > limit && self.selected_roots(world).nth(limit).is_some();
+            let selected = highlighted_of(world, &self.selection, self.selection_linked);
+            if contours_only {
+                highlights.contours.extend(selected.into_iter().map(|(i, _)| i));
+            } else {
+                self.detailed_highlights = selected;
+            }
+            let pipette = &self.ui.color_picker;
+            let sampled = pipette
+                .sampled
+                .filter(|_| pipette.pipette)
+                .and_then(|id| world.objects.index_of_uuid(&id));
+            for p in self.replacement_highlight(world).into_iter().chain(sampled.map(|i| (i, true))) {
+                if !highlights.contours.contains(&p.0) && !self.detailed_highlights.iter().any(|q| q.0 == p.0) {
+                    self.detailed_highlights.push(p);
+                }
             }
         }
-        prims
-    }
-
-    /// Selected mesh / sculpted prims the renderer outlines as wireframes
-    /// (object index -> root color); the others get their edges drawn here.
-    pub fn wire_selection(&self, world: &World, s: &BuildSettings) -> HashMap<usize, bool> {
-        self.outlined(world, s)
-            .into_iter()
-            .filter(|(i, _)| world.objects.get(*i).is_some_and(|o| o.volume.sculpt.is_some()))
-            .collect()
-    }
-
-    pub fn silhouette_selection(&self, world: &World, s: &BuildSettings) -> HashSet<usize> {
-        self.outlined(world, s)
-            .into_iter()
-            .filter_map(|(i, _)| world.objects.get(i).is_some_and(|o| o.is_flexible()).then_some(i))
-            .collect()
+        // About Land's "Show" highlights have an independent lifetime.
+        if !world.land.highlight.is_empty() {
+            let mut seen: HashSet<_> = self.detailed_highlights.iter().map(|p| p.0).collect();
+            self.detailed_highlights.extend(
+                land_highlighted(world)
+                    .into_iter()
+                    .filter(|p| !highlights.contours.contains(&p.0) && seen.insert(p.0)),
+            );
+        }
+        for &(idx, root) in &self.detailed_highlights {
+            if let Some(o) = world.objects.get(idx) {
+                if o.volume.sculpt.is_some() {
+                    highlights.wire.insert(idx, root);
+                }
+                if o.is_flexible() {
+                    highlights.flexible.insert(idx);
+                }
+            }
+        }
+        highlights
     }
 
     /// LLToolCompCreate uses Shift / Ctrl to select instead of placing.
@@ -3600,6 +3635,9 @@ impl BuildTool {
     /// faces, so that the objects that kept all theirs show it too (the
     /// human's request, 2026-11-22).
     pub fn face_picks(&self, world: &World) -> HashMap<usize, u64> {
+        if !self.face_mode() && !self.picks_faces() {
+            return HashMap::new();
+        }
         let prims = self.sel_prims(world);
         let picked = |idx: &usize| world.objects.get(*idx).is_some_and(|o| self.faces.contains_key(&o.key));
         if !self.face_mode() && !(self.face_picking() && prims.iter().any(picked)) {
@@ -3644,9 +3682,9 @@ impl BuildTool {
         let cam = self.cam;
         let mut p = draw::Painter3d::new(painter, &cam, *pal);
         let now = Instant::now();
-        let prims = self.outlined(world, s);
-        if !prims.is_empty() {
-            self.silhouettes.draw(&p, world, scene, &prims, s.show_hidden_selection);
+        if !self.detailed_highlights.is_empty() {
+            self.silhouettes
+                .draw(&p, world, scene, &self.detailed_highlights, s.show_hidden_selection);
         }
         if !self.open && !self.menu_selection {
             return;

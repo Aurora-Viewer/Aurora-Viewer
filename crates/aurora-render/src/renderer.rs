@@ -16749,7 +16749,7 @@ impl Backend {
             self.thumbnails
                 .encode(&self.device, &mut encoder, source, width, height, format, tag);
         }
-        let draws_hud_selection = hud_select_faces_range.1 > 0 && self.hud_selection.is_some() && self.hud_depth.is_some();
+        let draws_hud_selection = draw_huds && hud_select_faces_range.1 > 0 && self.hud_selection.is_some();
         // HUDs retain their original texture colors and never inherit world
         // depth, fog, shadows, exposure or post effects (render_hud_attachments).
         if draw_huds && let Some((_, _, depth)) = &self.hud_depth {
@@ -16803,9 +16803,7 @@ impl Backend {
             drop(pass);
             calls.set(calls.get() + 1);
         }
-        if hud_select_faces_range.1 > 0
-            && let (Some(selection), Some((_, _, depth))) = (&self.hud_selection, &self.hud_depth)
-        {
+        if draws_hud_selection && let (Some(selection), Some((_, _, depth))) = (&self.hud_selection, &self.hud_depth) {
             let mut pass = selection.begin_mask(&mut encoder, depth);
             bind_mesh(&mut pass, &self.groups.refl[5]);
             draw(&mut pass, &self.pipelines.selection_mask, hud_select_faces_range);

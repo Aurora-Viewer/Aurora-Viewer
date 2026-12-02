@@ -13088,27 +13088,20 @@ impl App {
             if bare {
                 self.scene.fit_clip = None;
             }
-            let mut selection_wire = if bare {
-                Default::default()
-            } else {
-                self.build.wire_selection(&self.world, &self.settings.build)
-            };
+            let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection (it cannot be selected)
-                for idx in self.menu_outline() {
-                    selection_wire.entry(idx).or_insert(false);
-                }
-                for (idx, current) in self.inspect_outline() {
-                    selection_wire.entry(idx).or_insert(current);
+                let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
+                for (idx, current) in menu.chain(self.inspect_outline()) {
+                    if !highlights.contours.contains(&idx) {
+                        highlights.wire.entry(idx).or_insert(current);
+                    }
                 }
             }
-            self.scene.set_wire_selection(&mut self.world, selection_wire);
-            self.scene.selection_silhouettes = if bare {
-                Default::default()
-            } else {
-                self.build.silhouette_selection(&self.world, &self.settings.build)
-            };
+            self.scene
+                .set_object_selection(&mut self.world, highlights.wire, highlights.contours);
+            self.scene.selection_silhouettes = highlights.flexible;
             // Use face coverage while highlighting local appearances. Actual
             // build selection, wire outlines and edits stay untouched; its
             // ordinary face overlay returns when the mode is switched off.

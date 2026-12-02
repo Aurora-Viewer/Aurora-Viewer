@@ -1112,6 +1112,8 @@ pub struct Scene {
     /// Build tools: selected mesh / sculpted objects drawn as wireframes
     /// (object index -> root color).
     pub selection_wire: HashMap<usize, bool>,
+    /// Selected prims drawn with the photo isolation halo, including invisible faces.
+    pub selection_contours: HashSet<usize>,
     /// Four cached levels held only for the mesh currently being inspected.
     inspected_mesh: Option<Uuid>,
     /// Temporary build-tool overrides, never saved or sent to the simulator.
@@ -1747,23 +1749,34 @@ impl Scene {
         }
     }
 
-    /// Invisible selected meshes need records for their wireframe, including
-    /// while dragging. They retain Pass::Hidden in all ordinary world passes.
-    pub fn set_wire_selection(&mut self, world: &mut World, selected: HashMap<usize, bool>) {
-        if self.selection_wire == selected {
+    /// Either object highlight needs records even for fully transparent faces.
+    /// Switching styles reuses those records, still hidden in ordinary passes.
+    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashSet<usize>) {
+        if self.selection_wire == wire && self.selection_contours == contours {
             return;
         }
-        for &idx in self.selection_wire.keys().chain(selected.keys()) {
-            let changed = self.selection_wire.contains_key(&idx) != selected.contains_key(&idx);
-            if changed
+        let removed = self
+            .selection_wire
+            .keys()
+            .chain(&self.selection_contours)
+            .filter(|&idx| !wire.contains_key(idx) && !contours.contains(idx));
+        let added = wire
+            .keys()
+            .chain(&contours)
+            .filter(|&idx| !self.selection_wire.contains_key(idx) && !self.selection_contours.contains(idx));
+        for &idx in removed.chain(added) {
+            if world
+                .objects
+                .get(idx)
+                .is_some_and(|o| (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(o, face)))
                 && let Some(object) = world.objects.get_mut(idx)
-                && (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(object, face))
             {
                 object.material_dirty = true;
                 object.render.needs_records = true;
             }
         }
-        self.selection_wire = selected;
+        self.selection_wire = wire;
+        self.selection_contours = contours;
     }
 
     /// Invisible selected faces get temporary records for their overlay only.
@@ -1947,6 +1960,7 @@ impl Scene {
             mirror_objects: Default::default(),
             shelter_holds: Default::default(),
             selection_wire: Default::default(),
+            selection_contours: Default::default(),
             inspected_mesh: None,
             mesh_lod_overrides: HashMap::new(),
             mesh_lod_resets: HashMap::new(),
@@ -2684,6 +2698,7 @@ impl Scene {
         self.sets.clear();
         self.anchors.clear();
         self.hud_roots.clear();
+        self.selection_contours.clear();
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.palette_slots.clear();
@@ -4455,6 +4470,7 @@ impl Scene {
         };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
+        let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains(&idx);
         // a Linden plant: its species texture, alpha-tested at 0.5, whatever
         // its texture entry says
         let plant = plants::plant_face(o);
@@ -4476,7 +4492,7 @@ impl Scene {
                 && self.debug_alpha.is_none()
                 && !self.pass_view
                 && !self.beacon_highlights.contains(&idx)
-                && !self.selection_wire.contains_key(&idx)
+                && !selected_object
                 && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
             {
                 // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
@@ -5510,6 +5526,7 @@ impl Scene {
                         || bits & list_index::SPECIAL != 0
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5530,6 +5547,7 @@ impl Scene {
                         || g.special
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5565,6 +5583,7 @@ impl Scene {
         let selection_wire = &self.selection_wire;
         let selection_faces = &self.selection_faces;
         let pattern_faces = &self.pattern_faces;
+        let selection_contours = &self.selection_contours;
         let photo_marks = &self.photo_marks;
         let poser_part = self.poser_part;
         let fit_clip = self.fit_clip.as_ref();
@@ -5758,6 +5777,9 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
+            let contour = selection_contours.contains(&idx);
+            let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
+            let wire = selection_wire.get(&idx);
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
@@ -5796,14 +5818,12 @@ impl Scene {
                     }
                 }
                 if in_view {
-                    match selection_wire.get(&idx) {
+                    match wire {
                         Some(true) => l.select_root.push(cmd),
                         Some(false) => l.select_child.push(cmd),
                         None => {}
                     }
-                    if face_pattern::has_face(selection_faces, idx, f.te_index)
-                        || ((photo_marks.contains(&idx) || give_marks.contains(&idx)) && pass != Pass::Hidden)
-                    {
+                    if contour || (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
                         l.select_faces.push(cmd);
                     }
                     if face_pattern::has_face(pattern_faces, idx, f.te_index) {

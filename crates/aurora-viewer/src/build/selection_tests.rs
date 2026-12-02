@@ -141,7 +141,8 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     world.agent.position = eye;
     settings.snap = false;
     tool.click_select(&mut world, &settings, Some(idx), false);
-    let before = tool.outlined(&world, &settings);
+    tool.prepare_highlights(&world, &settings, false);
+    let before = tool.detailed_highlights.clone();
     assert!(before.iter().any(|p| p.0 == idx));
     let handle = position + Vec3::Z * tool.cam.meters_for_pixels(position, 50.0) * 0.9;
     let cursor = tool.cam.project_px(handle).unwrap();
@@ -155,9 +156,51 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
         Mods::default(),
     );
     assert!(tool.manip.dragging(), "The regression must exercise an active manipulation");
-    assert_eq!(tool.outlined(&world, &settings), before);
+    tool.prepare_highlights(&world, &settings, false);
+    assert_eq!(tool.detailed_highlights, before);
     settings.show_highlight = false;
-    assert!(tool.outlined(&world, &settings).is_empty());
+    tool.prepare_highlights(&world, &settings, false);
+    assert!(tool.detailed_highlights.is_empty());
+}
+
+#[test]
+fn selection_mesh_limit_counts_linksets_and_switches_back_at_the_limit() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let root = object(&world, 99610);
+    let child = object(&world, 99611);
+    let other = object(&world, 99614);
+    settings.selection_mesh_linkset_limit = 1;
+    tool.click_select(&mut world, &settings, Some(child), false);
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(tool.detailed_highlights, [(root, true), (child, false)]);
+
+    tool.click_select(&mut world, &settings, Some(other), true);
+    let all = HashSet::from([root, child, other]);
+    let highlights = tool.prepare_highlights(&world, &settings, false);
+    assert_eq!(highlights.contours, all);
+    assert!(highlights.wire.is_empty() && highlights.flexible.is_empty() && tool.detailed_highlights.is_empty());
+    settings.selection_mesh_linkset_limit = 2;
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(tool.detailed_highlights.len(), 3);
+
+    tool.set_edit_linked(&mut world, &mut settings, true);
+    settings.selection_mesh_linkset_limit = 1;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
+    tool.click_select(&mut world, &settings, Some(other), true);
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(tool.detailed_highlights.len(), 2);
+
+    settings.selection_mesh_linkset_limit = 0;
+    tool.click_select(&mut world, &settings, Some(child), false);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, HashSet::from([child]));
+    assert!(tool.detailed_highlights.is_empty());
+    assert!(tool.prepare_highlights(&world, &settings, true).contours.is_empty());
+    let key = world.objects.get(root).unwrap().key;
+    world.land.highlight.insert((key.region, key.local_id));
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, HashSet::from([child]));
+    assert_eq!(tool.detailed_highlights, [(root, true)]);
+    settings.show_highlight = false;
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
 }
 
 #[test]
@@ -606,8 +649,10 @@ fn face_highlights_replace_whole_object_outlines_only_in_face_mode() {
     tool.face_click(&mut world, Some(idx), Some(1), false);
     tool.face_click(&mut world, Some(idx), Some(3), true);
     assert_eq!(tool.face_selection(&world, &settings)[&idx], (1 << 1) | (1 << 3));
-    assert!(tool.wire_selection(&world, &settings).is_empty());
-    assert!(tool.silhouette_selection(&world, &settings).is_empty());
+    settings.selection_mesh_linkset_limit = 0;
+    let highlights = tool.prepare_highlights(&world, &settings, false);
+    assert!(highlights.wire.is_empty() && highlights.flexible.is_empty() && highlights.contours.is_empty());
+    assert!(tool.detailed_highlights.is_empty());
     settings.show_highlight = false;
     assert!(tool.face_selection(&world, &settings).is_empty());
     // the face-select pattern is not gated by Show highlight
