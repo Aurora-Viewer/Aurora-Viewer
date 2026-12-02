@@ -1057,7 +1057,7 @@ fn finish_encoder(encoder: wgpu::CommandEncoder) -> wgpu::CommandBuffer {
 /// The relative view is then its rotation alone; the translation of `view`
 /// (minus the rotated eye, rounded to those same steps) is left out.
 /// Otherwise the translation left is computed in double precision.
-fn eye_view_proj(proj: Mat4, view: Mat4, eye: Vec3, exact: bool) -> Mat4 {
+pub fn eye_view_proj(proj: Mat4, view: Mat4, eye: Vec3, exact: bool) -> Mat4 {
     let relative = if exact {
         Mat4::from_mat3(glam::Mat3::from_mat4(view))
     } else {
