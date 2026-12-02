@@ -4321,6 +4321,19 @@ fn snow_mesh_morph(g: vec2<f32>, s: f32, half: f32, me: vec2<f32>, last: bool) -
 // edges; at a jump (a ledge, a kerb, 20 cm and more) the texel's own, the
 // step kept sharp (as `snow_lying` does for the snow drawn flat).
 fn snow_mesh_surface(xy: vec2<f32>, near_z: f32) -> f32 {
+    let mapped = snow_mesh_surface_mapped(xy, near_z);
+    // On the terrain, its own height (smooth between its half-metre cells),
+    // as the flat snow's (`snow_lying`): the shelter map's texels are off it
+    // by a few centimetres on a steep hill, and every test of deep snow's
+    // (a jump, too steep, too narrow) passed and failed from cell to cell,
+    // patches of it standing and not, shifting as my avatar walked. What
+    // stands over the terrain (a floor, a roof) is the map's.
+    let terrain = rain_terrain(xy);
+    if (mapped > -1e8 && terrain > -1e8 && abs(mapped - terrain) < 0.35) { return terrain; }
+    return mapped;
+}
+
+fn snow_mesh_surface_mapped(xy: vec2<f32>, near_z: f32) -> f32 {
     let st = rain_shelter_texel(xy, near_z);
     if (st.z < 0.5) { return -1e9; }
     // Blended between the four texels where they lie on one plane, at any
@@ -4771,7 +4784,15 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * span) + fall_dir * fall * c.y * keep_tilt(c.y) - billow_slope;
     let nrm = normalize(vec3<f32>(slope, 1.0));
     // 8 mm above the surface where only a dusting lies: no fighting with it
-    out.world = vec3<f32>(xy, top + 0.008);
+    // (and on the terrain, as high again as it bends there, and a little
+    // more far off: it is drawn in larger flat triangles, which stood
+    // through the snow in holes)
+    var lift = 0.008;
+    let terrain_here = rain_terrain(xy);
+    if (terrain_here > -1e8 && abs(c.x - terrain_here) < 0.01) {
+        lift += max(rain_terrain_bend(xy, terrain_here), 0.0) + clamp((distance(vec3<f32>(xy, c.x), cam) - 15.0) * 0.004, 0.0, 0.1);
+    }
+    out.world = vec3<f32>(xy, top + lift);
     out.clip = world_clip(out.world);
     out.n = nrm;
     out.valid = select(0.0, 1.0, whole);
