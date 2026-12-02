@@ -1175,4 +1175,111 @@ mod tests {
         assert_eq!(full.len(), buttons.len());
         assert_eq!(full[0], chat);
     }
+
+    /// #5555: "Beside the chat bar" follows the chat block. The bottom island
+    /// used to keep the row at its left edge after the field had moved.
+    #[test]
+    fn conversation_thumbnails_follow_the_chat_block_off_the_bottom_bar() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let mut chat = crate::ui::chat::ChatUi::default();
+        chat.thumbnails.set_bar_conversations_for_test(3);
+        let gestures = crate::gestures::Manager::default();
+        let settings = ToolbarSettings {
+            composed: true,
+            chat_composed: true,
+            ..Default::default()
+        };
+        let button = crate::ui::bars::top::button("bar_chat", "message-filled");
+        let status = islands::tests::status(true, true);
+        let icons = Icons::default();
+        let favorites = crate::ui::bars::favorites::View::default();
+        let mut width = 380.0;
+        let row = |bar: Bar| Row {
+            unread: 0,
+            latest_unread: None,
+            flash: 0.0,
+            flying: false,
+            seated: false,
+            mouselook: false,
+            ao_active: false,
+            locked: false,
+            favorites: &favorites,
+            bar,
+            style: Default::default(),
+            editing: false,
+            floating: false,
+        };
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                ..Default::default()
+            },
+            |ui| {
+                chrome::prepare(ui, &p, &status, &settings, false);
+                chrome::prepare_chat(ui.ctx(), &chat, 380.0);
+                let field = chrome::width(ui.ctx(), "bar_chat").expect("chat block");
+                assert!(
+                    (field - 380.0).abs() < 0.5,
+                    "the legacy island still owns the row until the block is asked to carry it"
+                );
+                chrome::attach_chat_thumbnails(ui.ctx(), &chat, false);
+                let full = chrome::width(ui.ctx(), "bar_chat").expect("chat block");
+                assert!(
+                    full > field + 20.0,
+                    "the row widens the block that holds the field: {full} vs {field}"
+                );
+                let top = row(Bar::Top);
+                let block =
+                    chrome::register(ui, &button, &top, egui::vec2(full, chrome::height(ui.ctx(), "bar_chat"))).expect("chat block");
+                let beside = crate::ui::chat::thumbnails::beside_rect(ui.ctx()).expect("row reserved beside the field");
+                assert!(
+                    beside.bottom() < 200.0,
+                    "the row stands with the block at the top, not on the bottom bar: {beside:?}"
+                );
+                assert!(
+                    (beside.top() - block.top()).abs() < 1.0,
+                    "the row shares the block's row: {beside:?} {block:?}"
+                );
+                assert!(
+                    (beside.left() - (block.left() + field + islands::GAP)).abs() < 1.0,
+                    "the row stands to the right of the field: {beside:?}, field {field}, block {block:?}"
+                );
+                assert!(beside.right() <= block.right() + 0.5);
+                chrome::show_chat(ui, &p, &icons, &mut panels, &mut chat, &gestures, None, &top, &mut width);
+                let place = chrome::chat_place(ui.ctx()).expect("the field's place");
+                assert!(
+                    (place.rect.width() - field).abs() < 1.0,
+                    "the chat lines follow the field, not the thumbnails: {place:?}"
+                );
+                assert!((place.rect.left() - block.left()).abs() < 1.0);
+
+                let row_h = chrome::height(ui.ctx(), "bar_chat");
+                chrome::attach_chat_thumbnails(ui.ctx(), &chat, true);
+                let stacked = chrome::height(ui.ctx(), "bar_chat");
+                assert!(stacked > row_h + 20.0, "a vertical bar grows along its column, not across it");
+                assert!(
+                    (chrome::width(ui.ctx(), "bar_chat").expect("chat block") - field).abs() < 0.5,
+                    "the column stays the field's width"
+                );
+                let mut column = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(egui::pos2(16.0, 48.0), egui::vec2(field, stacked + 8.0)))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                let side = row(Bar::Left);
+                let block = chrome::register(&mut column, &button, &side, egui::vec2(field, stacked)).expect("side block");
+                let beside = crate::ui::chat::thumbnails::beside_rect(ui.ctx()).expect("row under the field");
+                assert!(
+                    beside.top() > block.top() + 20.0,
+                    "the squares run under the field: {beside:?} {block:?}"
+                );
+                assert!((beside.left() - block.left()).abs() < 1.0, "the column is not widened: {beside:?}");
+                assert!(beside.bottom() <= block.bottom() + 0.5);
+            },
+        );
+        output.textures_delta.clear();
+    }
 }
