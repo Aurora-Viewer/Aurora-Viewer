@@ -10186,8 +10186,8 @@ impl App {
 
     /// A Windows Alt code typed in a text field (alt_codes.rs): true for one
     /// of its digits, which neither the field nor the viewer's shortcuts
-    /// see. Alt's release (left, or right without AltGr) hands the
-    /// character to egui's next frame.
+    /// see. The release of the last Alt held hands the character to egui's
+    /// next frame.
     /// Outside a text field, Alt and the numpad keep their shortcuts.
     fn alt_code_key(&mut self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event: ke, .. } = event else {
@@ -10197,16 +10197,20 @@ impl App {
             return false;
         };
         let pressed = ke.state == ElementState::Pressed;
-        if crate::alt_codes::alt_key(code, &ke.logical_key) {
-            if pressed {
-                if !ke.repeat {
-                    self.alt_codes.alt_pressed();
-                }
-            } else if let Some(text) = self.alt_codes.alt_released(ke.text.as_deref())
+        // the press decides by what the layout types (AltGr is no Alt
+        // here); any Alt release lets go, so a sequence never stays held
+        if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
                 && !self.exit_prompt.open
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
+            }
+            return false;
+        }
+        if pressed && crate::alt_codes::alt_key(code, &ke.logical_key) {
+            if !ke.repeat {
+                self.alt_codes.alt_pressed(code);
             }
             return false;
         }
