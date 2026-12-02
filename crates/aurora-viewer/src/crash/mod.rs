@@ -623,14 +623,6 @@ fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
     matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
 }
 
-/// The same viewer found by a later start with no watcher left to say how it
-/// ended (a harness that ends the whole process tree, `taskkill /T`, or a job
-/// object, takes the watcher along; Linux has none): a session of an
-/// automated test that was healthy until its end was ended from outside.
-fn left_by_test_harness(dir: &Path) -> bool {
-    dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
-}
-
 /// No sign that the viewer had a problem before it ended: no record of its
 /// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
 /// viewer that never showed a window is a startup hang, not a test's end),
@@ -638,6 +630,7 @@ fn left_by_test_harness(dir: &Path) -> bool {
 /// (`answered_at`: the freeze's stacks are gone, the report still tells it),
 /// and no GPU loss was recovered from (`gpu-recoveries.txt`). A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn healthy_until_ended(dir: &Path) -> bool {
     if own_record(dir) || std::fs::metadata(dir.join("gpu-recoveries.txt")).is_ok_and(|m| m.len() > 0) {
         return false;
@@ -723,13 +716,11 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
         if native::is_alive(record.pid, record.process_started) {
             continue;
         }
-        if !should_report(&dir, 0) || left_by_test_harness(&dir) {
+        if !should_report(&dir, 0) {
             // Nothing to report (a normal close with no crash trace after
-            // it, a system shutdown, or an automated test's viewer the
-            // harness ended together with its watcher), and no watcher
-            // removed it: none outlives the viewer on Linux, and on Windows
-            // it could not start or was ended with the viewer. Nobody else
-            // will ever clean it.
+            // it, or a system shutdown), and no watcher removed it: none
+            // outlives the viewer on Linux, and on Windows it could not
+            // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
@@ -1223,37 +1214,6 @@ mod tests {
         shown.clear();
         recover_in(&root, |dir| shown.push(dir.to_owned()));
         assert!(shown.is_empty());
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    /// An automated test's viewer ended together with its watcher (nobody saw
-    /// its exit code) is cleared by the next launch, not reported; one with a
-    /// record of its own, and a viewer that is not a test, are reported.
-    #[cfg(any(windows, target_os = "linux"))]
-    #[test]
-    fn the_next_launch_clears_a_test_viewer_ended_from_outside_but_reports_its_crash() {
-        let root = scratch_root();
-        let session = |markers: &[&str], alive: &str| {
-            let dir = test_session(&root, std::process::id(), 1, markers);
-            std::fs::write(dir.join("alive.txt"), alive).unwrap();
-            dir
-        };
-        let killed = session(&[AUTOMATION], ALIVE_HEALTHY);
-        let crashed = session(&[AUTOMATION, "failed"], ALIVE_HEALTHY);
-        let traced = session(&[AUTOMATION], ALIVE_HEALTHY);
-        std::fs::write(traced.join("native.txt"), "Native signal 11 (SIGSEGV)\n").unwrap();
-        let stalled = session(&[AUTOMATION], ALIVE_HEALTHY);
-        std::fs::write(stalled.join("gpu-stall.txt"), "6 s\n").unwrap();
-        let never_shown = session(&[AUTOMATION], "tick=100\n");
-        let froze = session(&[AUTOMATION], "tick=100\nresponsive=100\nanswered_at=99\nanswered_after_s=7\n");
-        let not_a_test = session(&[], ALIVE_HEALTHY);
-        let mut shown = Vec::new();
-        recover_in(&root, |dir| shown.push(dir.to_owned()));
-        shown.sort();
-        let mut reported = vec![crashed, traced, stalled, never_shown, froze, not_a_test];
-        reported.sort();
-        assert_eq!(shown, reported);
-        assert!(!killed.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
