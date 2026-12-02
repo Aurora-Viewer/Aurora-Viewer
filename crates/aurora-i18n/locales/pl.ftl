@@ -3803,7 +3803,6 @@ ui-options-friend-request-prompt-hint = Duża karta ze zdjęciem rezydenta zamia
 ui-friend-prompt-wants = proponuje znajomość
 ui-friend-prompt-note = Obie strony będą widzieć nawzajem swój status online.
 ui-friend-prompt-later = Później
-ui-friend-prompt-later-hint = Zostawia propozycję pod dzwonkiem, aby odpowiedzieć później
 ui-friend-prompt-more = { $count ->
     [one] Czeka jeszcze jedna propozycja znajomości
     [few] Czekają jeszcze { $count } propozycje znajomości

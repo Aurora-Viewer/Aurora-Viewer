@@ -65,6 +65,7 @@ pub(crate) mod docking;
 mod find;
 mod flash;
 pub use flash::{ButtonFlash, ButtonMenu, button_menu, nearby_flashes, nearby_out_of_sight};
+mod friend_card;
 mod gif_picker;
 mod head;
 mod header;
@@ -1244,7 +1245,7 @@ fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
         // a script error in red in the cards and the islands too (#1263)
         ChatKind::Object(ChatType::Debug) => super::colors::script_error_color(),
         ChatKind::Object(_) | ChatKind::ObjectIm => p.teal.gamma_multiply(0.85),
-        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_) => p.muted,
+        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_) => p.muted,
         ChatKind::Im => p.violet_light,
     }
 }
@@ -1760,7 +1761,9 @@ fn line_job(
     let text_fmt = message_emphasis(line.kind, emote || ((pill.is_some() || body_only) && line.kind.is_notice())).format(ctx, size, col);
     // (before the name, after it, body)
     let (before, after, body) = match line.kind {
-        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_) => ("", "", &line.text[..]),
+        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_) => {
+            ("", "", &line.text[..])
+        }
         _ if emote => ("", "", &line.text[3..]),
         _ if body_only => ("", "", &line.text[..]),
         ChatKind::Im => ("[IM] ", ": ", &line.text[..]),
@@ -3119,14 +3122,14 @@ pub(crate) fn conversation_names(session: Option<&uuid::Uuid>) -> NameScope {
 
 /// `conversation_names` for a line shown outside its conversation (the
 /// on-screen chat): an instant message and a teleport offer or request
-/// name their sender (process_improved_im tests nothing for them,
-/// llimprocessing.cpp), and so does a payment (money_balance_avatar_notify,
-/// llviewermessage.cpp); an inventory offer names its giver when the offer
+/// name their sender, a friendship offer too (process_improved_im tests
+/// nothing for them, llimprocessing.cpp), and so does a payment
+/// (money_balance_avatar_notify, llviewermessage.cpp); an inventory offer names its giver when the offer
 /// did as it arrived (`Offer::named`); every other line follows the nearby
 /// chat.
 pub(crate) fn line_names(world: &World, kind: &ChatKind) -> NameScope {
     match kind {
-        ChatKind::Im | ChatKind::Invite(_) | ChatKind::Payment(_) => NameScope::Roster,
+        ChatKind::Im | ChatKind::Invite(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_) => NameScope::Roster,
         ChatKind::InventoryOffer(id) if world.inventory_offers.get(*id).is_some_and(|offer| offer.named) => NameScope::Roster,
         _ => NameScope::World,
     }
@@ -3246,7 +3249,9 @@ pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, b
 fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, name: &str) -> String {
     let wording = line.wording(scope);
     let body = match line.kind {
-        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_) => line.text.clone(),
+        ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_) => {
+            line.text.clone()
+        }
         _ => line_body(line, name).0,
     };
     // rewritten piece by piece, as it is drawn (`chat_text_marked`)
@@ -3884,6 +3889,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
     }
     if let ChatKind::InventoryOffer(offer) = line.kind {
         offer_card::draw_line(ui, env, line, offer);
+        return;
+    }
+    if let ChatKind::FriendOffer(offer) = line.kind {
+        friend_card::draw_line(ui, env, line, offer);
         return;
     }
     if let ChatKind::Payment(payment) = line.kind {

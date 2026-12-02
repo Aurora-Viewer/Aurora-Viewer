@@ -3735,7 +3735,6 @@ ui-options-friend-request-prompt-hint = Bildirim yerine sakinin resmini içeren 
 ui-friend-prompt-wants = arkadaşınız olmak istiyor
 ui-friend-prompt-note = Birbirinizin çevrimiçi durumunu görebileceksiniz.
 ui-friend-prompt-later = Daha Sonra
-ui-friend-prompt-later-hint = Teklifi zilin altında saklayın ve daha sonra yanıtlayın
 ui-friend-prompt-more = { $count ->
     [one] Bir arkadaşlık teklifi daha bekliyor
    *[other] { $count } arkadaşlık teklifi daha bekliyor

@@ -1958,6 +1958,17 @@ exit-waiting = Logging out…
 exit-logout = Log out
 exit-logout-hint = End the session and return to the login screen.
 exit-quit = Quit
+friend-exit-title = { $count ->
+    [one] A friend request is waiting
+   *[other] { $count } friend requests are waiting
+    }
+friend-exit-body = { $count ->
+    [one] This resident offered you friendship and has no answer yet. The request is not kept once you leave: if you quit now, it is gone.
+   *[other] These residents offered you friendship and have no answer yet. The requests are not kept once you leave: if you quit now, they are gone.
+    }
+friend-exit-answer = Answer now
+friend-exit-quit-anyway = Quit anyway
+friend-exit-logout-anyway = Log out anyway
 bug-browser-mode = In my browser
 bug-direct-mode = Send from Aurora
 bug-open-github = Continue to GitHub
@@ -4103,7 +4114,8 @@ ui-options-friend-request-prompt-hint = A large card with the resident's picture
 ui-friend-prompt-wants = wants to be your friend
 ui-friend-prompt-note = You will be able to see each other's online status.
 ui-friend-prompt-later = Later
-ui-friend-prompt-later-hint = Keep the offer under the bell and answer it later
+ui-friend-prompt-later-tip = Keep the request in your conversation with them and under the bell, to answer later
+ui-friend-prompt-later-note = Later keeps it in your conversation with them and under the bell, until you log out.
 ui-friend-prompt-more = { $count ->
     [one] One more friendship offer is waiting
    *[other] { $count } more friendship offers are waiting
@@ -11617,6 +11629,7 @@ ui-chat-today = Today
 ui-chat-yesterday = Yesterday
 ui-chat-invite-accepted = Accepted
 ui-chat-invite-declined = Declined
+ui-chat-friend-offer-gone = No longer waiting
 ui-chat-invite-change-and-continue = Change and Continue
 ui-chat-offer-kept = Kept
 ui-chat-offer-rejected = Rejected

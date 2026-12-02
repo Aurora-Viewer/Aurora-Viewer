@@ -491,6 +491,11 @@ pub enum CtxAction {
         offer: u64,
         keep: bool,
     },
+    /// A button of a resident's friendship offer card (accept or not).
+    AnswerFriendship {
+        offer: u64,
+        accept: bool,
+    },
     Profile(Uuid),
     /// Rendering exception of an avatar (LLRenderMuteList).
     SetRender(Uuid, u8),

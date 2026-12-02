@@ -3723,7 +3723,6 @@ ui-options-friend-request-prompt-hint = 以帶居民照片的大卡片代替彈�
 ui-friend-prompt-wants = 想成為您的好友
 ui-friend-prompt-note = 雙方將能看到彼此的線上狀態。
 ui-friend-prompt-later = 稍後
-ui-friend-prompt-later-hint = 將請求留在通知鈴鐺中，稍後再答覆
 ui-friend-prompt-more = { $count ->
     [one] 還有 1 個好友請求在等待
    *[other] 還有 { $count } 個好友請求在等待

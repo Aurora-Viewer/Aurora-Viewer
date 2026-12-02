@@ -8738,8 +8738,10 @@ failure. Grid validation and any paid upload are performed by the human.
   frame 700, Tess without one at 760: Nova's card arrives (it rises, the
   picture pops in, rings pulse, hearts rise for four seconds) and says one
   more offer is waiting; neither offer gets a toast, both wait under the
-  bell. With `later`, Nova's offer is put off at 900 and Tess's card
-  arrives. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
+  bell. With `later`, Nova's offer is put off at 900: the conversation
+  with Nova opens on the offer's card (Accept / Decline), and Tess's card
+  arrives. With `AURORA_DEMO_EXIT=quit` as well, the quit at frame 800 is
+  held by the dialog naming the offers still waiting. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
   `later`), in `--language en` and `fr`; Preferences › Interface › "Reduce
   animations" leaves the card still.
 - **`AURORA_DEMO_REGION_MESSAGE=1`**: messages to the whole region in the

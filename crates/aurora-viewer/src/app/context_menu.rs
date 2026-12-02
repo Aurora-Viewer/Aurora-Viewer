@@ -1149,6 +1149,11 @@ impl App {
                     self.send(c);
                 }
             }
+            CtxAction::AnswerFriendship { offer, accept } => {
+                for c in self.world.answer_friend_offer(offer, accept) {
+                    self.send(c);
+                }
+            }
             CtxAction::OfferTeleport(id) => {
                 if self.world.rlva_can_offer_teleport(id) {
                     self.contacts_ui.ask_teleport_offer(vec![id], &self.world.rlva_lure_region());
