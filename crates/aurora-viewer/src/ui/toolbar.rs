@@ -924,6 +924,9 @@ pub struct ToolbarUi {
     /// The Preferences shortcuts (given by the app while the shortcut window
     /// is open), for its warnings.
     pub keybinds: Option<crate::keybinds::KeyBindings>,
+    /// The keys of the active gestures (given by the app with `keybinds`),
+    /// for the shortcut window's warning.
+    pub gesture_keys: Vec<shortcuts::GestureKey>,
     /// Undo and redo while the interface is edited (`history`), and the
     /// one asked for by the editor's title buttons this frame, and the
     /// preferences of an interface loaded that an undo or redo takes back.

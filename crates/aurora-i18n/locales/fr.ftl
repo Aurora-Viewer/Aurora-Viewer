@@ -16420,6 +16420,7 @@ toolbar-shortcut-press-key = Appuyez sur une touche
 toolbar-shortcut-esc = Échap pour annuler
 toolbar-shortcut-clear = Retirer
 toolbar-shortcut-overrides = Court-circuite { $name } : ce raccourci lance celui de la barre au lieu de son usage par défaut.
+toolbar-shortcut-overrides-gesture = Touche du geste { $names } : ce raccourci lance celui de la barre, et la touche ne joue plus le geste.
 toolbar-shortcut-used = Déjà le raccourci de { $names }.
 toolbar-shortcut-replace = Remplacer
 toolbar-shortcut-add = Ajouter

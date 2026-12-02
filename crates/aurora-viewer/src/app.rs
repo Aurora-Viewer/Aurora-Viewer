@@ -20845,6 +20845,21 @@ impl App {
                 self.grid_status_listed = toolbar_settings.placed("gridstatus", bar_layout);
                 self.toolbar_ui.islands = !classic_bars;
                 self.toolbar_ui.keybinds = self.toolbar_ui.shortcut_editing().then(|| self.settings.keybinds.clone());
+                // and the keys of the active gestures, by their items' names
+                self.toolbar_ui.gesture_keys = if self.toolbar_ui.shortcut_editing() {
+                    let inventory = &self.world.inventory;
+                    self.gesture_state
+                        .manager
+                        .keys()
+                        .map(|(item, key, mask, trigger)| ui::toolbar::shortcuts::GestureKey {
+                            key,
+                            mask,
+                            name: inventory.items.get(&item).map_or(trigger, |it| it.name.as_str()).to_owned(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.chat_ui.keep_focus = self.settings.chat_keep_focus;
                 self.chat_ui.hide_latest = !self.settings.chat_latest_button;
                 self.chat_ui.enter_toggles = self.settings.chat_enter_toggles;
@@ -27698,7 +27713,16 @@ impl ApplicationHandler for App {
                     // history shows: the build tools, the poser, or the
                     // interface editor
                     let history_open = self.build.open || (self.ik_editor.open && self.ik_editor.posing()) || self.toolbar_ui.open;
+                    // A key the user gave a toolbar button is the button's,
+                    // before the gesture of the same key (human report,
+                    // 2026-12-02: F5 on a button played the account's F5
+                    // gesture instead). Aurora's own: in Firestorm no menu
+                    // accelerator goes before a gesture's key, and the
+                    // shortcut window says which gesture loses it
+                    // (`ui::toolbar::shortcuts::gesture_conflict`).
+                    let toolbar_bound = pressed && self.toolbar_shortcut(&input, mods).is_some();
                     if pressed
+                        && !toolbar_bound
                         && !lens_shortcut
                         && !build_shortcut.is_some_and(|s| s.takes_gesture_key(history_open))
                         && (!ke.repeat || gesture_key.is_some_and(crate::gestures::Manager::repeat_triggers))
@@ -27713,12 +27737,6 @@ impl ApplicationHandler for App {
                             .manager
                             .key_trigger(key, u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 })
                     {
-                        // the gesture's key is the gesture's, as before the
-                        // menus' accelerators: said in the log, for a toolbar
-                        // shortcut that then seems to do nothing
-                        if self.toolbar_shortcut(&input, mods).is_some() {
-                            log::info!("gesture key {input:?}: played before the toolbar shortcut of the same key");
-                        }
                         self.gesture_play(id, Some(key));
                         return;
                     }
@@ -27793,7 +27811,6 @@ impl ApplicationHandler for App {
                     }
                     // Ctrl / Alt shortcuts of the viewer still work while a text
                     // field has the focus (chat bar, login fields...)
-                    let toolbar_bound = pressed && self.toolbar_shortcut(&input, mods).is_some();
                     let shortcut = pressed
                         && (shortcut_while_typing(
                             typing,

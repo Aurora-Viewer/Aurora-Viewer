@@ -16408,6 +16408,7 @@ toolbar-shortcut-press-key = Press a key
 toolbar-shortcut-esc = Esc to cancel
 toolbar-shortcut-clear = Remove
 toolbar-shortcut-overrides = Takes over { $name }: this shortcut runs the toolbar's instead of its default use.
+toolbar-shortcut-overrides-gesture = Key of the gesture { $names }: this shortcut runs the toolbar's, and the key no longer plays the gesture.
 toolbar-shortcut-used = Already the shortcut of { $names }.
 toolbar-shortcut-replace = Replace
 toolbar-shortcut-add = Add

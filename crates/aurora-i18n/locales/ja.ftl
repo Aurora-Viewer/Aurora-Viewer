@@ -16209,6 +16209,7 @@ toolbar-shortcut-press-key = キーを押してください
 toolbar-shortcut-esc = Esc でキャンセル
 toolbar-shortcut-clear = 削除
 toolbar-shortcut-overrides = 「{ $name }」を上書きします。既定の動作の代わりにツールバーのショートカットが実行されます。
+toolbar-shortcut-overrides-gesture = ジェスチャー「{ $names }」のキーです。ツールバーのショートカットが実行され、このキーではジェスチャーが再生されなくなります。
 toolbar-shortcut-used = すでに { $names } のショートカットです。
 toolbar-shortcut-replace = 置き換える
 toolbar-shortcut-add = 追加
