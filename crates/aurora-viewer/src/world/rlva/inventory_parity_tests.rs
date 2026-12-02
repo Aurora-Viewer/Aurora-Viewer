@@ -163,6 +163,44 @@ fn shared_wear_locks_keep_items_in_place() {
     }
 }
 
+/// The purchase folder (`world::purchases`) never sits in #RLV, and follows
+/// the item rule of RlvFolderLocks::canMoveItem as well: a purchase is filed
+/// there only where moving an item from the server's folder to it would be
+/// allowed.
+#[test]
+fn a_purchase_never_crosses_a_folder_lock() {
+    let mut l = linked();
+    let (clothes, spare, issuer) = (l.clothes, l.spare, l.issuer);
+    let root = l.world.inventory.root;
+    let mine = folder(&mut l.world, 0xF0F1, root, "Shopping", -1);
+    let routed = |world: &World| {
+        let mut command = aurora_net::NetCommand::BuyObject {
+            handle: 1,
+            local_id: 2,
+            folder: clothes,
+            sale_type: 2,
+            price: 10,
+            group_id: Uuid::nil(),
+        };
+        world.route_purchase(&mut command);
+        let aurora_net::NetCommand::BuyObject { folder, .. } = command else {
+            panic!("still a purchase");
+        };
+        folder
+    };
+    l.world.purchases.folder = spare;
+    assert_eq!(routed(&l.world), clothes, "#RLV's folders are never the purchase folder");
+    l.world.purchases.folder = mine;
+    assert_eq!(routed(&l.world), mine, "nothing set");
+    say(&mut l.world, issuer, "@sharedwear=n");
+    assert!(!l.world.rlva_item_filing_allowed(clothes, spare), "@sharedwear: not into #RLV");
+    assert!(l.world.rlva_item_filing_allowed(clothes, mine));
+    assert_eq!(routed(&l.world), mine, "@sharedwear leaves folders outside #RLV");
+    say(&mut l.world, issuer, "@sharedwear=y");
+    say(&mut l.world, issuer, "@unsharedwear=n");
+    assert_eq!(routed(&l.world), mine, "the root lock leaves items");
+}
+
 /// RlvFolderLocks::canRemoveFolder (rlvlocks.h), through
 /// get_is_category_removable (llinventoryfunctions.cpp): the shared path lock
 /// of @sharedwear and @sharedunwear, held on #RLV, keeps #RLV and its folders

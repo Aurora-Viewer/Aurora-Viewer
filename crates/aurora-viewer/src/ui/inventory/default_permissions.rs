@@ -170,6 +170,7 @@ mod tests {
                     uuid::Uuid::nil(),
                     false,
                     false,
+                    false,
                     &mut st,
                     &mut prefs,
                     &mut actions,
