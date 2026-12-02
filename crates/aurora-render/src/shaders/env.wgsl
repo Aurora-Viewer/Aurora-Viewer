@@ -3156,11 +3156,17 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // it, the texels around the point are weighed smoothly (below), so that
     // the snow lies up to walls, plants and the edges of cover with a soft
     // edge, never in the map's squares
+    // Far off, the terrain is drawn in fewer and larger triangles, its
+    // height drifting from the true one the farther it is: the gate widens
+    // past 15 m (none to 40 cm), else the snow missed it in triangles
+    // there, in a regular pattern over every distant hill. (Under a roof
+    // the ground is metres below: still bare.)
+    let far_off = clamp((distance(world, frame.camera_pos.xyz) - 15.0) * 0.012, 0.0, 0.4);
     let st = rain_shelter_texel(world.xy, world.z);
     if (st.z < 0.5) {
         let surface = snow_known_surface(world.xy, i);
         if (surface < -1e8) { return depth; }
-        return depth * snow_gate(world.z - surface);
+        return depth * snow_gate_sloped(world.z - surface, far_off);
     }
     // The 4 x 4 texels around the point, by a tent two texels wide (31 cm):
     // smooth as the point moves, a texel leaving the window at a weight of
@@ -3251,14 +3257,14 @@ fn snow_lying(world: vec3<f32>) -> f32 {
         let around = rain_terrain(world.xy + vec2<f32>(0.5, 0.0)) + rain_terrain(world.xy - vec2<f32>(0.5, 0.0))
             + rain_terrain(world.xy + vec2<f32>(0.0, 0.5)) + rain_terrain(world.xy - vec2<f32>(0.0, 0.5));
         let bend = select(min(abs(around * 0.25 - terrain) * 2.0, 0.25), 0.0, around < -1e8);
-        if (abs(world.z - terrain) < 0.1 + bend && abs(surface - terrain) < 0.35 + bend) {
-            return depth * snow_gate_sloped(world.z - terrain, rise + bend) * open;
+        if (abs(world.z - terrain) < 0.1 + bend + far_off && abs(surface - terrain) < 0.35 + bend) {
+            return depth * snow_gate_sloped(world.z - terrain, rise + bend + far_off) * open;
         }
     }
     let plane_fit = rain_shelter_fit(st.xy);
     let one_plane = hi - lo < 0.1 || (plane_fit.h > -1e8 && shelter_planar(plane_fit, s0, vec4<f32>(h00, h10, h01, h11)));
     if (one_plane && surface - world.z < 0.3) {
-        return depth * snow_gate_sloped(world.z - surface, rise) * open;
+        return depth * snow_gate_sloped(world.z - surface, rise + far_off) * open;
     }
     // Across a jump (a roof's, a ramp's or a ledge's edge), on the nearest
     // texel's surface carried on along its slope (`rain_shelter_plane`):
@@ -3327,7 +3333,7 @@ fn snow_known_surface(xy: vec2<f32>, i: vec2<i32>) -> f32 {
 // off by up to about it, beyond the gate's few centimetres: bare strips
 // along a steep hill's triangles and texel rows.
 fn snow_gate_sloped(at: f32, rise: f32) -> f32 {
-    let e = clamp(rise, 0.0, 0.25);
+    let e = clamp(rise, 0.0, 0.6);
     return smoothstep(-0.3 - e, -0.05 - e, at) * (1.0 - smoothstep(0.06 + e, 0.16 + e, at));
 }
 
