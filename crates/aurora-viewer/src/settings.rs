@@ -1314,6 +1314,12 @@ pub struct Settings {
     /// A thumbnail flashes when its conversation receives a message, then
     /// keeps a mark until it is read (on).
     pub chat_thumbnails_flash: bool,
+    /// Arrows scroll the thumbnails that do not fit, beside the chat bar
+    /// and at the top right, and beside the chat bar they keep to the gap
+    /// before a screen-centred dock, so that it stays put (#3552); off, a
+    /// "+N" slot lists them, they take the room they need and the dock
+    /// moves right.
+    pub chat_thumbnails_scroll: bool,
     /// Flash the taskbar button when a message, an offer or a mention
     /// arrives while the window is not in front (FSFlashOnMessage; on here,
     /// off in the Legacy Viewer: the point of #680 is not to miss them).
@@ -2929,6 +2935,7 @@ impl Default for Settings {
             unread_ims_in_window_title: false,
             chat_thumbnails: ChatThumbnails::ChatBar,
             chat_thumbnails_flash: true,
+            chat_thumbnails_scroll: false,
             flash_on_message: true,
             flash_on_object_im: true,
             flash_on_script_dialog: false,

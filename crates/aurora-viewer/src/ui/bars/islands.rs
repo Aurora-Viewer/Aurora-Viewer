@@ -315,7 +315,13 @@ pub fn top(
     // the conversations' thumbnails in an island of their own, left of the
     // account, where the Legacy Viewer's chiclets stand (#1134); the place
     // keeps two thirds of the row
-    let thumbs_w = crate::ui::chat::thumbnails::top_width(st.conversation_thumbnails, SLOT, PAD, (right - screen.left()) / 3.0);
+    let thumbs_w = crate::ui::chat::thumbnails::top_room(
+        st.conversation_thumbnails_scroll,
+        st.conversation_thumbnails,
+        SLOT,
+        PAD,
+        (right - screen.left()) / 3.0,
+    );
     if thumbs_w > 0.0 {
         let thumbs = row(screen, right - thumbs_w, right);
         crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true);
@@ -1498,6 +1504,7 @@ pub(crate) mod tests {
             render_type_keys: Default::default(),
             ui_feature_keys: Default::default(),
             conversation_thumbnails: 0,
+            conversation_thumbnails_scroll: false,
         }
     }
 

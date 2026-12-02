@@ -164,7 +164,8 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
             )
         });
     let screen = ui.ctx().content_rect();
-    let conversation_extent = crate::ui::chat::thumbnails::top_width(
+    let conversation_extent = crate::ui::chat::thumbnails::top_room(
+        st.conversation_thumbnails_scroll,
         st.conversation_thumbnails,
         islands::SLOT,
         islands::PAD,

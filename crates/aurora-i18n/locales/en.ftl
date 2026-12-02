@@ -3634,6 +3634,8 @@ ui-options-chat-thumbnails-chat-bar = Beside the chat bar
 ui-options-chat-thumbnails-top-right = Top right
 ui-options-chat-thumbnails-flash = Flash the thumbnails for new messages
 ui-options-chat-thumbnails-flash-hint = The thumbnail of a conversation that receives a message flashes, then keeps a mark until the conversation is read.
+ui-options-chat-thumbnails-scroll = Scroll the thumbnails with arrows
+ui-options-chat-thumbnails-scroll-hint = When more conversations are open than fit, two arrows scroll through their thumbnails, and buttons in the middle of the bottom bar stay in place. Off: a "+N" square lists the others, and the thumbnails push the buttons aside.
 ui-chat-thumbnails-more = { $n ->
     [one] { $n } more conversation
    *[other] { $n } more conversations
