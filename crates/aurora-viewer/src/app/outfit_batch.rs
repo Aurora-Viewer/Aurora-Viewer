@@ -919,17 +919,7 @@ impl App {
                     // its "Night" subgroup's outfit included, as the banner
                     // hands them over with the showcase filtered to it
                     let beach = Uuid::from_u128(741);
-                    let within = |id: &Uuid| {
-                        let mut at = inv.folders.get(id).map(|f| f.info.parent);
-                        for _ in 0..=crate::world::outfit_folders::MAX_DEPTH {
-                            match at {
-                                Some(parent) if parent == beach => return true,
-                                Some(parent) => at = inv.folders.get(&parent).map(|f| f.info.parent),
-                                None => return false,
-                            }
-                        }
-                        false
-                    };
+                    let within = |id: &Uuid| *id != beach && crate::world::inventory::actions::under(inv, *id, beach);
                     let outfits = outfits.into_iter().filter(within).collect();
                     self.open_outfit_batch(outfits, Some(beach));
                     // one outfit unticked: the All box shows its dash

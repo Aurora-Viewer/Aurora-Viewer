@@ -788,6 +788,9 @@ pub struct App {
     /// What the viewer's own window reads of a drag held in another window
     /// over it, at the next pass (`carry_pointer`).
     carry_own: Vec<egui::Event>,
+    /// The keys an inventory list takes at the next pass, one at a time
+    /// (`inventory::keys_in_order`).
+    inventory_keys_held: Vec<egui::Event>,
     /// The window such a drag is or was last over, and the keys held it
     /// was given (`carry_keys`).
     carry_keyed: Option<(WindowId, egui::Modifiers)>,
@@ -2169,6 +2172,7 @@ impl App {
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
         let palette = skin.theme.palette();
+        let cursors = crate::cursors::Cursors::with_preferences(&palette, &settings.pointer);
         egui_ctx.set_zoom_factor(ui_scale(&settings));
         // last view of the previous session for the loading screen
         let mut backdrop = ui::backdrop::Backdrop::default();
@@ -2326,6 +2330,7 @@ impl App {
             outside,
             carry: Default::default(),
             carry_own: Vec::new(),
+            inventory_keys_held: Vec::new(),
             carry_keyed: None,
             outside_demo: None,
             egui_shadow: Default::default(),
@@ -2360,7 +2365,7 @@ impl App {
             couple_demo_since: None,
             hud_drag: None,
             interactions: Default::default(),
-            cursors: crate::cursors::Cursors::with_palette(&palette),
+            cursors,
             cursor_shown: Default::default(),
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
@@ -10185,7 +10190,8 @@ impl App {
 
     /// A Windows Alt code typed in a text field (alt_codes.rs): true for one
     /// of its digits, which neither the field nor the viewer's shortcuts
-    /// see. Left Alt's release hands the character to egui's next frame.
+    /// see. The release of the last Alt held hands the character to egui's
+    /// next frame.
     /// Outside a text field, Alt and the numpad keep their shortcuts.
     fn alt_code_key(&mut self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event: ke, .. } = event else {
@@ -10195,16 +10201,20 @@ impl App {
             return false;
         };
         let pressed = ke.state == ElementState::Pressed;
-        if code == KeyCode::AltLeft {
-            if pressed {
-                if !ke.repeat {
-                    self.alt_codes.alt_pressed();
-                }
-            } else if let Some(text) = self.alt_codes.alt_released(ke.text.as_deref())
+        // the press decides by what the layout types (AltGr is no Alt
+        // here); any Alt release lets go, so a sequence never stays held
+        if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
                 && !self.exit_prompt.open
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
+            }
+            return false;
+        }
+        if pressed && crate::alt_codes::alt_key(code, &ke.logical_key) {
+            if !ke.repeat {
+                self.alt_codes.alt_pressed(code);
             }
             return false;
         }
@@ -13015,13 +13025,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::new(
+            self.build.cam = crate::build::geom::Cam::for_world(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
-                vp,
+                view,
+                proj,
                 render_fov,
-                w as f32,
-                h as f32,
+                [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
@@ -13040,13 +13050,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    self.camera.proj(aspect) * self.camera.view(),
+                    self.camera.view(),
+                    self.camera.proj(aspect),
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -13208,13 +13218,13 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    vp,
+                    view,
+                    proj,
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -14253,6 +14263,7 @@ impl App {
                 || std::env::var("AURORA_DEMO_TOOLBAR").is_ok_and(|mode| mode.starts_with("notecard-"))
                 || std::env::var("AURORA_DEMO_OBJECT_MENU").is_ok_and(|mode| mode.starts_with("customize"))
                 || std::env::var("AURORA_DEMO_MARKETPLACE_LISTINGS").is_ok_and(|mode| mode.starts_with("menu-"))
+                || ui::texture_picker::demo_menu_input()
                 || std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| {
                     matches!(
                         v.as_str(),
@@ -14277,6 +14288,7 @@ impl App {
                             | "aurora-keyboard-wide"
                             | "enter-key"
                             | "aurora-explorer-enter"
+                            | "aurora-explorer-enter-ctrl-a"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -14380,6 +14392,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
             raw.events
@@ -14525,6 +14538,9 @@ impl App {
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
         crate::keybinds::keep_select_all_exact(&mut raw.events);
+        // a list takes its keys in turn, like Firestorm: what follows the
+        // first key waits for the next pass
+        crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
@@ -14837,6 +14853,9 @@ impl App {
             // Windows substitutes arrows for the system Grabbing cursor.
             full.platform_output.cursor_image = self.cursors.hud_drag();
         }
+        if full.platform_output.cursor_icon == egui::CursorIcon::Default && full.platform_output.cursor_image.is_none() {
+            full.platform_output.cursor_image = self.cursors.pointer();
+        }
         if self.demo
             && self.frame_count == 650
             && (std::env::var_os("AURORA_DEMO_ACTIONS").is_some() || std::env::var_os("AURORA_DEMO_PLATE_HOVER").is_some())
@@ -14931,6 +14950,7 @@ impl App {
                 self.palette = self.skin.theme.palette();
                 self.cursors.set_palette(&self.palette);
             }
+            self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
@@ -25555,6 +25575,9 @@ impl ApplicationHandler for App {
                     if view.starts_with("folders-many") {
                         crate::world::outfit_folders::seed_demo_many(&mut self.world.inventory);
                     }
+                    if view.starts_with("folders-deep") {
+                        crate::world::outfit_folders::seed_demo_deep(&mut self.world.inventory, self.world.agent_id);
+                    }
                 }
                 if view.starts_with("layers") {
                     crate::world::appearance::seed_demo_layers(&mut self.world.inventory, self.world.agent_id);
@@ -25598,7 +25621,13 @@ impl ApplicationHandler for App {
                 self.panels.perf = false;
                 self.appearance_ui.open(
                     match view.as_str() {
-                        "outfits" | "multi-outfits" | "folders-outfits" | "folders-many-outfits" | "wearables-outfits" | "broken" => 1,
+                        "outfits"
+                        | "multi-outfits"
+                        | "folders-outfits"
+                        | "folders-many-outfits"
+                        | "folders-deep-outfits"
+                        | "wearables-outfits"
+                        | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,
                     },
@@ -25799,6 +25828,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
                         | "aurora-explorer-enter"
+                        | "aurora-explorer-enter-ctrl-a"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
@@ -25967,6 +25997,14 @@ impl ApplicationHandler for App {
                             self.panels.camera_controls = false;
                         }
                         if view.starts_with("aurora-explorer") {
+                            if view == "aurora-explorer-enter-ctrl-a" {
+                                // a row in the subfolder, for the Ctrl+A
+                                // pressed with the Enter that goes into it
+                                if let Some(mut item) = self.world.inventory.items.get(&uuid::Uuid::from_u128(8104)).cloned() {
+                                    item.parent = uuid::Uuid::from_u128(8001);
+                                    self.world.inventory.server_updated(Vec::new(), vec![item]);
+                                }
+                            }
                             // Back, Up, the breadcrumb's chevrons and two
                             // folders pinned to Quick access
                             self.inventory_ui.demo_explorer(&view);

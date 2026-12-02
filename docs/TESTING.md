@@ -3010,6 +3010,26 @@ with several objects and faces that have different textures. As in
 Firestorm, a non-copyable inventory texture waits for "OK" and shows this
 indication. The profile and terrain pickers keep their usual validation.
 
+`,menu` after a `faces-picker` scenario (`faces-picker,object:99620,menu`,
+`faces-picker-material,object:99620,menu`, with `AURORA_DEMO_BUILD_STYLE`
+`aurora` or `legacy`) right-clicks the picker's selected row once its list
+has been shown for 40 frames: the Inventory window's own menu for that item
+opens on the row (#4896), open by frame 685; capture at 720 (`--language en`).
+The capture keeps the window's focus, which the inventory's menus need.
+Compare it with `AURORA_DEMO_INVENTORY=aurora-menu-texture`: the same
+entries and look, but "Find similar" (Aurora's search, in the list it was
+asked from) and with "Show in main view" as the Legacy Viewer adds for a
+panel other than the inventory's. By hand,
+every picker (Build, profiles, land, region, environment, wearables, PBR
+materials, particles, imported maps) has it on its Inventory and Aurora
+Library rows: a right-click on another texture selects it and applies it as
+a click does, on the selected row or a folder it changes nothing, Rename
+edits the name in the row, Copy then Paste in the Inventory window pastes
+it, Properties opens the inventory's window, Delete asks the inventory's
+confirmation and leaves the Inventory window's selection alone, a refusal
+shows in the picker's status line. The Local tab and the greyed-out rows
+have no menu.
+
 `AURORA_DEMO_FLEXIBLE` replaces the objects of the plaza with six prims with
 four levels of softness, square / circular profiles, hollow, twist and
 non-uniform sizes. The last one follows a rotating root. `missing-params`
@@ -8399,6 +8419,11 @@ failure. Grid validation and any paid upload are performed by the human.
   explorer goes into the subfolder, as a double-click does (#5376). The log's
   `demo inventory explorer enter` lines give the folder listed at frames 660
   and 690; capture at 700 or later (`AURORA_CAPTURE_FRAMES=700`).
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-enter-ctrl-a`**: the same, with
+  an item moved into the subfolder and Ctrl+A pressed in the frame of Enter.
+  The list takes its keys in turn, as Firestorm does: Enter goes into the
+  subfolder, then Ctrl+A selects its row. The log's line at frame 690 gives
+  the folder listed and the rows selected there.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-undo`**: the wide explorer in
   the right-click tests folder after a Delete of its notecard and an undone
   rename of its animation, the menu of the empty space open: "Undo delete of
@@ -12513,7 +12538,7 @@ In `showcase-hd`, the selected outfit has a 1024 px striped portrait loaded from
 texture disk cache, as after login. Reopen the showcase or select the outfit again:
 the card keeps its thumbnail and the large pane shows the striped portrait.
 
-**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
+**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
 — opens Appearance with four synthetic outfits:
 
 - `xml`: opens Appearance’s gear menu at frame 650, showing Export my
@@ -12692,8 +12717,20 @@ gallery's double-click continues to open the outfit's contents.
   inside the viewport and **New folder** stays below the scrolling list.
   Repeat at a small window height or enlarged interface scale. In Inventory,
   drag a saved outfit or a group into another My Outfits group or back to
-  My Outfits; protected folders, cycles, excessive depth and loose item drops
-  must remain refused.
+  My Outfits; protected folders, cycles, a group bringing more than four
+  levels of folders and loose item drops must remain refused.
+- `folders-deep` / `folders-deep-outfits`: the same gallery/list with
+  groups six levels deep ("Avatar › Main look › Long hair › Silver hair ›
+  Store, July", with "Summer" below it) and two outfits, "Store Look 1"
+  and "Store Look 2", five levels down (#5488). Both outfits show in their
+  group; **Move to folder** takes any outfit into "Summer" or "Store,
+  July", and **New folder** works there too, as in Firestorm, which
+  puts no limit on how deep an outfit or a group sits. A group that
+  brings more than four levels of folders itself (here "Avatar" or "Main
+  look") is still refused, as `can_move_to_my_outfits_as_subfolder` does.
+  "Shopping list" holds a loose notecard beside its group "Later": its
+  **Move to folder** is greyed out (a group holds no items, the rule of
+  Firestorm's drag and of a paste), while "Later" moves.
 - `outfits`: the list of outfits; `worn`: the worn items. A right click on
   an outfit's header opens the outfit menu: `AURORA_DEMO_POINTER="82,372,r"`
   (Neurolab) or `"90,397,r"` (the worn outfit) in the default window, capture
