@@ -969,28 +969,33 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     archive(
         &root,
         &[
-            // an ordinary IM with the same words: neither taken nor worded
-            row(1, "Club Notecard"),
+            row(1, "from the service"),
+            // Jane types the item's name, then offers it: the IM and the
+            // offer, same sender and body seconds apart, each take one row
+            row_at(now + 1, "Club Notecard", 0),
             row_at(now + 3, "Club Notecard", d::INVENTORY_OFFERED),
         ],
     );
     let mut w = world(&root);
+    w.on_im(im("Club Notecard", false, 0));
     w.on_im(offer_im(d::INVENTORY_OFFERED, "Club Notecard"));
     settle(&mut w);
     let live = lines(&w);
-    assert_eq!(live.len(), 2, "{live:?}");
-    assert_eq!(live[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im));
-    assert!(matches!(live[1], (_, Origin::Live, ChatKind::InventoryOffer(_))), "{live:?}");
+    assert_eq!(live.len(), 3, "nothing twice, nothing lost: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert_eq!(live[1], ("Club Notecard".to_owned(), Origin::Live, ChatKind::Im));
+    assert!(matches!(live[2], (_, Origin::Live, ChatKind::InventoryOffer(_))), "{live:?}");
     put_away(w);
     let given = aurora_i18n::tr!(
         "world-mod-gives-you",
         from = agent_link(JANE),
         what = crate::world::inventory_offers::item_label("Club Notecard")
     );
+    // the IM's row stays an ordinary line, the offer's reads as an offer
     let again = restarted(&root);
-    assert_eq!(again.len(), 2, "{again:?}");
-    assert_eq!(again[0], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im));
-    assert_eq!(again[1], (given, Origin::Log, ChatKind::System));
+    assert_eq!(again.len(), 3, "{again:?}");
+    assert_eq!(again[1], ("Club Notecard".to_owned(), Origin::Log, ChatKind::Im));
+    assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
 /// A friendship offer shows only in the notification centre (logging it
@@ -1046,7 +1051,7 @@ fn our_teleport_offer_and_its_service_row_show_once() {
 }
 
 #[test]
-fn our_inventory_offer_and_its_service_row_show_once() {
+fn our_inventory_offer_and_its_service_row_show_once_when_the_history_refreshes_before_its_ack() {
     let root = temp();
     let now = u64::from(grid_now());
     archive(
@@ -1057,8 +1062,16 @@ fn our_inventory_offer_and_its_service_row_show_once() {
         ],
     );
     let mut w = world(&root);
+    // the boundary is taken as the offer leaves (`begin_offer`), before the
+    // service has its row; the conversation opens and the history
+    // refreshes, with that row, before the server confirms the offer
+    let context = w.inventory_offer_context(JANE);
+    assert!(context.is_some());
     open_jane(&mut w);
-    w.inventory_offer_sent(JANE, "Club Notecard", false, true);
+    settle(&mut w);
+    w.inventory_offer_sent(JANE, "Club Notecard", false, true, context);
+    // the next refresh (the activity's quiet delay) places it
+    w.direct_load(JANE);
     settle(&mut w);
     let item = crate::world::inventory_offers::item_label("Club Notecard");
     let live = lines(&w);
