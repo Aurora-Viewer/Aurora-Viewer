@@ -421,6 +421,8 @@ struct Session<'a> {
     fov: f32,
     /// The interest list mode asked of the regions (LLAgent::mInterestListMode).
     interest_list: InterestListMode,
+    /// The regions in the 360 mode whatever the line above says.
+    interest_regions: Vec<RegionHandle>,
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
@@ -671,6 +673,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         refuse_neighbours: false,
         fov: DEFAULT_FOV,
         interest_list: InterestListMode::Default,
+        interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
         logout_started: None,
         finished: false,
@@ -1215,6 +1218,9 @@ impl Session<'_> {
         if let Some((handle, url)) = features {
             self.request_features(addr, handle, url);
         }
+        if self.sims.get(&addr).is_some_and(|s| self.interest_regions.contains(&s.handle)) {
+            self.post_interest_list(addr);
+        }
         if self.main == Some(addr) {
             self.update_agent_language();
             // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
@@ -1549,6 +1555,9 @@ impl Session<'_> {
                 )
             });
             emit(self.sh, NetEvent::RegionRemoved { handle: sim.handle });
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().region_gone(sim.handle);
+            }
         }
         if self.main == Some(addr) {
             self.main = None;
@@ -1870,7 +1879,11 @@ impl Session<'_> {
             a.far = self.far.far(c.far.clamp(32.0, 1024.0), now);
             a.control_flags = c.control_flags;
             a.flags = c.flags;
+            let far = a.far;
             self.send_main(&m, false);
+            if crate::worn_trace::enabled() {
+                self.sh.stats.worn.lock().camera(&c, far, now);
+            }
             self.one_shot = 0;
         }
     }
@@ -2058,6 +2071,19 @@ impl Session<'_> {
                     for addr in addrs {
                         self.post_interest_list(addr);
                     }
+                }
+            }
+            NetCommand::SetInterestListRegions(regions) => {
+                let before = std::mem::replace(&mut self.interest_regions, regions);
+                let changed = before.iter().chain(&self.interest_regions);
+                let addrs: Vec<SocketAddr> = self
+                    .sims
+                    .iter()
+                    .filter(|(_, s)| changed.clone().any(|h| *h == s.handle))
+                    .map(|(a, _)| *a)
+                    .collect();
+                for addr in addrs {
+                    self.post_interest_list(addr);
                 }
             }
             NetCommand::OfferInventory {
@@ -3883,8 +3909,8 @@ impl Session<'_> {
     /// without the capability, nothing to a region already in that mode);
     /// the reply only logged.
     fn post_interest_list(&mut self, addr: SocketAddr) {
-        let mode = self.interest_list;
         let Some(sim) = self.sims.get_mut(&addr) else { return };
+        let mode = interest_mode(self.interest_list, &self.interest_regions, sim.handle);
         // (a region whose capabilities have not come is left for their
         // arrival, as LLAgent::changeInterestListMode skips it)
         let Some(url) = sim.caps.get("InterestList").cloned() else { return };
@@ -4363,6 +4389,7 @@ impl Session<'_> {
     fn note_rejected_full(&mut self, from: SocketAddr, b: &aurora_msg::msgs::object_update::ObjectData) {
         let size = b.object_data.len();
         self.sh.stats.objects_unread.fetch_add(1, Ordering::Relaxed);
+        self.trace_unread(from, crate::worn_trace::Form::Full, b.full_id, b.id);
         if self.rejected_full.insert((from, size)) {
             log::warn!(
                 "ObjectUpdate block not read: ObjectData of {size} bytes (object {}, local id {}, pcode {}, parent {}, attach state {}) \
@@ -4374,6 +4401,40 @@ impl Session<'_> {
                 b.state,
                 transition::grid(self.handle_of(from)),
             );
+        }
+    }
+
+    /// The same for an ObjectUpdateCompressed block, cut short (issue
+    /// #1858): warned for the first ones, then counted.
+    fn note_rejected_compressed(&mut self, from: SocketAddr, data: &[u8], update_flags: u32) {
+        let n = self.sh.stats.objects_unread.fetch_add(1, Ordering::Relaxed);
+        let ids = objects::compressed_ids(data);
+        if let Some((id, local_id)) = ids {
+            self.trace_unread(from, crate::worn_trace::Form::Compressed, id, local_id);
+        }
+        if n < 20 {
+            log::warn!(
+                "ObjectUpdateCompressed block not read: {} bytes, flags {update_flags:#x} ({}) from region {}",
+                data.len(),
+                ids.map_or("no id".to_string(), |(id, local_id)| format!("object {id}, local id {local_id}")),
+                transition::grid(self.handle_of(from)),
+            );
+        }
+    }
+
+    /// AURORA_WORN_TRACE (worn_trace.rs): objects read from a message, and
+    /// one that could not be.
+    fn trace_read(&self, from: SocketAddr, form: crate::worn_trace::Form, objects: &[objects::ObjectUpdate]) {
+        if crate::worn_trace::enabled() && !objects.is_empty() {
+            let handle = self.handle_of(from);
+            self.sh.stats.worn.lock().read(handle, form, objects, Instant::now());
+        }
+    }
+
+    fn trace_unread(&self, from: SocketAddr, form: crate::worn_trace::Form, id: Uuid, local_id: u32) {
+        if crate::worn_trace::enabled() {
+            let handle = self.handle_of(from);
+            self.sh.stats.worn.lock().unread(handle, form, id, local_id, Instant::now());
         }
     }
 
@@ -4821,6 +4882,7 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Full, objects.len());
+            self.trace_read(from, crate::worn_trace::Form::Full, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -4838,12 +4900,16 @@ impl Session<'_> {
                     "first object update of the region (ObjectUpdateCompressed)".to_string()
                 });
             }
+            let mut unread = Vec::new();
             let mut cache = self.object_cache.get_mut(from);
             let objects: Vec<_> = m
                 .object_data
                 .iter()
                 .filter_map(|b| {
-                    let u = objects::parse_compressed(&b.data, b.update_flags)?;
+                    let Some(u) = objects::parse_compressed(&b.data, b.update_flags) else {
+                        unread.push(b);
+                        return None;
+                    };
                     if let Some(c) = cache.as_mut() {
                         c.put(u.local_id, u.crc, b.update_flags, &b.data);
                     }
@@ -4854,6 +4920,10 @@ impl Session<'_> {
                 .observe(objects.iter().map(|o| o.name_values.as_str()), Instant::now());
             self.sh.stats.objects_full.fetch_add(objects.len() as u64, Ordering::Relaxed);
             crate::probe::objects(crate::probe::ObjectKind::Compressed, objects.len());
+            for b in unread {
+                self.note_rejected_compressed(from, &b.data, b.update_flags);
+            }
+            self.trace_read(from, crate::worn_trace::Form::Compressed, &objects);
             if !objects.is_empty() {
                 emit(
                     self.sh,
@@ -4868,6 +4938,10 @@ impl Session<'_> {
             self.set_time_dilation(from, m.region_data.time_dilation);
             let updates: Vec<_> = m.object_data.iter().filter_map(objects::parse_terse).collect();
             crate::probe::objects(crate::probe::ObjectKind::Terse, updates.len());
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                self.sh.stats.worn.lock().moved(handle, updates.iter().map(|t| t.local_id));
+            }
             if !updates.is_empty() {
                 emit(
                     self.sh,
@@ -4912,6 +4986,11 @@ impl Session<'_> {
             self.attach_queue
                 .observe(hits.iter().map(|o| o.name_values.as_str()), Instant::now());
             crate::probe::objects(crate::probe::ObjectKind::CacheMiss, misses.len());
+            self.trace_read(from, crate::worn_trace::Form::Cached, &hits);
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                self.sh.stats.worn.lock().asked(handle, &misses, Instant::now());
+            }
             if !hits.is_empty() {
                 emit(
                     self.sh,
@@ -4974,6 +5053,11 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            if crate::worn_trace::enabled() {
+                let handle = self.handle_of(from);
+                let ids = m.object_data.iter().map(|o| o.id);
+                self.sh.stats.worn.lock().killed(handle, ids, Instant::now());
+            }
             emit(
                 self.sh,
                 NetEvent::ObjectsKilled {
@@ -6290,6 +6374,15 @@ fn coarse_position(x: u8, y: u8, z: u8, size: (u32, u32)) -> Vec3 {
     )
 }
 
+/// The mode of one region: the one asked of all, or everything.
+fn interest_mode(all: InterestListMode, regions: &[RegionHandle], handle: RegionHandle) -> InterestListMode {
+    if regions.contains(&handle) {
+        InterestListMode::Capture360
+    } else {
+        all
+    }
+}
+
 /// How long one InterestList post may take: the caps client only bounds
 /// the connection, and a region that takes the request and never answers
 /// must not hold the next mode (the closing `default`) for good.
@@ -7502,6 +7595,7 @@ mod event_queue_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
@@ -7992,6 +8086,7 @@ mod script_dialog_tests {
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
             interest_list: InterestListMode::Default,
+            interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
             logout_started: None,
             finished: false,
@@ -8681,6 +8776,15 @@ mod script_dialog_tests {
 #[cfg(test)]
 mod interest_list_tests {
     use super::*;
+
+    #[test]
+    fn a_region_asked_for_everything_is_the_only_one() {
+        use InterestListMode::{Capture360, Default};
+        assert_eq!(interest_mode(Default, &[7], 7), Capture360);
+        assert_eq!(interest_mode(Default, &[7], 8), Default);
+        assert_eq!(interest_mode(Capture360, &[], 8), Capture360, "Area Search asks all of them");
+        assert_eq!(interest_mode(Capture360, &[7], 7), Capture360);
+    }
 
     /// A slow `360` post finishes before the `default` asked after it is
     /// sent, and the region ends on the latest mode.

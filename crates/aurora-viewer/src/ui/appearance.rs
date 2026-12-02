@@ -1268,7 +1268,7 @@ fn outfit_list(
         // an outfit of a group stands below its header; every outfit row is
         // one child `Ui`, the one automatic id `skip_row` leaves
         let mut room = ui.available_rect_before_wrap();
-        room.min.x += entry.depth as f32 * ui.spacing().indent;
+        room.min.x += folders::indent(entry.depth, ui.spacing().indent, room.width());
         let open = ui
             .scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
                 let is_current = current == Some(*id);
@@ -2354,7 +2354,7 @@ fn save_in(ui: &mut egui::Ui, inv: &crate::world::inventory::Inventory, st: &mut
             .selected_text(chosen.map(|(id, depth)| name(id, depth)).unwrap_or_default())
             .show_ui(ui, |ui| {
                 for (id, depth) in &targets {
-                    let label = format!("{}{}", "   ".repeat(*depth), name(*id, *depth));
+                    let label = format!("{}{}", folders::menu_indent(*depth), name(*id, *depth));
                     if ui.selectable_label(chosen.is_some_and(|(c, _)| c == *id), label).clicked() {
                         st.save_in = Some(*id);
                     }

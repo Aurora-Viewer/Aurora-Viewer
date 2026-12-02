@@ -351,6 +351,25 @@ pub fn anchored_or_moving(
     matrix_of: impl Fn(&Object, u8) -> Option<u32>,
     mover_of: impl Fn(usize, &Object) -> Option<u32>,
 ) -> Option<(AnchorRef, Vec3, Quat)> {
+    let (owner, slot, pos, rot) = local_to_anchor(world, idx, o)?;
+    let object = if owner == idx { o } else { world.objects.get(owner)? };
+    let matrix = if slot == MOVER {
+        mover_of(owner, object)?
+    } else {
+        matrix_of(object, slot)?
+    };
+    Some((
+        AnchorRef {
+            wearer: owner as u32,
+            slot,
+            matrix,
+        },
+        pos,
+        rot,
+    ))
+}
+
+fn local_to_anchor(world: &World, idx: usize, o: &Object) -> Option<(usize, u8, Vec3, Quat)> {
     if o.is_flexible() {
         return None;
     }
@@ -366,16 +385,7 @@ pub fn anchored_or_moving(
             if !can_move_itself(cur) {
                 return None;
             }
-            let matrix = mover_of(cur_idx, cur)?;
-            return Some((
-                AnchorRef {
-                    wearer: cur_idx as u32,
-                    slot: MOVER,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((cur_idx, MOVER, pos, rot));
         }
         let pidx = world.objects.parent_of(cur)?;
         let parent = world.objects.get(pidx)?;
@@ -392,25 +402,37 @@ pub fn anchored_or_moving(
                 return None;
             }
             let slot = anchor_slot(&world.avatar_lib, cur.attachment_point())?;
-            let matrix = matrix_of(parent, slot)?;
             if slot == 0 {
                 // the wearer's root, in the skeleton's space
                 pos += world.avatar_lib.pelvis;
             }
-            return Some((
-                AnchorRef {
-                    wearer: pidx as u32,
-                    slot,
-                    matrix,
-                },
-                pos,
-                rot,
-            ));
+            return Some((pidx, slot, pos, rot));
         }
         cur = parent;
         cur_idx = pidx;
     }
     None
+}
+
+/// The placement of a rigid prim for the edit tools. The GPU subtracts the
+/// eye from the anchor before applying the prim's local offset (eye_model).
+/// Keep that offset through projection, even for a millimetre move at 3 km.
+pub(crate) fn edit_transform(world: &World, idx: usize, now: Instant) -> Option<(glam::DVec3, Quat, bool)> {
+    let o = world.objects.get(idx)?;
+    if enabled()
+        && o.volume.sculpt.is_none()
+        && let Some((owner, slot, pos, rot)) = local_to_anchor(world, idx, o)
+        && slot != MOVER
+        && let Some(&point) = slot.checked_sub(1).and_then(|i| world.avatar_lib.anchor_points.get(i as usize))
+    {
+        let parent = world.objects.get(owner)?;
+        let (p, r, _) = Scene::object_transform(world, owner, now, 0)?;
+        let frame = attach_frame(world, parent, point);
+        let anchor = p + r * frame.pos;
+        let basis = r * frame.rot;
+        return Some((anchor.as_dvec3() + (basis * pos).as_dvec3(), basis * rot, false));
+    }
+    Scene::object_transform(world, idx, now, 0).map(|(p, r, hud)| (p.as_dvec3(), r, hud))
 }
 
 /// An object that moves by itself and the matrix it is written into.

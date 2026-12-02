@@ -7,13 +7,18 @@
 //! real pixel wherever the interface drew) into a second offscreen image and hands both
 //! to the pacing thread, which copies them to the swapchain in turn:
 //!
-//! - vertical sync (Fifo): one after the other at once; the swapchain shows
-//!   them a refresh apart, so the frame rate settles at half the refresh;
-//! - without (Immediate, Mailbox): the generated one at once, it shows when
-//!   the GPU is through the frame; then, half the mean frame interval after
-//!   that, the real one. Its copy is queued behind whatever the render
-//!   thread submitted meanwhile (the next frame): how late it shows is
-//!   measured (`late`), the cost of one queue.
+//! the generated one at once, it shows when the GPU is through the frame;
+//! then, half the mean frame interval after that, the real one. Its copy is
+//! queued behind whatever the render thread submitted meanwhile (the next
+//! frame): how late it shows is measured (`late`), the cost of one queue
+//! (on the second queue, without vertical sync only: under Fifo the copy's
+//! time would count the wait for a swapchain image).
+//! Under vertical sync (Fifo) each shows at the refresh after its present:
+//! drawn at half the refresh rate, the two land a refresh apart, as when
+//! they were presented back to back; drawn slower (the viewer's frame rate
+//! limit counts the frames shown, so a limit below the refresh rate halves
+//! the drawn rate), they stay half a frame apart instead of a refresh apart
+//! then a gap.
 //!
 //! AMD's FrameInterpolationSwapChainVK (FidelityFX SDK 1.1.4) paces on a
 //! thread of its own the same way, with a second graphics queue for the
@@ -773,35 +778,33 @@ impl Pacer {
                 if generated_copy.is_some() {
                     self.note(true);
                 }
-                if !fifo {
-                    if let Some(last) = self.last_done {
-                        let interval = ((done - last).as_secs_f32() * 1000.0).min(100.0);
-                        self.interval_ms = if self.interval_ms == 0.0 {
-                            interval
-                        } else {
-                            self.interval_ms * 0.9 + interval * 0.1
-                        };
-                    }
-                    self.last_done = Some(done);
-                    let half = self.interval_ms * 0.5;
-                    let aim = done + Duration::from_secs_f32(half / 1000.0);
-                    // the copy started early by how late it has been: the
-                    // busy first queue delays it
-                    // (from the GPU's own completion time: a thread that
-                    // looked late does not push the aim later still)
-                    let start = aim - Duration::from_secs_f32(self.late_ms.clamp(0.0, half * 0.8) / 1000.0);
-                    let t = Instant::now();
-                    while let Some(left) = start.checked_duration_since(Instant::now()) {
-                        self.poll();
-                        self.release();
-                        if left > Duration::from_millis(1) {
-                            std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
-                        } else {
-                            std::hint::spin_loop();
-                        }
-                    }
-                    self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
+                if let Some(last) = self.last_done {
+                    let interval = ((done - last).as_secs_f32() * 1000.0).min(100.0);
+                    self.interval_ms = if self.interval_ms == 0.0 {
+                        interval
+                    } else {
+                        self.interval_ms * 0.9 + interval * 0.1
+                    };
                 }
+                self.last_done = Some(done);
+                let half = self.interval_ms * 0.5;
+                let aim = done + Duration::from_secs_f32(half / 1000.0);
+                // the copy started early by how late it has been: the
+                // busy first queue delays it
+                // (from the GPU's own completion time: a thread that
+                // looked late does not push the aim later still)
+                let start = aim - Duration::from_secs_f32(self.late_ms.clamp(0.0, half * 0.8) / 1000.0);
+                let t = Instant::now();
+                while let Some(left) = start.checked_duration_since(Instant::now()) {
+                    self.poll();
+                    self.release();
+                    if left > Duration::from_millis(1) {
+                        std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                }
+                self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
             } else {
                 self.last_done = None;
             }
@@ -838,7 +841,6 @@ impl Pacer {
         if self.raw.is_some() {
             return self.run_raw(jobs);
         }
-        let fifo = matches!(self.config.present_mode, wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed);
         loop {
             let job = match jobs.recv_timeout(Duration::from_millis(1)) {
                 Ok(job) => job,
@@ -850,45 +852,41 @@ impl Pacer {
             };
             if job.generated {
                 self.show(true, job.slot);
-                if !fifo {
-                    // the generated frame shows once the GPU is through the
-                    // frame; the real one half a frame interval after (one
-                    // queue keeps the copies behind the drawing: the wait
-                    // only times them)
-                    let done = self.wait(&job.submitted).unwrap_or_else(Instant::now);
-                    if let Some(last) = self.last_done {
-                        let interval = ((done - last).as_secs_f32() * 1000.0).min(100.0);
-                        self.interval_ms = if self.interval_ms == 0.0 {
-                            interval
-                        } else {
-                            self.interval_ms * 0.9 + interval * 0.1
-                        };
+                // the generated frame shows once the GPU is through the
+                // frame; the real one half a frame interval after (one
+                // queue keeps the copies behind the drawing: the wait
+                // only times them)
+                let done = self.wait(&job.submitted).unwrap_or_else(Instant::now);
+                if let Some(last) = self.last_done {
+                    let interval = ((done - last).as_secs_f32() * 1000.0).min(100.0);
+                    self.interval_ms = if self.interval_ms == 0.0 {
+                        interval
+                    } else {
+                        self.interval_ms * 0.9 + interval * 0.1
+                    };
+                }
+                self.last_done = Some(done);
+                let aim = done + Duration::from_secs_f32(self.interval_ms * 0.5 / 1000.0);
+                let t = Instant::now();
+                while let Some(left) = aim.checked_duration_since(Instant::now()) {
+                    self.poll();
+                    if left > Duration::from_millis(1) {
+                        std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
+                    } else {
+                        std::hint::spin_loop();
                     }
-                    self.last_done = Some(done);
-                    let aim = done + Duration::from_secs_f32(self.interval_ms * 0.5 / 1000.0);
-                    let t = Instant::now();
-                    while let Some(left) = aim.checked_duration_since(Instant::now()) {
-                        self.poll();
-                        if left > Duration::from_millis(1) {
-                            std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
-                        } else {
-                            std::hint::spin_loop();
-                        }
+                }
+                self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
+                if let Some(index) = self.show(false, job.slot)
+                    && crate::frame_gen::mode().is_some()
+                {
+                    // when the real frame's copy was through: behind the
+                    // next frame's work if the render thread submitted
+                    // it (the test modes' statistics; one queue keeps the
+                    // copies in order without a wait)
+                    if let Some(shown) = self.wait(&index) {
+                        self.stats.late.push((shown - aim).as_secs_f32() * 1000.0);
                     }
-                    self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
-                    if let Some(index) = self.show(false, job.slot)
-                        && crate::frame_gen::mode().is_some()
-                    {
-                        // when the real frame's copy was through: behind the
-                        // next frame's work if the render thread submitted
-                        // it (the test modes' statistics; one queue keeps the
-                        // copies in order without a wait)
-                        if let Some(shown) = self.wait(&index) {
-                            self.stats.late.push((shown - aim).as_secs_f32() * 1000.0);
-                        }
-                    }
-                } else {
-                    self.show(false, job.slot);
                 }
             } else {
                 self.last_done = None;
