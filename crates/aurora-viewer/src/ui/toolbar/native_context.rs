@@ -202,9 +202,10 @@ pub(crate) fn dismiss_repeated_click(ctx: &Context) -> bool {
 }
 
 fn request(ui: &mut Ui, p: &Palette, command: Option<String>) {
-    // locked or customizing already, "Customize interface" is gone (human
-    // request, 2026-11-29)
-    if super::appearance::settings(ui.ctx()).locked || super::ToolbarUi::editing(ui.ctx()) {
+    // customizing already, "Customize interface" is gone (human request,
+    // 2026-11-29); locked, it stays: customizing pauses the lock (agreed
+    // with the maintainers, 2026-12-02)
+    if super::ToolbarUi::editing(ui.ctx()) {
         return;
     }
     start_group(ui, p);

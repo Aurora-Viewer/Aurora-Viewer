@@ -128,14 +128,14 @@ fn menu_point(bench: &Bench, label: &str) -> Pos2 {
 }
 
 /// A row of the open right-click menu: its label starts in the column of
-/// "Interface locked", which every toolbar context ends with (the
+/// "Lock interface", which every toolbar context ends with (the
 /// Customize interface window's own title is elsewhere).
 fn in_menu(bench: &Bench, label: &str) -> bool {
     let lock = bench
         .text
         .iter()
         .rev()
-        .find(|(text, _)| text == aurora_i18n::tr!("toolbar-interface-locked"))
+        .find(|(text, _)| text == aurora_i18n::tr!("toolbar-interface-lock"))
         .map(|(_, rect)| *rect)
         .expect("a toolbar context is open");
     bench
@@ -497,11 +497,17 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                     .iter()
                     .filter(|(text, _)| text == aurora_i18n::tr!("toolbar-interface-edit"))
                     .collect();
-                // locked, the rows the lock would grey out are gone: the
-                // lock alone ends the menu (human request, 2026-11-29)
+                // locked, the rows the lock would grey out are gone (human
+                // request, 2026-11-29): the lock, then "Customize interface",
+                // which only pauses the lock (agreed with the maintainers,
+                // 2026-12-02)
                 if locked {
-                    assert!(entries.is_empty(), "no customization entry: {command}, classic={classic}");
-                    menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                    assert_eq!(entries.len(), 1, "customization entry while locked: {command}, classic={classic}");
+                    let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
+                    assert!(
+                        entries[0].1.top() > lock.y,
+                        "{command}, classic={classic}: Customize interface after the lock"
+                    );
                     for key in [
                         "toolbar-button-settings",
                         "toolbar-button-edit",
@@ -586,7 +592,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
                 }
                 // the lock, the interface edited or not, just above the
                 // shared entry (human request, 2026-11-26)
-                let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
                 assert!(lock.y < entries[0].1.top(), "the lock before the shared entry: {command}");
                 for key in [
                     "toolbar-add-spacer",
@@ -616,7 +622,7 @@ fn normal_native_contexts_share_one_customization_entry_and_select_the_clicked_c
     }
 }
 
-/// "Interface locked" closes the menu when it locks, and leaves it open,
+/// "Lock interface" closes the menu when it locks, and leaves it open,
 /// with the rows the lock hid back, when it unlocks (human request,
 /// 2026-11-29).
 #[test]
@@ -642,7 +648,7 @@ fn locking_closes_the_right_click_and_unlocking_keeps_it_open_with_its_rows() {
                 .rect
                 .center();
             right_click_at(&mut bench, point);
-            let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+            let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
             bench.pointer(lock, Some(true));
             bench.pointer(lock, Some(false));
             for _ in 0..3 {
@@ -882,7 +888,7 @@ fn block_settings_remove_only_the_selected_block_and_respect_locks() {
                         .rect
                         .center();
                     right_click_at(&mut bench, point);
-                    menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                    menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
                     let heading = aurora_i18n::tr!("toolbar-block-settings").to_uppercase();
                     assert!(!bench.text.iter().any(|(text, _)| text.to_uppercase() == heading));
                     assert!(!bench.text.iter().any(|(text, _)| text == aurora_i18n::tr!("toolbar-block-remove")));
@@ -893,7 +899,7 @@ fn block_settings_remove_only_the_selected_block_and_respect_locks() {
                 assert_eq!(bench.settings, before, "opening settings never saves");
                 // customizing already, "Customize interface" is gone (human
                 // request, 2026-11-29)
-                menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
+                menu_point(&bench, aurora_i18n::tr!("toolbar-interface-lock"));
                 assert!(!in_menu(&bench, aurora_i18n::tr!("toolbar-interface-edit")));
                 let remove = menu_point(&bench, aurora_i18n::tr!("toolbar-block-remove"));
                 bench.pointer(remove, Some(true));
@@ -1424,24 +1430,12 @@ fn customization_contexts_share_one_final_edit_interface_action_and_preserve_set
                 for _ in 0..3 {
                     bench.frame(Vec::new());
                 }
-                if locked {
-                    // locked, "Customize interface" is gone from the right
-                    // click (human request, 2026-11-29); the main menu's own
-                    // entry stays, so only the menu's column is counted
-                    let lock = menu_point(&bench, aurora_i18n::tr!("toolbar-interface-locked"));
-                    assert!(
-                        !bench
-                            .text
-                            .iter()
-                            .any(|(text, rect)| text == aurora_i18n::tr!("toolbar-interface-edit")
-                                && (rect.left() - lock.x).abs() < 120.0
-                                && rect.top() > lock.y),
-                        "{source}, classic={classic}"
-                    );
-                    assert_eq!(bench.settings, before);
-                    continue;
-                }
+                // locked, the settings rows are gone and "Lock interface"
+                // precedes "Customize interface", which stays: customizing
+                // only pauses the lock (agreed with the maintainers,
+                // 2026-12-02)
                 let preceding = aurora_i18n::text(match source {
+                    _ if locked => "toolbar-interface-lock",
                     "drawer" => "toolbar-block-kind-floating",
                     _ => "toolbar-button-edit",
                 });
