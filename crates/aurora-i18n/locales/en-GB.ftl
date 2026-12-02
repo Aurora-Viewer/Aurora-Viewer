@@ -869,3 +869,7 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+
+wardrobe-chip-favorites = Favourites
+wardrobe-chip-favorites-tip = Favourites: shows only the items you marked
+wardrobe-menu-favorite = Favourite
