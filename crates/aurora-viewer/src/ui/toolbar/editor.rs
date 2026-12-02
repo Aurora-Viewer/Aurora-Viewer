@@ -172,7 +172,10 @@ impl ToolbarUi {
         let w = width(screen);
         let islands = self.islands;
         super::blocks::show(ctx, p, settings);
-        let dragged = egui::DragAndDrop::payload::<Drag>(ctx);
+        let dragged = Self::carried(ctx);
+        // an inventory item on its way to a bar (`items`): the bars draw
+        // where it lands, and the inventory's own drag follows the pointer
+        let from_inventory = dragged.is_some() && !egui::DragAndDrop::has_payload_of_type::<Drag>(ctx);
         let mut open = self.open;
         // undo and redo as the poser's title arrows (`history`)
         let (mut undo, mut redo) = (false, false);
@@ -561,9 +564,15 @@ impl ToolbarUi {
         self.show_shortcut_editor(ctx, p, settings, layout);
         super::surface_drop::show(ctx, p, self, settings, layout);
         super::drop_preview::show(ctx, p, self, settings, layout);
+        if from_inventory && super::drop_preview::taking(ctx) {
+            super::items::claim(ctx);
+        }
+        // (an inventory item let go elsewhere is the world's, or nobody's:
+        // its button, if it has one, stays)
         let removing = self.pending.is_none()
             && dragged
                 .as_ref()
+                .filter(|_| !from_inventory)
                 .is_some_and(|drag| super::drop_preview::removal(ctx, drag, settings));
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drag_remove"), removing));
         if removing
@@ -635,7 +644,7 @@ impl ToolbarUi {
                 self.confirm = None;
             }
         }
-        if let Some(drag) = dragged
+        if let Some(drag) = dragged.filter(|_| !from_inventory)
             && let Some(pointer) = ctx.pointer_interact_pos()
         {
             ghost(ctx, p, &drag, pointer, self.islands);

@@ -121,7 +121,7 @@ fn preview_id() -> Id {
 pub(super) fn prepare(ctx: &egui::Context, settings: &ToolbarSettings) {
     let valid = shadow(ctx).is_some_and(|state| {
         state.base.as_ref() == settings
-            && egui::DragAndDrop::payload::<Drag>(ctx).is_some_and(|drag| drag.button.command == state.command)
+            && ToolbarUi::carried(ctx).is_some_and(|drag| drag.button.command == state.command)
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 state.region.expand(NEAR).contains(pos)
                     && ctx.content_rect().contains(pos)
@@ -172,6 +172,16 @@ fn free_spot(ctx: &egui::Context, settings: &ToolbarSettings) -> Option<egui::Po
     free_at(ctx, pos).then_some(pos)
 }
 
+/// Whether a bar shows where the button dragged would land, or one of the
+/// bars' places took it this frame.
+pub(super) fn taking(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(Id::unique("toolbar_drop_handled")))
+        .unwrap_or(false)
+        || ctx.data(|data| data.get_temp::<Option<Preview>>(preview_id())).flatten().is_some()
+}
+
+/// Whether nothing of the bars is at `pos`: no bar, drawer or floating
+/// block, nor a drop one of them already took this frame.
 fn free_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     if ctx
         .data(|data| data.get_temp::<bool>(Id::unique("toolbar_drop_handled")))
@@ -371,7 +381,7 @@ fn projected_size(ctx: &egui::Context, target: &Target, button: &ToolButton, set
 }
 
 pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, settings: &ToolbarSettings, layout: &Layout) {
-    let Some(drag) = egui::DragAndDrop::payload::<Drag>(ctx) else {
+    let Some(drag) = ToolbarUi::carried(ctx) else {
         return;
     };
     if settings.locked

@@ -199,6 +199,9 @@ pub enum BarAction {
     TeleportTo(String),
     /// A landmark chosen in the location field's suggestions, by its asset.
     TeleportLandmark(uuid::Uuid),
+    /// A click on an inventory item's button (`toolbar::items`): what the
+    /// item does, a landmark's teleport or an environment for the agent.
+    InventoryItem(super::toolbar::items::Kind),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -4364,7 +4367,8 @@ pub(crate) fn toolbar_row(
                 b.command.as_str(),
                 "build" | "build_focus" | "build_grab" | "build_edit" | "build_create" | "build_land"
             ) && build_locked
-            || b.command == "fly" && fly_locked;
+            || b.command == "fly" && fly_locked
+            || super::toolbar::items::locked(ui.ctx(), &b.command);
         let mut response = tool_button(
             ui,
             p,
@@ -4492,6 +4496,10 @@ pub(crate) fn toolbar_row(
         if response.clicked() && !rlva_locked {
             if b.command == "location_bar" {
                 location_popup::toggle(ui.ctx());
+                continue;
+            }
+            if let Some(kind) = super::toolbar::items::target(&b.command) {
+                *action = BarAction::InventoryItem(kind);
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);

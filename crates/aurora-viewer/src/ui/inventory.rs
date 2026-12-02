@@ -722,6 +722,13 @@ pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctr
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
 }
 
+/// An inventory list with the keyboard, for the tests of `list_keeps_chord`
+/// outside this module.
+#[cfg(test)]
+pub(crate) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    clipboard::focus_list_for_test(ctx, explorer);
+}
+
 /// The events of `window`, one key at a time while an inventory list there
 /// has the keyboard: `held` is what its last pass handed on, and keeps what
 /// this one hands to the next (`key_order`). None: a dialog is over the
@@ -767,7 +774,9 @@ pub(crate) fn world_drag(ctx: &egui::Context) -> Option<WorldDrag> {
     let item = egui::DragAndDrop::payload::<InvDrag>(ctx)
         .map(|cargo| cargo.0)
         .or_else(|| egui::DragAndDrop::payload::<super::places::drag::PlaceDrag>(ctx).and_then(|cargo| cargo.target.item()))?;
-    if !drag::over_world(ctx) {
+    // (around a bar that takes the item as a button, the drop is the bar's:
+    // `toolbar::items`)
+    if !drag::over_world(ctx) || super::toolbar::items::claims(ctx) {
         return None;
     }
     ctx.input(|i| {

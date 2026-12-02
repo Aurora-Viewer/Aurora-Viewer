@@ -165,7 +165,7 @@ fn ready(ctx: &egui::Context, target: Option<&Target>, drag: Option<&Drag>) -> b
 }
 
 pub(super) fn prepare(ctx: &egui::Context) {
-    let drag = egui::DragAndDrop::payload::<Drag>(ctx);
+    let drag = ToolbarUi::carried(ctx);
     let previous = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     let preferred = if let Some(drag) = &drag {
         let idle = ctx.data(|data| data.get_temp::<Vec<Target>>(idle_id())).unwrap_or_default();
@@ -231,7 +231,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
     }
     // Keep our typed cargo on the release frame even if an unrelated egui drop
     // target consumed it before checking its type (DragAndDrop::take_payload).
-    let drag = egui::DragAndDrop::payload::<Drag>(ctx).or_else(|| {
+    let drag = ToolbarUi::carried(ctx).or_else(|| {
         ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             .then(|| ctx.data(|data| data.get_temp::<Option<Arc<Drag>>>(drag_id())).flatten())
             .flatten()

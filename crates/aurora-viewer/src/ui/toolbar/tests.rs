@@ -14,6 +14,8 @@ use super::*;
 use crate::ui::{Panels, bars, chat::ChatUi, icons::Icons};
 use egui::Vec2;
 
+mod item_buttons;
+
 pub(super) fn button(command: &str) -> ToolButton {
     ToolButton {
         command: command.into(),
