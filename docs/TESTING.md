@@ -1568,7 +1568,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|drift,x,y[,n]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1619,6 +1619,12 @@ when unfocused") is ignored during a screenshot.
   camera looks at that point. Its avatar arrives at frame 700 and the camera
   turns to face it: in the log, `target` at f760 is 0.6 m above the f700
   one and the camera has moved round to the avatar's front.
+  `sit-side` turns that seat a quarter turn, so the avatar comes at it from
+  its side, without a sit camera, the simulator's answer asking for the
+  autopilot walk as the grid's does: the log has `sit response: autopilot
+  true, sit facing 90°` at frame 300 and a capture at 690 shows the avatar's
+  back, the rear view behind it as it sits; before the fix it showed the
+  avatar's side.
   `sit-ml` and `sit-ml-reclined` use that seat upright or tilted by 1.1 radians,
   delayed 400 frames past the loading fade. First person runs from 760 to 1060;
   mouse motion looks up at 880–900, down at 950–970 and sideways at 1020–1040.
@@ -3003,6 +3009,26 @@ change of selection also cancels the previous preview. Check on the grid
 with several objects and faces that have different textures. As in
 Firestorm, a non-copyable inventory texture waits for "OK" and shows this
 indication. The profile and terrain pickers keep their usual validation.
+
+`,menu` after a `faces-picker` scenario (`faces-picker,object:99620,menu`,
+`faces-picker-material,object:99620,menu`, with `AURORA_DEMO_BUILD_STYLE`
+`aurora` or `legacy`) right-clicks the picker's selected row once its list
+has been shown for 40 frames: the Inventory window's own menu for that item
+opens on the row (#4896), open by frame 685; capture at 720 (`--language en`).
+The capture keeps the window's focus, which the inventory's menus need.
+Compare it with `AURORA_DEMO_INVENTORY=aurora-menu-texture`: the same
+entries and look, but "Find similar" (Aurora's search, in the list it was
+asked from) and with "Show in main view" as the Legacy Viewer adds for a
+panel other than the inventory's. By hand,
+every picker (Build, profiles, land, region, environment, wearables, PBR
+materials, particles, imported maps) has it on its Inventory and Aurora
+Library rows: a right-click on another texture selects it and applies it as
+a click does, on the selected row or a folder it changes nothing, Rename
+edits the name in the row, Copy then Paste in the Inventory window pastes
+it, Properties opens the inventory's window, Delete asks the inventory's
+confirmation and leaves the Inventory window's selection alone, a refusal
+shows in the picker's status line. The Local tab and the greyed-out rows
+have no menu.
 
 `AURORA_DEMO_FLEXIBLE` replaces the objects of the plaza with six prims with
 four levels of softness, square / circular profiles, hollow, twist and
@@ -6541,7 +6567,8 @@ both open states and the selection count. Capture at frame 620.
   texture a second later: the grid, then one line for the linkset. We rez a
   cube at 960 (FLAGS_CREATE_SELECTED) and copy it at 1020, both ready at
   once: a quick line, no grid. An avatar comes into view at 1080: the grid
-  instead of the cloud while it loads, the line around 1265. Thirty boxes
+  instead of the cloud while it loads, 5 s longer as its list of worn
+  objects is empty, the line around 1440. Thirty boxes
   rezzed at once at 1380: six lines, the others show at once. A building at
   1560, its textures 1.5 s later: the grid, then a slower line. The avatar
   puts on a hat at 1640 (it rezzes on its head) and takes it off at 1760
@@ -7365,6 +7392,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>` | Size of the Appearance window in the Appearance demo |
 | `AURORA_DEMO_OUTFIT_RESTORE=warm\|cold` | The outfit's attachments restored at login against a region that puts part of it back by itself |
 | `AURORA_DEMO_AVATAR_CACHE=1` | Avatars drawn from the cache until the region sends them: Violet Wolf's look and worn objects; ours with `AURORA_DEMO_OUTFIT_RESTORE` |
+| `AURORA_DEMO_WORN_COMPLETE=1\|<n>` | An avatar missing three listed objects, which come once everything is asked for |
+| `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor and permission scenarios |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
@@ -7372,7 +7401,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PHYSICS_EDIT=1\|new\|drag` | Physics layer editor: a worn layer, "New physics", sliders moving |
 | `AURORA_DEMO_AVATAR_HEALTH=undeform\|refresh` | Me › Avatar health's Undeform avatar or Refresh attachments at frame 600 |
 | `AURORA_DEMO_RELOAD_AVATAR=other\|self` | "Reload avatar" of the right-click menu, on the other avatar or ours |
-| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
+| `AURORA_DEMO_INVENTORY=<mode>` | Synthetic inventory, animation playback previews, link type icons, system folder icons, a new account's missing system folders, lost inventory recovery, menus, layout notecards, filters, drag feedback, windows, keyboard, IME type-ahead, search selection and advanced search; `aurora…` modes show Aurora's window at each width |
 | `AURORA_DEMO_INVENTORY_FAULT=<mode>` | The `big:…,fetch` demo's intended AIS failures: `transient[=<n>]`, `too-big`, `limit=<n>` |
 | `AURORA_DEMO_GESTURES=manager\|editor\|numpad\|chat-keys\|play\|replay\|once\|channel\|channel-replace\|completion\|completion-send\|list\|communicate\|communicate-open\|delete` | Gesture manager, editor, numeric and focused-chat shortcuts, playback, back-to-back replays, commands to worn scripts and replacements on a channel, completion, the chat bar's list of gestures and menu access |
 | `AURORA_DEMO_IMPORTS=<mode>` | Import window and synthetic assets; `launcher` / `settings` open empty tabs; `icon-bar` opens the import floating block; `type-*` opens independent type windows |
@@ -8394,6 +8423,11 @@ failure. Grid validation and any paid upload are performed by the human.
   explorer goes into the subfolder, as a double-click does (#5376). The log's
   `demo inventory explorer enter` lines give the folder listed at frames 660
   and 690; capture at 700 or later (`AURORA_CAPTURE_FRAMES=700`).
+- **`AURORA_DEMO_INVENTORY=aurora-explorer-enter-ctrl-a`**: the same, with
+  an item moved into the subfolder and Ctrl+A pressed in the frame of Enter.
+  The list takes its keys in turn, as Firestorm does: Enter goes into the
+  subfolder, then Ctrl+A selects its row. The log's line at frame 690 gives
+  the folder listed and the rows selected there.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-undo`**: the wide explorer in
   the right-click tests folder after a Delete of its notecard and an undone
   rename of its animation, the menu of the empty space open: "Undo delete of
@@ -12437,6 +12471,48 @@ the Appearance window then opens on its Worn tab with the five objects
 worn. `cold` hides the five items from the inventory until FetchItems asks
 for them (`5 to look up`), as a cold inventory cache.
 
+**`AURORA_WORN_TRACE=1`** — where what the avatars wear is lost (issue
+#1858, `app/worn_trace.rs`, `aurora_net::worn_trace`). Nothing is asked of
+the region by it. While an avatar around has missed a listed object for
+10 s, the log says every 15 s, in lines opening with `worn trace`: how many
+avatars are incomplete, in view or not, beyond the draw distance or not;
+how many of the missing objects are `NeverReceived` (in no packet),
+`Unread`, `Killed` (by the region), `KeptOut` (blacklist, friends only),
+`Parked` (region out of reach), `Elsewhere` (in the scene, under something
+else) or `Lost` (read, not killed, nowhere: the viewer's fault); the
+objects asked for and never received, the packets lost, the local ids taken
+from another object, the camera last told to the region against ours, the
+avatars whose appearance never came; one
+line per avatar, nearest first, and one per object that came. An avatar
+that completes after 10 s has a line too. J2 writes the report at once.
+
+**`AURORA_WORN_COMPLETE=0`** — the avatars left without what they wear are
+not completed, to compare (`app/worn_complete.rs`). Otherwise, once avatars
+within the draw distance, in view or not, have missed as many listed objects
+for 10 s (25 s when others are still arriving), their region alone is asked
+for everything, until none is missing and their prims have stopped coming for
+5 s, or until the region has sent fewer than 30 new objects in 15 s (45 s
+before its first ones, 5 minutes at most); the next request waits 30 s, and
+what did not come is asked for again three times at most, 30 s later twice,
+then 4 minutes. Meanwhile an avatar of which less than three quarters has come
+stays a cloud or the rez effect's grid, past the 60 s limit, until given up
+after three requests. The log says it in lines opening with `avatars without what they wear`. "Reload
+avatar" on someone else makes the same request for at least 20 s.
+
+**`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
+and three that come 3 s after they are asked for. Expected in the log, after
+10 s: `1 within the draw distance, 3 objects missing, everything asked of 1
+region(s)`, then, 8 s later or so, `request over, 1 avatars, … 0 objects
+still missing, looked at in <x> ms at most` (the longest of the looks made
+once a second while it lasted). With a number (`=40000`), as many prims are
+added high above: what the looks take in a region of that many, with
+`AURORA_DEMO_CROWD` for the avatars.
+
+**`AURORA_DEMO_WORN_TRACE=1`** (with `AURORA_WORN_TRACE=1`): Violet Wolf's
+list names its two objects and four missing ones. Expected in the log after
+10 s: `missing objects {NeverReceived: 1, Unread: 1, Killed: 1, Lost: 1}`
+and one line for each of the last three.
+
 **`AURORA_DEMO_AVATAR_CACHE=1`** — avatars drawn from the cache while the
 region sends them (`world/avatar_cache`). The cache holds how Violet Wolf
 looked the last time it was seen (the classic look, without its pigtails
@@ -12456,8 +12532,9 @@ hair's script plays its animation again`). Right-clicking a copy finds no object
 The log says `demo avatar cache: the region sends Violet Wolf's
 appearance`, then `demo avatar cache: the region sends Violet Wolf's worn
 objects (<n> copies drawn now)`, then `avatar cache: <n> copies drawn, <n>
-handed over to the region's objects` once every copy is gone. With the
-setting off (Preferences › Graphics, "Avatars from the cache"), Violet
+handed over to the region's objects` once every copy is gone (another
+avatar's stay as long as the region lists their object and has not sent it).
+With the setting off (Preferences › Graphics, "Avatars from the cache"), Violet
 Wolf is a cloud until its appearance comes, and nothing is drawn before
 the region's objects.
 
@@ -12465,7 +12542,7 @@ In `showcase-hd`, the selected outfit has a 1024 px striped portrait loaded from
 texture disk cache, as after login. Reopen the showcase or select the outfit again:
 the card keeps its thumbnail and the large pane shows the striped portrait.
 
-**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
+**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
 — opens Appearance with four synthetic outfits:
 
 - `xml`: opens Appearance’s gear menu at frame 650, showing Export my
@@ -12644,8 +12721,20 @@ gallery's double-click continues to open the outfit's contents.
   inside the viewport and **New folder** stays below the scrolling list.
   Repeat at a small window height or enlarged interface scale. In Inventory,
   drag a saved outfit or a group into another My Outfits group or back to
-  My Outfits; protected folders, cycles, excessive depth and loose item drops
-  must remain refused.
+  My Outfits; protected folders, cycles, a group bringing more than four
+  levels of folders and loose item drops must remain refused.
+- `folders-deep` / `folders-deep-outfits`: the same gallery/list with
+  groups six levels deep ("Avatar › Main look › Long hair › Silver hair ›
+  Store, July", with "Summer" below it) and two outfits, "Store Look 1"
+  and "Store Look 2", five levels down (#5488). Both outfits show in their
+  group; **Move to folder** takes any outfit into "Summer" or "Store,
+  July", and **New folder** works there too, as in Firestorm, which
+  puts no limit on how deep an outfit or a group sits. A group that
+  brings more than four levels of folders itself (here "Avatar" or "Main
+  look") is still refused, as `can_move_to_my_outfits_as_subfolder` does.
+  "Shopping list" holds a loose notecard beside its group "Later": its
+  **Move to folder** is greyed out (a group holds no items, the rule of
+  Firestorm's drag and of a paste), while "Later" moves.
 - `outfits`: the list of outfits; `worn`: the worn items. A right click on
   an outfit's header opens the outfit menu: `AURORA_DEMO_POINTER="82,372,r"`
   (Neurolab) or `"90,397,r"` (the worn outfit) in the default window, capture
@@ -13123,6 +13212,13 @@ separate searches enabled and disabled; that preference controls only the text.
   comparison captures. With the general "By name" order, both checkbox states
   show A, M, Z. Main inventory sorting must stay independent, including after
   saving/reloading preferences; Interface section reset restores both defaults.
+- `new-account`: a new account's inventory, without the Trash, Landmarks,
+  Favorites and Materials folders the grid leaves to the viewer (#5057).
+  A moment after login the viewer creates them, with Calling Cards, Current
+  Outfit, Settings and Received Items, directly under My Inventory, under
+  their English names; the log says `creating the missing system folders`.
+  Deleting an item then moves it to the new Trash, never "Trash folder not
+  found". Outside this mode the demo never creates them.
 - `received-big`, `received-big-open`: a long-time buyer's Received
   purchases (150 purchases of 20 items). The purchases arrive closed, open
   and close one by one, and only the rows in sight are drawn; `-open`
@@ -14019,6 +14115,8 @@ What the inventory must show with these scenarios:
 | `AURORA_FETCH_SLOTS=<n>` | Asset requests under way at once fixed for this launch (1 to 256), whatever Preferences › Network and cache › Download connections says |
 | `AURORA_DEMO_NET_ADAPTER=<description>` | This network adapter instead of the computer's, for the download connections (e.g. `Marvell AQtion 10Gbit Network Adapter`: always limited, "Follow the connection" greyed) |
 | `AURORA_AREA_SEARCH_360=0` | Area Search leaves the regions' interest list to the camera's view, as before, to compare the objects listed and the load |
+| `AURORA_WORN_COMPLETE=0` | The avatars left without what they wear are not completed, to compare |
+| `AURORA_WORN_TRACE=1` | Where what the avatars wear is lost: the log says what came of each listed object that is missing |
 | `AURORA_SYNC_SLICE=1` or `alt` | Scene sync by slice of all the objects, as before |
 | `AURORA_PENDING_PARK=0` | Every object waiting for its geometry asked about by the sync's round, as before |
 | `AURORA_SYNC_CHECK=1` | What the scene sync visits each frame |
@@ -14096,7 +14194,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
 | `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
-| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo and the frame rate limit of Preferences stands aside, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
+| `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |

@@ -367,6 +367,7 @@ mod tests {
             far: FarStep::new(Instant::now()),
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
+            interest_regions: Vec::new(),
             interest_list: InterestListMode::Default,
             logout_started: None,
             finished: false,

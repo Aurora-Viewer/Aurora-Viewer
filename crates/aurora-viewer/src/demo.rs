@@ -1090,16 +1090,23 @@ fn demo_raw() -> Llsd {
     .iter()
     .enumerate()
     {
+        // a new account: the grid made none of the folders
+        // createCommonSystemCategories adds (#5057)
+        if new_account() && matches!(t, 3 | 14 | 23 | 57) {
+            continue;
+        }
         skel.push(folder(10 + i as u128, 1, name, *t));
     }
     skel.push(folder(PHOTO_ALBUM_FOLDER, 1, aurora_i18n::tr!("demo-photo-album"), 15));
-    skel.push(folder(
-        place::SHOPS_FOLDER,
-        place::LANDMARKS_FOLDER,
-        aurora_i18n::tr!("common-shopping"),
-        -1,
-    ));
-    if place::many_landmarks() {
+    if !new_account() {
+        skel.push(folder(
+            place::SHOPS_FOLDER,
+            place::LANDMARKS_FOLDER,
+            aurora_i18n::tr!("common-shopping"),
+            -1,
+        ));
+    }
+    if place::many_landmarks() && !new_account() {
         skel.push(folder(
             place::CLUBS_FOLDER,
             place::LANDMARKS_FOLDER,
@@ -3384,6 +3391,15 @@ pub struct OfferCardScene {
     pub reject: bool,
 }
 
+/// `AURORA_DEMO_INVENTORY=new-account` (#5057): the inventory of a new
+/// account, without the Trash, Landmarks, Favorites and Materials folders
+/// the grid leaves to the viewer; the viewer creates them after login
+/// (`Inventory::take_common_folders`), with Calling Cards, Current Outfit,
+/// Settings and Received Items, which the demo never lists.
+pub fn new_account() -> bool {
+    std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "new-account")
+}
+
 pub fn offer_card_scene() -> Option<OfferCardScene> {
     let mode = std::env::var("AURORA_DEMO_INVENTORY").ok()?;
     let rest = mode.strip_prefix("offer-card")?;
@@ -4395,6 +4411,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                     camera_eye: Vec3::ZERO,
                     camera_at: Vec3::ZERO,
                     force_mouselook: false,
+                    auto_pilot: false,
+                    sit_rotation: Quat::IDENTITY,
                 },
                 NetEvent::ObjectUpdates {
                     handle: HANDLE,
@@ -4462,6 +4480,8 @@ pub fn sit_on_prim(local_id: u32, full_id: Uuid, size: Vec3) -> Vec<NetEvent> {
             camera_eye: Vec3::ZERO,
             camera_at: Vec3::ZERO,
             force_mouselook: false,
+            auto_pilot: false,
+            sit_rotation: Quat::IDENTITY,
         },
         NetEvent::ObjectUpdates {
             handle: HANDLE,
@@ -10813,6 +10833,8 @@ pub fn sit_events(frame: u64) -> Vec<NetEvent> {
                 camera_eye: Vec3::new(-3.0, 1.5, 1.5),
                 camera_at: Vec3::new(0.0, 0.0, 0.8),
                 force_mouselook: false,
+                auto_pilot: false,
+                sit_rotation: Quat::IDENTITY,
             },
             update(vec![me(SEAT, Vec3::new(0.0, 0.0, 0.4))]),
             NetEvent::AvatarAnimations {

@@ -92,6 +92,7 @@ pub(crate) mod groups;
 pub use folder_colors::{demo as folder_colors_demo, demo_frame as folder_colors_demo_frame};
 mod hover;
 pub use hover::demo_events as hover_demo_events;
+mod key_order;
 mod keyboard;
 pub(crate) mod listings;
 mod markdown;
@@ -99,6 +100,7 @@ pub use markdown::View as NotecardView;
 mod move_to;
 pub use document::document_demo_events;
 pub(crate) mod permissions;
+pub(crate) mod picker_menu;
 pub mod plays;
 mod progress;
 pub(crate) mod properties;
@@ -570,7 +572,7 @@ pub struct InventoryWindow {
 /// a new window" (true) shows, as LLFloaterReg keys the first and
 /// LLPanelMainInventory::newFolderWindow looks for the second.
 fn shown_folder(w: &InventoryWindow) -> Option<(bool, Uuid)> {
-    if w.id == listings::PANEL || w.additional {
+    if w.hosted() || w.additional {
         None
     } else if w.state.single_folder.is_some() {
         Some((true, w.state.browse))
@@ -608,11 +610,27 @@ impl InventoryWindow {
     /// a single folder ("Open in a new window"), the additional window or
     /// an explorer tab dragged out to a window of its own (`torn_off`).
     /// Every other window (a document, a properties or confirmation
-    /// window, the Marketplace Listings panel) lets the main window
-    /// answer. A new kind of list window is added here.
+    /// window, a hosted panel) lets the main window answer. A new kind of
+    /// list window is added here.
     fn lists_inventory(&self) -> bool {
-        self.id != listings::PANEL && (!self.root.is_nil() || self.additional || self.state.torn_off || self.state.single_folder.is_some())
+        !self.hosted() && (!self.root.is_nil() || self.additional || self.state.torn_off || self.state.single_folder.is_some())
     }
+
+    /// The state of a list another window draws (`hosted_panel`): never a
+    /// window of its own, always kept, its rows and rename its host's.
+    fn hosted(&self) -> bool {
+        hosted_panel(self.id)
+    }
+}
+
+/// The inventory lists other windows draw with the inventory's menus: the
+/// Marketplace listings panel (`listings`) and the texture and material
+/// picker (`picker_menu`). Their host keeps their selection, shown rows and
+/// rename, and their menus offer "Show in Main Panel" (the Legacy Viewer's
+/// for a panel other than the inventory's own, LLInvFVBridge::
+/// getClipboardEntries).
+pub(super) fn hosted_panel(ui_id: Uuid) -> bool {
+    ui_id == listings::PANEL || ui_id == picker_menu::PICKER
 }
 
 /// The inventory changes a list window asked for (`range` of this frame's
@@ -647,11 +665,11 @@ pub(crate) fn keep_windows(main: &mut InventoryUi, windows: &mut Vec<InventoryWi
     windows.retain(keeps_window);
 }
 
-/// Whether an inventory window stays in the list this frame: open, the main
+/// Whether an inventory window stays in the list this frame: open, a hosted
 /// panel, or closed with a document, confirmation or pending Detach and
 /// Delete of its own still running.
 fn keeps_window(w: &InventoryWindow) -> bool {
-    w.id == listings::PANEL
+    w.hosted()
         || w.open
         || w.state.preview.is_some()
         || w.state.dialog.is_some()
@@ -702,6 +720,14 @@ fn floater_id(id: Uuid) -> String {
 /// `shortcuts::list_keeps`), before the viewer's own shortcuts take it.
 pub fn list_keeps_chord(ctx: &egui::Context, input: &crate::keybinds::Input, ctrl: bool, shift: bool, alt: bool) -> bool {
     clipboard::list_focused_recently(ctx).is_some_and(|explorer| shortcuts::list_keeps(ctx, input, ctrl, shift, alt, explorer))
+}
+
+/// The events of `window`, one key at a time while an inventory list there
+/// has the keyboard: `held` is what its last pass handed on, and keeps what
+/// this one hands to the next (`key_order`). None: a dialog is over the
+/// window, and its keys go to no list.
+pub fn keys_in_order(ctx: &egui::Context, window: Option<egui::ViewportId>, held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>) {
+    key_order::in_order(ctx, window, held, events);
 }
 
 /// The user's inventory keys, for this frame's lists (`shortcuts::publish`).
@@ -2777,7 +2803,18 @@ fn rename_row(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, id: Uuid, st: &mu
         // before (Aurora difference: the Legacy Viewer's Tab ends the
         // rename only).
         let submitted = keyboard_owner && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab).then_some(i.modifiers.shift));
+        // Tab's own Shift, not the pass's last
+        let tab = ui.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Key {
+                    key: egui::Key::Tab,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => Some(modifiers.shift),
+                _ => None,
+            })
+        });
         st.rename = Some(edit);
         finish_rename(inv, st, actions);
         if let Some(back) = tab
@@ -3237,6 +3274,9 @@ pub fn show(
         }
         pane => pane,
     };
+    // the texture picker's menu since the last pass: its clipboard and
+    // actions, and its dialogs drawn below with the other windows'
+    picker_menu::receive(ctx, &world.inventory, st, prefs, &mut actions);
     clipboard::prepare(st);
     if !*open {
         st.pending_delete = None;
@@ -3251,7 +3291,7 @@ pub fn show(
         || st.move_to.is_some()
         || st.demo_menu.is_some()
         || st.windows.iter().any(|w| {
-            w.id != listings::PANEL
+            !w.hosted()
                 || w.state.dialog.is_some()
                 || w.state.detach_delete.is_some()
                 || w.state.move_to.is_some()
@@ -3705,11 +3745,11 @@ pub fn show(
             continue;
         }
         w.state.ui_id = w.id;
-        if w.id == listings::PANEL && w.state.fetch_all {
+        if w.hosted() && w.state.fetch_all {
             fetch_whole_inventory(&mut world.inventory, &mut w.state);
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             w.state.visible.clear();
         }
         w.state.clipboard.clone_from(&st.clipboard);
@@ -3833,7 +3873,7 @@ pub fn show(
             .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             finish_hidden_rename(&world.inventory, &mut w.state, &mut actions);
         }
         controls::dialogs(ctx, p, &mut w.state, prefs);
@@ -3880,7 +3920,7 @@ pub fn show(
         }
         st.consume_clipboard |= w.state.consume_clipboard;
         w.state.consume_clipboard = false;
-        if w.id != listings::PANEL {
+        if !w.hosted() {
             w.state.menu_editor.finish_inventory_frame(ctx, &mut prefs.context_menus);
         }
         remember_recent_filters(&mut w.state, prefs);
@@ -3929,6 +3969,7 @@ pub fn show(
     st.menu_editor.finish_inventory_frame(ctx, &mut prefs.context_menus);
     remember_recent_filters(st, prefs);
     context_notecards::show(ctx, p, &mut world.inventory, st, prefs, &mut actions);
+    picker_menu::lend(ctx, st, prefs, appearance_busy);
     actions
 }
 

@@ -206,7 +206,7 @@ pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is
 /// chosen and ready.
 pub use renderer::rr_untraced as dlss_rr_untraced;
-pub use renderer::{CASCADES, RenderError};
+pub use renderer::{CASCADES, RenderError, eye_view_proj};
 
 /// DLSS frame generation can be chosen: Streamline, started on the
 /// device, supports it (Linux's sl-ngx with frame generation, Windows'
