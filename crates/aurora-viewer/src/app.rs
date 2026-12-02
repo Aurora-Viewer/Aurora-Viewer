@@ -339,6 +339,7 @@ mod scripts;
 mod second_camera;
 mod selection_turn;
 mod settings_backup;
+mod deform;
 mod shape_editor;
 mod shortcuts;
 mod snapshot;
@@ -3161,6 +3162,9 @@ impl App {
             {
                 return;
             }
+            if self.deform_demo_command(&cmd) {
+                return;
+            }
             if let NetCommand::QuoteMesh { request, .. } = &cmd {
                 self.on_app_event(NetEvent::MeshQuoted {
                     request: *request,
@@ -4457,6 +4461,13 @@ impl App {
         }
         if let NetEvent::UploadCost(cost) = ev {
             self.world.upload_cost = Some(cost);
+            return;
+        }
+        if matches!(
+            ev,
+            NetEvent::MeshQuoted { .. } | NetEvent::AssetUploaded { .. } | NetEvent::InventoryEdited { .. }
+        ) && self.deform_event(&ev)
+        {
             return;
         }
         if let NetEvent::MeshQuoted { request, result } = ev {

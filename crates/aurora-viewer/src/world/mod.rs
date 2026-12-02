@@ -757,6 +757,10 @@ pub struct World {
     /// so ours shows them as LLVOAvatarSelf shows its own composites.
     local_bakes: HashMap<usize, Uuid>,
     shape_preview_generation: u64,
+    /// The Shape Studio's Advanced Deformation preview on our avatar: the
+    /// overrides the deformer would carry (shape_editor/deform).
+    deform_preview: Option<std::sync::Arc<crate::shape_editor::deform::Preview>>,
+    deform_preview_generation: u64,
     /// Other avatars' shapes gliding to a new appearance (shape_tween.rs).
     pub shape_tweens: shape_tween::ShapeTweens,
     pub alerts: VecDeque<String>,
@@ -1344,6 +1348,8 @@ impl World {
             preview_bakes: HashMap::new(),
             local_bakes: HashMap::new(),
             shape_preview_generation: 0,
+            deform_preview: None,
+            deform_preview_generation: 0,
             shape_tweens: Default::default(),
             alerts: VecDeque::new(),
             recent_alerts: VecDeque::new(),
@@ -3278,6 +3284,18 @@ impl World {
         }
     }
 
+    /// The Advanced Deformation preview: only on our own avatar, never sent.
+    pub fn preview_deformation(&mut self, preview: Option<std::sync::Arc<crate::shape_editor::deform::Preview>>) {
+        if self.deform_preview != preview {
+            self.deform_preview = preview;
+            self.deform_preview_generation = self.deform_preview_generation.wrapping_add(1);
+        }
+    }
+
+    pub fn deformation_preview(&self) -> Option<&std::sync::Arc<crate::shape_editor::deform::Preview>> {
+        self.deform_preview.as_ref()
+    }
+
     pub fn server_visual_params(&self) -> &[u8] {
         self.appearances
             .get(&self.agent_id)
@@ -3537,7 +3555,7 @@ impl World {
             + self.bake_refreshes.get(avatar).copied().unwrap_or(0)
             + self.shape_tweens.generation(avatar)
             + if *avatar == self.agent_id {
-                self.shape_preview_generation
+                self.shape_preview_generation + self.deform_preview_generation
             } else {
                 0
             }

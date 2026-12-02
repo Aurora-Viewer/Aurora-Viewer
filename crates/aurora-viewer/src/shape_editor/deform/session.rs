@@ -1,0 +1,274 @@
+//! The Studio's Advanced Deformation while it is open: the edited values
+//! against those of the last save, the On / Off and symmetry, the Standard
+//! / Advanced tab, the local preview and the save in progress.
+//!
+//! The preview is computed only when the values or the shape change: the
+//! overrides, the deformer mesh, its asset and the skin read back from it
+//! (`mesh::validate`). Closing without saving puts everything back.
+
+use super::{
+    PREVIEW_MESH, Preview, Values, catalog, engine,
+    engine::{Base, Resolved},
+    mesh,
+    save::Saver,
+    store::Store,
+};
+use crate::world::World;
+use aurora_assets::{SkinInfo, import_mesh::Model};
+use std::{
+    hash::{Hash, Hasher},
+    path::PathBuf,
+    sync::Arc,
+};
+use uuid::Uuid;
+
+/// The deformer of the current values, as computed for the preview.
+pub struct Computed {
+    pub resolved: Resolved,
+    pub fingerprint: String,
+    pub model: Option<Model>,
+    pub skin: Option<Arc<SkinInfo>>,
+    pub error: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub agent: Uuid,
+    pub path: Option<PathBuf>,
+    pub store: Store,
+    /// The shape item the values belong to.
+    pub shape: Uuid,
+    pub values: Values,
+    pub opened: Values,
+    pub enabled: bool,
+    pub opened_enabled: bool,
+    pub active: bool,
+    /// The Advanced tab of the current category is shown.
+    pub advanced_tab: bool,
+    /// The unlock dialog is open, and was drawn once already.
+    pub unlock_prompt: bool,
+    pub unlock_shown: bool,
+    /// "Preview Advanced Deformation": off shows the body without it.
+    pub hide_preview: bool,
+    pub saver: Saver,
+    /// Joints another worn attachment overrides too.
+    pub conflicts: Vec<usize>,
+    pub conflicts_checked: Option<std::time::Instant>,
+    /// The last save's outcome, shown under the sliders.
+    pub status: Option<(String, bool)>,
+    /// The user's answer to the fee (the dialog), for the app.
+    pub answer: Option<bool>,
+    /// What the save in progress saves: shape item, values, On / Off.
+    pub pending: Option<(Uuid, Values, bool)>,
+    /// A Save As name waiting for the deformer steps.
+    pub save_as: Option<Option<String>>,
+    /// Frames into `AURORA_DEMO_DEFORM` (app/deform.rs).
+    pub demo_step: u32,
+    computed_key: u64,
+    pub computed: Option<Arc<Computed>>,
+}
+
+fn hash_values(values: &Values, state: &mut impl Hasher) {
+    for slider in catalog::SLIDERS {
+        if let Some([a, b]) = values.get(slider.id) {
+            slider.id.hash(state);
+            a.to_bits().hash(state);
+            b.to_bits().hash(state);
+        }
+    }
+}
+
+impl Session {
+    /// The record of `agent`, read once per account.
+    pub fn ensure_store(&mut self, agent: Uuid, path: Option<PathBuf>) {
+        if self.agent == agent && self.path == path {
+            return;
+        }
+        self.agent = agent;
+        self.store = path.as_deref().map(Store::load).unwrap_or_default();
+        self.path = path;
+    }
+
+    pub fn write_store(&self) {
+        if let Some(path) = &self.path {
+            self.store.save(path);
+        }
+    }
+
+    /// The Studio opened on `shape`: the values of its last save, else those
+    /// recovered from the Aurora deformer worn now.
+    pub fn open(&mut self, shape: Uuid, recovered: impl FnOnce() -> Option<Values>) {
+        self.shape = shape;
+        self.values = match self.store.values.get(&shape) {
+            Some(values) => values.clone(),
+            None => recovered().unwrap_or_default(),
+        };
+        self.opened = self.values.clone();
+        self.enabled = self.store.enabled;
+        self.opened_enabled = self.enabled;
+        self.active = true;
+        self.advanced_tab = false;
+        self.unlock_prompt = false;
+        self.hide_preview = false;
+        self.status = None;
+        self.computed_key = 0;
+        self.computed = None;
+    }
+
+    /// Closing without saving: the values of the last save come back.
+    pub fn close(&mut self) {
+        self.values = self.opened.clone();
+        self.enabled = self.opened_enabled;
+        self.active = false;
+        self.unlock_prompt = false;
+        self.computed = None;
+        self.computed_key = 0;
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.values != self.opened || self.enabled != self.opened_enabled
+    }
+
+    pub fn unlocked(&self) -> bool {
+        self.store.unlocked
+    }
+
+    /// The user accepted the unlock dialog: Advanced Deformation is on.
+    pub fn unlock(&mut self) {
+        self.store.unlocked = true;
+        self.enabled = true;
+        self.unlock_prompt = false;
+        self.advanced_tab = true;
+        self.write_store();
+    }
+
+    pub fn symmetry(&self) -> bool {
+        self.store.symmetry
+    }
+
+    pub fn set_symmetry(&mut self, on: bool) {
+        self.store.symmetry = on;
+        if on {
+            // a pair edited apart joins on its left value
+            for slider in catalog::SLIDERS.iter().filter(|s| s.sided) {
+                if self.values.asymmetric(slider.id) {
+                    let left = self.values.value(slider.id, 0);
+                    self.values.set(slider.id, 0, left, true);
+                }
+            }
+        }
+        self.write_store();
+    }
+
+    /// The deformer of the current values on the current shape, computed
+    /// again only when either changed.
+    pub fn compute(&mut self, world: &World) -> Option<Arc<Computed>> {
+        let params = world.visual_params(&world.agent_id).unwrap_or(&[]);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        params.hash(&mut hasher);
+        hash_values(&self.values, &mut hasher);
+        let key = hasher.finish() | 1;
+        if key == self.computed_key {
+            return self.computed.clone();
+        }
+        self.computed_key = key;
+        let lib = &world.avatar_lib;
+        let rig = &lib.rig;
+        let shape = lib.shape_params.shape(params, rig);
+        let base = Base {
+            local_pos: &shape.local_pos,
+            scale: &shape.scale,
+        };
+        let resolved = engine::resolve(rig, &base, &self.values);
+        let fingerprint = engine::fingerprint(rig, &resolved);
+        let mut computed = Computed {
+            resolved,
+            fingerprint,
+            model: None,
+            skin: None,
+            error: None,
+        };
+        if !computed.resolved.is_empty() {
+            match mesh::model(rig, &computed.resolved)
+                .and_then(|model| mesh::local_asset(&model).map(|asset| (model, asset)))
+                .and_then(|(model, asset)| mesh::validate(rig, &computed.resolved, &asset).map(|skin| (model, skin)))
+            {
+                Ok((model, skin)) => {
+                    computed.model = Some(model);
+                    computed.skin = Some(skin);
+                }
+                Err(error) => {
+                    log::warn!("advanced deformation: deformer not built: {error}");
+                    computed.error = Some(error.to_string());
+                }
+            }
+        }
+        self.computed = Some(Arc::new(computed));
+        self.computed.clone()
+    }
+
+    /// What the scene shows: our worn deformers (their mesh assets) give way
+    /// to the edited one, or to none (Before, preview off, Off).
+    pub fn preview(&mut self, world: &World, worn_meshes: &[Uuid], comparing: bool) -> Option<Arc<Preview>> {
+        if !self.active {
+            return None;
+        }
+        // Before: the appearance as it was, worn deformer included
+        if comparing {
+            return None;
+        }
+        let show = self.enabled && !self.hide_preview;
+        let skin = if show { self.compute(world).and_then(|c| c.skin.clone()) } else { None };
+        if skin.is_none() && worn_meshes.is_empty() {
+            return None;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.computed_key.hash(&mut hasher);
+        show.hash(&mut hasher);
+        worn_meshes.hash(&mut hasher);
+        Some(Arc::new(Preview {
+            skin,
+            mesh: worn_meshes.first().copied().unwrap_or(PREVIEW_MESH),
+            hide: worn_meshes.to_vec(),
+            key: hasher.finish(),
+        }))
+    }
+
+    /// After a finished save: the saved values are the new reference (also
+    /// when the Studio was closed while the deformer was being worn).
+    pub fn saved(&mut self) {
+        let Some((shape, values, enabled)) = self.pending.take() else {
+            return;
+        };
+        self.store.values.insert(shape, values.clone());
+        self.store.enabled = enabled;
+        if self.active && self.shape == shape {
+            self.opened = values;
+            self.opened_enabled = enabled;
+        }
+        self.write_store();
+    }
+
+    /// Our deformer items among the worn ones.
+    pub fn worn_ours(&self, world: &World) -> Vec<Uuid> {
+        let mut worn: Vec<_> = world
+            .worn_attachment_items()
+            .into_iter()
+            .filter(|item| self.store.is_ours(item))
+            .collect();
+        worn.sort();
+        worn
+    }
+
+    /// Values recovered from a worn Aurora deformer's own overrides.
+    pub fn recover(world: &World, skin: &SkinInfo) -> Values {
+        let lib = &world.avatar_lib;
+        let rig = &lib.rig;
+        let shape = lib.shape_params.shape(world.visual_params(&world.agent_id).unwrap_or(&[]), rig);
+        let base = Base {
+            local_pos: &shape.local_pos,
+            scale: &shape.scale,
+        };
+        engine::recover(rig, &base, &mesh::overrides_of(rig, skin))
+    }
+}

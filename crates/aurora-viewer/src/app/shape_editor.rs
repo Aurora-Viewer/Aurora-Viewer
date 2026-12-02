@@ -180,6 +180,10 @@ impl App {
                 }
             }
             ui::shape::Action::Save(name) => {
+                // Advanced Deformation saves its deformer first, then the shape
+                if self.deform_save(name.clone()) {
+                    return;
+                }
                 if let Some(command) = self.shape_ui.save(&self.world, name) {
                     if self.demo {
                         self.demo_save_wearable(command);
@@ -541,6 +545,7 @@ impl App {
         for action in shape_actions {
             self.shape_action(action);
         }
+        self.deform_frame();
         if studio {
             if was_open && !self.shape_ui.open {
                 // Done: the camera glides back before the normal one returns

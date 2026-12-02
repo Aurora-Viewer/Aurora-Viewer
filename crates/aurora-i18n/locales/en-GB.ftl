@@ -872,3 +872,5 @@ notecard-lsl-demo =
     { "    }" }
     { "}" }
     ```
+shape-deform-unlock-title = Unlock Advanced Customisation
+shape-deform-unlock-text = Advanced Deformation allows you to customise your avatar beyond the standard Second Life shape limitations. These additional adjustments are applied through an automatically managed wearable body deformer. Your original shape remains independent, and the deformer can be worn or detached at any time. Aurora automatically manages the creation and updating of your deformer when saving your appearance. Additional asset upload fees may apply.

@@ -13,6 +13,7 @@
 //! viewfinder. It edits the same draft as the Legacy style
 //! (`ui/shape.rs`), under the same rights, and saves the same way.
 
+mod advanced;
 mod pictogram;
 mod scene;
 
@@ -365,6 +366,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         request_close(world, st);
     }
     dialogs(ctx, p, world, st, had_copy, had_confirmation, &mut actions);
+    advanced::dialogs(ctx, p, st);
     if changed {
         st.changed(world);
     }
@@ -898,6 +900,15 @@ fn list(
             changed |= h.revert_params(d, &ids);
         }
         ui.add_space(4.0);
+        // Advanced Deformation: the category's second tab
+        if let Some(cat) = st.studio.current().map(|c| c.cat)
+            && advanced::tabs(ui, p, st, cat)
+        {
+            if advanced::list(ui, p, st, cat, modify) {
+                st.editing = true;
+            }
+            return (changed, None, None);
+        }
     }
     if !modify {
         ui.label(RichText::new(aurora_i18n::tr!("shape-readonly")).size(12.0).color(p.warn));
@@ -1254,6 +1265,9 @@ fn action_bar(
     let dirty = draft.dirty();
     let changes = studio::changes(draft) > 0;
     let copy = draft.can_copy(world);
+    // Advanced Deformation's changes are saved by the same Save
+    let dirty = dirty || (st.deform.active && st.deform.dirty());
+    let busy = busy || st.deform.saver.busy();
     let save_allowed = modify && dirty && !busy;
     let h = Vec2::new(0.0, 32.0);
     if widgets::icon_button_sized(ui, p, "arrow-back-up", aurora_i18n::tr!("shape-studio-undo"), can_undo, 32.0)

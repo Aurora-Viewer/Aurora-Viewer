@@ -18,6 +18,7 @@
 
 pub mod camera;
 pub mod catalog;
+pub mod deform;
 pub mod demo;
 pub mod drafts;
 pub(crate) mod material;
@@ -146,6 +147,8 @@ pub struct State {
     pub xml_export: xml_export::Export,
     /// The Shape Studio (the Aurora style): its history, category, camera.
     pub studio: studio::Session,
+    /// The Studio's Advanced Deformation (shape_editor/deform).
+    pub deform: deform::session::Session,
 }
 impl Default for State {
     fn default() -> Self {
@@ -193,6 +196,7 @@ impl Default for State {
             xml: xml_import::Import::default(),
             xml_export: xml_export::Export::default(),
             studio: studio::Session::default(),
+            deform: deform::session::Session::default(),
         }
     }
 }

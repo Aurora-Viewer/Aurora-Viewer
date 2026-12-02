@@ -6946,6 +6946,9 @@ impl Scene {
         }
         let rig = self.avatar_lib.rig.clone();
         let mut overrides = joint_overrides::JointOverrides::new(&rig);
+        // the Shape Studio's Advanced Deformation preview stands in for the
+        // Aurora deformers we wear (shape_editor/deform): our avatar only
+        let deform = (owner == world.agent_id).then(|| world.deformation_preview()).flatten();
         for &i in &members {
             let Some(o) = world.objects.get(i) else {
                 continue;
@@ -6956,8 +6959,16 @@ impl Scene {
             if let Some(mesh) = o.visual_volume().sculpt
                 && let Some(skin) = self.meshes.meta(&mesh.texture).and_then(|m| m.skin)
             {
+                if deform.is_some_and(|d| d.hides(&mesh.texture)) {
+                    continue;
+                }
                 overrides.add(&rig, mesh.texture, &skin);
             }
+        }
+        if let Some(preview) = deform
+            && let Some(skin) = &preview.skin
+        {
+            overrides.add(&rig, preview.mesh, skin);
         }
         let avatar = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar());
         let mut physics = None;
