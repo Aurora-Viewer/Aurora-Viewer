@@ -3966,7 +3966,8 @@ impl App {
             .find(|account| account.key() == catalog_key)
             .and_then(|account| account.agent);
         // RLVa starts with the login (STATE_LOGIN_CLEANUP, llstartup.cpp),
-        // before its forced last location is read
+        // before a stored teleport lock is read. RLVa being on, with no
+        // stored lock, leaves the chosen start (world/rlva/login.rs).
         self.rlva_switch.login_starts(self.settings.rlva_enabled);
         let start = if self.rlva_login.requires_last(self.rlva_switch.running(), login_agent) {
             StartLocation::Last
