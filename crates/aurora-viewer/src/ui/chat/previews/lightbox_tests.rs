@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::chat::previews::{Entry, Previews, card};
 use std::time::Duration;
@@ -210,6 +222,34 @@ fn closing_drops_pending_detail_and_hidden_windows_dismiss_the_image() {
 }
 
 #[test]
+fn escape_is_the_enlarged_picture_s_only_in_the_window_it_is_shown_in() {
+    let ctx = Context::default();
+    let owner = Id::unique("conversations");
+    let outside = Some(crate::outside::viewport(owner));
+    let other = Some(crate::outside::viewport(Id::unique("inventory")));
+    let mut pv = Previews {
+        demo_zoom: None,
+        ..Default::default()
+    };
+    // no picture: the key is never taken
+    assert!(!pv.takes_escape(&ctx, None));
+    pv.lightbox = Some(Lightbox::new(&ctx, String::new(), shown(&ctx)));
+    // Conversations inside the viewer's window
+    assert!(pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // Conversations in its window outside: Escape in the viewer's own
+    // window keeps its use there
+    crate::outside::want(&ctx, owner, true);
+    crate::outside::set_native(&ctx, owner, true);
+    assert!(pv.takes_escape(&ctx, outside));
+    assert!(!pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // asked outside, its window not there yet: still drawn inside
+    crate::outside::set_native(&ctx, owner, false);
+    assert!(pv.takes_escape(&ctx, None));
+}
+
+#[test]
 fn close_accelerator_dismisses_the_image_before_its_conversation() {
     let ctx = Context::default();
     let owner = Id::unique("conversations");
@@ -390,4 +430,109 @@ fn hover_actions_copy_pixels_and_open_an_independent_image_window() {
         ctx.memory(|m| m.areas().parent_layer(egui::LayerId::new(egui::Order::Middle, id)))
             .is_none()
     );
+}
+
+/// Conversations in its window outside the viewer's (#5034): drawn in that
+/// window's pass, as `chat::show` now draws it, the enlarged picture shows
+/// there and takes that window's click and Escape, though the
+/// "conversations" layer it joins inside does not exist there.
+#[test]
+fn an_enlarged_picture_outside_is_drawn_and_closed_in_that_window() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let ctx = Context::default();
+    ctx.set_embed_viewports(false);
+    let p = crate::theme::Theme::default().palette();
+    let outside = egui::ViewportId::from_hash_of("test outside conversations");
+    let bounds = Rect::from_min_size(Pos2::new(10.0, 40.0), Vec2::new(480.0, 300.0));
+    // the shapes the window outside drew, and its events at the next pass
+    let drawn = Rc::new(RefCell::new(0usize));
+    let events: Rc<RefCell<Vec<egui::Event>>> = Rc::default();
+    let (for_pass, events_for_pass) = (drawn.clone(), events.clone());
+    Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        let egui::ImmediateViewport {
+            ids, mut viewport_ui_cb, ..
+        } = viewport;
+        let info = egui::ViewportInfo {
+            parent: Some(ids.parent),
+            ..Default::default()
+        };
+        let input = egui::RawInput {
+            viewport_id: ids.this,
+            viewports: std::iter::once((ids.this, info)).collect(),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 400.0))),
+            events: std::mem::take(&mut *events_for_pass.borrow_mut()),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| viewport_ui_cb(ui));
+        out.textures_delta.clear();
+        *for_pass.borrow_mut() = out.shapes.len();
+    });
+    let mut pv = Previews {
+        demo_zoom: None,
+        ..Default::default()
+    };
+    pv.lightbox = Some(Lightbox::new(&ctx, "https://i.imgur.com/test.png".to_owned(), shown(&ctx)));
+    let frame = |pv: &mut Previews| {
+        let _ = run_pass(&ctx, input(vec![]), |ctx| {
+            ctx.show_viewport_immediate(outside, egui::ViewportBuilder::default(), |ui, _| {
+                // the window's body, as Conversations draws it outside
+                ui.label("the conversation");
+                pv.lightbox_keys(ui.ctx());
+                pv.lightbox(ui.ctx(), &p, Some(bounds));
+            });
+        });
+    };
+    frame(&mut pv);
+    frame(&mut pv);
+    assert!(*drawn.borrow() > 3, "the picture is drawn in the window outside");
+    // a click on the dim margin, beside the picture of this wide window:
+    // its layer must take the window's pointer
+    let margin = Pos2::new(bounds.left() + 20.0, bounds.center().y);
+    for event in [egui::Event::PointerMoved(margin), pointer(margin, true), pointer(margin, false)] {
+        events.borrow_mut().push(event);
+        frame(&mut pv);
+    }
+    assert!(!pv.enlarged(), "a click on the margin outside closes it");
+    pv.lightbox = Some(Lightbox::new(&ctx, "https://i.imgur.com/test.png".to_owned(), shown(&ctx)));
+    frame(&mut pv);
+    events.borrow_mut().push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    frame(&mut pv);
+    assert!(!pv.enlarged(), "Escape in the window outside closes it");
+    // Ctrl+W there: the window takes the key before its body runs
+    // (`Floater::show_outside`) and hears it as its close key at the next
+    // frame. The picture must take it first, in the viewer's pass, and close
+    // in the window's; the window stays open.
+    let owner = egui::Id::unique("conversations");
+    pv.lightbox = Some(Lightbox::new(&ctx, "https://i.imgur.com/test.png".to_owned(), shown(&ctx)));
+    frame(&mut pv);
+    events.borrow_mut().push(egui::Event::Key {
+        key: egui::Key::W,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    });
+    let mut window_closed = false;
+    for _ in 0..2 {
+        let _ = run_pass(&ctx, input(vec![]), |ctx| {
+            crate::ui::close_key::begin(ctx);
+            pv.lightbox_close_key_outside(ctx);
+            window_closed |= crate::ui::close_key::take(ctx, owner);
+            ctx.show_viewport_immediate(outside, egui::ViewportBuilder::default(), |ui, _| {
+                crate::ui::close_key::pressed_outside(ui.ctx(), owner);
+                ui.label("the conversation");
+                pv.lightbox_keys(ui.ctx());
+                pv.lightbox(ui.ctx(), &p, Some(bounds));
+            });
+        });
+    }
+    assert!(!pv.enlarged(), "Ctrl+W in the window outside closes the picture");
+    assert!(!window_closed, "and leaves the Conversations window open");
 }

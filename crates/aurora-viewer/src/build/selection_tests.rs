@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   llmath/llvolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selection regressions for LLToolSelect::handleObjectSelection.
 
 use super::*;
@@ -757,6 +772,50 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     arrive_created(&mut world, 99954, full);
     tool.pick_up_created(&mut world, &settings);
     assert_eq!(sent_defaults(&tool), (0, 0));
+}
+
+#[test]
+fn a_created_prim_takes_the_object_next_owner_rights_only_while_the_region_lacks_them() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    use aurora_net::build::BuildCmd;
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let next_owner = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter_map(|c| match c {
+                NetCommand::Build(BuildCmd::SetNewObjectNextOwner {
+                    modify, copy, transfer, ..
+                }) => Some((*modify, *copy, *transfer)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The region has them (posted this session, Second Life): nothing sent.
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99960, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(next_owner(&tool).is_empty());
+    // Not posted yet, or OpenSim: the Legacy defaults, no copy keeps transfer.
+    tool.out.clear();
+    tool.default_object_perms = Some(crate::creation_permissions::Defaults::default().objects);
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99961, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert_eq!(next_owner(&tool), [(false, false, true)]);
+    // It goes before the flags, as applyDefaultBuildPreferences sends them.
+    let order: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|c| match c {
+            NetCommand::Build(BuildCmd::SetNewObjectNextOwner { .. }) => Some(0),
+            NetCommand::Build(BuildCmd::SetFlags { .. }) => Some(1),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [0, 1]);
 }
 
 #[test]
@@ -2425,4 +2484,125 @@ fn a_prim_is_counted_again_when_a_hollow_gives_it_a_seventh_face() {
     assert!(tool.face_count_known(&world, idx));
     tool.forget_face_count(&world.objects.get(idx).unwrap().full_id);
     assert!(!tool.face_count_known(&world, idx));
+}
+
+/// The demo object `local_id` of the selection cycle, as the simulator
+/// sends it.
+pub(super) fn cycle_update(local_id: u32) -> aurora_net::objects::ObjectUpdate {
+    crate::demo::selection_cycle_events()
+        .into_iter()
+        .find_map(|event| match event {
+            NetEvent::ObjectUpdates { objects, .. } => objects.into_iter().find(|o| o.local_id == local_id),
+            _ => None,
+        })
+        .expect("demo object")
+}
+
+/// The object of `update` comes from the region east of its own under a
+/// new number, as after a border crossing; its new key.
+pub(super) fn cross_east(world: &mut World, mut update: aurora_net::objects::ObjectUpdate, new_local_id: u32) -> ObjKey {
+    let idx = world.objects.index_of_uuid(&update.full_id).expect("object");
+    let old = world.objects.get(idx).unwrap().key;
+    let there = old.region + (256u64 << 32);
+    update.local_id = new_local_id;
+    update.position.x -= 256.0;
+    world.apply(NetEvent::ObjectUpdates {
+        handle: there,
+        objects: vec![update],
+    });
+    let new = ObjKey {
+        region: there,
+        local_id: new_local_id,
+    };
+    assert_eq!(world.objects.index_of(&new), Some(idx), "the same object, rekeyed");
+    new
+}
+
+#[test]
+fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
+    // #4483: LLSelectMgr keeps the same LLViewerObject across the border
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99614);
+    tool.click_select(&mut world, &settings, Some(idx), false);
+    let old = world.objects.get(idx).unwrap().key;
+    assert_eq!(tool.selection, [old]);
+    tool.faces.insert(old, vec![2]);
+    tool.grid_objects = vec![old];
+    tool.point_pick = Some((old, glam::DVec3::new(0.1, 0.2, 0.3)));
+    tool.physics.insert(old.local_id, aurora_net::build::PhysicsParams::default());
+    tool.physics_materials_known.insert(old.local_id);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+
+    let new = cross_east(&mut world, cycle_update(99614), 7614);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert_eq!(tool.selection, [new]);
+    assert_eq!(tool.faces.get(&new), Some(&vec![2]));
+    assert!(!tool.faces.contains_key(&old));
+    assert_eq!(tool.grid_objects, [new]);
+    assert_eq!(tool.point_pick.map(|(k, _)| k), Some(new));
+    assert!(tool.physics.contains_key(&new.local_id) && !tool.physics.contains_key(&old.local_id));
+    assert!(tool.physics_materials_known.contains(&new.local_id));
+    assert!(world.take_rekeyed().is_empty(), "taken by the build tool");
+}
+
+#[test]
+fn rekeys_are_followed_in_order_and_leave_other_keys_alone() {
+    let key = |region: u64, local_id: u32| ObjKey { region, local_id };
+    let pairs = [(key(1, 10), key(2, 50)), (key(2, 50), key(3, 7))];
+    assert_eq!(rekeyed(key(1, 10), &pairs), key(3, 7), "two crossings between two frames");
+    assert_eq!(rekeyed(key(1, 11), &pairs), key(1, 11));
+    let mut keys = [key(1, 10), key(2, 9)];
+    rekey_all(&mut keys, &pairs);
+    assert_eq!(keys, [key(3, 7), key(2, 9)]);
+    let mut faces = HashMap::from([(key(1, 10), vec![1u8]), (key(4, 4), vec![3])]);
+    rekey_map(&mut faces, &pairs);
+    assert_eq!(faces, HashMap::from([(key(3, 7), vec![1u8]), (key(4, 4), vec![3])]));
+    // the physics values (by local id) follow the whole chain: two crossings
+    // in one frame move 10's entry to 7, not to 50 nor nowhere
+    let selected = HashSet::from([key(3, 7)]);
+    assert_eq!(local_id_moves(&pairs, &selected), [(10, 7)]);
+    assert!(
+        local_id_moves(&pairs, &HashSet::from([key(2, 50)])).is_empty(),
+        "not the selected key any more"
+    );
+    // a crossing that keeps its local id moves nothing
+    assert!(local_id_moves(&[(key(1, 10), key(2, 10))], &HashSet::from([key(2, 10)])).is_empty());
+}
+
+#[test]
+fn a_grab_follows_its_object_into_the_next_region() {
+    // #4483: LLToolGrab reads the object's region and local ID each time
+    let (mut world, mut tool, _) = fixture();
+    let idx = object(&world, 99614);
+    let movable = 1 << 8; // FLAGS_OBJECT_MOVE
+    world.objects.get_mut(idx).unwrap().update_flags |= movable;
+    let old = world.objects.get(idx).unwrap().key;
+    let point = world.objects.get(idx).unwrap().position + world.region_offset(old.region).unwrap();
+    tool.grab_down(
+        &mut world,
+        idx,
+        point,
+        aurora_net::TouchSurface::default(),
+        (0.0, 0.0),
+        Mods::default(),
+    );
+    let mut update = cycle_update(99614);
+    update.update_flags |= movable;
+    let new = cross_east(&mut world, update, 7614);
+    let rekeys = world.take_rekeyed();
+    tool.follow_rekeyed(&world, &rekeys);
+    tool.out.clear();
+    tool.grab_hover(&world, (12.0, 0.0), Mods::default());
+    let Some(aurora_net::NetCommand::ObjectGrabUpdate { handle, position, .. }) = tool.out.last() else {
+        panic!("the drag goes on: {:?}", tool.out);
+    };
+    assert_eq!(*handle, new.region);
+    // the demo object stands at x = 138 of the region left: about 118 m
+    // west of the corner of the one it entered
+    assert!((-130.0..-100.0).contains(&position.x), "{position}");
+    tool.grab_up();
+    assert!(
+        matches!(tool.out.last(), Some(aurora_net::NetCommand::ObjectRelease { handle, local_id, .. })
+        if *handle == new.region && *local_id == new.local_id)
+    );
 }

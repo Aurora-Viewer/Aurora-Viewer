@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterpreferenceviewadvanced.cpp,
+//   newview/llfloaterpreferenceviewadvanced.h
+//     Copyright (C) 2011-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! egui user interface.
 
 pub mod about;
@@ -67,6 +87,8 @@ mod floating_text;
 pub mod fly_override;
 pub mod follow;
 pub mod fonts;
+#[cfg(test)]
+mod frame_output_guard;
 pub mod friend_prompt;
 pub mod gestures;
 pub(crate) mod give_drop;

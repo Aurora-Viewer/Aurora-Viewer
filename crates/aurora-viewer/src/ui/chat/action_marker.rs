@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Visible native link actions, requested in addition to the Legacy
 //! Viewer's LLUrlEntryAgent::getTooltip. Markers describe the parsed target,
 //! including a labelled link, and are presentation only when copying chat.
@@ -165,6 +177,6 @@ pub(super) fn link(
             );
         }
     }
-    super::select::atom_end(ui, behind, text, response.rect);
+    super::select::atom_end_rows(ui, behind, text, super::select::row_rects(&galley, origin));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

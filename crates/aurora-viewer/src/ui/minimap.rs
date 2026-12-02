@@ -1,3 +1,31 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/lldrawpoolavatar.cpp, newview/lldrawpoolavatar.h,
+//   newview/llfloatermap.cpp, newview/llfloatermap.h, newview/llnetmap.cpp,
+//   newview/llnetmap.h, newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/lltracker.cpp, newview/lltracker.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewerregion.cpp, newview/llworld.cpp, newview/llworld.h,
+//   newview/llworldmapview.cpp, newview/llworldmapview.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2001-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fspanelradar.cpp, newview/fspanelradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/llnetmap.cpp, newview/llviewerregion.cpp
+//     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Mini-map (LLNetMap): the map server tile under each connected region,
 //! rasterized objects and parcel lines refreshed a few times a second,
 //! avatars with above / below markers, the camera cone, chat rings,

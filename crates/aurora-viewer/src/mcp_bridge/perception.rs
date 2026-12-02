@@ -718,7 +718,7 @@ impl App {
     }
 
     pub(super) fn handle_mcp_region_info(&self, x: Option<f32>, y: Option<f32>) -> Result<ViewerResponse, McpError> {
-        if !self.world.rlva_can_view_region() || self.world.rlva.has("showloc") {
+        if self.world.rlva.has("showloc") {
             return Err(McpError::PermissionDenied(
                 "RLVa restriction prevents inspecting region location information".into(),
             ));
@@ -1040,7 +1040,7 @@ impl App {
                     .into_iter()
                     .map(|row| {
                         let key_val = match row.key {
-                            wsearch::Key::Id(u) => json!(u.to_string()),
+                            wsearch::Key::Id(u) | wsearch::Key::Region(u) => json!(u.to_string()),
                             wsearch::Key::Event(e) => json!(e),
                         };
                         let vals: Vec<Value> = row.values.iter().map(search_val_to_json).collect();

@@ -49,7 +49,9 @@ impl App {
             return;
         }
         let freeze = mode == "freeze";
-        let (edit, inspect) = (matches!(mode.as_str(), "edit" | "move" | "freeze"), mode == "inspect");
+        let cube = matches!(mode.as_str(), "cube-move" | "cube-orbit");
+        let move_arrow = matches!(mode.as_str(), "move" | "cube-move");
+        let (edit, inspect) = (cube || matches!(mode.as_str(), "edit" | "move" | "freeze"), mode == "inspect");
         let detach_delete = matches!(mode.as_str(), "detach-delete" | "detach-delete-confirm");
         if mode == "detach-delete-confirm" {
             let (confirm, log) = (self.frame_count == 780, [760, 800, 900, 1200].contains(&self.frame_count));
@@ -69,6 +71,21 @@ impl App {
             return;
         };
         let now = Instant::now();
+        if cube
+            && (matches!(self.frame_count, 655 | 742) || (mode == "cube-orbit" && (781..=820).contains(&self.frame_count)))
+            && let Some((center, _, _)) = Scene::object_transform(&self.world, idx, now, 0)
+            && let Some((_, basis)) = crate::build::edit_parent(&self.world, idx, now)
+            && let Some(avatar) = self.world.objects.index_of_uuid(&self.world.agent_id)
+            && let Some((_, wearer, _)) = Scene::object_transform(&self.world, avatar, now, 0)
+        {
+            let side = (basis.inverse() * (wearer * Vec3::new(0.55, -0.22, 0.10))).signum();
+            let angle = self.frame_count.saturating_sub(780) as f32 * 0.004;
+            let offset = basis * (glam::Quat::from_rotation_z(angle) * (side * Vec3::new(0.115, 0.093, 0.054)));
+            self.camera
+                .set_view(center + offset, center, &mut self.world.agent, &self.settings.camera);
+            self.camera.snap();
+            self.settings.build.snap = false;
+        }
         match self.frame_count {
             // right click on the root prim, where it is drawn
             700 => {
@@ -95,7 +112,7 @@ impl App {
                 self.context_menu = None;
             }
             // the arrow along the attachment point's Z, 45 px from the pivot
-            780 if mode == "move" => {
+            780 if move_arrow => {
                 if let Some(b) = self.build.bounds(&self.world, now)
                     && let Some((_, frame)) = crate::build::edit_parent(&self.world, idx, now)
                 {
@@ -106,8 +123,8 @@ impl App {
                     }
                 }
             }
-            781..=820 if mode == "move" => self.cursor_pos.1 -= 2.0,
-            830 if mode == "move" => {
+            781..=820 if move_arrow => self.cursor_pos.1 -= if cube { 0.5 } else { 2.0 },
+            830 if move_arrow => {
                 self.on_left_release();
                 if let Some(o) = self.world.objects.get(idx) {
                     log::info!(

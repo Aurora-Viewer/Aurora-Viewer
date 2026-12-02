@@ -113,9 +113,50 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   the team's PRs never wait. To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
+- **Review claims**: several maintainers review at once, so whoever starts
+  on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
+  <n>` makes you its assignee, and refuses a PR another maintainer has
+  claimed. Release it (`-Release <n>`) once your review is posted with ❌,
+  ⚠️ or "Changes requested", so whoever takes the next round can claim it;
+  a ✅ keeps the claim until the merge. Once the author answers a review,
+  the re-review is held for the maintainer who wrote it for 2 days, then
+  open to anyone. `./scripts/review-claim.ps1` lists the open PRs claimed,
+  by whom and since when, and the re-reviews held; a claim with no word
+  from its maintainer for 3 days shows in yellow: ask them rather than
+  taking it. Your agents do the same (`.claude/skills/review-claim`).
+- **Review queue**: `./scripts/review-queue.ps1` lists the open PRs of
+  other people to review next, without those claimed or held for another
+  maintainer: **re-reviews** first (the author answered a review), then
+  the PRs tied to a **crash** (a linked issue the crash triage signed, or a
+  crash in the title), then the **fixes** (the `fix` label or a
+  `fix(area):` title), then the rest; in each, crash before fix before the
+  rest, then the longest waiting. A PR you claimed comes first. Below it,
+  **what waits on you** (`-Pending` alone): your ✅ PRs nobody merged (no
+  commit since your review; one you did not claim is marked) and your ⚠️
+  PRs on a decision. `-All` lists every PR left out with the reason. It
+  never claims: you claim with `review-claim.ps1`. Your agents work through
+  it with `.claude/skills/review-queue`, and review each PR you pick as
+  above.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
+- **Actions policy**: from 2026-12-02 GitHub blocks, by default, the
+  workflows of a public repository that start on `pull_request_target`
+  (the event that runs with the repository's rights on a PR from a fork).
+  The PR description and Review slots workflows need it to label and
+  comment on outside contributors' PRs, and neither runs the PR's code, so
+  a policy of the repository allows it: Settings › Actions › Policies,
+  "Allow pull_request_target for PR description and Review slots". It
+  covers these two workflow files only, and it is an allow-list of the
+  events that start them: `pull_request_target`, `pull_request`,
+  `schedule` and `workflow_dispatch`. The other workflows are not touched.
+  An event added to one of the two files does not start it until the
+  policy lists it, and a new workflow on `pull_request_target` is not
+  covered: GitHub's default may block it. A blocked run fails with an
+  error such as "Event '…' is not allowed to trigger Actions workflows",
+  and Settings › Actions › Policy insights lists the runs a policy blocked
+  or would block. An admin of the repository edits the policy on its page;
+  an agent asks you first, since it is a security setting.
 - **Labels**: each PR has a **type** (`feature`, `fix`, `performance`,
   `maintenance`, `docs`, and `breaking` if it breaks a compatibility), which
   files it in the release notes, and an **area** (`render`, `avatar`,
@@ -133,6 +174,43 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   [AGENTS.md](AGENTS.md#15-github-issues-read-analyse-type-reply-and-close);
   the labels are created by `scripts/setup-labels.ps1`, which keeps the
   other labels.
+- **Issue lure guard**: malware gets passed off as a fix in the comments of
+  crash reports (on 2026-11-29 three accounts made minutes earlier each
+  posted a zip to download on a new crash report). The Issue lure guard
+  workflow reads every comment written or edited on an issue, and acts
+  when all of this holds: the author is outside the team and has no merged
+  PR, is not the issue's reporter, has an account under 7 days old (or one
+  GitHub no longer knows), and the comment links to a file host, an
+  attached file that is not a picture or a video (a chat attachment), a
+  shortened link, an archive or an executable, or has a link named like
+  one. A file name in the text with no link does not count, nor does a
+  link to the project's own releases. A text made to wear the rule out
+  (thousands of link pieces, a link of thousands of characters) counts as
+  a download link. It then hides the comment as spam, posts a warning for
+  the reporter on the issue (the team never hands out a fix as a download;
+  what to do if they ran it), and sends a message to the team's Discord
+  channel with the link of the comment, never the lure's. The message
+  starts with `@here`: everyone online in the channel is notified.
+  - **What is yours**: look at the hidden comment without opening its
+    link. A lure: an admin blocks the account for the organisation (the
+    guard never does). A genuine comment: show it again (its menu ›
+    Unhide); the guard acts once per comment and will not hide it again.
+  - **The alert** needs the `LURE_GUARD_DISCORD_WEBHOOK` repository secret
+    (Settings › Secrets and variables › Actions): the address of a webhook
+    of the Discord channel. Without it the guard still hides and warns.
+    Actions › Issue lure guard › Run workflow with "test alert" ticked
+    sends a test message there, which pings nobody. For another ping than
+    `@here` (a role, or none), ask an agent: it is one line of
+    `scripts/tools/issue-lure-guard.ps1`.
+  - **To see what the rule says** without writing anything: the same Run
+    workflow with a comment's number (the end of its link), or
+    `./scripts/issue-lure-guard.ps1 -Comment <number>`;
+    `./scripts/issue-lure-guard.ps1 -Since 2026-11-20` lists every comment
+    since that day that has a download link from outside the team.
+  - **What it does not see**: the comments of pull requests, the text of a
+    new issue, and a lure from an older account. Keep an eye on new crash
+    reports, and hide by hand what it missed (the comment's menu › Hide ›
+    Spam).
 - **The project board** (GitHub project Aurora Team Planning): the project
   manager sets each issue's Priority and milestone, which say what to work on
   first. Even when you ask for a task directly, the agent first looks for an
@@ -361,7 +439,7 @@ there (`scripts/test-tools-console.py`, Python 3).
 | PR tracking | The live panel (see below) |
 | Manage releases | Create or delete a release (see [Publishing a release](#publishing-a-release)) |
 | Shortcuts | "Aurora Tools" and "Aurora PR" (the PR panel directly) on the Desktop and in the Start menu, with the logo |
-| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
+| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
 | Check again | The full table of the environment |
 | Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the Legacy Viewer sources are kept |
 
@@ -560,5 +638,9 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - CI looks for secrets in each PR (and in the merge queue), and so does the
   agent's review. If you see a credential or a token go by, tell the agent
   to stop and report it.
+- A comment that offers a fix or a tool to download is malware, whoever it
+  seems to come from: the team never hands one out that way. Do not open
+  it; the Issue lure guard hides those of new accounts ("GitHub in
+  practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.

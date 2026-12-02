@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llwearable.cpp, llappearance/llwearable.h,
+//   newview/lllocalbitmaps.cpp, newview/llpaneleditwearable.cpp,
+//   newview/llpaneleditwearable.h, newview/lltexturectrl.cpp,
+//   newview/lltexturectrl.h, newview/llviewerwearable.cpp,
+//   newview/llviewerwearable.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skin, hair, eyes and system clothing editing. Behaviour follows
 //! LLPanelEditWearable / LLViewerWearable (indra/newview): edit a worn
 //! original, preserve its complete asset and acknowledge saves before rewearing.

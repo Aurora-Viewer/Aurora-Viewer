@@ -1,3 +1,55 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/CASF.glsl
+//     Copyright (C) 2024, Linden Research, Inc.
+//     Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved
+//     originally LGPL 2.1 only, with parts under the MIT licence
+//   newview/app_settings/shaders/class1/interface/glowcombineF.glsl,
+//   newview/app_settings/shaders/class1/effects/glowExtractF.glsl,
+//   newview/app_settings/shaders/class1/deferred/postDeferredGammaCorrect.glsl,
+//   newview/app_settings/shaders/class1/deferred/postDeferredTonemap.glsl,
+//   newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl
+//     Copyright (C) 2007-2024, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   Khronos PBR Neutral tone mapper (KhronosGroup/ToneMapping), as
+//   tonemapUtilF.glsl ships it
+//     by The Khronos Group
+//     Apache-2.0
+//   ACES.hlsl of BakingLab (TheRealMJP/BakingLab), fit by Stephen Hill
+//     Copyright (c) 2016 MJP
+//     MIT
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+// The sharpening follows the no-scaling path of AMD FidelityFX CAS
+// (https://github.com/GPUOpen-Effects/FidelityFX-CAS) as Firestorm ships it in
+// CASF.glsl, MIT License:
+//
+// Copyright (c) 2017-2019 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2014 Michal Drobot (for concepts used in "FLOAT APPROXIMATIONS").
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
 // Tonemapping (Khronos PBR Neutral or ACES), optional FXAA, output encoding.
 
 @group(0) @binding(0) var hdr: texture_2d<f32>;

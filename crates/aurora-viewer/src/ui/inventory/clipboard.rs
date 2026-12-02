@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
+//   llui/llfolderviewitem.h, newview/llinventorybridge.cpp,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFolderView::copy/cut/paste and LLInvFVBridge clipboard rules
 //! (Firestorm indra/llui/llfolderview.cpp and newview/llinventorybridge.cpp,
 //! originally LGPL 2.1). Menus and keyboard share the same inventory clipboard.
@@ -436,6 +449,9 @@ pub fn appearance_request(
 /// Whether Paste (not as link) into `to` would go through: the outfit rules
 /// for the outfit folders, the inventory's elsewhere.
 pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
+    if rules::received_purchase_folder(inv, to) {
+        return !st.cut && rules::received_purchase_copy_allowed(inv, &st.clipboard, to);
+    }
     match crate::world::outfit_paste::plan(inv, &st.clipboard, to, st.cut, &prefs.protected) {
         Ok(crate::world::outfit_paste::Paste::Inventory) => {
             rules::paste_allowed(inv, &st.clipboard, to, st.cut, false, &prefs.protected, &facts.worn)
@@ -454,6 +470,21 @@ pub(super) fn paste(
     actions: &mut Vec<InvAction>,
 ) {
     let cut = st.cut && !links;
+    if !links && rules::received_purchase_folder(inv, to) && !st.clipboard.is_empty() {
+        if cut {
+            st.message = aurora_i18n::tr!("received-inbox-copy-only").into();
+            return;
+        }
+        match rules::copy_into_received_purchase(inv, &st.clipboard, to) {
+            Ok(change) => {
+                st.message.clear();
+                st.consume_clipboard = false;
+                actions.push(InvAction::Edit(change));
+            }
+            Err(reason) => st.message = reason,
+        }
+        return;
+    }
     let ids = st.clipboard.clone();
     if let Some(consume) = paste_ids(inv, &ids, to, cut, links, st, prefs, facts, actions) {
         st.consume_clipboard = consume;
@@ -607,7 +638,7 @@ pub(super) fn shortcuts(
                         rules::parent(inv, id).unwrap_or(root)
                     }
                 });
-                if paste_allowed(inv, st, to, prefs, facts) {
+                if rules::in_type(inv, to, 50) || paste_allowed(inv, st, to, prefs, facts) {
                     paste(inv, to, false, st, prefs, facts, actions);
                 }
             }
@@ -629,6 +660,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-type-ahead-ime")
                 || matches!(mode.as_str(), "ime" | "aurora-ime")
                 || mode.starts_with("enter")
+                || mode == "aurora-explorer-enter"
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
         })
@@ -828,6 +860,29 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
                 st.type_ahead.text(),
                 ctx.memory(|m| m.has_focus(focus_id(st)))
             );
+        }
+        return Vec::new();
+    }
+    if mode == "explorer-enter" {
+        // #5376: select the subfolder listed in the Medium explorer, keep the
+        // list's keyboard, then Enter goes into it, as a double-click does.
+        let folder = Uuid::from_u128(8001);
+        if (640..680).contains(&frame) {
+            st.selected = Some(folder);
+            st.selection = HashSet::from([folder]);
+            ctx.memory_mut(|memory| memory.request_focus(focus_id(st)));
+        }
+        if matches!(frame, 660 | 690) {
+            log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
+        }
+        if frame == 680 {
+            return vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }];
         }
         return Vec::new();
     }
@@ -1036,6 +1091,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
     };
     let cut = mode.starts_with("clipboard-cut");
     let folder = mode == "clipboard-folder" || mode.starts_with("clipboard-cut-folder");
+    // copies the empty "Test destination" into the subfolder (#5375)
+    let empty = mode == "clipboard-empty-folder";
     if folder && frame == 785 {
         st.expand_all = Some(true);
         st.reveal = st.selected;
@@ -1064,6 +1121,8 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
                 source_ui,
                 if folder {
                     8001
+                } else if empty {
+                    8300
                 } else if cut {
                     8109
                 } else {
@@ -1072,7 +1131,7 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
             ),
             false,
         ),
-        665 | 666 if !window && !folder => (row(source_ui, if cut { 8110 } else { 8104 }), true),
+        665 | 666 if !window && !folder && !empty => (row(source_ui, if cut { 8110 } else { 8104 }), true),
         700 | 701 if window => (
             st.windows
                 .get(1)
@@ -1497,6 +1556,67 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #5376: Enter on a selected folder, through a whole frame, in every
+    /// layout. The tree folds it open and closed (LLFolderBridge::performAction
+    /// "open" toggles a folder in the panel); the explorer goes into it, as a
+    /// double-click does.
+    #[test]
+    fn enter_on_a_selected_folder_acts_in_every_layout() {
+        for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
+            let explorer = !classic && width > 440.0;
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            if explorer {
+                assert_eq!(h.st.browse, id(8000), "{width}: the explorer shows the item's folder");
+                h.select(id(8001), false);
+                assert_eq!(h.st.selected, Some(id(8001)), "{width}");
+                h.frame(vec![enter_key()]);
+                assert_eq!(h.st.browse, id(8001), "{width}: Enter goes into the folder");
+                assert!(h.st.selection.is_empty(), "{width}: nothing is selected inside it");
+            } else {
+                h.select(id(8000), false);
+                assert_eq!(h.st.selected, Some(id(8000)), "{classic}, {width}");
+                assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: open to show the item");
+                h.frame(vec![enter_key()]);
+                assert!(!h.st.plain.is_open(id(8000)), "{classic}, {width}: Enter folds it closed");
+                // let go of the key first: egui reads a press of a key still
+                // held down as a repeat, which Enter does not act on
+                let mut release = enter_key();
+                if let Event::Key { pressed, .. } = &mut release {
+                    *pressed = false;
+                }
+                h.frame(vec![release, enter_key()]);
+                assert!(h.st.plain.is_open(id(8000)), "{classic}, {width}: a second Enter opens it");
+            }
+        }
+    }
+
+    /// The letters typed before Enter named a row of the folder it leaves:
+    /// they do not carry into the folder it goes into, where Firestorm's
+    /// folder view starts afresh.
+    #[test]
+    fn enter_into_a_folder_starts_a_new_type_ahead() {
+        let mut h = Harness::new();
+        h.classic = false;
+        super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+        h.st.show_original(&h.world.inventory, id(8100));
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(h.st.browse, id(8000), "the explorer shows the item's folder");
+        h.select(id(8001), false);
+        h.frame(vec![Event::Text("x".into())]);
+        assert_eq!(h.st.type_ahead.text(), "x", "the letter counts");
+        h.frame(vec![enter_key()]);
+        assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
+        assert!(h.st.type_ahead.text().is_empty(), "and starts a new prefix");
     }
 
     #[test]
@@ -2496,6 +2616,36 @@ mod tests {
             assert!(!h.st.consume_clipboard);
         }
         assert_eq!(h.world.inventory.items[&id(8100)].parent, id(8000));
+    }
+
+    #[test]
+    fn purchase_folder_accepts_clipboard_copy_but_keeps_cut_and_links_blocked() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, id(1));
+        crate::world::inventory::demo::seed_received(&mut inv, id(1));
+        let purchase = id(8_300_001);
+        let item = id(8_300_002);
+        let prefs = InventoryPreferences::default();
+        let facts = Facts::default();
+        let mut st = InventoryUi {
+            clipboard: vec![item],
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+
+        assert!(paste_allowed(&inv, &st, purchase, &prefs, &facts));
+        paste(&inv, purchase, false, &mut st, &prefs, &facts, &mut actions);
+        assert!(matches!(actions.as_slice(), [InvAction::Edit(change)] if change.copies[0].parent == purchase));
+        assert!(!st.consume_clipboard);
+        actions.clear();
+
+        paste(&inv, purchase, true, &mut st, &prefs, &facts, &mut actions);
+        assert!(actions.is_empty());
+        st.cut = true;
+        assert!(!paste_allowed(&inv, &st, purchase, &prefs, &facts));
+        paste(&inv, purchase, false, &mut st, &prefs, &facts, &mut actions);
+        assert!(actions.is_empty());
+        assert_eq!(st.message, aurora_i18n::tr!("received-inbox-copy-only"));
     }
 
     /// The inventory refused every paste under My Outfits. It now follows

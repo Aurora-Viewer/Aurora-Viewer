@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llbutton.cpp, llui/llbutton.h, newview/llfloatertools.cpp,
+//   newview/llfloatertools.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h, newview/lltool.cpp,
+//   newview/lltool.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native presentation regressions: actual panel content and pointer selection.
 use super::*;
 use aurora_net::build::{ObjectProps, perm};
@@ -1401,6 +1421,9 @@ struct Inspector {
     escape_taken_first: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
+    /// Object > Profile, drawn after the build tools when open: its General
+    /// is a second copy of the build window's rows.
+    profile: Option<crate::ui::context::ObjectProfileUi>,
     /// The camera's zoom the Focus tool's slider shows.
     zoom_fraction: f32,
 }
@@ -1438,6 +1461,7 @@ impl Inspector {
             native_pixels_per_point: 1.0,
             screen: egui::vec2(1280.0, 900.0),
             text_fonts: Vec::new(),
+            profile: None,
         }
     }
 
@@ -1485,6 +1509,10 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if let Some(profile) = &mut self.profile {
+                let facts = Default::default();
+                profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);
+            }
         });
         if let Some(drag) = &mut self.numeric_drag {
             drag.after(&self.ctx, &output.platform_output.events, true);
@@ -1771,6 +1799,30 @@ fn material_inspector() -> Inspector {
     inspector.settings.transform_expanded = false;
     crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, vec2(350.0, 1500.0));
     inspector
+}
+
+#[test]
+fn pbr_tab_clears_and_disables_planar_alignment_in_both_editors() {
+    let label = aurora_i18n::tr!("build-ui-texture-align-planar-faces");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        for face in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
+            face.media_flags = 0x02; // planar texture generation
+        }
+        for tab in [0, 1] {
+            inspector.tool.ui.tex_tab = tab;
+            let (_, texts) = resize_inspector(&mut inspector, vec2(430.0, 1500.0));
+            let check = texts.iter().find(|(text, _)| text == label).unwrap().1.center();
+            assert!(!inspector.tool.ui.planar_align);
+            click_at(&mut inspector, check);
+            assert_eq!(inspector.tool.ui.planar_align, tab == 0, "legacy={legacy}, tab={tab}");
+        }
+    }
 }
 
 #[test]

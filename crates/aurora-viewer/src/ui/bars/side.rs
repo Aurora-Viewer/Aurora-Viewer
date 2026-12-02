@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lltoolbar.cpp, llui/lltoolbar.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The left and right toolbars (LLToolBarView's TOOLBAR_LEFT and
 //! TOOLBAR_RIGHT, indra/newview/lltoolbarview.cpp, originally LGPL 2.1).
 //! With the islands, a column of the dock's buttons in a glass island 8 px

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, llui/llfloater.cpp,
+//   llui/llfloater.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
@@ -342,10 +354,9 @@ pub(crate) fn move_area(ctx: &egui::Context) -> Rect {
 pub(crate) const TITLE_BAR_H: f32 = 38.0;
 pub(crate) const TITLE_GRIP: f32 = 96.0;
 
-/// Which edges of the room stop the windows (`Settings::windows_stop_*`,
-/// all by default): a window stays whole on the screen on that side; off,
-/// it may cross that edge, its title bar kept within reach. The top edge
-/// always stops them: a title bar above it could not be grabbed.
+/// Enabled stops keep windows whole on those sides (`Settings::windows_stop_*`).
+/// With a stop disabled, a window may cross that edge while its title bar
+/// stays within reach. The top edge always stops windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Edges {
     pub left: bool,
@@ -355,7 +366,7 @@ pub(crate) struct Edges {
 
 impl Default for Edges {
     fn default() -> Self {
-        Edges {
+        Self {
             left: true,
             right: true,
             bottom: true,
@@ -381,8 +392,8 @@ pub(crate) fn set_window_edges(ctx: &egui::Context, edges: Edges) {
     ctx.data_mut(|d| d.insert_temp(edges_id(), edges));
 }
 
-/// The edges that stop the windows (`set_window_edges`); all of them when
-/// nothing set it.
+/// The window stops applied by the viewer. A context without a policy
+/// keeps windows within its bounds.
 pub(crate) fn window_edges(ctx: &egui::Context) -> Edges {
     ctx.data(|d| d.get_temp::<Edges>(edges_id())).unwrap_or_default()
 }
@@ -1389,6 +1400,17 @@ mod tests {
         crate::ui::widgets::place_floater(&ctx, ONE, one.min, one.size());
         frames(&ctx);
         assert_eq!(rect(&ctx, ONE).min, one.min);
+        // left larger than its default, past where its default place would
+        // fit it: one press brings it back whole, not a step closer
+        let large = Rect::from_min_size(Pos2::new(120.0, 100.0), Vec2::new(1100.0, 560.0));
+        crate::ui::widgets::place_floater(&ctx, ONE, large.min, large.size());
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE).size(), large.size());
+        crate::ui::widgets::reset_window(&ctx, ONE);
+        frames(&ctx);
+        assert_eq!(rect(&ctx, ONE), first, "one press is enough");
+        crate::ui::widgets::place_floater(&ctx, ONE, one.min, one.size());
+        frames(&ctx);
         // and "Reset windows…" afterwards still reaches every window
         crate::ui::widgets::reset_windows(&ctx);
         frames(&ctx);
@@ -1458,18 +1480,25 @@ mod tests {
         bottom: false,
     };
 
-    /// By default every edge stops a window: it stays whole on the screen,
-    /// anywhere on it, never above the top.
     #[test]
-    fn by_default_a_window_stays_whole_on_the_screen() {
+    fn a_window_stays_whole_on_the_screen_with_all_stops_enabled() {
         let room = screen(1280.0, 720.0);
         let size = Vec2::new(400.0, 300.0);
-        assert_eq!(Edges::default(), ALL);
         assert_eq!(reach(room, size, ALL), room);
         let keep = |x: f32, y: f32| keep_title_in(room, Pos2::new(x, y), size, ALL);
         assert_eq!(keep(5000.0, 5000.0), Pos2::new(880.0, 420.0));
         assert_eq!(keep(-5000.0, -5000.0), Pos2::new(0.0, 0.0));
         assert_eq!(keep(300.0, 200.0), Pos2::new(300.0, 200.0));
+    }
+
+    #[test]
+    fn old_settings_without_edge_stops_allow_partial_windows_and_keep_saved_choices() {
+        let settings: crate::settings::Settings = serde_json::from_str(r#"{"windows_stop_right":true}"#).unwrap();
+        assert!(!settings.windows_stop_left);
+        assert!(settings.windows_stop_right);
+        assert!(!settings.windows_stop_bottom);
+        let defaults = crate::settings::Settings::default();
+        assert!(!defaults.windows_stop_left && !defaults.windows_stop_right && !defaults.windows_stop_bottom);
     }
 
     /// An edge let open: a window crosses it, by the sides but `TITLE_GRIP`
