@@ -3197,6 +3197,9 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     if (level < 0.45 && twist < 0.06) {
         tilt = vec2<f32>((q10 - q00) + (q11 - q01), (q01 - q00) + (q11 - q10)) * 0.5;
     }
+    // how much the surface rises across a texel (m): its steepest edge,
+    // the four texels a little uneven or not (not across a jump)
+    let rise = select(0.0, max(max(abs(q10 - q00), abs(q11 - q01)), max(abs(q01 - q00), abs(q11 - q10))), level < 0.45);
     var total = 0.0;
     var covered = 0.0;
     var taken = 0.0;
@@ -3242,12 +3245,12 @@ fn snow_lying(world: vec3<f32>) -> f32 {
     // surface over the terrain (a floor, a roof) is judged by the map.
     let terrain = rain_terrain(world.xy);
     if (terrain > -1e8 && abs(world.z - terrain) < 0.1 && abs(surface - terrain) < 0.35) {
-        return depth * snow_gate(world.z - terrain) * open;
+        return depth * snow_gate_sloped(world.z - terrain, rise) * open;
     }
     let plane_fit = rain_shelter_fit(st.xy);
     let one_plane = hi - lo < 0.1 || (plane_fit.h > -1e8 && shelter_planar(plane_fit, s0, vec4<f32>(h00, h10, h01, h11)));
     if (one_plane && surface - world.z < 0.3) {
-        return depth * snow_gate(world.z - surface) * open;
+        return depth * snow_gate_sloped(world.z - surface, rise) * open;
     }
     // Across a jump (a roof's, a ramp's or a ledge's edge), on the nearest
     // texel's surface carried on along its slope (`rain_shelter_plane`):
@@ -3310,6 +3313,16 @@ fn snow_known_surface(xy: vec2<f32>, i: vec2<i32>) -> f32 {
 // How much snow a point `at` metres above the topmost surface the snow
 // lands on takes: all of it on that surface, none well below it (under
 // cover) nor well above it (what stands there and is not in the map).
+// `snow_gate` on a slope rising `rise` m across one of the shelter map's
+// texels: its band widened by that rise. Every height a steep surface is
+// judged by (the map's texels, the terrain's grid, a mesh's own detail) is
+// off by up to about it, beyond the gate's few centimetres: bare strips
+// along a steep hill's triangles and texel rows.
+fn snow_gate_sloped(at: f32, rise: f32) -> f32 {
+    let e = clamp(rise, 0.0, 0.25);
+    return smoothstep(-0.3 - e, -0.05 - e, at) * (1.0 - smoothstep(0.06 + e, 0.16 + e, at));
+}
+
 fn snow_gate(at: f32) -> f32 {
     // (above it, within a few centimetres: the map's surfaces lie on it, a
     // foot standing there does not: it is not in the map, nor any avatar)
