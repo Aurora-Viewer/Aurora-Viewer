@@ -180,14 +180,19 @@ fn close_up_cube_edges_and_move_handles_match_during_orbit_and_translation_at_al
                 assert!(center.distance(gpu(Vec3::ZERO)) < 0.025);
                 let (pivot, rotation, _) = anchors::edit_transform(&world, root, now).unwrap();
                 let edit_cam = cam.relative_to(pivot);
-                let corners = (0..8).map(|i| {
-                    let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
-                    let vertex = Vec3::new(sign(0), sign(1), sign(2));
-                    let projected = gpu(vertex);
-                    let edited = edit_cam.project(rotation * (vertex * o.scale)).unwrap();
-                    assert!(edited.distance(projected) < 0.025, "corner {i} left the rendered cube at {altitude} m");
-                    projected
-                }).collect();
+                let corners = (0..8)
+                    .map(|i| {
+                        let sign = |bit: usize| if (i & (1 << bit)) == 0usize { -0.5 } else { 0.5 };
+                        let vertex = Vec3::new(sign(0), sign(1), sign(2));
+                        let projected = gpu(vertex);
+                        let edited = edit_cam.project(rotation * (vertex * o.scale)).unwrap();
+                        assert!(
+                            edited.distance(projected) < 0.025,
+                            "corner {i} left the rendered cube at {altitude} m"
+                        );
+                        projected
+                    })
+                    .collect();
                 let actual = [corners, handles];
                 if let Some(expected) = &reference {
                     for (i, (actual, expected)) in actual.iter().zip(expected).enumerate() {
