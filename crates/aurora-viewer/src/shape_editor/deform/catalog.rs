@@ -103,14 +103,14 @@ pub static SLIDERS: &[Slider] = &[
         Height,
         false,
         [
-            e("mTorso", Along, 0.12),
-            e("mChest", Along, 0.12),
-            e("mNeck", Along, 0.12),
-            e("mHead", Along, 0.12),
-            e("mKneeLeft", Along, 0.12),
-            e("mAnkleLeft", Along, 0.12),
-            e("mKneeRight", Along, 0.12),
-            e("mAnkleRight", Along, 0.12)
+            e("mTorso", Along, 0.2),
+            e("mChest", Along, 0.2),
+            e("mNeck", Along, 0.2),
+            e("mHead", Along, 0.2),
+            e("mKneeLeft", Along, 0.2),
+            e("mAnkleLeft", Along, 0.2),
+            e("mKneeRight", Along, 0.2),
+            e("mAnkleRight", Along, 0.2)
         ],
         "shape-deform-body-height",
         "shape-deform-body-height-tip"
@@ -1012,6 +1012,329 @@ pub static SLIDERS: &[Slider] = &[
         [e("mFootLeft", Z, -0.03)],
         "shape-deform-ankle-height",
         "shape-deform-ankle-height-tip"
+    ),
+    slider!(
+        "body_fullness",
+        Body,
+        Fitted,
+        Thick,
+        false,
+        [
+            e("BELLY", X, 0.03),
+            e("LEFT_HANDLE", Out, 0.025),
+            e("RIGHT_HANDLE", Out, 0.025),
+            e("BUTT", X, -0.025),
+            e("LEFT_PEC", X, 0.012),
+            e("RIGHT_PEC", X, 0.012),
+            e("UPPER_BACK", X, -0.012),
+            e("LOWER_BACK", X, -0.015),
+            e("L_UPPER_LEG", Out, 0.015),
+            e("R_UPPER_LEG", Out, 0.015),
+            e("L_UPPER_ARM", X, 0.008),
+            e("R_UPPER_ARM", X, 0.008)
+        ],
+        "shape-deform-body-fullness",
+        "shape-deform-body-fullness-tip"
+    ),
+    slider!(
+        "muscle_definition",
+        Body,
+        Fitted,
+        Thick,
+        false,
+        [
+            e("LEFT_PEC", X, 0.02),
+            e("RIGHT_PEC", X, 0.02),
+            e("UPPER_BACK", X, -0.015),
+            e("BELLY", X, -0.01),
+            e("L_UPPER_ARM", X, 0.015),
+            e("R_UPPER_ARM", X, 0.015),
+            e("L_LOWER_ARM", X, 0.01),
+            e("R_LOWER_ARM", X, 0.01),
+            e("L_UPPER_LEG", X, 0.015),
+            e("R_UPPER_LEG", X, 0.015),
+            e("L_LOWER_LEG", X, -0.015),
+            e("R_LOWER_LEG", X, -0.015)
+        ],
+        "shape-deform-muscle-definition",
+        "shape-deform-muscle-definition-tip"
+    ),
+    slider!(
+        "belly_size",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [
+            e("BELLY", X, 0.06),
+            e("BELLY", Z, -0.01),
+            e("LEFT_HANDLE", Out, 0.012),
+            e("RIGHT_HANDLE", Out, 0.012)
+        ],
+        "shape-deform-belly-size",
+        "shape-deform-belly-size-tip"
+    ),
+    slider!(
+        "bust_size",
+        Torso,
+        Fitted,
+        Chest,
+        true,
+        [e("LEFT_PEC", X, 0.035), e("LEFT_PEC", Out, 0.008), e("LEFT_PEC", Z, -0.006)],
+        "shape-deform-bust-size",
+        "shape-deform-bust-size-tip"
+    ),
+    slider!(
+        "upper_back_curve",
+        Torso,
+        Fitted,
+        Chest,
+        false,
+        [e("UPPER_BACK", X, -0.03)],
+        "shape-deform-upper-back-curve",
+        "shape-deform-upper-back-curve-tip"
+    ),
+    slider!(
+        "lower_back_curve",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [e("LOWER_BACK", X, 0.025)],
+        "shape-deform-lower-back-curve",
+        "shape-deform-lower-back-curve-tip"
+    ),
+    slider!(
+        "upper_arm_bulk",
+        Arms,
+        Fitted,
+        Arms,
+        true,
+        [e("L_UPPER_ARM", X, 0.02), e("L_UPPER_ARM", Z, 0.01)],
+        "shape-deform-upper-arm-bulk",
+        "shape-deform-upper-arm-bulk-tip"
+    ),
+    slider!(
+        "forearm_bulk",
+        Arms,
+        Fitted,
+        Arms,
+        true,
+        [e("L_LOWER_ARM", X, 0.015), e("L_LOWER_ARM", Z, 0.008)],
+        "shape-deform-forearm-bulk",
+        "shape-deform-forearm-bulk-tip"
+    ),
+    slider!(
+        "butt_size",
+        Hips,
+        Fitted,
+        Butt,
+        false,
+        [e("BUTT", X, -0.045), e("BUTT", Z, -0.01)],
+        "shape-deform-butt-size",
+        "shape-deform-butt-size-tip"
+    ),
+    slider!(
+        "hip_padding",
+        Hips,
+        Fitted,
+        Hips,
+        true,
+        [e("L_UPPER_LEG", Out, 0.025)],
+        "shape-deform-hip-padding",
+        "shape-deform-hip-padding-tip"
+    ),
+    slider!(
+        "thigh_bulk",
+        Legs,
+        Fitted,
+        Legs,
+        true,
+        [e("L_UPPER_LEG", X, 0.02), e("L_UPPER_LEG", Out, 0.012)],
+        "shape-deform-thigh-bulk",
+        "shape-deform-thigh-bulk-tip"
+    ),
+    slider!(
+        "calf_bulk",
+        Legs,
+        Fitted,
+        Legs,
+        true,
+        [e("L_LOWER_LEG", X, -0.02), e("L_LOWER_LEG", Out, 0.006)],
+        "shape-deform-calf-bulk",
+        "shape-deform-calf-bulk-tip"
+    ),
+    slider!(
+        "neck_bulk",
+        Neck,
+        Fitted,
+        Neck,
+        false,
+        [e("NECK", X, 0.012)],
+        "shape-deform-neck-bulk",
+        "shape-deform-neck-bulk-tip"
+    ),
+    slider!(
+        "face_width",
+        Head,
+        Main,
+        Cheeks,
+        true,
+        [
+            e("mFaceCheekLowerLeft", Out, 0.008),
+            e("mFaceCheekUpperLeft", Out, 0.008),
+            e("mFaceForeheadLeft", Out, 0.006)
+        ],
+        "shape-deform-face-width",
+        "shape-deform-face-width-tip"
+    ),
+    slider!(
+        "cheek_fullness",
+        Head,
+        Main,
+        Cheeks,
+        true,
+        [e("mFaceCheekUpperLeft", X, 0.01), e("mFaceCheekLowerLeft", X, 0.006)],
+        "shape-deform-cheek-fullness",
+        "shape-deform-cheek-fullness-tip"
+    ),
+    slider!(
+        "temple_width",
+        Head,
+        Main,
+        Brow,
+        true,
+        [e("mFaceForeheadLeft", Out, 0.01)],
+        "shape-deform-temple-width",
+        "shape-deform-temple-width-tip"
+    ),
+    slider!(
+        "forehead_slope",
+        Head,
+        Main,
+        Brow,
+        false,
+        [
+            e("mFaceForeheadCenter", X, 0.012),
+            e("mFaceForeheadLeft", X, 0.008),
+            e("mFaceForeheadRight", X, 0.008)
+        ],
+        "shape-deform-forehead-slope",
+        "shape-deform-forehead-slope-tip"
+    ),
+    slider!(
+        "eye_opening",
+        Eyes,
+        Main,
+        Eyes,
+        true,
+        [e("mFaceEyeLidUpperLeft", Z, 0.005), e("mFaceEyeLidLowerLeft", Z, -0.005)],
+        "shape-deform-eye-opening",
+        "shape-deform-eye-opening-tip"
+    ),
+    slider!(
+        "eye_tilt",
+        Eyes,
+        Main,
+        Eyes,
+        true,
+        [e("mFaceEyecornerInnerLeft", Z, -0.006)],
+        "shape-deform-eye-tilt",
+        "shape-deform-eye-tilt-tip"
+    ),
+    slider!(
+        "brow_depth",
+        Eyes,
+        Main,
+        Brow,
+        true,
+        [
+            e("mFaceEyebrowOuterLeft", X, 0.008),
+            e("mFaceEyebrowCenterLeft", X, 0.008),
+            e("mFaceEyebrowInnerLeft", X, 0.008)
+        ],
+        "shape-deform-brow-depth",
+        "shape-deform-brow-depth-tip"
+    ),
+    slider!(
+        "nose_bridge",
+        Nose,
+        Main,
+        Nose,
+        false,
+        [e("mFaceNoseBridge", X, 0.01)],
+        "shape-deform-nose-bridge",
+        "shape-deform-nose-bridge-tip"
+    ),
+    slider!(
+        "nose_tip_height",
+        Nose,
+        Main,
+        Nose,
+        false,
+        [e("mFaceNoseCenter", Z, 0.01)],
+        "shape-deform-nose-tip-height",
+        "shape-deform-nose-tip-height-tip"
+    ),
+    slider!(
+        "upper_lip_fullness",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [
+            e("mFaceLipUpperCenter", X, 0.008),
+            e("mFaceLipUpperCenter", Z, 0.004),
+            e("mFaceLipUpperLeft", X, 0.006),
+            e("mFaceLipUpperRight", X, 0.006)
+        ],
+        "shape-deform-upper-lip-fullness",
+        "shape-deform-upper-lip-fullness-tip"
+    ),
+    slider!(
+        "lower_lip_fullness",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [
+            e("mFaceLipLowerCenter", X, 0.008),
+            e("mFaceLipLowerCenter", Z, -0.004),
+            e("mFaceLipLowerLeft", X, 0.006),
+            e("mFaceLipLowerRight", X, 0.006)
+        ],
+        "shape-deform-lower-lip-fullness",
+        "shape-deform-lower-lip-fullness-tip"
+    ),
+    slider!(
+        "mouth_corners",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [e("mFaceLipCornerLeft", Z, 0.008), e("mFaceLipCornerRight", Z, 0.008)],
+        "shape-deform-mouth-corners",
+        "shape-deform-mouth-corners-tip"
+    ),
+    slider!(
+        "jaw_angle",
+        Chin,
+        Main,
+        Jaw,
+        true,
+        [e("mFaceCheekLowerLeft", Z, 0.012)],
+        "shape-deform-jaw-angle",
+        "shape-deform-jaw-angle-tip"
+    ),
+    slider!(
+        "ear_protrusion",
+        Ears,
+        Main,
+        Ears,
+        true,
+        [e("mFaceEar2Left", Out, 0.015)],
+        "shape-deform-ear-protrusion",
+        "shape-deform-ear-protrusion-tip"
     ),
 ];
 

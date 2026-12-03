@@ -827,3 +827,29 @@ fn undo_and_redo_step_through_whole_edits() {
     assert_eq!(session.values.value("arm_length", 0), 50.0);
     assert!(!session.redo());
 }
+
+#[test]
+fn fitted_sliders_move_only_collision_volumes_and_fullness_goes_both_ways() {
+    let rig = rig();
+    for slider in catalog::SLIDERS.iter().filter(|s| s.section == catalog::Section::Fitted) {
+        for effect in slider.effects {
+            assert!(
+                !effect.joint.starts_with('m'),
+                "{}: {} is a bone, not a collision volume",
+                slider.id,
+                effect.joint
+            );
+        }
+    }
+    let belly = joint(&rig, "BELLY");
+    let handles = [joint(&rig, "LEFT_HANDLE"), joint(&rig, "RIGHT_HANDLE")];
+    for (value, sign) in [(100.0, 1.0), (-100.0, -1.0)] {
+        let r = resolve(&rig, &values(&[("body_fullness", value)]));
+        let forward = position(&r, belly).expect("belly moved").x - rig.local_pos[belly].x;
+        assert!(forward * sign > 0.02, "belly {forward} at {value}");
+        for h in handles {
+            let out = position(&r, h).expect("handle moved").y.abs() - rig.local_pos[h].y.abs();
+            assert!(out * sign > 0.02, "handle {out} at {value}");
+        }
+    }
+}
