@@ -19,7 +19,7 @@
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/app_settings/settings.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     no copyright line in the file
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
