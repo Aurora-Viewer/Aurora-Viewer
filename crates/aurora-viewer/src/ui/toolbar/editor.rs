@@ -207,20 +207,24 @@ impl ToolbarUi {
                 let personal = matches!(source.as_ref(), Some(super::selection::Source::Personal { .. }));
                 let spacing = ui.spacing().item_spacing.x;
                 let actions_width = if dirty { 150.0 + spacing } else { 0.0 } + if personal { 130.0 + spacing } else { 0.0 };
-                let name_width = (ui.available_width() - actions_width).max(0.0);
-                let (name_rect, name_response) = ui.allocate_exact_size(Vec2::new(name_width, 30.0), egui::Sense::hover());
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let badge = dirty.then(|| {
                     ui.painter()
                         .layout_no_wrap(aurora_i18n::tr!("toolbar-preset-unsaved").to_owned(), font.clone(), p.violet_light)
                 });
-                let caption_limit = (name_rect.width() - badge.as_ref().map_or(0.0, |badge| badge.size().x + spacing)).max(0.0);
-                let caption_width = ui
-                    .painter()
-                    .layout_no_wrap(caption.clone(), font.clone(), p.ink)
-                    .size()
-                    .x
-                    .min(caption_limit);
+                let badge_width = badge.as_ref().map_or(0.0, |badge| badge.size().x + spacing);
+                let caption_full = ui.painter().layout_no_wrap(caption.clone(), font.clone(), p.ink).size().x;
+                // "Import from notecard" and "Export to notecard" end the row
+                // (human request, 2026-12-03), named in full where the
+                // interface's name stays whole, else shortened, else as icons
+                let room = ui.available_width() - actions_width;
+                let transfers = super::notecards::Transfers::ALL
+                    .into_iter()
+                    .find(|form| room - form.width(ui) - spacing >= caption_full + badge_width)
+                    .unwrap_or(super::notecards::Transfers::Icons);
+                let name_width = (room - transfers.width(ui) - spacing).max(0.0);
+                let (name_rect, name_response) = ui.allocate_exact_size(Vec2::new(name_width, 30.0), egui::Sense::hover());
+                let caption_width = caption_full.min((name_rect.width() - badge_width).max(0.0));
                 widgets::paint_elided(
                     ui,
                     caption.as_str(),
@@ -275,6 +279,7 @@ impl ToolbarUi {
                         self.notecards.remove(source);
                     }
                 }
+                self.notecards.transfers(ui, p, source.as_ref(), transfers);
             });
             ui.add_space(4.0);
             // Keep the command controls and one catalogue row reachable on
@@ -343,6 +348,11 @@ impl ToolbarUi {
                         self.pending = Some(Edit::InterfaceShown(key, shown));
                     }
                 });
+            // an eye opened or closed: its interface comes or goes in the
+            // Interfaces block, opened to show it
+            if matches!(self.pending, Some(Edit::InterfaceShown(..))) {
+                super::drawers::reveal_interfaces(ctx, settings, layout);
+            }
             ui.add_space(8.0);
             super::edit_mode::header(ui, p, settings);
             let all = super::catalogue_view::entries(layout, settings, &super::commands::catalogue(ctx));

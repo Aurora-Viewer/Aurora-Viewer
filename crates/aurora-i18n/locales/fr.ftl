@@ -16749,7 +16749,6 @@ toolbar-notecard-help = Disposition et apparence des barres, boutons, tiroirs et
 toolbar-notecard-saved = Configuration de l’interface enregistrée dans votre inventaire.
 toolbar-notecard-invalid = Cette notecard ne contient pas de configuration d’interface compatible.
 toolbar-notecard-unavailable = Cette notecard n’est plus disponible ou ne peut pas être copiée.
-toolbar-notecard-layout-changed = L’interface a changé pendant le chargement de la notecard. Rechargez-la pour appliquer sa configuration.
 toolbar-notecard-demo-valid = Interface Photographer
 toolbar-notecard-demo-invalid = Autre notecard
 
@@ -16777,9 +16776,21 @@ toolbar-preset-save-new = Nouvelle interface personnelle
 toolbar-preset-save-replace = Remplacer cette interface personnelle
 toolbar-preset-save-unavailable = Cette interface ne peut pas être enregistrée ici. Choisissez un autre nom ou une interface personnelle disponible et modifiable.
 
-toolbar-interface-delete-unavailable = Cette interface personnelle ne peut pas être supprimée.
-
-toolbar-interface-delete-confirm = Placer l’interface personnelle « { $name } » dans la corbeille ?
+toolbar-saved-missing = Cette interface enregistrée n’est plus dans la liste.
+toolbar-saved-delete-confirm = Supprimer l’interface enregistrée « { $name } » ? Elle est retirée pour tous les comptes de cet ordinateur. Les notecards de votre inventaire ne sont pas modifiées.
+toolbar-import-notecard = Importer depuis une notecard
+toolbar-import-notecard-short = Importer
+toolbar-import-notecard-tip = Ajouter aux interfaces enregistrées l’interface contenue dans une notecard de votre inventaire.
+toolbar-import-notecard-confirm = Importer
+toolbar-imported = L’interface « { $name } » a été ajoutée aux interfaces enregistrées.
+toolbar-import-existing = L’interface « { $name } » est déjà dans les interfaces enregistrées.
+toolbar-export-notecard = Exporter vers une notecard
+toolbar-export-notecard-short = Exporter
+toolbar-export-notecard-tip = Écrire l’interface enregistrée sélectionnée dans une notecard de { $folder }, pour la partager ou l’emporter sur un autre ordinateur.
+toolbar-export-notecard-select = Sélectionnez une interface enregistrée pour l’exporter. Un preset ou des modifications non enregistrées doivent d’abord être enregistrés.
+toolbar-exported = L’interface « { $name } » a été exportée dans une notecard de { $folder }.
+toolbar-export-failed = L’interface n’a pas pu être exportée dans une notecard.
+toolbar-export-unavailable = « { $name } » ne peut pas être exportée : { $folder } contient une notecard de ce nom qui ne peut pas être remplacée. Renommez l’interface ou cette notecard.
 ## Teleport failures (world/teleport_failure.rs; teleport_strings.xml "errors")
 teleport-failed-title = Échec de la téléportation.
 teleport-error-invalid-tport = Les tentatives de téléportation sont limitées à 6 par minute. En cas de difficulté, attendez une minute et réessayez. Si le problème persiste, déconnectez-vous puis reconnectez-vous.

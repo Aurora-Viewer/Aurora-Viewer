@@ -110,21 +110,29 @@ the Aurora interface replaces, kept in `Settings::toolbar_previous` for the edit
 "Previous interface". `app/interface_notice.rs` shows it once in the world, never in
 the demo outside `AURORA_DEMO_TOOLBAR=notice`.
 
-`ui/toolbar/selection.rs` persists the selected built-in or personal preset identity
+`ui/toolbar/saved.rs` is the PC's list of saved interfaces, one for all its accounts
+(`interfaces.json` beside settings.json). An entry holds the same versioned document a
+notecard does; a change is applied to the file as it is on the disk, never written from
+this viewer's copy (two viewers on two accounts), and the list is read again when the
+file changed. `reconcile` brings an account's selected interface in step with the list:
+one another account deleted leaves the bars as a custom interface, and one another
+account saved over (`Entry::revision` against `Selection::revision`) replaces the bars
+at the next login, unless this account has unsaved changes. `settings/interface_account.rs`
+keeps each account's bars, their base, its selected interface and its "Previous
+interface" in `interface.json` of its folder, read at login and written with every
+settings save; settings.json keeps the bars last used, which an account with no file
+starts from.
+`ui/toolbar/selection.rs` persists the selected built-in or saved interface identity
 and its confirmed portable snapshot separately from toolbar exports. The editor caches
 normalized presentation, highlights that identity and reports unsaved edits until a
-matching successful upload; reverting restores the clean state. Uploads retain their
-original snapshot, so edits made during saving stay dirty and switching presets does
-not let an older reply replace the new selection. `notecards/save_picker.rs` presents
-one Save selector with an editable name and personal interfaces for replacement; existing
-cards reuse the shared COPY/MODIFY preview rule and native content-update command.
+save; reverting restores the clean state. `notecards/save_picker.rs` presents
+one Save selector with an editable name and the saved interfaces for replacement.
 The selected-interface header and Save/Delete actions stay above the preset section. Save is present only for an unsaved interface; a clean personal interface retains Delete. The actions and conditional unsaved status share the selected-interface row, reserving their widths and eliding long names; the status follows the displayed name immediately. The customization heading has no separate Finish button: the normal floater close path ends editing. The draggable divider sits beside Main/Advanced, outside search filtering.
-`notecards/removal.rs` moves only a selected personal notecard to Trash through the
-shared inventory mutation rules, including protected entries and the existing delete-confirmation preference. Only its matching
-successful acknowledgement clears that selected identity; the displayed layout stays
-as a custom unsaved interface. A later selection is never cleared by an older reply.
+`notecards/removal.rs` asks before the selected saved interface leaves the PC's list; no
+inventory notecard is touched, and the displayed layout stays as a custom unsaved
+interface.
 
-Toolbar notecards use ui/toolbar/profile.rs for the bounded versioned layout document (indented technical JSON, schema version 2 with a required Aurora/Legacy bar base), ui/toolbar/notecards.rs for the COPY-aware picker/transfer state, and app/toolbar_notecards.rs for native inventory callbacks. `ui/toolbar/notecards/library.rs` resolves the dedicated #Aurora/Aurora Interfaces path from fetched parents and caches its notecard list by inventory generation. Save snapshots its name/content before loading or creating folders; dependent uploads wait for a matching mutation acknowledgement, including remapped folder IDs. Saved-preset clicks retain live lock and COPY checks. The editor bounds and scrolls its preset area on short windows so command controls and a catalogue row remain reachable. The snapshot materializes source-skin bar defaults and restores classic_bars from its explicit base, leaving other preferences and window geometry unchanged. Successful loading is silent; unsupported older schemas are rejected. Only a fully validated, matching download with unchanged rights, base and layout is applied; save success requires its matching upload acknowledgement. An internal demo-only import picker retains its distinct owner ID; the editor loads personal presets directly from its saved list.
+Saved interfaces use ui/toolbar/profile.rs for the bounded versioned layout document (indented technical JSON, schema version 2 with a required Aurora/Legacy bar base), ui/toolbar/notecards.rs for the editor's list, its Save and Delete and the two notecard transfers ("Import from notecard" through the COPY-aware picker, "Export to notecard" to #Aurora/Aurora Interfaces), and app/toolbar_notecards.rs for the app's side: the account's interface at login, a saved interface loaded by a click, the native inventory callbacks. `ui/toolbar/notecards/library.rs` resolves the #Aurora/Aurora Interfaces path from fetched parents and lists its notecards for an export, which replaces the notecard of the interface's name only when the shared COPY/MODIFY rule allows it. `notecards/migration.rs` reads an account's notecards of that folder into the list once, at its first login with the list: an interface keeps its notecard's id, so what named it still does, and a failed download leaves the account to be read again. An export snapshots its name/content before loading or creating folders; dependent uploads wait for a matching mutation acknowledgement, including remapped folder IDs. The editor bounds and scrolls its preset area on short windows so command controls and a catalogue row remain reachable. The snapshot materializes source-skin bar defaults and restores classic_bars from its explicit base, leaving other preferences and window geometry unchanged. Loading a saved interface is local and silent; unsupported older schemas are rejected. An import adds only a fully validated, matching download with unchanged rights to the list, and never changes the bars; an export's success requires its matching upload acknowledgement.
 Default composition anchors newly added nearby chat at the start of its block.
 The microphone always draws its live-state glyph and exposes display modes only.
 Legacy side destinations use panels even while empty, so a provisional block
