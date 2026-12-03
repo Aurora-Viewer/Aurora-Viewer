@@ -91,7 +91,10 @@ impl App {
             "back" => Framing::Back,
             _ => Framing::Face,
         };
-        let size: Vec<f32> = parts.filter_map(|v| v.parse().ok()).collect();
+        let size: Vec<f32> = parts.filter_map(|v| v.parse().ok()).filter(|v: &f32| *v > 0.0).collect();
+        if !matches!(size.len(), 0 | 2) || mode.split(',').count() != size.len() + 1 {
+            log::warn!("AURORA_DEMO_SECOND_CAMERA={mode}: the size is two positive numbers in points (body,1400,900)");
+        }
         self.settings.second_camera_framing = framing;
         self.second_camera.set_framing(framing);
         ui::widgets::open_floater(&self.egui_ctx, ui::second_camera::WINDOW, &mut self.panels.second_camera);

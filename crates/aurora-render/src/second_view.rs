@@ -66,22 +66,64 @@ fn fit(pixels: egui::Vec2, max_pixels: f32) -> [u32; 2] {
 }
 
 /// Fewest pixels the picture's budget goes down to after refusals of the
-/// video memory (`smaller_budget`): about the old 1024-pixel side's
+/// video memory (`Budget::refused`): about the old 1024-pixel side's
 /// pictures, which fitted where the larger ones are refused.
 pub(crate) const MIN_PIXELS: f32 = 1024.0 * 512.0;
 
-/// The picture's size `size` within the renderer's budget of `max_pixels`
-/// (`Renderer::second_budget`), which the video memory may have lowered.
-pub(crate) fn within(size: [u32; 2], max_pixels: f32) -> [u32; 2] {
-    fit(egui::vec2(size[0] as f32, size[1] as f32), max_pixels)
+/// What the video memory let the second view have: the most pixels its
+/// picture is drawn with, and the size it last refused.
+///
+/// Each refusal at a new size (the picture's texture, or the second
+/// renderer's targets) halves the budget, down to `MIN_PIXELS`: a full
+/// card otherwise refused the same size at every try, and a large window
+/// had no picture at all. A size already refused waits for its backoff; a
+/// smaller one is tried at once. The renderer keeps it through a remake
+/// (the memory was full), and starts again from `MAX_PIXELS` when the
+/// window is closed (the memory may have been given back since).
+#[derive(Debug, Clone)]
+pub(crate) struct Budget {
+    pub max_pixels: f32,
+    refused_at: Option<[u32; 2]>,
 }
 
-/// The budget after the video memory refused the second view (its
-/// renderer's targets or its picture): half, down to `MIN_PIXELS`. A full
-/// card otherwise refused the same size again at every try, and a large
-/// window had no picture at all.
-pub(crate) fn smaller_budget(max_pixels: f32) -> f32 {
-    (max_pixels * 0.5).max(MIN_PIXELS)
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            max_pixels: MAX_PIXELS,
+            refused_at: None,
+        }
+    }
+}
+
+impl Budget {
+    /// The picture's size `size` within the budget.
+    pub fn within(&self, size: [u32; 2]) -> [u32; 2] {
+        fit(egui::vec2(size[0] as f32, size[1] as f32), self.max_pixels)
+    }
+
+    /// The video memory refused the second view at `size`; true when the
+    /// budget went down (once per size: a refusal that lasts is not a new
+    /// one at every frame).
+    pub fn refused(&mut self, size: [u32; 2]) -> bool {
+        if self.refused_at == Some(size) {
+            return false;
+        }
+        self.refused_at = Some(size);
+        let smaller = (self.max_pixels * 0.5).max(MIN_PIXELS);
+        let shrank = smaller < self.max_pixels;
+        self.max_pixels = smaller;
+        shrank
+    }
+
+    /// `size` was refused and nothing went through since.
+    pub fn refused_size(&self, size: [u32; 2]) -> bool {
+        self.refused_at == Some(size)
+    }
+
+    /// The second view was drawn.
+    pub fn accepted(&mut self) {
+        self.refused_at = None;
+    }
 }
 
 /// The window's settings as the second view draws with them: at the size
@@ -384,19 +426,32 @@ mod tests {
     }
 
     #[test]
-    fn a_full_video_memory_halves_the_budget_down_to_its_floor() {
-        let budget = smaller_budget(MAX_PIXELS);
-        assert_eq!(budget, MAX_PIXELS * 0.5);
-        let [w, h] = within([2560, 1440], budget);
-        assert!(w * h <= budget as u32 + 4000, "{w}×{h}");
+    fn each_refused_size_halves_the_budget_down_to_its_floor() {
+        let mut budget = Budget::default();
+        let window = [2560, 1440];
+        assert_eq!(budget.within(window), window);
+        // refused: half, in the window's shape
+        assert!(budget.refused(window));
+        let [w, h] = budget.within(window);
+        assert!(w * h <= (MAX_PIXELS * 0.5) as u32 + 4000, "{w}×{h}");
         assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01, "{w}×{h}");
+        // the same size refused again (the refusal lasts): no new cut
+        assert!(!budget.refused(window));
+        assert!(budget.refused_size(window));
+        // the smaller size refused too: half again
+        assert!(!budget.refused_size([w, h]));
+        assert!(budget.refused([w, h]));
         // within the budget: as it is
-        assert_eq!(within([800, 600], budget), [800, 600]);
-        let mut budget = MAX_PIXELS;
-        for _ in 0..10 {
-            budget = smaller_budget(budget);
+        assert_eq!(budget.within([800, 600]), [800, 600]);
+        // down to the floor, which is not cut further
+        for i in 0..20 {
+            budget.refused([i, i]);
         }
-        assert_eq!(budget, MIN_PIXELS);
+        assert_eq!(budget.max_pixels, MIN_PIXELS);
+        assert!(!budget.refused([99, 99]));
+        // drawn: a refusal of that size counts again
+        budget.accepted();
+        assert!(!budget.refused_size([99, 99]));
     }
 
     #[test]
