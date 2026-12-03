@@ -805,7 +805,8 @@ pub struct Session {
     /// A framing picked on the camera pill; None: Auto.
     pub manual: Option<CamTarget>,
     /// The camera stays where it is: picking a category or a slider no
-    /// longer moves it. Turning or zooming it by hand locks it.
+    /// longer moves it. Only its button locks it, at the author's request
+    /// (turning or zooming by hand leaves it as it is).
     pub locked: bool,
     /// Drag in the 3D view (degrees around the avatar) and wheel zoom.
     pub orbit_deg: f32,
@@ -815,6 +816,14 @@ pub struct Session {
     /// The world dimmed and blurred behind the avatar (the pill's
     /// "Background").
     pub background: bool,
+    /// The HUDs are drawn while the Studio is open (the pill's "HUDs"):
+    /// off on every opening, so that nothing covers the avatar. Only this
+    /// view: the World › Show HUDs setting is left as it is, and comes back
+    /// when the Studio closes. An Aurora addition, at the author's request.
+    pub huds: bool,
+    /// The app's last answer to "the Studio hides the HUDs": a HUD drag,
+    /// hold or media focus ends once when they go.
+    pub huds_hidden: bool,
     pub glide: CameraGlide,
     pub fov: Option<f32>,
     /// The Studio's look fading in (0..1) and the background's own fade.
@@ -921,6 +930,8 @@ impl Default for Session {
             zoom: 1.0,
             turning: false,
             background: true,
+            huds: false,
+            huds_hidden: false,
             glide: CameraGlide::default(),
             fov: None,
             fade: 0.0,
@@ -973,6 +984,7 @@ impl Session {
         self.drag = None;
         self.manual = None;
         self.locked = false;
+        self.huds = false;
         self.orbit_deg = 0.0;
         self.zoom = 1.0;
         self.turning = false;
@@ -1016,18 +1028,15 @@ impl Session {
         ((self.zoom_max / self.zoom.clamp(ZOOM_MIN, self.zoom_max)).ln() / span).clamp(0.0, 1.0)
     }
 
-    /// Zooms from the slider, as the wheel does: the camera locks on.
+    /// Zooms from the slider, as the wheel does.
     pub fn set_zoom_closeness(&mut self, closeness: f32) {
         self.zoom = (self.zoom_max * (ZOOM_MIN / self.zoom_max).powf(closeness.clamp(0.0, 1.0))).clamp(ZOOM_MIN, self.zoom_max);
-        self.set_locked(true);
     }
 
     /// Turns the avatar on the stage by `degrees` (positive: to its left,
-    /// counter-clockwise seen from above), as dragging the view does: the
-    /// camera locks on.
+    /// counter-clockwise seen from above), as dragging the view does.
     pub fn turn(&mut self, degrees: f32) {
         self.orbit_deg += degrees;
-        self.set_locked(true);
     }
 
     /// How far the avatar is turned to its left on the stage, −180..180
@@ -1037,10 +1046,9 @@ impl Session {
     }
 
     /// Turns the avatar to `degrees` to its left (the turn slider), as
-    /// dragging the view does: the camera locks on.
+    /// dragging the view does.
     pub fn set_turn_angle(&mut self, degrees: f32) {
         self.orbit_deg = (degrees + 180.0).rem_euclid(360.0) - 180.0;
-        self.set_locked(true);
     }
 
     /// Locks the camera on what it shows now, or lets it follow the
@@ -1086,8 +1094,8 @@ mod tests {
             .find_map(|c| c.sliders.iter().find(|s| s.param.id == id).map(|s| (c.cat, s)))
     }
 
-    /// The zoom slider and the turn buttons move the camera as the wheel
-    /// and a drag do, and lock it.
+    /// The zoom and turn sliders move the camera as the wheel and a drag
+    /// do, and leave the lock to its button.
     #[test]
     fn zoom_slider_and_turn_buttons() {
         let mut s = Session {
@@ -1095,7 +1103,7 @@ mod tests {
             ..Default::default()
         };
         s.set_zoom_closeness(0.0);
-        assert!((s.zoom - 3.0).abs() < 1e-4 && s.locked, "all the way out");
+        assert!((s.zoom - 3.0).abs() < 1e-4 && !s.locked, "all the way out; only the button locks");
         s.set_zoom_closeness(1.0);
         assert!((s.zoom - ZOOM_MIN).abs() < 1e-4, "all the way in");
         s.set_zoom_closeness(0.4);
@@ -1106,7 +1114,7 @@ mod tests {
         s.turn(45.0);
         s.turn(45.0);
         s.turn(-30.0);
-        assert!((s.orbit_deg - 60.0).abs() < 1e-4 && s.locked);
+        assert!((s.orbit_deg - 60.0).abs() < 1e-4 && !s.locked);
         // the slider reads the turn back, a half turn either way
         assert!((s.turn_angle() - 60.0).abs() < 1e-4);
         s.turn(150.0);
