@@ -123,6 +123,45 @@ pub(crate) struct State {
     can_preview: bool,
 }
 
+const IMPORT_ICON: &str = "file-import";
+const EXPORT_ICON: &str = "file-export";
+
+/// How "Import from notecard" and "Export to notecard" are written beside
+/// Save and Delete: in full where the row has the room, else shortened, else
+/// as icons, so that the selected interface's name stays readable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Transfers {
+    Named,
+    Short,
+    Icons,
+}
+
+impl Transfers {
+    pub(super) const ALL: [Self; 3] = [Self::Named, Self::Short, Self::Icons];
+
+    fn labels(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Named => (
+                aurora_i18n::tr!("toolbar-import-notecard"),
+                aurora_i18n::tr!("toolbar-export-notecard"),
+            ),
+            Self::Short => (
+                aurora_i18n::tr!("toolbar-import-notecard-short"),
+                aurora_i18n::tr!("toolbar-export-notecard-short"),
+            ),
+            Self::Icons => ("", ""),
+        }
+    }
+
+    /// The width of the two buttons and of the space between them.
+    pub(super) fn width(self, ui: &egui::Ui) -> f32 {
+        let (import, export) = self.labels();
+        widgets::action_button_fit(ui, IMPORT_ICON, import)
+            + ui.spacing().item_spacing.x
+            + widgets::action_button_fit(ui, EXPORT_ICON, export)
+    }
+}
+
 impl State {
     /// A notecard is on its way to or from the inventory.
     pub(super) fn busy(&self) -> bool {
@@ -500,10 +539,49 @@ impl State {
         self.migration.take_finished()
     }
 
+    /// "Import from notecard" and "Export to notecard", beside the Save and
+    /// Delete of the editor's first row (human request, 2026-12-03), written
+    /// as `form` says.
+    pub(super) fn transfers(&mut self, ui: &mut egui::Ui, p: &Palette, active: Option<&Source>, form: Transfers) {
+        let current = active.and_then(Source::personal).filter(|id| self.library.get(*id).is_some());
+        let idle = self.online && !self.busy();
+        let (import_label, export_label) = form.labels();
+        let size = |ui: &egui::Ui, icon: &str, label: &str| egui::vec2(widgets::action_button_fit(ui, icon, label), 30.0);
+        let import_size = size(ui, IMPORT_ICON, import_label);
+        let import = ui
+            .add_enabled_ui(idle && self.can_preview, |ui| {
+                widgets::action_button(ui, p, IMPORT_ICON, import_label, widgets::ActionKind::Flat, import_size)
+            })
+            .inner
+            .on_hover_text(aurora_i18n::tr!("toolbar-import-notecard-tip"))
+            .on_disabled_hover_text(aurora_i18n::tr!("toolbar-import-notecard-tip"));
+        // the saved interface in use is the one exported: a preset or
+        // unsaved bars are saved first
+        let export_size = size(ui, EXPORT_ICON, export_label);
+        let export = ui
+            .add_enabled_ui(idle && current.is_some(), |ui| {
+                widgets::action_button(ui, p, EXPORT_ICON, export_label, widgets::ActionKind::Flat, export_size)
+            })
+            .inner
+            .on_hover_text(aurora_i18n::tr!("toolbar-export-notecard-tip", folder = library::path()))
+            .on_disabled_hover_text(aurora_i18n::tr!("toolbar-export-notecard-select"));
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::unique("toolbar_interface_import"), import.rect);
+            data.insert_temp(egui::Id::unique("toolbar_interface_export"), export.rect);
+        });
+        if import.clicked() {
+            self.open(Dialog::Import);
+        }
+        if export.clicked()
+            && let Some(item) = current
+        {
+            self.export(item);
+        }
+    }
+
     /// The saved interfaces of the editor, each with its eye
-    /// (`editor::interface_eye`), under a header that carries "Import from
-    /// notecard" and "Export to notecard": the eye a click opened or closed,
-    /// if any.
+    /// (`editor::interface_eye`): the eye a click opened or closed, if any.
     pub(super) fn presets(
         &mut self,
         ui: &mut egui::Ui,
@@ -513,50 +591,8 @@ impl State {
         hidden: &std::collections::BTreeSet<String>,
     ) -> Option<(String, bool)> {
         let mut toggled = None;
+        widgets::section_header(ui, p, "folder-filled", aurora_i18n::tr!("toolbar-saved-interfaces"));
         let current = active.and_then(Source::personal).filter(|id| self.library.get(*id).is_some());
-        let idle = self.online && !self.busy();
-        let can_import = idle && self.can_preview;
-        // On the header's row, 24 points high and with no space under it:
-        // as tall as a plain header. On a short window the catalogue's first
-        // row has no height to spare, and a row of their own, or taller
-        // buttons, put it out of reach.
-        let (import, export) = widgets::section_header_row(ui, p, "folder-filled", aurora_i18n::tr!("toolbar-saved-interfaces"), |ui| {
-            let import_label = aurora_i18n::tr!("toolbar-import-notecard");
-            let export_label = aurora_i18n::tr!("toolbar-export-notecard");
-            // each keeps to its text, and to half of the row on a narrow window
-            let half = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.0).max(0.0);
-            let size = |ui: &egui::Ui, icon: &str, label: &str| egui::vec2(widgets::action_button_fit(ui, icon, label).min(half), 24.0);
-            // the saved interface in use is the one exported: a preset or
-            // unsaved bars are saved first
-            let size_export = size(ui, "file-export", export_label);
-            let export = ui
-                .add_enabled_ui(idle && current.is_some(), |ui| {
-                    widgets::action_button(ui, p, "file-export", export_label, widgets::ActionKind::Flat, size_export)
-                })
-                .inner
-                .on_hover_text(aurora_i18n::tr!("toolbar-export-notecard-tip", folder = library::path()))
-                .on_disabled_hover_text(aurora_i18n::tr!("toolbar-export-notecard-select"));
-            let size_import = size(ui, "file-import", import_label);
-            let import = ui
-                .add_enabled_ui(can_import, |ui| {
-                    widgets::action_button(ui, p, "file-import", import_label, widgets::ActionKind::Flat, size_import)
-                })
-                .inner
-                .on_hover_text(aurora_i18n::tr!("toolbar-import-notecard-tip"))
-                .on_disabled_hover_text(aurora_i18n::tr!("toolbar-import-notecard-tip"));
-            #[cfg(test)]
-            ui.ctx().data_mut(|data| {
-                data.insert_temp(egui::Id::unique("toolbar_interface_import"), import.rect);
-                data.insert_temp(egui::Id::unique("toolbar_interface_export"), export.rect);
-            });
-            (import.clicked(), export.clicked())
-        });
-        if import {
-            self.open(Dialog::Import);
-        }
-        if export && let Some(item) = current {
-            self.export(item);
-        }
         if self.library.entries().is_empty() {
             let text = if self.migration.running() {
                 aurora_i18n::tr!("common-loading")
@@ -810,7 +846,7 @@ mod tests {
         command
     }
 
-    /// One frame of the editor's "Saved interfaces" list.
+    /// One frame of the editor's notecard buttons and of its "Saved interfaces" list.
     fn list_frame(ctx: &egui::Context, state: &mut State, locked: bool, active: Option<&Source>, events: Vec<egui::Event>) {
         let p = crate::theme::Theme::default().palette();
         ctx.run_ui(
@@ -821,6 +857,7 @@ mod tests {
                 ..Default::default()
             },
             |ui| {
+                ui.horizontal(|ui| state.transfers(ui, &p, active, Transfers::Named));
                 state.presets(ui, &p, locked, active, &Default::default());
             },
         )
