@@ -14253,6 +14253,7 @@ What the inventory must show with these scenarios:
 | `AURORA_CHAT_TEXT_SIZE=<size>` | Chat text size for this launch, without changing the Preferences |
 | `AURORA_TEXTURE_BUDGET_MB=<n>` | Forces the texture memory budget |
 | `AURORA_VRAM_BUDGET_MB=<n>` | The driver's video memory budget taken as n MB, a smaller card on a large one |
+| `AURORA_VRAM_FILL_MB=<n>` | n MB of video memory taken for real and kept resident, a large card near its budget |
 | `AURORA_MAPPABLE_MB=<n>` | The video memory the CPU can map taken as n MB, a card with no Resizable BAR on one that has it |
 | `AURORA_TEXTURE_SIZING=screen` | Textures sized by their object's diameter on screen times the repeats, as before the Legacy Viewer's sizing |
 | `AURORA_TEXTURE_SLOTS=<n>` | Size of the texture table, to test a full one |
@@ -14566,6 +14567,24 @@ What the inventory must show with these scenarios:
     (`AURORA_DEMO_PERF=monitor-memory`) shows the budget in the warning
     colour and the overview the warning "Video memory over the driver's
     budget".
+- **`AURORA_VRAM_FILL_MB=<n>`**: the renderer takes n MB of video memory
+  in buffers of 256 MB (`aurora-render/src/vram_fill.rs`) and uses each of
+  them every frame, so that the driver must keep them resident: a large
+  card plays one near its budget, which `AURORA_VRAM_BUDGET_MB` does not
+  (the driver still has room there). The log says `vram fill: … MB of video
+  memory taken`; a buffer the memory refuses ends the fill. Some stalls
+  only happen there: Windows then moves memory in and out at each large
+  allocation, and a submit waits for it (`off_cpu: r_submit` of the
+  `AURORA_PROFILE=1` summary).
+  - Choose n so that the `GPU memory budget` lines stay under the budget
+    (`… MB used` below `… MB given out`): over it, everything slows down,
+    whatever the scene. On a 16 GB card with the dress demo below, 8000 is
+    near the budget; 10000 and more go over. Other programs on the card
+    (another viewer, a browser) count too.
+  - With `AURORA_DEMO_RT_DRESS` and `AURORA_RT_SETTLE=0`, 8000 on a 16 GB
+    card reproduces the ray tracer's stall of the grid (a few seconds at 2
+    to 10 frames a second, submits of hundreds of milliseconds); see that
+    variable.
 - **`AURORA_TEXTURE_SLOTS=<n>`**: the texture table holds n textures
   instead of 262,144 (`aurora-render/src/textures.rs`; the `renderer ready:`
   line of the log gives its size). Each texture known to the streamer holds

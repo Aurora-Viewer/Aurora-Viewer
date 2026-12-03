@@ -546,6 +546,8 @@ impl App {
         };
         if self.frame_count == START {
             self.rt_dress_demo = RtDressDemo { made };
+            // (the profile's seconds before this line are the baseline)
+            log::info!("demo rt dress: the first piece is put on");
         }
         let since = self.frame_count - START;
         if since.is_multiple_of(every)

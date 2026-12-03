@@ -2199,6 +2199,24 @@ struct Poser {
     /// fault of the card and the device lost (`AURORA_DEMO_RT_DRESS` with
     /// `AURORA_RT_SETTLE=0`, three runs in three).
     retired: VecDeque<(u64, wgpu::Blas)>,
+    /// What the skeletons' levels cost in video memory, with
+    /// `AURORA_PROFILE` ([`Memory`]).
+    memory: Option<Memory>,
+}
+
+/// The video memory the skeletons' levels ask for, between two reports of
+/// the profile: the levels made and their bytes, and the scratch of their
+/// builds, all of it and a frame's most. A level larger than wgpu's memory
+/// blocks (main_thread.rs `MEMORY_BLOCK`) is an allocation of the driver
+/// of its own, and so is a frame's build scratch past it.
+#[derive(Default, Debug, Clone, Copy)]
+struct Memory {
+    made: u64,
+    made_bytes: u64,
+    largest: u64,
+    scratch: u64,
+    scratch_most: u64,
+    frames: u64,
 }
 
 /// A skeleton's bottom level: a geometry per face, so a hit's geometry index
@@ -2210,6 +2228,9 @@ struct Level {
     records: Vec<u32>,
     sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>,
     used: u64,
+    /// Its bytes and the scratch of each build (`rt_levels::level_bytes`),
+    /// measured with `AURORA_PROFILE` only.
+    bytes: (u64, u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3351,6 +3372,7 @@ impl Poser {
             heavy: 0,
             made: (0, 0),
             retired: VecDeque::new(),
+            memory: crate::renderer::profile().then(Memory::default),
         }
     }
 
@@ -3511,6 +3533,14 @@ impl Poser {
                 continue;
             };
             self.made = (self.made.0 + 1, self.made.1 + group.vertices as u64);
+            let bytes = match &mut self.memory {
+                Some(m) => {
+                    let bytes = crate::rt_levels::level_bytes(device, posed_build_flags(), &sizes).unwrap_or_default();
+                    (m.made, m.made_bytes, m.largest) = (m.made + 1, m.made_bytes + bytes.0, m.largest.max(bytes.0));
+                    bytes
+                }
+                None => (0, 0),
+            };
             let before = self.levels.insert(
                 group.key,
                 Level {
@@ -3519,6 +3549,7 @@ impl Poser {
                     records: run.iter().map(|f| f.record).collect(),
                     sizes,
                     used: frame,
+                    bytes,
                 },
             );
             self.retired.extend(before.map(|l| (frame, l.blas)));
@@ -3645,6 +3676,10 @@ impl Poser {
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
         let built = entries.len();
         drop(entries);
+        if let Some(m) = &mut self.memory {
+            let scratch: u64 = self.offsets.iter().filter_map(|&(g, _)| self.levels.get(&faces.groups[g].key)).map(|l| l.bytes.1).sum();
+            (m.scratch, m.scratch_most, m.frames) = (m.scratch + scratch, m.scratch_most.max(scratch), m.frames + 1);
+        }
         self.placed = placed;
         self.movers = movers.len();
         (built, self.placed.len())
@@ -4161,6 +4196,19 @@ impl RtShadows {
                     cpu.most as f64 / 1000.0,
                     cpu.set_us as f64 / 1000.0 / cpu.sets.max(1) as f64,
                     cpu.slowest,
+                );
+            }
+            // what the skeletons' levels asked of video memory since
+            if let Some(m) = self.poser.memory.as_mut().map(std::mem::take) {
+                const MB: f64 = (1 << 20) as f64;
+                log::info!(
+                    "rt shadows memory: {} skeletons' levels made ({:.0} MB, the largest {:.0} MB); their builds' scratch {:.0} MB in {} frames, {:.0} MB at most in one",
+                    m.made,
+                    m.made_bytes as f64 / MB,
+                    m.largest as f64 / MB,
+                    m.scratch as f64 / MB,
+                    m.frames,
+                    m.scratch_most as f64 / MB,
                 );
             }
             // the frames whose build took long, with what each built
