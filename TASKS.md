@@ -1,4 +1,6 @@
 # Aurora Viewer — task tracking
+- 🟡 A right-click on another avatar's attachment selects it for the menu, so the Build window shows it read-only, as `LLToolPie::handleRightClickPick` in Firestorm (task `other-attachment-select`, 2026-12-03; `app/context_menu.rs` `selects_for_menu`).
+  - ⬜ QA (grid): open Build, right-click someone's attachment: its name, creator, owner and permissions show; edits stay refused.
 - ✅ Six Todo fixes ([PR #5608](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/5608), task `six-todo-fixes-20261203`, 2026-12-03), validated by the human in the online test viewer.
   - [#5405](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5405): size the split inventory from the available window bounds and give Compact view a width for two panes.
   - [#4591](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/4591): stack the layer controls under search as icons when needed and keep the compass outside the overlays.
