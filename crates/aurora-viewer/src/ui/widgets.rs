@@ -1875,14 +1875,13 @@ impl<'a> Floater<'a> {
         if let Some(response) = response {
             window_click_tolerance(&response.response);
             let (pointer, viewport) = ctx.input(|input| (input.pointer.interact_pos(), input.viewport_rect()));
+            let can_tear_off = tearoff_origin.is_some() && slot.limits.is_none();
+            // a drag that keeps the window inside keeps the cursor inside too
+            if !can_tear_off && ctx.dragged_id() == Some(window_id.with("move")) {
+                super::layout::window_dragged(ctx);
+            }
             // A snapped group moves inside the viewer as a block.
-            if Self::dragged_outside_viewport(
-                tearoff_origin.is_some() && slot.limits.is_none(),
-                ctx.dragged_id(),
-                window_id,
-                pointer,
-                viewport,
-            ) {
+            if Self::dragged_outside_viewport(can_tear_off, ctx.dragged_id(), window_id, pointer, viewport) {
                 drag_outside = pointer.zip(tearoff_origin);
             }
             if content_sized {

@@ -415,6 +415,22 @@ pub(crate) fn window_tear_off(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<bool>(tear_off_id())).unwrap_or(false)
 }
 
+fn window_dragged_id() -> Id {
+    Id::unique("layout_window_dragged")
+}
+
+/// A window is dragged by its title bar inside the viewer this pass, a drag
+/// that cannot send it outside: the app keeps the cursor in the viewer's
+/// window (app/window_drag_cursor.rs).
+pub(crate) fn window_dragged(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(window_dragged_id(), true));
+}
+
+/// Whether a pass since the last call marked a title drag (`window_dragged`).
+pub(crate) fn take_window_dragged(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(window_dragged_id())).unwrap_or(false)
+}
+
 /// Per-window exception to the edge stops, retaining the shared title grip.
 pub(crate) fn set_partial_outside(ctx: &egui::Context, id: Id, allowed: bool) {
     ctx.data_mut(|d| d.insert_temp(id.with("partial_outside"), allowed));
