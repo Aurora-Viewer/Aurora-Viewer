@@ -433,31 +433,18 @@ fn title_bars(cx: &mut Cx) {
                 summary.push(tr!("ui-options-title-bars-shown", buttons = shown).to_string());
             }
             let summary = summary.join(" · ");
-            let (k1, k2, k3) = (kind.clone(), kind.clone(), kind.clone());
+            let (k1, k2) = (kind.clone(), kind.clone());
             let track = Custom {
                 path: "title_buttons",
                 modified: move |s: &Settings, d: &Settings| s.title_buttons.windows.get(&k1) != d.title_buttons.windows.get(&k1),
                 reset: move |s: &mut Settings, _: &Settings| s.title_buttons.apply(Edit::ForgetWindow { kind: k2.clone() }),
             };
-            cx.row(&name, tr!("ui-options-title-bars-window-hint"), &track, |ui, s| {
-                use crate::ui::widgets::{ActionKind, action_button};
-                // (synced: kept, waiting; dimmed)
+            // (its reset forgets them; synced: kept, waiting, dimmed)
+            cx.row(&name, tr!("ui-options-title-bars-window-hint"), &track, |ui, _| {
                 ui.add_enabled_ui(!synced, |ui| {
                     ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
-                    let button = action_button(
-                        ui,
-                        &p,
-                        "arrow-back-up",
-                        tr!("ui-title-buttons-like-every-window"),
-                        ActionKind::Flat,
-                        egui::Vec2::new(0.0, 26.0),
-                    );
-                    if button.clicked() {
-                        s.title_buttons.apply(Edit::ForgetWindow { kind: k3.clone() });
-                    }
-                    button.clicked()
-                })
-                .inner
+                });
+                false
             });
         }
         cx.row(

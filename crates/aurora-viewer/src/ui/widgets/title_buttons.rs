@@ -540,11 +540,6 @@ pub(super) fn menu(ui: &mut egui::Ui, p: &crate::theme::Palette, w: &MenuWindow)
                     from: Some((kind.clone(), buttons.into_iter().map(|(key, _, _)| key).collect())),
                 });
             }
-            // (synced, its own choices wait: nothing to go back from)
-            let own = !choices.sync && choices.windows.contains_key(&kind);
-            if menu::item_if(ui, p, "arrow-back-up", aurora_i18n::tr!("ui-title-buttons-like-every-window"), own) {
-                ask(Edit::ForgetWindow { kind });
-            }
             if menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ui-title-buttons-preferences")) {
                 PREFERENCES_ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
             }
