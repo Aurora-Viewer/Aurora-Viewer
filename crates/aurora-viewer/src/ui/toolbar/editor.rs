@@ -348,6 +348,11 @@ impl ToolbarUi {
                         self.pending = Some(Edit::InterfaceShown(key, shown));
                     }
                 });
+            // an eye opened or closed: its interface comes or goes in the
+            // Interfaces block, opened to show it
+            if matches!(self.pending, Some(Edit::InterfaceShown(..))) {
+                super::drawers::reveal_interfaces(ctx, settings, layout);
+            }
             ui.add_space(8.0);
             super::edit_mode::header(ui, p, settings);
             let all = super::catalogue_view::entries(layout, settings, &super::commands::catalogue(ctx));

@@ -741,6 +741,16 @@ pub fn set_open(ctx: &egui::Context, command: &str, open: bool) {
     ctx.data_mut(|data| data.insert_temp(area_id(command).with("open"), open));
 }
 
+/// Opens the Interfaces block where its button stands on a bar, for an
+/// eye's change to be seen in it (human request, 2026-12-03). A floating
+/// one shows already, and one kept in another block has no drawer.
+pub(super) fn reveal_interfaces(ctx: &egui::Context, settings: &ToolbarSettings, layout: &Layout) {
+    let drawer = settings.drawers.get(INTERFACES).is_some_and(|drawer| drawer.floating.is_none());
+    if drawer && settings.drawer_of(INTERFACES).is_none() && settings.location(INTERFACES, layout).is_some() {
+        set_open(ctx, INTERFACES, true);
+    }
+}
+
 pub fn reveal_navigation(ctx: &egui::Context, settings: &ToolbarSettings) {
     if let Some(id) = settings.drawer_of("bar_navigation") {
         set_open(ctx, id, true);

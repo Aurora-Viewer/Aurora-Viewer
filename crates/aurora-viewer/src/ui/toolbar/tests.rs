@@ -2674,6 +2674,79 @@ fn the_interfaces_block_lists_the_presets_then_the_personal_interfaces() {
     }
 }
 
+/// The Interfaces block on the top bar, as the presets place it.
+fn interfaces_on_a_bar() -> Bench {
+    let mut bench = Bench::default();
+    bench.settings.top = vec![button(drawers::INTERFACES)];
+    bench
+        .settings
+        .drawers
+        .insert(drawers::INTERFACES.into(), drawers::Drawer::default());
+    bench
+}
+
+/// The Interfaces block closes as the editor opens ("Customize interface"
+/// is its last button) and as the editor closes; opened again meanwhile, it
+/// stays, as any drawer while the bars are edited (human request,
+/// 2026-12-03).
+#[test]
+fn the_interfaces_block_closes_as_the_editor_opens_and_as_it_closes() {
+    let mut bench = interfaces_on_a_bar();
+    bench.frame(vec![]);
+    drawers::set_open(&bench.ctx, drawers::INTERFACES, true);
+    bench.frame(vec![]);
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES), "open on the world");
+    bench.state.open = true;
+    bench.frame(vec![]);
+    assert!(!drawers::is_open(&bench.ctx, drawers::INTERFACES), "closed as the editor opens");
+    drawers::set_open(&bench.ctx, drawers::INTERFACES, true);
+    bench.frame(vec![]);
+    bench.frame(vec![]);
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES), "kept while the bars are edited");
+    bench.state.open = false;
+    bench.frame(vec![]);
+    assert!(!drawers::is_open(&bench.ctx, drawers::INTERFACES), "closed as the editor closes");
+}
+
+/// An eye clicked in the editor opens the Interfaces block of a bar, where
+/// its interface comes or goes; a floating block, or none, opens nothing
+/// (human request, 2026-12-03).
+#[test]
+fn an_eye_opens_the_interfaces_block_of_a_bar() {
+    let eye = |bench: &mut Bench| {
+        bench.state.open = true;
+        for _ in 0..3 {
+            bench.frame(vec![]);
+        }
+        let eye = bench
+            .ctx
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique(("toolbar_interface_eye_rect", "legacy"))))
+            .expect("the Legacy preset's eye")
+            .center();
+        bench.pointer(eye, true, false);
+        bench.pointer(eye, false, false);
+        bench.frame(vec![]);
+    };
+    let mut bench = interfaces_on_a_bar();
+    eye(&mut bench);
+    assert!(bench.settings.hidden_interfaces.contains("legacy"));
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES));
+
+    let mut floating = interfaces_on_a_bar();
+    floating.settings.drawers.get_mut(drawers::INTERFACES).expect("the block").floating = Some(Default::default());
+    eye(&mut floating);
+    assert!(floating.settings.hidden_interfaces.contains("legacy"));
+    assert!(
+        !drawers::is_open(&floating.ctx, drawers::INTERFACES),
+        "a floating block shows already"
+    );
+
+    let mut absent = Bench::default();
+    eye(&mut absent);
+    assert!(absent.settings.hidden_interfaces.contains("legacy"));
+    assert!(!drawers::is_open(&absent.ctx, drawers::INTERFACES), "no Interfaces block on a bar");
+}
+
 /// "Customize interface" on a bar becomes the Interfaces block, with its
 /// look and its block's style, once (human request,
 /// 2026-11-26).

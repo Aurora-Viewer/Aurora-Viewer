@@ -267,6 +267,18 @@ impl ToolbarUi {
         super::blocks::prepare(ctx);
         crate::ui::bars::location_popup::prepare(ctx, self.open);
         let editing = self.open;
+        // The Interfaces block closes as the editor opens, its "Customize
+        // interface" clicked or not, and as it closes (human request,
+        // 2026-12-03): a drawer stays open while the bars are edited, and
+        // this one was left over the editor, then over the world. A floating
+        // one is shown and hidden as a window is (`floating::show`).
+        let drawer = settings
+            .drawers
+            .get(super::drawers::INTERFACES)
+            .is_some_and(|drawer| drawer.floating.is_none());
+        if drawer && editing != Self::editing(ctx) {
+            super::drawers::set_open(ctx, super::drawers::INTERFACES, false);
+        }
         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_interface_editing"), editing));
         let islands = self.islands;
         ctx.data_mut(|data| data.insert_temp(super::islands_id(), islands));
