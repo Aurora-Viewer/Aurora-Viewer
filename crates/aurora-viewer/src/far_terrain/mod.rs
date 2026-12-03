@@ -37,6 +37,8 @@ const BAND: f32 = 64.0;
 const CHUNKS: u32 = 8;
 /// Patches made at once.
 const JOBS: usize = 6;
+/// Patches looked at each frame to find those.
+const TRIES: usize = 24;
 /// The camera moves that far (m) before the patches are chosen again.
 const MOVE: f32 = 12.0;
 /// The regions' land is looked over this often, and kept once it has been
@@ -155,6 +157,12 @@ pub struct FarTerrain {
     jobs: usize,
     tx: crossbeam_channel::Sender<Made>,
     rx: crossbeam_channel::Receiver<Made>,
+    /// When the patches were last chosen: those it uses have this time.
+    last_choice: Option<Instant>,
+    /// Where `make` starts looking.
+    turn: usize,
+    /// The longest choice since the last log line.
+    longest: Duration,
     logged: Option<Instant>,
 }
 
@@ -201,6 +209,9 @@ impl FarTerrain {
             jobs: 0,
             tx,
             rx,
+            last_choice: None,
+            turn: 0,
+            longest: Duration::ZERO,
             logged: None,
         }
     }
@@ -286,6 +297,7 @@ impl FarTerrain {
         if changed || self.chosen.is_none_or(|c| c.stale(&wanted)) {
             self.chosen = Some(wanted);
             self.choose(input, &wanted, start - band, water, now);
+            self.longest = self.longest.max(now.elapsed());
         }
         self.make(water);
         self.let_go(now);
@@ -415,6 +427,7 @@ impl FarTerrain {
 
     /// Choose the patches again.
     fn choose(&mut self, input: &Input, wanted: &Chosen, covered: f32, water: f32, now: Instant) {
+        self.last_choice = Some(now);
         let mut draws = Vec::new();
         for root in tree::roots(wanted.origin, wanted.eye, wanted.reach) {
             self.select(root, input.land, wanted, covered, water, now, &mut draws);
@@ -547,19 +560,33 @@ impl FarTerrain {
     /// Make the patches that can be, a few at a time.
     fn make(&mut self, water: f32) {
         let generation = self.store.generation;
-        let mut ready: Vec<Key> = Vec::new();
-        for (key, node) in &self.nodes {
-            if node.building || self.jobs + ready.len() >= JOBS {
-                continue;
-            }
-            let answered = node.pixels.is_some() || node.missing.is_some();
-            if (node.patch.is_none() && answered && (node.made_from.is_none() || node.looked != generation))
-                || (node.patch.is_some() && node.looked != generation)
-            {
-                ready.push(*key);
+        // the patches of the last choice only, those not drawn yet first
+        let mut ready: Vec<(bool, Key)> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| !n.building && Some(n.used) == self.last_choice)
+            .filter(|(_, n)| match n.patch {
+                None => (n.pixels.is_some() || n.missing.is_some()) && (n.made_from.is_none() || n.looked != generation),
+                Some(_) => n.looked != generation,
+            })
+            .map(|(key, n)| (n.patch.is_some(), *key))
+            .collect();
+        ready.sort_unstable_by_key(|(drawn, _)| *drawn);
+        // (from another place each frame: one that waits for something does
+        // not hold the others back)
+        self.turn = self.turn.wrapping_add(TRIES);
+        let late = ready.partition_point(|(drawn, _)| !drawn);
+        let (first, others) = ready.split_at_mut(late);
+        for part in [first, others] {
+            if !part.is_empty() {
+                let by = self.turn % part.len();
+                part.rotate_left(by);
             }
         }
-        for key in ready {
+        for (_, key) in ready.into_iter().take(TRIES) {
+            if self.jobs >= JOBS {
+                break;
+            }
             let Some((cells, mark)) = self.around(key) else {
                 continue;
             };
@@ -650,12 +677,13 @@ impl FarTerrain {
             .map(|p| p.heights.len() * 4 + p.picture.iter().map(|(_, _, d)| d.len()).sum::<usize>())
             .sum();
         log::info!(
-            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture",
+            "far terrain: {} regions known, {} patches drawn of {} ({:.1} MB here), {} waiting for their picture, choice {:.2} ms at most",
             self.cells.len(),
             self.draws.len(),
             self.nodes.len(),
             kept as f64 / 1e6,
             self.nodes.values().filter(|n| n.patch.is_none() && n.missing.is_none()).count(),
+            std::mem::take(&mut self.longest).as_secs_f64() * 1e3,
         );
     }
 }

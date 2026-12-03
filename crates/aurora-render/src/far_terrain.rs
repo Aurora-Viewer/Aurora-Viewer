@@ -281,7 +281,7 @@ fn cull(node: &Node, far: &Params) -> Option<usize> {
     let eye = Vec3::new(ex, ey, ez);
     let nearest = eye.clamp(Vec3::new(lo[0], lo[1], node.heights[0]), Vec3::new(hi[0], hi[1], node.heights[1]));
     let allowed = PIXELS * eye.distance(nearest).max(1.0) / pixels;
-    Some((1..4).filter(|&l| node.errors[l] <= allowed).last().unwrap_or(0))
+    Some((1..4).rfind(|&l| node.errors[l] <= allowed).unwrap_or(0))
 }
 
 /// The shader's: an error of fewer pixels does not show.
@@ -575,7 +575,7 @@ impl FarTerrain {
     /// were copied over.
     fn grow(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, wanted: u32) -> bool {
         let most = device.limits().max_texture_array_layers.min(MAX_PATCHES);
-        let capacity = wanted.next_power_of_two().clamp(64, most);
+        let capacity = wanted.next_multiple_of(64).clamp(64, most);
         if self.store.as_ref().is_some_and(|s| s.capacity >= capacity) {
             return false;
         }
