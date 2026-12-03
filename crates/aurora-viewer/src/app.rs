@@ -10106,7 +10106,15 @@ impl App {
                 self.settings.save();
             }
         }
-        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+        let was = self.camera.mouselook();
+        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
+        if was && !self.camera.mouselook() {
+            self.set_mouselook_grab(false);
+        }
+        // and what the reset view button did before (ResetOrbit,
+        // handle_reset_view): the autopilot and the joystick's flycam stop,
+        // the gamepad's and the headset's views reset (`reset_gamepad_view`)
+        self.reset_camera_view();
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only

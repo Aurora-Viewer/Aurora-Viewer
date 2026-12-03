@@ -1349,6 +1349,18 @@ impl Camera {
     /// settings. What a shortcut left on the follow camera (orbit, pitch,
     /// zoom, field-of-view zoom) is dropped without turning the avatar, then
     /// the view returns behind it (LLAgentCamera::resetView).
+    /// The Controls window's reset view (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", #4725): the preset's defaults, and in the headset's
+    /// avatar view the gamepad's pan back on the avatar
+    /// (`vr_reset_avatar_view`), as the reset view button did before; the
+    /// pan would otherwise keep the headset's view displaced (`update_vr`).
+    pub fn reset_controls_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        self.reset_to_defaults(agent, s);
+        if self.vr_mode == Some(VrView::Avatar) {
+            self.vr_reset_avatar_view(agent, s);
+        }
+    }
+
     pub fn reset_to_defaults(&mut self, agent: &mut AgentState, s: &CameraSettings) {
         if self.third_person() {
             self.orbit_yaw = 0.0;
@@ -7588,6 +7600,24 @@ mod tests {
                 previous = Some(position);
             }
         }
+    }
+
+    /// #4725 review: the Controls window's reset view clears a gamepad pan
+    /// of the headset's avatar view, as its old orbit reset did.
+    #[test]
+    fn the_controls_reset_view_clears_the_headset_avatar_pan() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Avatar, &mut world.agent, &settings, 0.0);
+        camera.gamepad_pan(glam::Vec2::new(0.6, 0.4), &mut world.agent, &settings);
+        assert!(camera.avatar_pan_offset.length() > 0.5);
+        assert!(camera.gamepad_pan_active);
+        camera.reset_controls_view(&mut world.agent, &settings);
+        assert_eq!(camera.avatar_pan_offset, Vec3::ZERO);
+        assert!(!camera.gamepad_pan_active);
+        assert!(camera.third_person(), "the headset keeps its avatar view");
     }
 
     #[test]
