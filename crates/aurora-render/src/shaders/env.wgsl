@@ -4441,6 +4441,9 @@ struct SnowMeshOut {
     @location(6) lies: f32,
     // how far into a trail's trench the grid itself is lowered here (m)
     @location(7) dip: f32,
+    // the steps snow fills here (m): a triangle over one stands this much
+    // higher over the lower side
+    @location(8) room: f32,
 };
 
 // The grid of this frame (renderer.rs `DeepSnowMesh`, the draw's own, in
@@ -4873,6 +4876,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     out.stand = 0.0;
     out.lies = 0.0;
     out.dip = 0.0;
+    out.room = 0.0;
     // the finer square's cells (drawn by it), and the cells past the
     // reach: nothing (a triangle of one point)
     let lo = (origin + vec2<f32>(cell_ij)) * s;
@@ -4913,10 +4917,13 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // whole triangle (where its vertices differed, a sliver of it was drawn
     // along its other edge, spikes), and the other two vertices spared the
     // work (it read about two thirds of each vertex's shelter map taps)
+    // steps up to this high (m) are filled: no edge to the snow
+    // (`snow_fill`). Deeper snow fills higher ones
+    let cap = max(c.y * SNOW_FILL_STEP * (1.0 - smoothstep(0.17, 0.32, s)), 0.001);
     let first = (vertex % 6u) / 3u * 3u;
     var whole = false;
     if (vertex % 6u == first) {
-        whole = snow_mesh_triangle_whole(origin, cell_ij, first, s, half, me, last);
+        whole = snow_mesh_triangle_whole(origin, cell_ij, first, s, half, me, last, cap);
     }
     if (c.x < -1e8) {
         out.world = vec3<f32>(xy, cam.z);
@@ -4948,6 +4955,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     var keep = 1.0;
     var fall = 0.0;
     var fall_dir = vec2<f32>(0.0);
+    var stepped = 0.0;
     let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
     let away = array<f32, 5>(0.03, 0.06, 0.15, 0.3, span);
     // where the edge is taken to be, found at each of those
@@ -4972,6 +4980,10 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             // stopped round a hollow in a cut, a hole down to the ground)
             if (c.w > 0.5 && a.w > 0.5) { a_drop = 0.0; }
             if (c.w > 0.5 && b.w > 0.5) { b_drop = 0.0; }
+            a_drop *= snow_step_open(c.x - a.x, cap);
+            b_drop *= snow_step_open(c.x - b.x, cap);
+            let rises = max(select(0.0, abs(a.x - c.x), a.x > -1e8), select(0.0, abs(b.x - c.x), b.x > -1e8));
+            stepped = max(stepped, smoothstep(0.04, 0.1, rises - 0.7 * away[r]));
             let sh = snow_shoulder(edge_at[r], shoulder);
             let ka = mix(1.0, sh.x, a_drop);
             if (ka < keep) { keep = ka; fall = sh.y * a_drop; fall_dir = dirs[axis * 2]; }
@@ -5003,7 +5015,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             var other = 0.0;
             if (t.x > -1e8) {
                 let limit = 0.1 + 0.7 * far * length(around[k]);
-                let jump = select(smoothstep(limit * 0.8, limit * 1.25, abs(t.x - c.x)), 0.0, c.w > 0.5 && t.w > 0.5);
+                let jump = select(smoothstep(limit * 0.8, limit * 1.25, abs(t.x - c.x)), 0.0, c.w > 0.5 && t.w > 0.5) * snow_step_open(abs(t.x - c.x), cap);
                 // (beyond a cell: where it stands at nothing, too)
                 let flat = select(0.0, 1.0 - smoothstep(0.003, 0.02, t.y), ring > 1);
                 let held = snow_mesh_support_ex(at);
@@ -5022,7 +5034,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // went cell by cell, a row of boxes
     let fine_here = 1.0 - smoothstep(0.085, 0.13, span);
     if (keep < 0.999 && fine_here > 0.0) {
-        let brink = snow_brink(xy, c.x, ground, SNOW_BRINK_WIDE);
+        let brink = snow_brink(xy, c.x, ground, SNOW_BRINK_WIDE, cap);
         // (nothing within a cell and a half of it, the triangles' own reach
         // across their diagonal)
         let sh = snow_shoulder(max(brink.z - 1.5 * span, 0.0), min(shoulder, max(SNOW_BRINK_WIDE - 1.5 * span, 0.1)));
@@ -5066,10 +5078,11 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         let t = snow_mesh_top(xy + dirs[k] * span, fade);
         h[k] = select(t.x + t.y, c.x + c.y, t.x < -1e8 || abs(t.x - c.x) > 0.12 + 0.7 * span);
     }
-    let top = c.x + c.y * keep + billow;
+    let fill = select(vec3<f32>(0.0), snow_fill(xy, c.x, ground, cap), stepped > 0.0 && cap > 0.02);
+    let top = c.x + (c.y + fill.x) * keep + billow;
     // (with the shoulder's fall toward the edge and the billows' slope: a
     // rounded edge lit as one, not level as the snow's top)
-    let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * span) + fall_dir * fall * c.y * keep_tilt(c.y) - billow_slope;
+    let slope = vec2<f32>(h[1] - h[0], h[3] - h[2]) / (2.0 * span) + fall_dir * fall * c.y * keep_tilt(c.y) - billow_slope - fill.yz * keep;
     let nrm = normalize(vec3<f32>(slope, 1.0));
     // 8 mm above the surface where only a dusting lies: no fighting with it
     // (and on the terrain, as high again as it bends there, and a little
@@ -5100,6 +5113,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
         dip = max(top - c.x, 0.0) * 0.9 * 0.85 * least;
     }
     out.dip = dip;
+    out.room = select(0.0, cap * stepped, cap > 0.02);
     out.world = vec3<f32>(xy, top + lift - dip);
     out.clip = world_clip(out.world);
     out.n = nrm;
@@ -5128,7 +5142,7 @@ fn keep_tilt(height: f32) -> f32 {
 // stand on. Where on it snow shows is each pixel's (`fs_snow_mesh`): judged
 // by the triangle (too steep, a jump, too narrow, not whole at a corner),
 // the snow ended along the cells in squares and teeth, popping as they moved.
-fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s: f32, half: f32, me: vec2<f32>, last: bool) -> bool {
+fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s: f32, half: f32, me: vec2<f32>, last: bool, cap: f32) -> bool {
     let corners = array<vec2<u32>, 6>(
         vec2<u32>(0u, 0u), vec2<u32>(1u, 0u), vec2<u32>(1u, 1u),
         vec2<u32>(0u, 0u), vec2<u32>(1u, 1u), vec2<u32>(0u, 1u));
@@ -5149,10 +5163,57 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     // fins. The snow stands at nothing there, so the flat snow takes over)
     for (var k = 0u; k < 3u; k++) {
         let o = (k + 1u) % 3u;
-        if (h[k].y + h[o].y < 1.5 && abs(h[k].x - h[o].x) > 0.12 + 1.2 * distance(at[k], at[o])) { return false; }
+        if (h[k].y + h[o].y < 1.5 && abs(h[k].x - h[o].x) > max(0.12 + 1.2 * distance(at[k], at[o]), cap)) { return false; }
     }
     return true;
 }
+
+// The highest step snow fills, against its own depth.
+const SNOW_FILL_STEP: f32 = 2.2;
+
+// How much of an edge a step of `rise` m is to snow that fills steps up to
+// `cap` (0: filled over, 1: a drop or a wall).
+fn snow_step_open(rise: f32, cap: f32) -> f32 {
+    return smoothstep(cap * 0.75, cap, rise);
+}
+
+// The snow lying in the corner under a step at `xy` (its surface `z`, facing
+// `ground`): x how much higher it stands there (m), yz its slope. Snow
+// sticks together: it lies against a step's riser in a slope down from its
+// edge, rather than as deep as on open ground.
+fn snow_fill(xy: vec2<f32>, z: f32, ground: vec3<f32>, cap: f32) -> vec3<f32> {
+    let st = rain_shelter_texel(xy, frame.camera_pos.z);
+    let sx = rain_shelter_texel(xy + vec2<f32>(0.25, 0.0), frame.camera_pos.z);
+    let sy = rain_shelter_texel(xy + vec2<f32>(0.0, 0.25), frame.camera_pos.z);
+    if (min(st.z, min(sx.z, sy.z)) < 0.5) { return vec3<f32>(0.0); }
+    let m = vec2<f32>(0.25 / (sx.x - st.x), 0.25 / (sy.y - st.y));
+    let sp = st.xy - vec2<f32>(0.5);
+    let c = vec2<i32>(floor(sp + vec2<f32>(0.5)));
+    let n = i32(clamp(ceil(0.36 / abs(m.x)), 2.0, 5.0));
+    var best = vec3<f32>(0.0);
+    for (var j = -n; j <= n; j++) {
+        for (var i = -n; i <= n; i++) {
+            let h = rain_shelter_height_at(c + vec2<i32>(i, j));
+            if (h < -1e8) { continue; }
+            let dm = (vec2<f32>(c + vec2<i32>(i, j)) - sp) * m;
+            let step = h - z + dot(ground.xy, dm) / max(ground.z, 0.3);
+            if (step < 0.04 || step > cap) { continue; }
+            let len = length(dm);
+            // (level with the step for a texel past its edge, which is half a
+            // texel nearer than its centre: sloping from there, a triangle
+            // over the edge dipped under it, a crack along every step)
+            let away = max(len - 1.6 * abs(m.x), 0.0);
+            let much = (step - away * SNOW_FILL_SLOPE) * (1.0 - snow_step_open(step, cap)) * smoothstep(0.04, 0.08, step);
+            if (much > best.x) {
+                best = vec3<f32>(much, dm / max(len, 1e-3) * SNOW_FILL_SLOPE * select(0.0, 1.0, away > 0.0));
+            }
+        }
+    }
+    return best;
+}
+
+// How steeply it lies there (m/m).
+const SNOW_FILL_SLOPE: f32 = 0.8;
 
 // How far in from an edge `snow_brink` looks (m).
 const SNOW_BRINK_WIDE: f32 = 0.28;
@@ -5162,7 +5223,7 @@ const SNOW_BRINK_WIDE: f32 = 0.28;
 // The share of the shelter map's texels on this surface, in a band along
 // each axis, crosses a half at the edge, as steadily as the point moves; a
 // straight edge at any angle has 1/d^2 = 1/dx^2 + 1/dy^2.
-fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> vec3<f32> {
+fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32, cap: f32) -> vec3<f32> {
     let clear = vec3<f32>(1.0, 0.0, 1e3);
     let st = rain_shelter_texel(xy, frame.camera_pos.z);
     let sx = rain_shelter_texel(xy + vec2<f32>(0.25, 0.0), frame.camera_pos.z);
@@ -5187,7 +5248,7 @@ fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> vec3<f32>
             let h = rain_shelter_height_at(c + vec2<i32>(i, j));
             let off = select(abs(h - z + dot(ground.xy, dm) / max(ground.z, 0.3)), 9.0, h < -1e8);
             let far = 0.1 + 0.7 * length(dm);
-            let here = 1.0 - smoothstep(far * 0.8, far * 1.25, off);
+            let here = 1.0 - smoothstep(far * 0.8, far * 1.25, off) * snow_step_open(off, cap);
             total += band;
             on += band * here;
             pull += band * here * dm;
@@ -5324,7 +5385,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // (and what of it runs under the surface here: past a roof's edge it
     // hung below the eave in a fringe)
     let over = in.world.z - here.x;
-    if (here.x < -1e8 || over > in.stand + select(0.06, 0.5, here.y > 0.5) || over < select(-0.02, -0.3, here.y > 0.5)) { discard; }
+    if (here.x < -1e8 || over > in.stand + in.room + select(0.06, 0.5, here.y > 0.5) || over < select(-0.02 - 0.5 * in.room, -0.3, here.y > 0.5)) { discard; }
     // seen from under it (the camera low, inside the snow's height): its
     // underside was drawn as its top, a band of black over the ground (by
     // its face, not its smooth facing, whose mounds turn from a low view)
