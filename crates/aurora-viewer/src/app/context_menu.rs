@@ -234,7 +234,7 @@ impl App {
                 match ui::context::wearer(&self.world, idx) {
                     Some(w) if w == me => Target::Attachment { key },
                     // someone's attachment: their avatar's entries and its own
-                    // (menu_attachment_other.xml), outlined by `menu_outline`
+                    // (menu_attachment_other.xml), selected above like any object
                     Some(w) => Target::Avatar {
                         id: w,
                         own: false,
@@ -317,8 +317,9 @@ impl App {
 
     /// The prims of the object another avatar wears that the open menu is
     /// about: Firestorm selects it while the menu is open
-    /// (LLToolSelect::handleObjectSelection) and shows its outline. What we
-    /// wear ourselves is selected by the build tools, like an object.
+    /// (LLToolSelect::handleObjectSelection) and shows its outline. The
+    /// build tools select it too (`selects_for_menu`); this outline stays
+    /// for when they refuse it (RLVa, distance).
     pub(super) fn menu_outline(&self) -> Vec<usize> {
         let idx = match self.context_menu.as_ref().map(|m| &m.target) {
             Some(Target::Avatar { attachment: Some(id), .. }) => self.world.objects.index_of_uuid(id),
@@ -1293,15 +1294,13 @@ impl App {
 }
 
 /// Whether a right click on `idx` selects it for its menu: any object but
-/// an avatar, ours or someone else's attachment included.
+/// an avatar, ours or someone else's attachment included
+/// (LLToolPie::handleRightClickPick calls
+/// LLToolSelect::handleObjectSelection before it looks at what it picked).
+/// The Build window then shows someone's attachment, read-only
+/// (`build::worn_by_other`).
 fn selects_for_menu(world: &World, idx: usize) -> bool {
-    let Some(o) = world.objects.get(idx) else {
-        return false;
-    };
-    if o.is_avatar() {
-        return false;
-    }
-    ui::context::wearer(world, idx).is_none_or(|w| w == world.agent_id)
+    world.objects.get(idx).is_some_and(|o| !o.is_avatar())
 }
 
 /// The root prim of object `idx`'s linkset (not the avatar it is worn by).
