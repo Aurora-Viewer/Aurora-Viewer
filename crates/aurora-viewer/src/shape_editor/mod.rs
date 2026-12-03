@@ -1,9 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llinventory.cpp, llinventory/llpermissions.cpp,
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
-//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h,
+//   newview/llwearablelist.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llinventorybridge.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_edit_wearable.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -88,6 +96,60 @@ impl Draft {
         }
     }
 }
+/// The bytes an inventory item's name keeps: DB_INV_ITEM_NAME_STR_LEN
+/// (LLInventoryObject::correctInventoryName), the `max_length_bytes` of the
+/// editor's name (panel_edit_wearable.xml's `description`).
+pub const NAME_BYTES: usize = 63;
+
+/// Whether the editor's name may rename the edited item. Firestorm's editor
+/// asks for the modify right (LLPermissions::allowModifyBy, read here by
+/// `Draft::can_modify`); Aurora also asks for the inventory's own Rename
+/// rule (`actions::renameable`, after LLItemBridge::isItemRenameable,
+/// indra/newview/llinventorybridge.cpp), so the editor is no side route
+/// around it. Stricter than Firestorm: a Library item, or one still in
+/// Received Items, keeps its name whatever its rights.
+pub fn can_rename(world: &World, draft: &Draft) -> bool {
+    draft.can_modify(world) && crate::world::inventory::actions::renameable(&world.inventory, draft.item.id)
+}
+
+/// The item's name now: the inventory's, which a rename there changes
+/// while the editor is open; the loaded item's when it is gone.
+pub fn current_name<'a>(world: &'a World, draft: &'a Draft) -> &'a str {
+    world
+        .inventory
+        .items
+        .get(&draft.item.id)
+        .map_or(&draft.item.name, |item| &item.name)
+}
+
+/// The name Save gives the item, from the name typed in the editor.
+/// LLAgentWearables::saveWearable renames when the new name is not empty
+/// and not the current one (`name_changed`), and the item update corrects
+/// it (LLInventoryObject::correctInventoryName, indra/llinventory/
+/// llinventory.cpp): trimmed, within [`NAME_BYTES`] bytes. `Ok(None)` keeps
+/// the name. A character the inventory's Rename refuses (Aurora's rule for
+/// inventory names, `Policy::PrintableNoPipe`, where Firestorm's field takes
+/// any ASCII and turns `|` into a space) is refused; one the name already
+/// had may stay.
+pub fn new_name(current: &str, typed: &str) -> Result<Option<String>, String> {
+    crate::text_validation::require_edit(crate::text_validation::Policy::PrintableNoPipe, current, typed)?;
+    if typed.trim().is_empty() {
+        return Ok(None);
+    }
+    let mut name = crate::world::inventory::actions::clean_name(typed)?;
+    name.truncate(name.floor_char_boundary(NAME_BYTES));
+    let name = name.trim_end();
+    Ok((name != current).then(|| name.to_owned()))
+}
+
+/// Changes Save would keep (LLPanelEditWearable::isDirty): the draft's
+/// values, or a typed name (`typed`) that would rename the item. The shape
+/// and layer editors have the name to edit; the physics editor keeps
+/// `Draft::dirty`.
+pub fn unsaved(world: &World, draft: &Draft, typed: Option<&str>) -> bool {
+    draft.dirty() || typed.is_some_and(|typed| !matches!(new_name(current_name(world, draft), typed), Ok(None)))
+}
+
 type Hint = (i32, bool, Arc<Model>);
 
 pub struct State {
@@ -102,6 +164,11 @@ pub struct State {
     pub draft: Option<Draft>,
     pub loading: Option<(Uuid, Uuid)>,
     pub message: String,
+    /// The name typed in the title (LLPanelEditWearable's `description`
+    /// editor); `None` shows the shape's own name.
+    pub name: Option<String>,
+    /// The title's field, while it is open.
+    pub name_edit: crate::ui::widgets::TitleEdit,
     pub copy_name: Option<String>,
     pub close_confirmation: bool,
     pub close_after_save: bool,
@@ -155,6 +222,8 @@ impl Default for State {
             draft: None,
             loading: None,
             message: String::new(),
+            name: None,
+            name_edit: crate::ui::widgets::TitleEdit::default(),
             copy_name: None,
             close_confirmation: false,
             close_after_save: false,
@@ -204,8 +273,22 @@ pub fn worn_shape(world: &World) -> Option<Uuid> {
 }
 
 impl State {
+    /// The rename Save would send: the name typed in the title, through
+    /// [`new_name`]; `Ok(None)` when it is the shape's name (or nothing).
+    pub fn renamed(&self, world: &World) -> Result<Option<String>, String> {
+        match (&self.draft, &self.name) {
+            (Some(draft), Some(typed)) => new_name(current_name(world, draft), typed),
+            _ => Ok(None),
+        }
+    }
+
+    /// [`unsaved`] for this editor's draft and typed name.
+    pub fn unsaved(&self, world: &World) -> bool {
+        self.draft.as_ref().is_some_and(|draft| unsaved(world, draft, self.name.as_deref()))
+    }
+
     pub fn open_item(&mut self, world: &mut World, item: Uuid) -> Option<NetCommand> {
-        if self.draft.as_ref().is_some_and(|d| d.pending.is_some() || d.dirty()) {
+        if self.draft.as_ref().is_some_and(|d| d.pending.is_some()) || self.unsaved(world) {
             self.open = true;
             return None;
         }
@@ -220,6 +303,8 @@ impl State {
         self.snapshot_parts = None;
         self.group = 0;
         self.filter.clear();
+        self.name = None;
+        self.name_edit.end();
         self.copy_name = None;
         self.close_confirmation = false;
         world.preview_shape(None);
@@ -301,18 +386,25 @@ impl State {
         self.snapshot_ready_key = None;
         self.snapshot_parts = None;
         self.close_confirmation = false;
+        self.name = None;
+        self.name_edit.end();
         self.copy_name = None;
         self.close_after_save = false;
         world.preview_shape(None);
     }
 
     pub fn save(&mut self, world: &World, copy_name: Option<String>) -> Option<NetCommand> {
+        // Save renames the shape in place (LLPanelEditWearable::saveChanges
+        // passes its name to saveWearable); Save As copies it under the name
+        // asked for and leaves the original's (saveWearableAs).
+        let rename = if copy_name.is_some() { Ok(None) } else { self.renamed(world) };
+        let unsaved = self.unsaved(world);
         let draft = self.draft.as_mut()?;
         if draft.pending.is_some() {
             return None;
         }
         let valid = if copy_name.is_some() {
-            draft.can_copy(world) && (draft.can_modify(world) || !draft.dirty())
+            draft.can_copy(world) && (draft.can_modify(world) || !unsaved)
         } else {
             draft.can_modify(world)
         };
@@ -321,6 +413,20 @@ impl State {
             self.message = aurora_i18n::tr!("shape-save-denied").into();
             return None;
         }
+        let rename = match rename {
+            Ok(Some(_)) if !can_rename(world, draft) => {
+                self.message = aurora_i18n::tr!("shape-save-denied").into();
+                return None;
+            }
+            Ok(rename) => rename,
+            Err(reason) => {
+                self.message = reason;
+                return None;
+            }
+        };
+        // A rename leaves the asset's own name as it was: saveWearable copies
+        // the worn wearable without a new name (LLWearableList::createCopy,
+        // indra/newview/llwearablelist.cpp) and gives it to the item only.
         let name = copy_name.as_deref().unwrap_or(&current.name);
         let data = match draft.edited.encode(name) {
             Ok(data) => data,
@@ -337,7 +443,7 @@ impl State {
             item: Box::new(current.clone()),
             data,
             copy_name,
-            rename: None,
+            rename,
         })
     }
 
@@ -352,6 +458,9 @@ impl State {
                 draft.original = draft.edited.clone();
                 world.inventory.add_items(vec![item]);
                 self.message = aurora_i18n::tr!("shape-saved").into();
+                // the title shows the name the grid read back
+                self.name = None;
+                self.name_edit.end();
                 self.copy_name = None;
                 // A copied shape is worn through the regular confirmed COF path.
                 if copied {

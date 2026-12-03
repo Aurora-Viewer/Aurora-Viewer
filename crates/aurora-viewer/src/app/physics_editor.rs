@@ -29,7 +29,7 @@ impl App {
             return true;
         }
         if let Some(draft) = &self.shape_ui.draft
-            && (draft.pending.is_some() || draft.dirty())
+            && (draft.pending.is_some() || self.shape_ui.unsaved(&self.world))
         {
             if draft.pending.is_none() {
                 self.shape_ui.close_confirmation = true;
