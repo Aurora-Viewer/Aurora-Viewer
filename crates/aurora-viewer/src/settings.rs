@@ -800,6 +800,16 @@ pub struct Settings {
     pub motion_blur: crate::motion_blur::Settings,
     pub shape_show_hints: bool,
     pub shape_height_feet: bool,
+    /// The Shape Studio's "Background" switch: the world dimmed and blurred
+    /// behind the avatar (MCD Next's `mcd.Appearance.Background`, on).
+    pub shape_studio_background: bool,
+    /// The Shape Studio's slider pictures (the hints of the ⋯ menu): off,
+    /// the sliders stay compact. The Legacy window keeps `shape_show_hints`
+    /// (on, as the Legacy Viewer).
+    pub shape_studio_hints: bool,
+    /// The Shape Studio's pose while editing (Standard, A, T or AO), drawn
+    /// on this viewer only (`shape_editor::pose`).
+    pub shape_studio_pose: crate::shape_editor::pose::Pose,
     /// AppearanceCameraMovement (llpaneleditwearable.cpp): frame the edited
     /// body part automatically. Independent of the customise animation.
     pub appearance_camera_movement: bool,
@@ -1732,6 +1742,11 @@ pub struct Settings {
     /// tiles instead of Aurora's showcase: collections, large pictures and
     /// a preview of the chosen outfit (`ui/appearance/showcase.rs`).
     pub classic_outfit_gallery: bool,
+    /// The shape editor as the Legacy Viewer's window (nine tabs of sliders)
+    /// instead of Aurora's Shape Studio: twelve categories with pictograms,
+    /// undo and compare, a live camera framing each part
+    /// (`ui/shape_studio`). Both edit the same draft under the same rights.
+    pub classic_shape_editor: bool,
     /// The outfit portrait's choices, kept for the next one when asked
     /// (`snapshot::portrait`).
     pub outfit_portrait: crate::snapshot::portrait::PortraitSettings,
@@ -2732,6 +2747,9 @@ impl Default for Settings {
             gestures: Default::default(),
             shape_show_hints: true,
             shape_height_feet: false,
+            shape_studio_background: true,
+            shape_studio_hints: false,
+            shape_studio_pose: Default::default(),
             customize_animation: true,
             appearance_camera_movement: true,
             bento_idle: false,
@@ -3077,6 +3095,7 @@ impl Default for Settings {
             classic_region_estate: false,
             classic_inventory: false,
             classic_outfit_gallery: false,
+            classic_shape_editor: false,
             outfit_portrait: Default::default(),
             classic_places: false,
             places_sort: PlacesSort::Visit,

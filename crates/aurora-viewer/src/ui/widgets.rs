@@ -4205,6 +4205,12 @@ pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, 
     sized_icon_button(ui, p, icon, tip, true, on, side)
 }
 
+/// `icon_button` with a larger glyph and hit target, greyed out when not
+/// `enabled` (undo / redo with nothing to undo).
+pub fn icon_button_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, side: f32) -> bool {
+    sized_icon_button(ui, p, icon, tip, enabled, false, side)
+}
+
 fn small_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool) -> bool {
     sized_icon_button(ui, p, icon, tip, enabled, on, 20.0)
 }

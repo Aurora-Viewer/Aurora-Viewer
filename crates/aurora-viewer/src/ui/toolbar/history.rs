@@ -129,6 +129,7 @@ loaded_fields!(
     classic_region_estate,
     classic_inventory,
     classic_outfit_gallery,
+    classic_shape_editor,
     build.legacy_window,
     classic_places,
     destinations_style,
