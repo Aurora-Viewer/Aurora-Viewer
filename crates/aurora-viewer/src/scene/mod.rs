@@ -2767,6 +2767,9 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
+        // the snow's own textures, made again on the new renderer (`clear`
+        // keeps them: a logout or a teleport keeps the renderer)
+        self.snow_detail.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
