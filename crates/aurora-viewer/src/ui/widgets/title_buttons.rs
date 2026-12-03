@@ -12,18 +12,17 @@
 //! Which buttons a window's title bar shows (Preferences › Layout › Window
 //! title bars, and the title bar's right-click menu).
 //!
-//! Every button but the close cross has a key: the standard ones below and
-//! the key a window gives each of its own (`Floater::action`). A key means
-//! the same thing in every window ("compact" is a compact view wherever it
-//! is), so a choice made for all windows reaches each window that has it.
+//! Only the buttons most windows share can be hidden, each with a key
+//! ([`KNOWN`]): collapse, expand, outside, inside, help and reset. The close
+//! cross and a window's own buttons (`Floater::action`: a compact view,
+//! undo, export…) always stay: they are often why the window is open.
 //! Choices live in two layers, as [`TitleButtons`]: all windows, then one
 //! kind of window (`window_kind`: every profile, every script editor) over
-//! it. A key nobody chose is shown, so a button added later appears until
-//! someone hides it, and keys this build does not know are kept.
+//! it. A key nobody chose is shown, and keys this build does not know are
+//! kept.
 //!
 //! Hiding a button never takes its action away: the title bar's
-//! right-click menu lists every action of the window, hidden ones included,
-//! and the close cross always stays.
+//! right-click menu lists every action of the window, hidden ones included.
 //!
 //! Firestorm hides one of them only: the help button, for every window,
 //! with its FSHideHelpButtons debug setting (LLFloater::initFloater,
@@ -53,16 +52,15 @@ pub const HELP: &str = "help";
 /// The window alone back to its default place and size.
 pub const RESET: &str = "reset";
 
-/// A button the Preferences list names before any window showed it: the
-/// standard ones, then the windows' own that several windows share.
+/// A button that can be hidden, as the menu and Preferences name it.
 pub struct Known {
     pub key: &'static str,
     pub icon: &'static str,
     pub label: fn() -> &'static str,
 }
 
-/// The standard buttons, in the order the bar shows them from the close
-/// cross, then the windows' own buttons several windows share.
+/// The buttons that can be hidden, in the order the bar shows them from the
+/// close cross.
 pub const KNOWN: &[Known] = &[
     Known {
         key: COLLAPSE,
@@ -169,7 +167,7 @@ impl TitleButtons {
                     && let Some((kind, mut keys)) = from
                 {
                     // its choices for buttons it does not show now too
-                    // (the inventory's "widen" while it is wide)
+                    // ("inside" while it is inside the viewer)
                     for key in self.windows.get(&kind).into_iter().flat_map(|w| w.keys()) {
                         if !keys.contains(key) {
                             keys.push(key.clone());
@@ -288,15 +286,12 @@ thread_local! {
     static EDITS: std::cell::RefCell<Vec<Edit>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A kind of window seen this run: its title and its buttons, for the
-/// Preferences list (a window's own buttons are only known once drawn).
+/// A kind of window seen this run, for the Preferences list: its title.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Seen {
     pub title: String,
     /// Its id names one of many windows of its kind (a profile).
     pub many: bool,
-    /// (key, icon, tooltip) of each button the window offers, shown or not.
-    pub buttons: Vec<(String, String, String)>,
 }
 
 static SEEN: Mutex<BTreeMap<String, Seen>> = Mutex::new(BTreeMap::new());
@@ -343,19 +338,13 @@ pub fn take_edits() -> Vec<Edit> {
     EDITS.with(|e| std::mem::take(&mut *e.borrow_mut()))
 }
 
-/// Notes a window drawn this frame, for the Preferences list. Its buttons
-/// (`buttons`) are listed only when its kind is new this run, its title
-/// changed (one window of its kind only: two profiles keep the first) or
-/// one of its own `keys` is new, and added to those seen before: a button
-/// shown in one state of the window (the inventory's "widen" while
-/// compact) stays listed in the other.
-pub fn saw<'k>(id: &str, title: &str, keys: impl Iterator<Item = &'k str>, buttons: impl FnOnce() -> Vec<(String, String, String)>) {
+/// Notes a window drawn this frame, for the Preferences list: its title,
+/// the first one for a window of many (two profiles keep the first).
+pub fn saw(id: &str, title: &str) {
     let kind = window_kind(id);
     let Ok(mut seen) = SEEN.lock() else { return };
-    let mut keys = keys;
     if let Some(s) = seen.get(kind)
         && (s.many || s.title == title)
-        && keys.all(|key| s.buttons.iter().any(|(k, _, _)| k == key))
     {
         return;
     }
@@ -363,16 +352,9 @@ pub fn saw<'k>(id: &str, title: &str, keys: impl Iterator<Item = &'k str>, butto
     let entry = seen.entry(kind.to_owned()).or_insert_with(|| Seen {
         title: String::new(),
         many,
-        buttons: Vec::new(),
     });
     if !entry.many || entry.title.is_empty() {
         title.clone_into(&mut entry.title);
-    }
-    for button in buttons() {
-        match entry.buttons.iter_mut().find(|(k, _, _)| *k == button.0) {
-            Some(known) => *known = button,
-            None => entry.buttons.push(button),
-        }
     }
 }
 
@@ -390,7 +372,7 @@ pub fn seen() -> BTreeMap<String, Seen> {
     SEEN.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
-/// `AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/compact:0` (demo mode):
+/// `AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/outside:0` (demo mode):
 /// `key:0|1` for every window, `kind/key:0|1` for one kind of window,
 /// `sync:0|1` for the sync switch, over the saved choices for this run
 /// only, never saved.
@@ -460,16 +442,15 @@ pub(super) struct MenuWindow<'a> {
     /// None: it never leaves the viewer's window; Some(false): it is inside
     /// and can go outside; Some(true): it is outside.
     pub outside: Option<bool>,
-    /// (key, icon, tooltip) of each of its own buttons.
-    pub actions: Vec<(&'a str, &'a str, &'a str)>,
+    /// (icon, tooltip) of each of its own buttons.
+    pub actions: Vec<(&'a str, &'a str)>,
     pub help: Option<&'a str>,
     pub closable: bool,
 }
 
 impl MenuWindow<'_> {
-    /// (key, icon, words) of every button its bar can show, in the bar's
-    /// order from the close cross: the switches of the menu and the
-    /// Preferences list.
+    /// (key, icon, words) of every button its bar can hide, in the bar's
+    /// order from the close cross: the switches of the menu.
     pub fn buttons(&self) -> Vec<(String, String, String)> {
         fn standard(key: &str) -> (String, String, String) {
             let k = KNOWN.iter().find(|k| k.key == key).expect("a standard key");
@@ -483,9 +464,6 @@ impl MenuWindow<'_> {
         if self.outside.is_some() {
             out.push(standard(OUTSIDE));
             out.push(standard(INSIDE));
-        }
-        for (key, icon, tip) in &self.actions {
-            out.push(((*key).to_owned(), (*icon).to_owned(), (*tip).to_owned()));
         }
         if self.help.is_some() {
             out.push(standard(HELP));
@@ -511,7 +489,7 @@ pub(super) fn menu(ui: &mut egui::Ui, p: &crate::theme::Palette, w: &MenuWindow)
         Some(true) if menu::item(ui, p, super::INSIDE_ICON, aurora_i18n::tr!("common-window-inside")) => pick = Some(Pick::Inside),
         _ => {}
     }
-    for (i, (_, icon, tip)) in w.actions.iter().enumerate() {
+    for (i, (icon, tip)) in w.actions.iter().enumerate() {
         if menu::item(ui, p, icon, tip) {
             pick = Some(Pick::Action(i));
         }
@@ -623,35 +601,20 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_keeps_every_button_it_showed_and_its_first_title() {
-        let b = |key: &str| (key.to_owned(), "icon".to_owned(), key.to_uppercase());
-        saw("saw_fixture", "Fixture", ["compact"].into_iter(), || vec![b("compact"), b(RESET)]);
-        // the wide layout: another button, the same title
-        saw("saw_fixture", "Fixture", ["widen"].into_iter(), || vec![b("widen"), b(RESET)]);
+    fn a_kind_keeps_its_first_title() {
+        saw("saw_fixture", "Fixture");
+        saw("saw_fixture", "Fixture renamed");
         let s = &seen()["saw_fixture"];
-        assert_eq!(
-            s.buttons.iter().map(|(k, _, _)| k.as_str()).collect::<Vec<_>>(),
-            ["compact", RESET, "widen"]
-        );
         assert!(!s.many);
-        // two windows of one kind: the first title stays, nothing rebuilt
-        saw(
-            "saw_profile_00000000-0000-0000-0000-000000000001",
-            "Bob",
-            std::iter::empty(),
-            || vec![b(RESET)],
-        );
-        saw(
-            "saw_profile_00000000-0000-0000-0000-000000000002",
-            "Ann",
-            std::iter::empty(),
-            || panic!("listed again"),
-        );
+        assert_eq!(s.title, "Fixture renamed", "one window: its title as it stands");
+        // two windows of one kind: the first title stays
+        saw("saw_profile_00000000-0000-0000-0000-000000000001", "Bob");
+        saw("saw_profile_00000000-0000-0000-0000-000000000002", "Ann");
         let s = &seen()["saw_profile"];
         assert!(s.many);
         assert_eq!(s.title, "Bob");
         // a version is not one of many
-        saw("saw_imports_v7", "Imports", std::iter::empty(), || vec![b(RESET)]);
+        saw("saw_imports_v7", "Imports");
         assert!(!seen()["saw_imports"].many);
     }
 
@@ -661,7 +624,7 @@ mod tests {
         for k in KNOWN {
             assert!(c.shown("inventory", k.key), "{}", k.key);
         }
-        assert!(c.shown("perf", "export"), "a window's own button too");
+        assert!(c.shown("perf", "from-a-later-build"), "a key this build does not know too");
     }
 
     #[test]
@@ -697,20 +660,17 @@ mod tests {
     fn sync_from_a_window_makes_its_buttons_every_windows() {
         let mut c = TitleButtons::default();
         c.apply(all(HELP, false));
-        c.apply(win("inventory", "compact", false));
+        c.apply(win("inventory", OUTSIDE, false));
         // a choice for a button the inventory does not show now
-        c.apply(win("inventory", "widen", false));
+        c.apply(win("inventory", INSIDE, false));
         c.apply(win("perf", HELP, true));
         c.apply(Edit::Sync {
             on: true,
-            from: Some(("inventory".into(), vec![HELP.into(), "compact".into(), RESET.into()])),
+            from: Some(("inventory".into(), vec![HELP.into(), OUTSIDE.into(), RESET.into()])),
         });
         assert!(c.sync);
-        assert!(!c.shown("destinations", "compact"), "the inventory's choice is everyone's");
-        assert!(
-            !c.shown("destinations", "widen"),
-            "its choices for buttons it does not show now too"
-        );
+        assert!(!c.shown("destinations", OUTSIDE), "the inventory's choice is everyone's");
+        assert!(!c.shown("destinations", INSIDE), "its choices for buttons it does not show now too");
         assert!(c.shown("destinations", RESET));
         assert!(c.window_choice("inventory", HELP).is_none(), "its own layer is every window's now");
         assert!(!c.shown("perf", HELP), "synced: perf's own choice waits");
@@ -773,10 +733,10 @@ mod tests {
 
     #[test]
     fn the_demo_override_reads_both_layers() {
-        let c = parse_override("help:0, inventory/compact:0,bad,reset:x", &TitleButtons::default());
+        let c = parse_override("help:0, inventory/outside:0,bad,reset:x", &TitleButtons::default());
         assert!(!c.shown("perf", HELP));
-        assert!(!c.shown("inventory", "compact"));
-        assert!(c.shown("perf", "compact"));
+        assert!(!c.shown("inventory", OUTSIDE));
+        assert!(c.shown("perf", OUTSIDE));
         assert!(c.shown("perf", RESET));
         assert!(!c.sync);
         assert!(parse_override("sync:1", &TitleButtons::default()).sync);

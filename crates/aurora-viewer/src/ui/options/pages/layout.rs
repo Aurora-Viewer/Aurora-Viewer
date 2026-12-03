@@ -351,21 +351,9 @@ fn title_bars(cx: &mut Cx) {
             },
         );
         let seen = tb::seen();
-        // every window: the standard buttons, then the windows' own buttons
-        // seen this run or already chosen, each once
-        let mut buttons: Vec<(String, String)> = tb::KNOWN.iter().map(|k| (k.key.to_owned(), (k.label)().to_owned())).collect();
-        for s in seen.values() {
-            for (key, _, label) in &s.buttons {
-                if !buttons.iter().any(|(k, _)| k == key) {
-                    buttons.push((key.clone(), label.clone()));
-                }
-            }
-        }
-        for key in cx.s.title_buttons.all.keys() {
-            if !buttons.iter().any(|(k, _)| k == key) {
-                buttons.push((key.clone(), key.clone()));
-            }
-        }
+        // every window: the buttons that can be hidden (a window's own
+        // always stay)
+        let buttons: Vec<(String, String)> = tb::KNOWN.iter().map(|k| (k.key.to_owned(), (k.label)().to_owned())).collect();
         for (key, label) in &buttons {
             let (k1, k2, k3) = (key.clone(), key.clone(), key.clone());
             let track = Custom {
@@ -390,19 +378,27 @@ fn title_bars(cx: &mut Cx) {
                 changed
             });
         }
-        // the kinds of window with a choice of their own
-        let kinds: Vec<String> = cx.s.title_buttons.windows.keys().cloned().collect();
+        // the kinds of window with a choice of their own (of a button that
+        // can be hidden: an earlier test build's keys are kept, not listed)
+        let known = |key: &str| tb::KNOWN.iter().any(|k| k.key == key);
+        let kinds: Vec<String> =
+            cx.s.title_buttons
+                .windows
+                .iter()
+                .filter(|(_, w)| w.keys().any(|k| known(k)))
+                .map(|(kind, _)| kind.clone())
+                .collect();
         let synced = cx.s.title_buttons.sync;
         if kinds.is_empty() {
             cx.note(tr!("ui-options-title-bars-none"));
         } else if synced {
             cx.note(tr!("ui-options-title-bars-synced"));
         }
-        let label_of = |kind: &str, key: &str| -> String {
-            seen.get(kind)
-                .and_then(|s| s.buttons.iter().find(|(k, _, _)| k == key).map(|(_, _, l)| l.clone()))
-                .or_else(|| buttons.iter().find(|(k, _)| k == key).map(|(_, l)| l.clone()))
-                .unwrap_or_else(|| key.to_owned())
+        let label_of = |key: &str| -> String {
+            buttons
+                .iter()
+                .find(|(k, _)| k == key)
+                .map_or_else(|| key.to_owned(), |(_, l)| l.clone())
         };
         let name_of = |kind: &str| match seen.get(kind) {
             Some(s) if s.many => tr!("ui-options-title-bars-windows-like", title = s.title.clone()).to_string(),
@@ -422,8 +418,8 @@ fn title_bars(cx: &mut Cx) {
             let list = |shown: bool| {
                 choices
                     .iter()
-                    .filter(|(_, v)| **v == shown)
-                    .map(|(k, _)| label_of(&kind, k))
+                    .filter(|(k, v)| **v == shown && known(k))
+                    .map(|(k, _)| label_of(k))
                     .collect::<Vec<_>>()
                     .join(", ")
             };

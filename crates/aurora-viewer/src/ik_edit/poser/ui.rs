@@ -58,8 +58,8 @@ impl Editor {
             // undo and redo sit in the window's last row, with the reset;
             // the gear opens the few options the window does not show
             let actions = vec![
-                ("full-view", "arrows-maximize", aurora_i18n::text("poser-full-mode"), &mut switch),
-                ("settings", "settings-filled", aurora_i18n::text("poser-settings"), &mut settings),
+                ("arrows-maximize", aurora_i18n::text("poser-full-mode"), &mut switch),
+                ("settings-filled", aurora_i18n::text("poser-settings"), &mut settings),
             ];
             self.compact_window(ctx, p, world, frame, &mut open, actions);
         } else {
@@ -74,12 +74,12 @@ impl Editor {
                 ("eye-off", aurora_i18n::text("poser-markers"))
             };
             let actions = vec![
-                ("compact", "arrows-minimize", aurora_i18n::text("poser-compact-mode"), &mut switch),
-                ("settings", "settings-filled", aurora_i18n::text("poser-settings"), &mut settings),
-                ("markers", markers_icon, markers_tip, &mut markers),
-                ("redo", "arrow-forward-up", aurora_i18n::text("poser-redo"), &mut redo),
-                ("undo", "arrow-back-up", aurora_i18n::text("poser-undo"), &mut undo),
-                ("library", "book-filled", aurora_i18n::text("poser-library"), &mut library),
+                ("arrows-minimize", aurora_i18n::text("poser-compact-mode"), &mut switch),
+                ("settings-filled", aurora_i18n::text("poser-settings"), &mut settings),
+                (markers_icon, markers_tip, &mut markers),
+                ("arrow-forward-up", aurora_i18n::text("poser-redo"), &mut redo),
+                ("arrow-back-up", aurora_i18n::text("poser-undo"), &mut undo),
+                ("book-filled", aurora_i18n::text("poser-library"), &mut library),
             ];
             self.full_window(ctx, p, world, frame, &mut open, actions);
         }
@@ -163,7 +163,7 @@ impl Editor {
         world: &World,
         frame: &Frame,
         open: &mut bool,
-        actions: Vec<(&str, &str, &str, &mut bool)>,
+        actions: Vec<(&str, &str, &mut bool)>,
     ) {
         let rig = &world.avatar_lib.rig;
         let mut floater = Floater::new(FULL_WINDOW, aurora_i18n::tr!("poser-title"), egui::pos2(650.0, 70.0), DEFAULT_SIZE);

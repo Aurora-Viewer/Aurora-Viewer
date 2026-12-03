@@ -140,7 +140,7 @@ impl StreamTitleUi {
             Vec2::new(400.0, 72.0),
         );
         floater.min_size = Vec2::new(220.0, 72.0);
-        floater.actions.push(("text-only", "typography", tip, &mut text_only));
+        floater.actions.push(("typography", tip, &mut text_only));
         floater.show(ctx, p, open, |ui| {
             ui.horizontal(|ui| {
                 let button = 20.0 + ui.spacing().item_spacing.x;

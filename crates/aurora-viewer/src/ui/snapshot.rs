@@ -323,7 +323,7 @@ impl SnapshotUi {
             let size = Vec2::new(WIDTH + CLASSIC_PREVIEW + 8.0, CLASSIC_PREVIEW + 160.0);
             Floater::new(CLASSIC_WINDOW, aurora_i18n::tr!("photo-title"), screen.center() - size * 0.5, size)
                 .auto_height()
-                .action("full-frame", "maximize", full_tip, &mut full)
+                .action("maximize", full_tip, &mut full)
                 .show(ctx, p, open, |ui| self.body_classic(ui, p, s, fov, default_fov, view, &mut out));
         } else {
             Floater::new(
@@ -334,7 +334,7 @@ impl SnapshotUi {
             )
             .fixed()
             .auto_height()
-            .action("full-frame", "maximize", full_tip, &mut full)
+            .action("maximize", full_tip, &mut full)
             .show(ctx, p, open, |ui| self.body(ui, p, s, fov, default_fov, view, &mut out));
         }
         if full {

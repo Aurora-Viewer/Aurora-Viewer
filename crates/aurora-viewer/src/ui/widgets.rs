@@ -802,10 +802,11 @@ pub struct Floater<'a> {
     pub min_size: Vec2,
     pub resizable: bool,
     pub help: Option<&'a str>,
-    /// Extra title bar buttons: (key, Tabler icon, tooltip, set when
-    /// clicked), the first one nearest "Collapse". The key names the button
-    /// for the choice of shown buttons (`title_buttons`).
-    pub actions: Vec<(&'a str, &'a str, &'a str, &'a mut bool)>,
+    /// Extra title bar buttons: (Tabler icon, tooltip, set when clicked),
+    /// the first one nearest "Collapse". Always shown (only the standard
+    /// buttons can be hidden, `title_buttons`), and in the title bar's
+    /// right-click menu too.
+    pub actions: Vec<(&'a str, &'a str, &'a mut bool)>,
     /// No open / close sounds (sound_flags="0", e.g. floater_tools).
     pub silent: bool,
     /// An inset dark title bar and edge-to-edge body for inspector layouts.
@@ -959,13 +960,9 @@ impl<'a> Floater<'a> {
     }
 
     /// Add a title bar button left of "Collapse" (and of the buttons added
-    /// before it); `clicked` is set when pressed. `key` names it for the
-    /// choice of shown buttons (`title_buttons`): the same key for the same
-    /// action in every window ("compact", "export"), so that a choice made
-    /// for every window reaches each window that has it. Its action stays
-    /// in the title bar's right-click menu while it is hidden.
-    pub fn action(mut self, key: &'a str, icon: &'a str, tip: &'a str, clicked: &'a mut bool) -> Self {
-        self.actions.push((key, icon, tip, clicked));
+    /// before it); `clicked` is set when pressed.
+    pub fn action(mut self, icon: &'a str, tip: &'a str, clicked: &'a mut bool) -> Self {
+        self.actions.push((icon, tip, clicked));
         self
     }
 
@@ -986,7 +983,7 @@ impl<'a> Floater<'a> {
             id: self.id,
             collapse,
             outside: (at_outside || self.goes_outside()).then_some(at_outside),
-            actions: self.actions.iter().map(|(key, icon, tip, _)| (*key, *icon, *tip)).collect(),
+            actions: self.actions.iter().map(|(icon, tip, _)| (*icon, *tip)).collect(),
             help: self.help,
             closable: self.closable,
         }
@@ -1573,10 +1570,8 @@ impl<'a> Floater<'a> {
                 ui.spacing_mut().item_spacing.y = 0.0;
             }
             let goes_outside = self.goes_outside();
-            // (its buttons for Preferences' list of windows)
-            title_buttons::saw(self.id, &self.title, self.actions.iter().map(|a| a.0), || {
-                self.menu_window(minimized, compact, false).buttons()
-            });
+            // (its title for Preferences' list of windows)
+            title_buttons::saw(self.id, &self.title);
             let mut header_content = |ui: &mut egui::Ui| {
                 if framed_header.is_some() {
                     ui.spacing_mut().interact_size.y = 20.0;
@@ -1602,8 +1597,9 @@ impl<'a> Floater<'a> {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        // the close cross always; the others as chosen
-                        // (Preferences › Layout, the bar's right-click menu)
+                        // the close cross and the window's own buttons
+                        // always; the standard ones as chosen (Preferences ›
+                        // Layout, the bar's right-click menu)
                         let shows = |key: &str| title_buttons::shown(self.id, key);
                         if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
                             close = true;
@@ -1640,10 +1636,7 @@ impl<'a> Floater<'a> {
                         {
                             go_outside = true;
                         }
-                        for (key, icon, tip, clicked) in &mut self.actions {
-                            if !shows(key) {
-                                continue;
-                            }
+                        for (icon, tip, clicked) in &mut self.actions {
                             let response = title_button(ui, p, icon).on_hover_text(*tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -1801,7 +1794,7 @@ impl<'a> Floater<'a> {
                     Some(title_buttons::Pick::Collapse) => toggle_min = true,
                     Some(title_buttons::Pick::Outside) => go_outside = true,
                     Some(title_buttons::Pick::Action(i)) => {
-                        if let Some((_, _, _, clicked)) = self.actions.get_mut(i) {
+                        if let Some((_, _, clicked)) = self.actions.get_mut(i) {
                             **clicked = true;
                         }
                     }
@@ -2084,10 +2077,8 @@ impl<'a> Floater<'a> {
         // the click area of the right-click menu (`title_buttons::menu`)
         let mut title_bg: Option<egui::Response> = None;
         let mut outside_pick: Option<title_buttons::Pick> = None;
-        // (its buttons for Preferences' list of windows)
-        title_buttons::saw(self.id, &self.title, self.actions.iter().map(|a| a.0), || {
-            self.menu_window(false, compact.is_some(), true).buttons()
-        });
+        // (its title for Preferences' list of windows)
+        title_buttons::saw(self.id, &self.title);
         // a document's name, renamed by a double click on it as in the
         // title inside: the title of this window is the system's
         let title_field_id = window_id.with("title_rename_field");
@@ -2196,8 +2187,8 @@ impl<'a> Floater<'a> {
                                 toggle_compact = true;
                             }
                         }
-                        for (key, icon, tip, clicked) in &mut self.actions {
-                            if shows(key) && title_button(ui, p, icon).on_hover_text(*tip).clicked() {
+                        for (icon, tip, clicked) in &mut self.actions {
+                            if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
                                 **clicked = true;
                             }
                         }
@@ -2351,7 +2342,7 @@ impl<'a> Floater<'a> {
                 Some(title_buttons::Pick::Collapse) => toggle_compact = true,
                 Some(title_buttons::Pick::Inside) => back = true,
                 Some(title_buttons::Pick::Action(i)) => {
-                    if let Some((_, _, _, clicked)) = self.actions.get_mut(i) {
+                    if let Some((_, _, clicked)) = self.actions.get_mut(i) {
                         **clicked = true;
                     }
                 }
@@ -3523,7 +3514,7 @@ fn headless_close(
 
 /// A title bar as every window shows it with `choices` (Preferences ›
 /// Layout › Window title bars): an icon, a name and the standard buttons
-/// shown, in the bar's order, drawn with the windows' own buttons, for show
+/// shown, in the bar's order, drawn as the windows draw them, for show
 /// only.
 pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_buttons::TitleButtons) {
     ui.horizontal(|ui| {

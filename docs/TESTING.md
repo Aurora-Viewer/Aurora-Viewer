@@ -9353,17 +9353,17 @@ failure. Grid validation and any paid upload are performed by the human.
   world through the windows' backgrounds, panes, fields and buttons while
   their text, icons and pictures stay solid; click a window then the world
   to see it change between active and inactive.
-- **`AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/compact:0`** (demo
+- **`AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/outside:0`** (demo
   mode only): the choice of the title bar buttons for this run, over the
   saved one, never saved. `<key>:0|1` hides or shows a button in every
   window, `<kind>/<key>:0|1` in one kind of window (the window's id without
   its number or uuid parts: `profile`, `script_editor`). The keys:
-  `collapse` (an open window's), `expand` (a collapsed bar's), `outside`, `inside`, `help`, `reset`, and the windows' own
-  (`compact`, `widen`, `full-view`, `export`, `pause`, `undo`, `redo`,
-  `settings`, `detach`, `attach`…). `sync:1` turns on "Sync to every
+  `collapse` (an open window's), `expand` (a collapsed bar's), `outside`,
+  `inside`, `help` and `reset`; a window's own buttons always stay. `sync:1` turns on "Sync to every
   window", which draws every window with the every-window choices alone.
-  What to look for: the buttons gone from the bars, the close cross always
-  there, and every action still in the title bar's right-click menu.
+  What to look for: the buttons gone from the bars, the close cross and
+  each window's own buttons always there, and every action still in the
+  title bar's right-click menu.
 - **`AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>`**: the
   interface colors for this run, any of the three, as Preferences ›
   Appearance › Skin › Interface colors does, without touching the saved

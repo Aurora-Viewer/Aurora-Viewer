@@ -78,7 +78,7 @@ impl SecondCameraUi {
         let size = egui::vec2(300.0, 380.0);
         let pos = egui::pos2(work.right() - size.x - 24.0, work.top() + 80.0);
         let shown = Floater::new(WINDOW, aurora_i18n::tr!("second-camera-title"), pos, size)
-            .action("reset-view", "restore", reset_tip, &mut reset)
+            .action("restore", reset_tip, &mut reset)
             .flush_body()
             .show(ctx, p, open, |ui| {
                 let rect = ui.available_rect_before_wrap();

@@ -256,7 +256,6 @@ impl LibraryUi {
             )
             .compact_header()
             .action(
-                "layout",
                 if horizontal {
                     "layout-sidebar-right-filled"
                 } else {

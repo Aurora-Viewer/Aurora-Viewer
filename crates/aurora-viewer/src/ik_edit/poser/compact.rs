@@ -166,7 +166,7 @@ impl Editor {
         world: &World,
         frame: &Frame,
         open: &mut bool,
-        actions: Vec<(&str, &str, &str, &mut bool)>,
+        actions: Vec<(&str, &str, &mut bool)>,
     ) {
         let mut floater = Floater::new(
             COMPACT_WINDOW,

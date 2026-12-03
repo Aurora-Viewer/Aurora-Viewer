@@ -187,8 +187,8 @@ impl ToolbarUi {
             Vec2::new(w, default_height(screen)),
         )
         .help(aurora_i18n::tr!("toolbar-help-modes"))
-        .action("redo", "arrow-forward-up", aurora_i18n::tr!("toolbar-redo"), &mut redo)
-        .action("undo", "arrow-back-up", aurora_i18n::tr!("toolbar-undo"), &mut undo)
+        .action("arrow-forward-up", aurora_i18n::tr!("toolbar-redo"), &mut redo)
+        .action("arrow-back-up", aurora_i18n::tr!("toolbar-undo"), &mut undo)
         .steady_size();
         window.min_size = Vec2::new(560.0, 360.0);
         let mut outside_key = None;

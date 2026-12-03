@@ -67,7 +67,7 @@ impl Harness {
                 Floater::new(ID, "Fixture title", egui::pos2(200.0, 120.0), Vec2::new(480.0, 300.0))
                     .silent()
                     .help("Fixture help")
-                    .action("export", "file-export", "Export the fixture", &mut export)
+                    .action("file-export", "Export the fixture", &mut export)
                     .show(&self.ctx, &self.p, &mut true, |ui| {
                         ui.label("body");
                     });
@@ -137,8 +137,13 @@ impl Harness {
     }
 
     fn shows_text(&mut self, label: &str) -> bool {
+        self.texts(label) > 0
+    }
+
+    /// How many times the text `label` is drawn.
+    fn texts(&mut self, label: &str) -> usize {
         let out = self.frame(Vec::new());
-        out.shapes.iter().any(|s| text_rect(&s.shape, label).is_some())
+        out.shapes.iter().filter(|s| text_rect(&s.shape, label).is_some()).count()
     }
 }
 
@@ -159,10 +164,11 @@ fn the_bar_draws_only_the_buttons_its_kind_shows() {
     tb::publish(&TitleButtons::default());
     let mut h = Harness::new();
     assert_eq!(h.drawn(), ["collapse", "reset", "help", "export"], "nothing chosen: every button");
-    tb::publish(&hiding(&["help", "export"]));
-    assert_eq!(h.drawn(), ["collapse", "reset"]);
+    tb::publish(&hiding(&["help"]));
+    assert_eq!(h.drawn(), ["collapse", "reset", "export"]);
+    // (a key for its own button: an earlier test build's settings)
     tb::publish(&hiding(&[tb::COLLAPSE, tb::RESET, tb::HELP, "export"]));
-    assert!(h.drawn().is_empty(), "every hideable button hidden");
+    assert_eq!(h.drawn(), ["export"], "the window's own button always stays");
     // another kind of window's choice changes nothing here
     let mut other = TitleButtons::default();
     other.apply(Edit::Window {
@@ -175,11 +181,11 @@ fn the_bar_draws_only_the_buttons_its_kind_shows() {
     // every window's choice reaches it
     let mut all = TitleButtons::default();
     all.apply(Edit::All {
-        key: "export".into(),
+        key: tb::HELP.into(),
         shown: false,
     });
     tb::publish(&all);
-    assert_eq!(h.drawn(), ["collapse", "reset", "help"]);
+    assert_eq!(h.drawn(), ["collapse", "reset", "export"]);
     tb::publish(&TitleButtons::default());
 }
 
@@ -226,9 +232,9 @@ fn expand_is_a_button_of_its_own() {
 
 #[test]
 fn a_hidden_buttons_action_stays_in_the_right_click_menu() {
-    tb::publish(&hiding(&[tb::COLLAPSE, tb::RESET, tb::HELP, "export"]));
+    tb::publish(&hiding(&[tb::COLLAPSE, tb::RESET, tb::HELP]));
     let mut h = Harness::new();
-    assert!(h.drawn().is_empty());
+    assert_eq!(h.drawn(), ["export"]);
     h.click("Fixture title", egui::PointerButton::Secondary);
     for label in [
         aurora_i18n::tr!("common-collapse"),
@@ -240,7 +246,7 @@ fn a_hidden_buttons_action_stays_in_the_right_click_menu() {
         assert!(h.shows_text(label), "the menu offers {label}");
     }
     h.click("Export the fixture", egui::PointerButton::Primary);
-    assert!(h.exported, "the hidden button's action ran from the menu");
+    assert!(h.exported, "the window's own action runs from the menu too");
     tb::publish(&TitleButtons::default());
 }
 
@@ -251,13 +257,17 @@ fn the_menu_shows_or_hides_a_button_for_its_kind() {
     let mut h = Harness::new();
     h.click("Fixture title", egui::PointerButton::Secondary);
     h.hover(aurora_i18n::tr!("ui-title-buttons-menu"));
-    h.click("Export the fixture", egui::PointerButton::Primary);
-    assert!(!h.exported, "the switch, not the action");
+    assert_eq!(
+        h.texts("Export the fixture"),
+        1,
+        "the window's own button: an action of the menu, no switch"
+    );
+    h.click(aurora_i18n::tr!("ui-title-buttons-collapse"), egui::PointerButton::Primary);
     assert_eq!(
         tb::take_edits(),
         [Edit::Window {
             kind: KIND.into(),
-            key: "export".into(),
+            key: tb::COLLAPSE.into(),
             shown: false,
         }]
     );
@@ -273,11 +283,11 @@ fn synced_the_menu_changes_every_window_and_turns_sync_off() {
     let mut h = Harness::new();
     h.click("Fixture title", egui::PointerButton::Secondary);
     h.hover(aurora_i18n::tr!("ui-title-buttons-menu"));
-    h.click("Export the fixture", egui::PointerButton::Primary);
+    h.click(aurora_i18n::tr!("ui-title-buttons-collapse"), egui::PointerButton::Primary);
     assert_eq!(
         tb::take_edits(),
         [Edit::All {
-            key: "export".into(),
+            key: tb::COLLAPSE.into(),
             shown: false,
         }],
         "synced: every window's change"
@@ -303,7 +313,7 @@ fn sync_turned_on_from_the_menu_sends_its_window() {
     let edits = tb::take_edits();
     assert!(
         matches!(edits.as_slice(), [Edit::Sync { on: true, from: Some((kind, keys)) }]
-            if kind == KIND && keys.iter().any(|k| k == "export")),
+            if kind == KIND && keys.iter().any(|k| k == tb::COLLAPSE) && !keys.iter().any(|k| k == "export")),
         "{edits:?}"
     );
 }
