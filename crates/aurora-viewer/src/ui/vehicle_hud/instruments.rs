@@ -35,6 +35,8 @@ pub struct Tile<'a> {
     time: f64,
     /// How far the road has gone by (m).
     road: f32,
+    /// The width the tile's name takes, in the drawing's points.
+    name: f32,
 }
 
 impl<'a> Tile<'a> {
@@ -58,12 +60,15 @@ impl<'a> Tile<'a> {
             corner: ui.visuals().window_corner_radius,
             time: if still { 0.0 } else { time },
             road,
+            name: 0.0,
         }
     }
 
-    pub fn draw(&self, widget: Widget) {
+    pub fn draw(mut self, widget: Widget) {
         let name = widget_label(self.view.mode, widget);
-        self.write((-EDGE, -70.0), Align2::LEFT_CENTER, name, 11.0, self.p.muted, 104.0);
+        let font = (11.0, &FontFamily::Proportional);
+        let place = self.line_of(self.at(-EDGE, -70.0), Align2::LEFT_CENTER, name, font, self.p.muted, 104.0);
+        self.name = place.width() / self.scale;
         match widget {
             Widget::Speed => self.speed(),
             Widget::Wind => self.wind(),
@@ -78,7 +83,8 @@ impl<'a> Tile<'a> {
         }
     }
 
-    /// One line, at most `width` wide: smaller, then cut.
+    /// One line, at most `width` wide: smaller, then cut. Its base line is
+    /// the one of its full size: a figure that changes never moves it.
     fn line_of(&self, at: Pos2, align: Align2, text: &str, font: (f32, &FontFamily), color: Color32, width: f32) -> Rect {
         let (width, size) = (width * self.scale, font.0 * self.scale);
         let layout = |size: f32| {
@@ -86,17 +92,24 @@ impl<'a> Tile<'a> {
             job.wrap = egui::text::TextWrapping::truncate_at_width(width);
             self.painter.layout_job(job)
         };
+        let base = |galley: &egui::Galley| {
+            let first = galley.rows.first().and_then(|row| row.glyphs.first());
+            first.map_or(0.0, |glyph| glyph.pos.y)
+        };
         let mut galley = layout(size);
+        let (height, line) = (galley.size().y, base(&galley));
         if galley.elided {
             let free = self
                 .painter
                 .layout_no_wrap(text.to_owned(), FontId::new(size, font.1.clone()), color)
                 .size()
                 .x;
-            galley = layout(size * (0.98 * width / free.max(1.0)).clamp(0.75, 1.0));
+            // by steps: the size does not follow each figure's width either
+            let smaller = (0.98 * width / free.max(1.0) * 20.0).floor() / 20.0;
+            galley = layout(size * smaller.clamp(0.75, 1.0));
         }
-        let place = align.anchor_size(at, galley.size());
-        self.painter.galley(place.min, galley, color);
+        let place = align.anchor_size(at, vec2(galley.size().x, height));
+        self.painter.galley(place.min + vec2(0.0, line - base(&galley)), galley, color);
         place
     }
 
@@ -130,7 +143,8 @@ impl<'a> Tile<'a> {
 
     /// What the top right corner says.
     fn aside(&self, text: &str, color: Color32) {
-        self.write((EDGE, -70.0), Align2::RIGHT_CENTER, text, 10.0, color, 60.0);
+        let room = (2.0 * EDGE - self.name - 6.0).max(40.0);
+        self.write((EDGE, -70.0), Align2::RIGHT_CENTER, text, 10.0, color, room);
     }
 
     /// A pair of figures at the bottom, left and right.

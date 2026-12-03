@@ -275,6 +275,53 @@ mod tests {
         assert_eq!(clock(3_661.0), "1:01:01");
     }
 
+    /// A figure that changes, even too long for its place, does not move its
+    /// line up or down.
+    #[test]
+    fn a_figure_that_changes_keeps_its_base_line() {
+        let p = crate::theme::Theme::default().palette();
+        let prefs = Prefs::default();
+        let ctx = egui::Context::default();
+        let mut lines = Vec::new();
+        for depth in [1.1, 1.7, 8.8, 28.8, 888.8, 888_888.0, 8_888_888_888.0] {
+            let view = View {
+                mode: Mode::Boating,
+                prefs: &prefs,
+                reading: &Reading {
+                    bottom: vec![5.0, depth],
+                    ..Default::default()
+                },
+                laps: &Laps::default(),
+                ground: &[],
+                radar_restricted: false,
+                now: Instant::now(),
+            };
+            let frame = || {
+                crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                    show(ui.ctx(), &p, &view);
+                }))
+            };
+            // a window's first frame only measures it
+            frame();
+            let output = frame();
+            let figure = aurora_i18n::number(f64::from(depth), 1);
+            let figure = format!("{figure} {}", aurora_i18n::tr!("vehicle-unit-metres"));
+            let text = aurora_i18n::tr!("vehicle-depth-ahead", depth = figure);
+            let line = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => Some((
+                    t.pos.y + t.galley.rows[0].glyphs[0].pos.y,
+                    t.galley.job.sections[0].format.font_id.size,
+                )),
+                _ => None,
+            });
+            lines.push(line.expect("the depth ahead is written"));
+        }
+        assert!(lines.iter().all(|(y, _)| (y - lines[0].0).abs() < 0.01), "{lines:?}");
+        // the short ones keep their size, the longest did shrink
+        assert!(lines[..4].iter().all(|(_, size)| *size == lines[0].1), "{lines:?}");
+        assert!(lines[6].1 < lines[0].1, "{lines:?}");
+    }
+
     /// Every instrument draws, in every mode, with no figure and with all.
     #[test]
     fn every_tile_draws() {
