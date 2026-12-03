@@ -601,12 +601,22 @@ impl History {
     /// A drag ended or a value was typed: one undo step when anything
     /// changed since the last one.
     pub fn commit(&mut self, draft: &Draft) -> bool {
+        self.commit_with(draft, next_step)
+    }
+
+    /// `commit` as the step `step`, which an Advanced Deformation change of
+    /// the same action shares (a draft loaded): one undo takes both back.
+    pub fn commit_at(&mut self, draft: &Draft, step: u64) -> bool {
+        self.commit_with(draft, || step)
+    }
+
+    fn commit_with(&mut self, draft: &Draft, step: impl FnOnce() -> u64) -> bool {
         let committed = self.committed.get_or_insert_with(|| draft.edited.params.clone());
         if *committed == draft.edited.params {
             return false;
         }
         let before = std::mem::replace(committed, draft.edited.params.clone());
-        self.push_undo(next_step(), before);
+        self.push_undo(step(), before);
         self.redo.clear();
         true
     }
@@ -669,14 +679,16 @@ impl History {
         true
     }
 
-    /// Back to the saved shape, as one step.
-    pub fn revert(&mut self, draft: &mut Draft) -> bool {
+    /// Back to the saved shape, as the step `step` (from `next_step`),
+    /// which the revert of Advanced Deformation shares: one undo takes
+    /// both back.
+    pub fn revert(&mut self, draft: &mut Draft, step: u64) -> bool {
         self.commit(draft);
         if draft.edited.params == draft.original.params {
             return false;
         }
         let now = std::mem::replace(&mut draft.edited.params, draft.original.params.clone());
-        self.push_undo(next_step(), now);
+        self.push_undo(step, now);
         self.redo.clear();
         self.committed = Some(draft.edited.params.clone());
         true
@@ -1274,7 +1286,7 @@ mod tests {
         assert!(h.revert_params(d, &[682]));
         assert_eq!(value(d, param(682)), saved(d, param(682)));
         assert_eq!(value(d, param(2)), 80);
-        assert!(h.revert(d));
+        assert!(h.revert(d, next_step()));
         assert_eq!(changes(d), 0);
         assert!(h.undo(d));
         assert_eq!(value(d, param(2)), 80);

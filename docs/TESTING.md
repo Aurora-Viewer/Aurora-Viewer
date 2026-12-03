@@ -7506,7 +7506,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
 | `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
-| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|classic-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
+| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|save-draft\|save-without\|mesh-body\|classic-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12572,13 +12572,18 @@ in memory in the demo (the settings folder is shared). `unlock` shows the
 proof of concept (shoulder width 70, arm length 30, leg length 25, neck length
 20), previewed on the avatar through the same joint overrides the deformer
 carries. `asymmetric` turns symmetry off with a longer left arm; `before` turns
-the preview off (the body as saved); `conflict` attaches someone else's deformer
+the Advanced switch beside the category's name off (the body without it, the
+values kept); `conflict` attaches someone else's deformer
 moving the collars the other way and shows the shared joints notice; `off`
 turns Advanced Deformation off; `save` presses Save after 60 frames and holds
 the fee dialog (the demo's server asks L$ 10); `saved` also answers it: the
 three folders are made, the deformer is "uploaded" (its mesh held in memory),
 worn as a rigged attachment and the shape saved; `upload-fails` has the upload
 refused (the status line says so, nothing is worn, Save can be pressed again).
+`save-draft` declines the fee with "Save as a draft, buy later" (nothing
+uploaded, a local draft holding the Advanced values, offered on the next
+opening); `save-without` with "Save the shape without Advanced" (the shape
+saved alone, Advanced off, the Standard tab shown, the values kept).
 `classic-body` wears the same stand-in bound to the main bones only, like a classic mesh body: the Fitted Mesh and face sliders it cannot follow are greyed out with a "Not on your body" tag. `mesh-body`, `fitted`, `pregnant`, `skinny`, `tall`, `small`, `muscles` and `face` wear a stand-in for a Fitted Mesh
 body with a Bento head (tinted blue: the system head, upper and lower body as
 one rigged mesh showing the bakes, weighted partly to the collision volumes and

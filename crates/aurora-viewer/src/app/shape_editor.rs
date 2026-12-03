@@ -881,7 +881,7 @@ impl App {
                     if let Some(p) = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 2) {
                         studio::set(&mut saved, p, 95);
                     }
-                    s.drafts.save(&saved, chrono::Utc::now().timestamp() - 3600);
+                    s.drafts.save(&saved, None, chrono::Utc::now().timestamp() - 3600);
                     s.draft_offer = Some(0);
                 }
             }
@@ -899,8 +899,8 @@ impl App {
                     if let Some(p) = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 2) {
                         studio::set(&mut saved, p, 95);
                     }
-                    s.drafts.save(&saved, unix_now - 86_400);
-                    s.drafts.save(&saved, unix_now - 3600);
+                    s.drafts.save(&saved, None, unix_now - 86_400);
+                    s.drafts.save(&saved, None, unix_now - 3600);
                     s.drafts.rename(0, "Beach look");
                     s.demo_drafts_menu = true;
                 }

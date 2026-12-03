@@ -1,14 +1,15 @@
 //! The Shape Studio's Advanced Deformation tab, in the Studio's own look:
 //! the Standard / Advanced switch above a category's sliders, the unlock
 //! dialog, the Advanced sliders (−100..100, the value field, a reset per
-//! slider), the On / Off, symmetry and preview switches, the resets of the
-//! category and of everything, the notice of shared joints, the state of
-//! the save and its fee dialog. The logic is `shape_editor::deform`.
+//! slider), the On / Off switch beside the category's name, the symmetry
+//! switch, the resets of the category and of everything, the notice of
+//! shared joints, the state of the save and its fee dialog. The logic is
+//! `shape_editor::deform`.
 
 use super::{pictogram, tag};
 use crate::shape_editor::{
     State,
-    deform::{catalog, save::Stage},
+    deform::{catalog, save::Stage, session::FeeAnswer},
     studio::Cat,
 };
 use crate::theme::Palette;
@@ -40,6 +41,23 @@ pub fn tabs(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat) -> bool {
     st.deform.advanced_tab
 }
 
+/// The Advanced On / Off beside the category's name, on both tabs once
+/// Advanced Deformation is unlocked (`shown`): off shows the body without
+/// it and saves the shape without it; its values are kept for as long as
+/// the Studio is open (and in the record once saved), and come back with
+/// it. Returns true when `on` changed.
+pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool, shown: bool, enabled: bool) -> bool {
+    if !shown {
+        return false;
+    }
+    ui.add_enabled_ui(enabled, |ui| {
+        widgets::switch_labeled(ui, p, on, aurora_i18n::tr!("shape-deform-switch"))
+    })
+    .inner
+    .on_hover_text(aurora_i18n::tr!("shape-deform-switch-hint"))
+    .changed()
+}
+
 /// The Advanced sliders of `cat`. Returns true when a value changed.
 pub fn list(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: bool) -> bool {
     let before = st.deform.values.clone();
@@ -59,20 +77,9 @@ fn list_inner(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: 
     let busy = st.deform.saver.busy() || st.draft.as_ref().is_some_and(|d| d.pending.is_some());
     let enabled = modify && !busy;
     let sliders = catalog::of(cat);
-    // the switches: On / Off, symmetry, preview; the info
+    // the beta tag, symmetry and the info (On / Off is beside the
+    // category's name)
     ui.horizontal(|ui| {
-        let mut on = st.deform.enabled;
-        if ui
-            .add_enabled_ui(enabled, |ui| {
-                widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("shape-deform-toggle"))
-            })
-            .inner
-            .on_hover_text(aurora_i18n::tr!("shape-deform-toggle-hint"))
-            .changed()
-        {
-            st.deform.enabled = on;
-            changed = true;
-        }
         tag(
             ui,
             p,
@@ -83,15 +90,6 @@ fn list_inner(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: 
             ui.scope(|ui| widgets::glyph(ui, "info-circle-filled", p.muted, 16.0))
                 .response
                 .on_hover_text(aurora_i18n::tr!("shape-deform-info-fitted"));
-            if widgets::icon_toggle(
-                ui,
-                p,
-                "eye-filled",
-                aurora_i18n::tr!("shape-deform-preview"),
-                !st.deform.hide_preview,
-            ) {
-                st.deform.hide_preview = !st.deform.hide_preview;
-            }
             let symmetric = st.deform.symmetry();
             if widgets::icon_toggle(ui, p, "flip-horizontal", aurora_i18n::tr!("shape-deform-symmetry"), symmetric) && enabled {
                 st.deform.set_symmetry(!symmetric);
@@ -392,17 +390,47 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut State) {
                     .color(p.ink),
             );
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-                    answer = Some(false);
-                }
-                if widgets::primary_button_sized(ui, p, aurora_i18n::tr!("common-save"), Vec2::new(140.0, 30.0)).clicked() {
-                    answer = Some(true);
-                }
-            });
+            // the choices, the paid one first; the others pay nothing
+            let width = ui.available_width();
+            let upload = aurora_i18n::tr!("shape-deform-fee-upload", cost = cost as i64);
+            if widgets::primary_button_sized(ui, p, &upload, Vec2::new(width, 30.0)).clicked() {
+                answer = Some(FeeAnswer::Upload);
+            }
+            ui.add_space(4.0);
+            if widgets::action_button(
+                ui,
+                p,
+                "history",
+                aurora_i18n::tr!("shape-deform-fee-draft"),
+                ActionKind::Flat,
+                Vec2::new(width, 30.0),
+            )
+            .on_hover_text(aurora_i18n::tr!("shape-deform-fee-draft-hint"))
+            .clicked()
+            {
+                answer = Some(FeeAnswer::Draft);
+            }
+            ui.add_space(4.0);
+            if widgets::action_button(
+                ui,
+                p,
+                "device-floppy-filled",
+                aurora_i18n::tr!("shape-deform-fee-without"),
+                ActionKind::Flat,
+                Vec2::new(width, 30.0),
+            )
+            .on_hover_text(aurora_i18n::tr!("shape-deform-fee-without-hint"))
+            .clicked()
+            {
+                answer = Some(FeeAnswer::WithoutAdvanced);
+            }
+            ui.add_space(4.0);
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
+                answer = Some(FeeAnswer::Cancel);
+            }
         });
         if response.should_close() && answer.is_none() {
-            answer = Some(false);
+            answer = Some(FeeAnswer::Cancel);
         }
         if answer.is_some() {
             st.deform.answer = answer;

@@ -53,8 +53,6 @@ pub struct Session {
     pub notice_seen: bool,
     /// That box, in the dialog.
     pub notice_hide: bool,
-    /// "Preview Advanced Deformation": off shows the body without it.
-    pub hide_preview: bool,
     pub saver: Saver,
     /// Joints another worn attachment overrides too.
     pub conflicts: Vec<usize>,
@@ -67,15 +65,15 @@ pub struct Session {
     /// The last save's outcome, shown under the sliders.
     pub status: Option<(String, bool)>,
     /// The user's answer to the fee (the dialog), for the app.
-    pub answer: Option<bool>,
+    pub answer: Option<FeeAnswer>,
     /// What the save in progress saves: shape item, values, On / Off.
     pub pending: Option<(Uuid, Values, bool)>,
     /// A Save As name waiting for the deformer steps.
     pub save_as: Option<Option<String>>,
     /// Undo / redo of the Advanced values, one step per drag or edit, each
     /// with its place in the Studio's shared order (`studio::next_step`).
-    undo: Vec<(u64, Values)>,
-    redo: Vec<(u64, Values)>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     edit_base: Option<Values>,
     /// Frames into `AURORA_DEMO_ADVANCED_DEFORM` (app/deform.rs).
     pub demo_step: u32,
@@ -83,6 +81,32 @@ pub struct Session {
     pub demo_body: Option<std::sync::mpsc::Receiver<Result<crate::shape_editor::demo::MeshAsset, String>>>,
     computed_key: u64,
     pub computed: Option<Arc<Computed>>,
+}
+
+/// One undo or redo step of the Advanced values. `enabled` is kept only
+/// by the steps that also set the On / Off (Revert, a draft loaded): the
+/// switch alone is a view, not an edit.
+struct Step {
+    step: u64,
+    values: Values,
+    enabled: Option<bool>,
+}
+
+/// The answers of the fee dialog. Aurora's own, at the author's request
+/// (2026-12-04): someone who tried Advanced and does not want to pay now
+/// keeps the work as a local draft, or saves the shape without it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeeAnswer {
+    /// Upload the deformer (the fee), then save the shape.
+    Upload,
+    /// Nothing uploaded, nothing saved; the editor stays as it is.
+    Cancel,
+    /// Nothing uploaded, nothing saved on the grid: the shape and the
+    /// Advanced values go to a local draft, to buy later.
+    Draft,
+    /// Advanced Deformation turned off (its values kept) and the shape
+    /// saved alone, free; the editor goes back to the Standard tab.
+    WithoutAdvanced,
 }
 
 fn hash_values(values: &Values, state: &mut impl Hasher) {
@@ -127,13 +151,55 @@ impl Session {
         self.advanced_tab = false;
         self.unlock_prompt = false;
         self.notice_seen = false;
-        self.hide_preview = false;
         self.status = None;
         self.computed_key = 0;
         self.computed = None;
         self.undo.clear();
         self.redo.clear();
         self.edit_base = None;
+    }
+
+    /// What a local draft keeps of Advanced Deformation: its values and its
+    /// On / Off, once it is unlocked and some slider is set.
+    pub fn draft_part(&self) -> Option<crate::shape_editor::drafts::AdvancedDraft> {
+        (self.unlocked() && !self.values.is_neutral()).then(|| crate::shape_editor::drafts::AdvancedDraft {
+            values: self.values.clone(),
+            enabled: self.enabled,
+        })
+    }
+
+    /// A local draft loaded, as the step `step` the shape's part of the
+    /// draft shares (one undo takes both back): its Advanced values and
+    /// On / Off; a draft without any sets the values back to neutral, as
+    /// it was saved. True when anything changed.
+    pub fn load_draft(&mut self, step: u64, part: Option<&crate::shape_editor::drafts::AdvancedDraft>) -> bool {
+        match part {
+            Some(part) => self.set_step(step, part.values.clone(), part.enabled),
+            None => self.set_step(step, Values::default(), self.enabled),
+        }
+    }
+
+    /// Revert: the values and the On / Off of the last save, as the step
+    /// `step` the shape's revert shares.
+    pub fn revert(&mut self, step: u64) -> bool {
+        self.set_step(step, self.opened.clone(), self.opened_enabled)
+    }
+
+    /// The values and the On / Off set as one undo step numbered `step`.
+    fn set_step(&mut self, step: u64, values: Values, enabled: bool) -> bool {
+        self.end_edit();
+        if values == self.values && enabled == self.enabled {
+            return false;
+        }
+        let values = std::mem::replace(&mut self.values, values);
+        let enabled = std::mem::replace(&mut self.enabled, enabled);
+        self.undo.push(Step {
+            step,
+            values,
+            enabled: Some(enabled),
+        });
+        self.redo.clear();
+        true
     }
 
     /// A change of the values began from `before` (one undo step per edit).
@@ -148,7 +214,11 @@ impl Session {
         if let Some(before) = self.edit_base.take()
             && before != self.values
         {
-            self.undo.push((crate::shape_editor::studio::next_step(), before));
+            self.undo.push(Step {
+                step: crate::shape_editor::studio::next_step(),
+                values: before,
+                enabled: None,
+            });
             self.redo.clear();
         }
     }
@@ -159,36 +229,48 @@ impl Session {
         if self.edit_base.as_ref().is_some_and(|b| *b != self.values) {
             return Some(u64::MAX);
         }
-        self.undo.last().map(|(step, _)| *step)
+        self.undo.last().map(|s| s.step)
     }
 
     /// The place of the step redo would bring back.
     pub fn redo_top(&self) -> Option<u64> {
-        self.redo.last().map(|(step, _)| *step)
+        self.redo.last().map(|s| s.step)
     }
 
     /// Drops the redo steps older than `newest`: a step made since in the
     /// shape's history.
     pub fn prune_redo(&mut self, newest: u64) {
-        self.redo.retain(|(step, _)| *step > newest);
+        self.redo.retain(|s| s.step > newest);
     }
 
     pub fn undo(&mut self) -> bool {
         self.end_edit();
-        let Some((step, previous)) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return false;
         };
-        self.redo.push((step, std::mem::replace(&mut self.values, previous)));
+        let back = self.swap(step);
+        self.redo.push(back);
         true
     }
 
     pub fn redo(&mut self) -> bool {
         self.end_edit();
-        let Some((step, next)) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        self.undo.push((step, std::mem::replace(&mut self.values, next)));
+        let back = self.swap(step);
+        self.undo.push(back);
         true
+    }
+
+    /// Puts a step's values (and On / Off) in place; returns the step that
+    /// takes them back.
+    fn swap(&mut self, step: Step) -> Step {
+        Step {
+            step: step.step,
+            values: std::mem::replace(&mut self.values, step.values),
+            enabled: step.enabled.map(|e| std::mem::replace(&mut self.enabled, e)),
+        }
     }
 
     /// Whether the Advanced tab asks first: the first time (the unlock),
@@ -305,7 +387,7 @@ impl Session {
         if comparing {
             return None;
         }
-        let show = self.enabled && !self.hide_preview;
+        let show = self.enabled;
         let skin = if show {
             self.compute(world).and_then(|c| c.skin.clone())
         } else {

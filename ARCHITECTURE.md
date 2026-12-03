@@ -3246,7 +3246,9 @@ Appearance › Body Deformers, fee query, the user's yes, upload, wear with
 ATTACHMENT_ADD, then our previous deformer off, then the shape);
 `store.rs` the per-account record (`<account>/advanced_deformation.json`);
 `conflicts.rs` other worn meshes overriding the same joints (and the log line
-describing them); `session.rs` the open Studio's state and undo; `demo_body.rs`
+describing them); `session.rs` the open Studio's state and undo (numbered
+from `studio::next_step`, like the shape's `History`: Revert and a loaded draft
+give both histories the same step, so one undo takes both back); `demo_body.rs`
 the demo's stand-in Fitted Mesh body with a Bento head. The preview goes through
 `World::preview_deformation` into `Scene::skeleton_of`, standing in for our
 worn Aurora deformers. `app/deform.rs` drives it and the demo

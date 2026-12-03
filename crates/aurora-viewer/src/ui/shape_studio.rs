@@ -55,7 +55,8 @@ pub struct Frame<'a> {
 }
 
 /// The Studio's window (a floater: moved, resized, minimized, remembered).
-const PANEL_ID: &str = "shape_studio";
+/// It stays in the viewer's window (`widgets::STAYS_INSIDE`).
+pub(crate) const PANEL_ID: &str = "shape_studio";
 /// Its smallest size: the rail, a slider row and the header still fit.
 const PANEL_MIN: Vec2 = Vec2::new(380.0, 460.0);
 
@@ -503,7 +504,8 @@ fn drafts_menu(ui: &mut egui::Ui, p: &Palette, st: &mut State, editable: bool, u
     }
     let mut changed = false;
     if save && let Some(draft) = &st.draft {
-        let name = st.studio.drafts.save(draft, unix_now).name.clone();
+        let advanced = st.deform.draft_part();
+        let name = st.studio.drafts.save(draft, advanced, unix_now).name.clone();
         st.studio.say(aurora_i18n::tr!("shape-studio-draft-saved", name = name), now);
     }
     if let Some(i) = load {
@@ -570,17 +572,24 @@ fn rename_draft(ctx: &egui::Context, p: &Palette, st: &mut State) {
     }
 }
 
-/// A local draft into the edited shape, as one undo step.
+/// A local draft into the edited shape and Advanced Deformation, as one
+/// undo step of both: undo goes back to what was there before.
 fn load_draft(st: &mut State, index: usize, now: f64) -> bool {
     let Some(saved) = st.studio.drafts.list.get(index).cloned() else {
         return false;
     };
+    // edits still open become their own steps first
+    st.deform.end_edit();
     let Some((d, h)) = st.studio_parts() else {
         return false;
     };
     h.commit(d);
+    let step = studio::next_step();
     crate::shape_editor::drafts::apply(&saved, d);
-    let changed = h.commit(d);
+    let mut changed = h.commit_at(d, step);
+    if st.deform.active {
+        changed |= st.deform.load_draft(step, saved.advanced.as_ref());
+    }
     st.studio.draft_offer = None;
     st.studio.say(aurora_i18n::tr!("shape-studio-draft-loaded", name = saved.name), now);
     changed
@@ -867,6 +876,10 @@ fn list(
         let resettable = studio::changes_in(draft, c) > 0 && modify && draft.pending.is_none();
         let ids: Vec<i32> = c.sliders.iter().map(|s| s.param.id).collect();
         let mut reset = false;
+        let advanced_shown = st.deform.unlocked();
+        let advanced_enabled = modify && draft.pending.is_none() && !st.deform.saver.busy();
+        let mut advanced_on = st.deform.enabled;
+        let mut advanced_switched = false;
         let info = aurora_i18n::tr!(
             "shape-studio-category-info",
             count = count as i64,
@@ -888,11 +901,19 @@ fn list(
                 )
                 .on_hover_text(aurora_i18n::tr!("shape-studio-reset-category-hint"))
                 .clicked();
+                // Advanced Deformation On / Off: with and without it, its
+                // values kept (an Aurora addition, at the author's request)
+                ui.add_space(8.0);
+                advanced_switched = advanced::switch(ui, p, &mut advanced_on, advanced_shown, advanced_enabled);
             });
         });
         ui.add(egui::Label::new(RichText::new(&info).size(11.5).color(p.muted_dim)).wrap());
         if reset && let Some((d, h)) = st.studio_parts() {
             changed |= h.revert_params(d, &ids);
+        }
+        if advanced_switched {
+            st.deform.enabled = advanced_on;
+            changed = true;
         }
         ui.add_space(4.0);
         // Advanced Deformation: the category's second tab
@@ -1239,21 +1260,31 @@ fn track(ui: &mut egui::Ui, p: &Palette, id: i32, value: i32, saved: i32, defaul
     out
 }
 
-/// The newest step to undo, of the shape or of Advanced Deformation (see
-/// `studio::next_step`), and whose it is (true: Advanced).
-fn undo_top(st: &State) -> Option<(u64, bool)> {
-    let shape = st.draft.as_ref().and_then(|d| st.studio.history.undo_top(d)).map(|s| (s, false));
-    let deform = st.deform.active.then(|| st.deform.undo_top()).flatten().map(|s| (s, true));
+/// The steps undo would take back, of the shape and of Advanced
+/// Deformation (see `studio::next_step`).
+fn undo_tops(st: &State) -> (Option<u64>, Option<u64>) {
+    let shape = st.draft.as_ref().and_then(|d| st.studio.history.undo_top(d));
+    let deform = st.deform.active.then(|| st.deform.undo_top()).flatten();
+    (shape, deform)
+}
+
+fn redo_tops(st: &State) -> (Option<u64>, Option<u64>) {
+    let shape = st.studio.history.redo_top();
+    let deform = st.deform.active.then(|| st.deform.redo_top()).flatten();
+    (shape, deform)
+}
+
+/// The newest step to undo, of either.
+fn undo_top(st: &State) -> Option<u64> {
+    let (shape, deform) = undo_tops(st);
     shape.max(deform)
 }
 
 /// The step undone last, of either: the oldest of the two redo steps.
 /// A step either history made since drops the other's redo steps
 /// (`prune_redo`), as a new edit drops them in one history.
-fn redo_top(st: &State) -> Option<(u64, bool)> {
-    let shape = st.studio.history.redo_top().map(|s| (s, false));
-    let deform = st.deform.active.then(|| st.deform.redo_top()).flatten().map(|s| (s, true));
-    match (shape, deform) {
+fn redo_top(st: &State) -> Option<u64> {
+    match redo_tops(st) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     }
@@ -1262,30 +1293,57 @@ fn redo_top(st: &State) -> Option<(u64, bool)> {
 /// Drops the redo steps older than the newest step to undo: an edit made
 /// since in the other history.
 fn prune_redo(st: &mut State) {
-    if let Some((newest, _)) = undo_top(st) {
+    if let Some(newest) = undo_top(st) {
         st.studio.history.prune_redo(newest);
         st.deform.prune_redo(newest);
     }
 }
 
 /// Undo, across the shape and Advanced Deformation: one history for the
-/// user, whichever tab is shown.
+/// user, whichever tab is shown. A step both made together (Revert, a
+/// draft loaded) is taken back in both at once.
 fn undo_any(st: &mut State) -> bool {
     prune_redo(st);
-    match undo_top(st) {
-        Some((_, true)) => st.deform.undo(),
-        Some((_, false)) => st.studio_parts().is_some_and(|(d, h)| h.undo(d)),
-        None => false,
+    let (shape, deform) = undo_tops(st);
+    let Some(top) = shape.max(deform) else {
+        return false;
+    };
+    let mut changed = false;
+    if deform == Some(top) {
+        changed |= st.deform.undo();
     }
+    if shape == Some(top) {
+        changed |= st.studio_parts().is_some_and(|(d, h)| h.undo(d));
+    }
+    changed
+}
+
+/// Revert: the shape and Advanced Deformation back to the last save, as
+/// one undo step of both.
+fn revert_all(st: &mut State) -> bool {
+    st.deform.end_edit();
+    let step = studio::next_step();
+    let mut changed = st.studio_parts().is_some_and(|(d, h)| h.revert(d, step));
+    if st.deform.active {
+        changed |= st.deform.revert(step);
+    }
+    changed
 }
 
 fn redo_any(st: &mut State) -> bool {
     prune_redo(st);
-    match redo_top(st) {
-        Some((_, true)) => st.deform.redo(),
-        Some((_, false)) => st.studio_parts().is_some_and(|(d, h)| h.redo(d)),
-        None => false,
+    let (shape, deform) = redo_tops(st);
+    let Some(top) = redo_top(st) else {
+        return false;
+    };
+    let mut changed = false;
+    if deform == Some(top) {
+        changed |= st.deform.redo();
     }
+    if shape == Some(top) {
+        changed |= st.studio_parts().is_some_and(|(d, h)| h.redo(d));
+    }
+    changed
 }
 
 /// MCD `ActionBar` in studio mode: undo, redo, hold to compare (B),
@@ -1344,13 +1402,12 @@ fn action_bar(
         aurora_i18n::tr!("shape-studio-revert"),
         ActionKind::Flat,
         h,
-        changes && modify && !busy,
+        (changes || (st.deform.active && st.deform.dirty())) && modify && !busy,
     )
     .on_hover_text(aurora_i18n::tr!("shape-studio-revert-hint"))
     .clicked()
-        && let Some((d, hi)) = st.studio_parts()
     {
-        changed |= hi.revert(d);
+        changed |= revert_all(st);
     }
     ui.add_space(8.0);
     let save = widgets::action_button_if(

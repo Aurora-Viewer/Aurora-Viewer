@@ -302,3 +302,58 @@ fn undo_and_redo_span_the_shape_and_advanced_deformation() {
     assert!(!redo_any(&mut st), "an edit since drops the other history's redo");
     assert!(undo_any(&mut st) && st.deform.values.value("leg_length", 0) == 20.0);
 }
+
+/// Revert and a draft loaded change the shape and Advanced Deformation
+/// together: one undo takes both back to what was there before, one redo
+/// brings both again (the author's grid test of 2026-12-04).
+#[test]
+fn revert_and_a_draft_are_one_step_of_the_shape_and_advanced() {
+    let (_world, mut st) = fixture();
+    st.studio.history.reset(st.draft.as_ref());
+    st.deform.open(uuid::Uuid::from_u128(5), || None);
+    st.deform.store.unlocked = true;
+    let height = PARAMS.iter().find(|p| p.id == 33).expect("height");
+    let height_now = |st: &State| core::value(st.draft.as_ref().expect("draft"), height);
+    let start = height_now(&st);
+    {
+        let (d, h) = st.studio_parts().expect("draft");
+        core::set(d, height, start + 30);
+        assert!(h.commit(d));
+    }
+    let before = st.deform.values.clone();
+    st.deform.values.set("leg_length", 0, 25.0, true);
+    st.deform.begin_edit(&before);
+    st.deform.end_edit();
+    let opened = st.deform.enabled;
+    st.deform.enabled = !opened;
+    // Revert: both back to the save, both undone at once
+    assert!(revert_all(&mut st));
+    assert!(height_now(&st) == start && st.deform.values.is_neutral() && st.deform.enabled == opened);
+    assert!(undo_any(&mut st));
+    assert_eq!(height_now(&st), start + 30, "the shape came back");
+    assert_eq!(st.deform.values.value("leg_length", 0), 25.0, "and Advanced with it");
+    assert!(st.deform.enabled != opened, "with its On / Off");
+    assert!(redo_any(&mut st));
+    assert!(height_now(&st) == start && st.deform.values.is_neutral());
+    assert!(undo_any(&mut st));
+    // a draft: saved now, then the shape and Advanced changed again
+    let part = st.deform.draft_part();
+    st.studio.drafts.save(st.draft.as_ref().expect("draft"), part, 1);
+    {
+        let (d, h) = st.studio_parts().expect("draft");
+        core::set(d, height, start - 20);
+        assert!(h.commit(d));
+    }
+    let before = st.deform.values.clone();
+    st.deform.values.set("leg_length", 0, -40.0, true);
+    st.deform.begin_edit(&before);
+    st.deform.enabled = true;
+    // the draft loaded: both its parts, one undo back to just before
+    assert!(load_draft(&mut st, 0, 0.0));
+    assert_eq!(height_now(&st), start + 30);
+    assert!(st.deform.values.value("leg_length", 0) == 25.0 && st.deform.enabled != opened);
+    assert!(undo_any(&mut st));
+    assert_eq!(height_now(&st), start - 20, "the shape before the draft");
+    assert_eq!(st.deform.values.value("leg_length", 0), -40.0, "and Advanced before it");
+    assert!(st.deform.enabled);
+}

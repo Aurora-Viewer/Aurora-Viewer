@@ -6,7 +6,7 @@ use super::*;
 use crate::shape_editor::deform::{
     self, conflicts, mesh,
     save::{self, Out, Plan, PlanInputs},
-    session::Session,
+    session::{FeeAnswer, Session},
 };
 
 /// How often the worn attachments are checked for shared joints.
@@ -52,9 +52,7 @@ impl App {
             self.deform_demo_step();
         }
         if let Some(answer) = self.shape_ui.deform.answer.take() {
-            for out in self.shape_ui.deform.saver.confirm(answer) {
-                self.deform_out(out);
-            }
+            self.deform_answer(answer);
         }
         self.deform_poll();
         // the preview: our worn deformers give way to the edited one
@@ -103,6 +101,53 @@ impl App {
                         log::info!("advanced deformation: worn mesh {id}: {line}");
                     }
                     self.shape_ui.deform.logged.push(*id);
+                }
+            }
+        }
+    }
+
+    /// The fee dialog answered. Only Upload pays; Draft and Without
+    /// Advanced end the quote like Cancel, then keep the work locally or
+    /// save the shape alone.
+    fn deform_answer(&mut self, answer: FeeAnswer) {
+        let name = self.shape_ui.deform.save_as.clone().flatten();
+        let close_after = self.shape_ui.close_after_save;
+        let outs = self.shape_ui.deform.saver.confirm(answer == FeeAnswer::Upload);
+        for out in outs {
+            self.deform_out(out);
+        }
+        let now = self.egui_ctx.input(|i| i.time);
+        match answer {
+            FeeAnswer::Upload | FeeAnswer::Cancel => {}
+            FeeAnswer::Draft => {
+                // nothing on the grid: the shape and the Advanced values
+                // go to a local draft, offered again on the next opening
+                let advanced = self.shape_ui.deform.draft_part();
+                if let Some(draft) = self.shape_ui.draft.as_ref() {
+                    let unix_now = chrono::Utc::now().timestamp();
+                    let saved = self.shape_ui.studio.drafts.save(draft, advanced, unix_now).name.clone();
+                    let text = aurora_i18n::tr!("shape-deform-draft-saved", name = saved);
+                    self.shape_ui.deform.status = Some((text.clone(), false));
+                    self.shape_ui.studio.say(text, now);
+                }
+            }
+            FeeAnswer::WithoutAdvanced => {
+                // Advanced off (its values kept), back on the Standard tab,
+                // and the shape saved alone: free
+                let session = &mut self.shape_ui.deform;
+                session.enabled = false;
+                session.advanced_tab = false;
+                session.status = None;
+                self.shape_ui.close_after_save = close_after;
+                if self.deform_save(name.clone()) {
+                    return;
+                }
+                if let Some(command) = self.shape_ui.save(&self.world, name) {
+                    if self.demo {
+                        self.demo_save_wearable(command);
+                    } else {
+                        self.send(command);
+                    }
                 }
             }
         }
@@ -545,7 +590,7 @@ impl App {
                     session.values.set("arm_length", 0, 60.0, false);
                     session.values.set("arm_length", 1, -10.0, false);
                 }
-                "before" => session.hide_preview = true,
+                "before" => session.enabled = false,
                 "conflict" => self.deform_demo_foreign(),
                 _ => {}
             }
@@ -556,13 +601,19 @@ impl App {
             session.demo_step += 1;
             return;
         }
-        if step == 60 && matches!(mode.as_str(), "save" | "saved" | "upload-fails") {
+        if step == 60 && matches!(mode.as_str(), "save" | "saved" | "upload-fails" | "save-draft" | "save-without") {
             session.demo_step += 1;
             self.deform_save(None);
             return;
         }
-        if matches!(mode.as_str(), "saved" | "upload-fails") && self.shape_ui.deform.saver.fee().is_some() {
-            self.shape_ui.deform.answer = Some(true);
+        if self.shape_ui.deform.saver.fee().is_some() {
+            self.shape_ui.deform.answer = match mode.as_str() {
+                "saved" | "upload-fails" => Some(FeeAnswer::Upload),
+                // the fee declined: a local draft, or the shape without it
+                "save-draft" => Some(FeeAnswer::Draft),
+                "save-without" => Some(FeeAnswer::WithoutAdvanced),
+                _ => None,
+            };
         }
     }
 

@@ -31,6 +31,18 @@ pub struct SavedDraft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub params: BTreeMap<i32, f32>,
+    /// The Advanced Deformation values of the draft, when it has some: a
+    /// draft made instead of paying for the deformer keeps them, to buy
+    /// later (local only, like the rest of the draft).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced: Option<AdvancedDraft>,
+}
+
+/// The Advanced Deformation part of a draft: its values and its On / Off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdvancedDraft {
+    pub values: super::deform::Values,
+    pub enabled: bool,
 }
 
 #[derive(Default)]
@@ -86,8 +98,9 @@ impl Drafts {
         }
     }
 
-    /// The edited shape of `draft` as a new draft (newest first).
-    pub fn save(&mut self, draft: &Draft, saved: i64) -> &SavedDraft {
+    /// The edited shape of `draft` as a new draft (newest first), with its
+    /// Advanced Deformation values when there are some.
+    pub fn save(&mut self, draft: &Draft, advanced: Option<AdvancedDraft>, saved: i64) -> &SavedDraft {
         let entry = SavedDraft {
             name: draft_name(&draft.item.name, saved),
             item: draft.item.id,
@@ -95,6 +108,7 @@ impl Drafts {
             saved,
             label: None,
             params: draft.edited.params.clone(),
+            advanced,
         };
         self.list.insert(0, entry);
         self.list.truncate(MAX_DRAFTS);
@@ -184,7 +198,7 @@ mod tests {
         let height = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 33).expect("height");
         let draft = state.draft.as_mut().expect("draft");
         draft.set(height, 1.5);
-        let name = drafts.save(draft, 1_800_000_000).name.clone();
+        let name = drafts.save(draft, None, 1_800_000_000).name.clone();
         assert!(name.starts_with(&draft.item.name) && name.contains(" · "));
         assert_eq!(drafts.latest_for(draft.item.id), Some(0));
         // back to the saved shape, then the draft again
@@ -218,10 +232,53 @@ mod tests {
         // at most MAX_DRAFTS, newest first
         let mut memory = Drafts::open(None);
         for k in 0..(MAX_DRAFTS + 5) {
-            memory.save(draft, k as i64);
+            memory.save(draft, None, k as i64);
         }
         assert_eq!(memory.list.len(), MAX_DRAFTS);
         assert_eq!(memory.list[0].saved, (MAX_DRAFTS + 4) as i64);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The fee declined with "Save as a draft": the Advanced values travel
+    /// with the draft and come back, as one undo step; a draft without any
+    /// sets them back to neutral, as it was saved; an older file without
+    /// them still loads.
+    #[test]
+    fn a_draft_keeps_the_advanced_values_to_buy_later() {
+        use crate::shape_editor::deform::session::Session;
+        let (_, mut state) = crate::shape_editor::tests::fixture();
+        let draft = state.draft.as_mut().expect("draft");
+        let mut session = Session::default();
+        assert!(session.draft_part().is_none(), "locked: nothing to keep");
+        session.store.unlocked = true;
+        assert!(session.draft_part().is_none(), "neutral: nothing to keep");
+        session.values.set("arm_length", 0, 40.0, true);
+        session.enabled = false;
+        let part = session.draft_part().expect("values set");
+        assert!(!part.enabled && part.values.value("arm_length", 0) == 40.0);
+        let mut memory = Drafts::open(None);
+        memory.save(draft, Some(part), 1);
+        let json = serde_json::to_string(&memory.list).expect("json");
+        let back: Vec<SavedDraft> = serde_json::from_str(&json).expect("read back");
+        assert_eq!(back, memory.list);
+        // another session: the draft brings the values and Off back
+        let mut other = Session::default();
+        other.enabled = true;
+        let step = crate::shape_editor::studio::next_step();
+        assert!(other.load_draft(step, back[0].advanced.as_ref()));
+        assert_eq!(other.values.value("arm_length", 0), 40.0);
+        assert!(!other.enabled);
+        assert!(other.undo(), "loading is one undo step");
+        assert!(other.values.is_neutral());
+        // a draft without Advanced values: neutral, as it was saved
+        other.values.set("leg_length", 0, 10.0, true);
+        assert!(other.load_draft(step + 1, None));
+        assert!(other.values.is_neutral());
+        assert!(!other.load_draft(step + 2, None), "already neutral");
+        // an older file (no "advanced") still loads
+        let old: Vec<SavedDraft> =
+            serde_json::from_str(r#"[{"name":"a · b","item":"00000000-0000-0000-0000-000000000000","shape":"a","saved":1,"params":{}}]"#)
+                .expect("old file");
+        assert!(old[0].advanced.is_none());
     }
 }
