@@ -1700,6 +1700,11 @@ impl ToolbarUi {
                 }
                 let mut changed = false;
                 for command in commands {
+                    // Its own menu removes the Interfaces button. Removing
+                    // the surrounding block preserves that drawer.
+                    if command == drawers::INTERFACES {
+                        continue;
+                    }
                     self.pending = Some(Edit::Remove(command.clone()));
                     changed |= self.commit_impl(layout, settings, provisional);
                 }
