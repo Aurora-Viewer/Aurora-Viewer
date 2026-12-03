@@ -198,26 +198,32 @@ pub(super) fn title_row(
     .sum();
     let glyph_w = if glyph.is_some() { 24.0 + spacing } else { 0.0 };
     let one_row = glyph_w + name_w + spacing + buttons_w <= ui.available_width();
-    ui.horizontal(|ui| {
-        if let Some(icon) = glyph {
-            widgets::glyph(ui, icon, p.muted, 24.0);
-        }
-        if one_row {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                buttons(ui, &mut clicked);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
+    // One scope for one row or two, so that the ids of the widgets after it
+    // (the footer's Save) do not depend on the name's width: a press on Save
+    // that closes the name field, whose name then wraps the row, would
+    // otherwise be released on another id and lose its click.
+    ui.scope(|ui| {
+        ui.horizontal(|ui| {
+            if let Some(icon) = glyph {
+                widgets::glyph(ui, icon, p.muted, 24.0);
+            }
+            if one_row {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    buttons(ui, &mut clicked);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
+                });
+            } else {
+                name(ui);
+            }
+        });
+        if !one_row {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    buttons(ui, &mut clicked);
+                });
             });
-        } else {
-            name(ui);
         }
     });
-    if !one_row {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                buttons(ui, &mut clicked);
-            });
-        });
-    }
     clicked
 }
 
