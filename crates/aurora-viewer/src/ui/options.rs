@@ -788,6 +788,13 @@ impl OptionsUi {
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
     }
 
+    /// Opens Preferences › Layout on the windows' title bars (a title bar's
+    /// right-click menu, `title_buttons`).
+    pub fn open_title_bars(&mut self) {
+        self.open(Page::Layout, 0);
+        self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);

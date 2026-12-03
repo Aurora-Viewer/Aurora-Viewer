@@ -12029,16 +12029,19 @@ impl App {
         // and drawn from this frame on, and the Preferences section asked
         let edits = ui::widgets::title_buttons::take_edits();
         if !edits.is_empty() {
+            // (over a demo's AURORA_TITLE_BUTTONS too, which stays for the
+            // run: the click shows at once)
+            let mut drawn = ui::widgets::title_buttons::current();
             for edit in edits {
-                self.settings.title_buttons.apply(edit);
+                self.settings.title_buttons.apply(edit.clone());
+                drawn.apply(edit);
             }
             self.settings.save();
-            ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
+            ui::widgets::title_buttons::publish(&drawn);
         }
         if ui::widgets::title_buttons::take_preferences_asked() {
-            self.panels.settings = true;
-            self.options_ui.page = ui::options::Page::Layout;
-            self.options_ui.tab = 0;
+            ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+            self.options_ui.open_title_bars();
         }
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;

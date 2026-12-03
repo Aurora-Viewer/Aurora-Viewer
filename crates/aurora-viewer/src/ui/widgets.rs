@@ -1574,7 +1574,9 @@ impl<'a> Floater<'a> {
             }
             let goes_outside = self.goes_outside();
             // (its buttons for Preferences' list of windows)
-            title_buttons::saw(self.id, &self.title, || self.menu_window(minimized, compact, false).buttons());
+            title_buttons::saw(self.id, &self.title, self.actions.iter().map(|a| a.0), || {
+                self.menu_window(minimized, compact, false).buttons()
+            });
             let mut header_content = |ui: &mut egui::Ui| {
                 if framed_header.is_some() {
                     ui.spacing_mut().interact_size.y = 20.0;
@@ -2076,6 +2078,11 @@ impl<'a> Floater<'a> {
         let mut reset_one = false;
         // the click area of the right-click menu (`title_buttons::menu`)
         let mut title_bg: Option<egui::Response> = None;
+        let mut outside_pick: Option<title_buttons::Pick> = None;
+        // (its buttons for Preferences' list of windows)
+        title_buttons::saw(self.id, &self.title, self.actions.iter().map(|a| a.0), || {
+            self.menu_window(false, compact.is_some(), true).buttons()
+        });
         // a document's name, renamed by a double click on it as in the
         // title inside: the title of this window is the system's
         let title_field_id = window_id.with("title_rename_field");
@@ -2286,6 +2293,13 @@ impl<'a> Floater<'a> {
                         divider(ui, p);
                         ui.add_space(UNDER_DIVIDER);
                     }
+                    // in this window's own pass: its pointer, and the menu
+                    // drawn in it rather than in the viewer's window
+                    if let Some(bg) = &title_bg {
+                        crate::ui::menu::context_menu(bg, p, |ui| {
+                            outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
+                        });
+                    }
                     if let Some(ratio) = ratio {
                         // the system sizes the window as the user likes,
                         // to the whole screen too, and no system holds a
@@ -2321,12 +2335,8 @@ impl<'a> Floater<'a> {
                 })
                 .inner
         });
-        if let Some(bg) = &title_bg {
-            let mut pick = None;
-            crate::ui::menu::context_menu(bg, p, |ui| {
-                pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
-            });
-            match pick {
+        {
+            match outside_pick {
                 Some(title_buttons::Pick::Collapse) => toggle_compact = true,
                 Some(title_buttons::Pick::Inside) => back = true,
                 Some(title_buttons::Pick::Action(i)) => {

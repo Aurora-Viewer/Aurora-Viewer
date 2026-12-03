@@ -117,8 +117,8 @@ impl TitleButtons {
     }
 
     /// Applies one change (`Edit`), keeping the layers as small as the
-    /// choices: a window's choice equal to every window's is dropped, and
-    /// so is an every-window choice back to shown.
+    /// choices: a window's change back to every window's choice drops its
+    /// own, and an every-window choice back to shown is dropped.
     pub fn apply(&mut self, edit: Edit) {
         match edit {
             Edit::Window { kind, key, shown } => {
@@ -129,21 +129,22 @@ impl TitleButtons {
                 }
             }
             Edit::All { key, shown } => {
+                // the kinds' own choices stay: hiding a button everywhere
+                // then showing it again gives back a window that hid it
                 if shown {
                     self.all.remove(&key);
                 } else {
-                    self.all.insert(key.clone(), false);
-                }
-                // a window that chose what every window now does needs no
-                // choice of its own
-                let kinds: Vec<String> = self.windows.keys().cloned().collect();
-                for kind in kinds {
-                    if self.window_choice(&kind, &key) == Some(shown) {
-                        self.forget(&kind, &key);
-                    }
+                    self.all.insert(key, false);
                 }
             }
-            Edit::SameEverywhere { kind, keys } => {
+            Edit::SameEverywhere { kind, mut keys } => {
+                // its choices for buttons it does not show now too (the
+                // inventory's "widen" while it is wide)
+                for key in self.windows.get(&kind).into_iter().flat_map(|w| w.keys()) {
+                    if !keys.contains(key) {
+                        keys.push(key.clone());
+                    }
+                }
                 for key in keys {
                     let shown = self.window_choice(&kind, &key).unwrap_or_else(|| self.shown_all(&key));
                     self.apply(Edit::All { key, shown });
@@ -195,6 +196,7 @@ pub fn window_kind(id: &str) -> &str {
         // a whole uuid, after a separator
         if let Some(cut) = end.checked_sub(36)
             && cut > 0
+            && head.is_char_boundary(cut)
             && head[..cut].ends_with(SEPARATORS)
             && uuid::Uuid::try_parse(&head[cut..]).is_ok()
         {
@@ -303,24 +305,46 @@ pub fn take_edits() -> Vec<Edit> {
     EDITS.with(|e| std::mem::take(&mut *e.borrow_mut()))
 }
 
-/// Notes a window drawn this frame, for the Preferences list: its
-/// buttons are listed (`buttons`) only when its kind is new this run or its
-/// title changed, not at every frame.
-pub fn saw(id: &str, title: &str, buttons: impl FnOnce() -> Vec<(String, String, String)>) {
+/// Notes a window drawn this frame, for the Preferences list. Its buttons
+/// (`buttons`) are listed only when its kind is new this run, its title
+/// changed (one window of its kind only: two profiles keep the first) or
+/// one of its own `keys` is new, and added to those seen before: a button
+/// shown in one state of the window (the inventory's "widen" while
+/// compact) stays listed in the other.
+pub fn saw<'k>(id: &str, title: &str, keys: impl Iterator<Item = &'k str>, buttons: impl FnOnce() -> Vec<(String, String, String)>) {
     let kind = window_kind(id);
     let Ok(mut seen) = SEEN.lock() else { return };
-    if seen.get(kind).is_some_and(|s| s.title == title) {
+    let mut keys = keys;
+    if let Some(s) = seen.get(kind)
+        && (s.many || s.title == title)
+        && keys.all(|key| s.buttons.iter().any(|(k, _, _)| k == key))
+    {
         return;
     }
-    let many = kind != id;
-    seen.insert(
-        kind.to_owned(),
-        Seen {
-            title: title.to_owned(),
-            many,
-            buttons: buttons(),
-        },
-    );
+    let many = names_one_of_many(&id[kind.len()..]);
+    let entry = seen.entry(kind.to_owned()).or_insert_with(|| Seen {
+        title: String::new(),
+        many,
+        buttons: Vec::new(),
+    });
+    if !entry.many || entry.title.is_empty() {
+        title.clone_into(&mut entry.title);
+    }
+    for button in buttons() {
+        match entry.buttons.iter_mut().find(|(k, _, _)| *k == button.0) {
+            Some(known) => *known = button,
+            None => entry.buttons.push(button),
+        }
+    }
+}
+
+/// The end `window_kind` took off an id names one of many windows: a uuid
+/// or a number, not a version (`asset_imports_v7`).
+fn names_one_of_many(tail: &str) -> bool {
+    tail.len() >= 36
+        || tail
+            .split(['_', '-', ':', '/'])
+            .any(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The kinds of window seen this run.
@@ -545,6 +569,39 @@ mod tests {
     }
 
     #[test]
+    fn a_kind_keeps_every_button_it_showed_and_its_first_title() {
+        let b = |key: &str| (key.to_owned(), "icon".to_owned(), key.to_uppercase());
+        saw("saw_fixture", "Fixture", ["compact"].into_iter(), || vec![b("compact"), b(RESET)]);
+        // the wide layout: another button, the same title
+        saw("saw_fixture", "Fixture", ["widen"].into_iter(), || vec![b("widen"), b(RESET)]);
+        let s = &seen()["saw_fixture"];
+        assert_eq!(
+            s.buttons.iter().map(|(k, _, _)| k.as_str()).collect::<Vec<_>>(),
+            ["compact", RESET, "widen"]
+        );
+        assert!(!s.many);
+        // two windows of one kind: the first title stays, nothing rebuilt
+        saw(
+            "saw_profile_00000000-0000-0000-0000-000000000001",
+            "Bob",
+            std::iter::empty(),
+            || vec![b(RESET)],
+        );
+        saw(
+            "saw_profile_00000000-0000-0000-0000-000000000002",
+            "Ann",
+            std::iter::empty(),
+            || panic!("listed again"),
+        );
+        let s = &seen()["saw_profile"];
+        assert!(s.many);
+        assert_eq!(s.title, "Bob");
+        // a version is not one of many
+        saw("saw_imports_v7", "Imports", std::iter::empty(), || vec![b(RESET)]);
+        assert!(!seen()["saw_imports"].many);
+    }
+
+    #[test]
     fn nothing_chosen_shows_every_button() {
         let c = TitleButtons::default();
         for k in KNOWN {
@@ -571,11 +628,15 @@ mod tests {
         c.apply(win("inventory", RESET, true));
         assert_eq!(c, TitleButtons::default(), "shown as everywhere: no choice kept");
         c.apply(win("inventory", RESET, false));
-        c.apply(win("perf", RESET, false));
         c.apply(all(RESET, false));
-        assert!(c.windows.is_empty(), "the windows now do what every window does");
         c.apply(all(RESET, true));
-        assert_eq!(c, TitleButtons::default(), "shown everywhere again: nothing kept");
+        assert!(
+            !c.shown("inventory", RESET),
+            "hidden everywhere then shown again: the inventory's own choice stays"
+        );
+        assert!(c.shown("perf", RESET));
+        c.apply(win("inventory", RESET, true));
+        assert_eq!(c, TitleButtons::default(), "back to every window's: nothing kept");
     }
 
     #[test]
@@ -583,6 +644,8 @@ mod tests {
         let mut c = TitleButtons::default();
         c.apply(all(HELP, false));
         c.apply(win("inventory", "compact", false));
+        // a choice for a button the inventory does not show now
+        c.apply(win("inventory", "widen", false));
         c.apply(win("perf", HELP, true));
         // (perf's "shown" stays a choice of its own)
         assert_eq!(c.window_choice("perf", HELP), Some(true));
@@ -591,6 +654,10 @@ mod tests {
             keys: vec![HELP.into(), "compact".into(), RESET.into()],
         });
         assert!(!c.shown("destinations", "compact"), "inventory's choice is everyone's");
+        assert!(
+            !c.shown("destinations", "widen"),
+            "its choices for buttons it does not show now too"
+        );
         assert!(c.shown("destinations", RESET));
         assert!(c.window_choice("inventory", HELP).is_none());
         c.apply(Edit::ForgetWindow { kind: "perf".into() });

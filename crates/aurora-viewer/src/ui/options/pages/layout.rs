@@ -376,11 +376,19 @@ fn title_bars(cx: &mut Cx) {
                 .or_else(|| buttons.iter().find(|(k, _)| k == key).map(|(_, l)| l.clone()))
                 .unwrap_or_else(|| key.to_owned())
         };
-        for kind in kinds {
-            let name = match seen.get(&kind) {
-                Some(s) if s.many => tr!("ui-options-title-bars-windows-like", title = s.title.clone()).to_string(),
-                Some(s) => s.title.clone(),
-                None => kind.clone(),
+        let name_of = |kind: &str| match seen.get(kind) {
+            Some(s) if s.many => tr!("ui-options-title-bars-windows-like", title = s.title.clone()).to_string(),
+            Some(s) => s.title.clone(),
+            None => kind.to_owned(),
+        };
+        let names: Vec<String> = kinds.iter().map(|k| name_of(k)).collect();
+        for (kind, name) in kinds.into_iter().zip(names.iter()) {
+            // two kinds of one title (the poser's full and compact
+            // windows): told apart by their kind, each row its own
+            let name = if names.iter().filter(|n| *n == name).count() > 1 {
+                format!("{name} ({kind})")
+            } else {
+                name.clone()
             };
             let choices = cx.s.title_buttons.windows.get(&kind).cloned().unwrap_or_default();
             let list = |shown: bool| {
@@ -427,7 +435,8 @@ fn title_bars(cx: &mut Cx) {
         cx.row(
             tr!("ui-options-title-bars-reset"),
             tr!("ui-options-title-bars-reset-hint"),
-            &field!(title_buttons),
+            // (the rows above count the choices as modified, and reset them)
+            &Nothing,
             |ui, s| {
                 use crate::ui::widgets::{ActionKind, action_button};
                 let all_shown = s.title_buttons == tb::TitleButtons::default();
