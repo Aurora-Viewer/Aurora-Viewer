@@ -1,9 +1,11 @@
 //! Offline layered-alpha benchmark for issues #1696 and #3442.
 //! AURORA_DEMO_ALPHA_MASK_AB=planes|cross|spheres|none:<layers>:blend|mask[:touch],
-//! or marsh:<tufts>[:mask|blend] (cut-out grass in and by the water).
+//! marsh:<tufts>[:mask|blend] (cut-out grass in and by the water), or
+//! shells:<layers>[:white] (faint spheres one inside the other, #5563).
 use super::{HANDLE, height, prim, shape};
 use aurora_net::NetEvent;
 use aurora_prim::params::*;
+use aurora_prim::te::BLANK_TEXTURE;
 use aurora_prim::{ExtraParams, TextureEntry};
 use glam::{Quat, Vec3};
 use std::sync::Arc;
@@ -24,6 +26,9 @@ pub fn events() -> Vec<NetEvent> {
     let layers = parts.get(1).and_then(|n| n.parse::<u32>().ok()).unwrap_or(64).clamp(1, 512);
     if parts.first() == Some(&"marsh") {
         return marsh(&spec, layers, parts.get(2) != Some(&"blend"));
+    }
+    if parts.first() == Some(&"shells") {
+        return shells(&spec, layers, parts.get(2) == Some(&"white"));
     }
     let texture = if parts.get(2) == Some(&"mask") { TEX_MASK } else { TEX_BLEND };
     let curved = parts.first() == Some(&"spheres");
@@ -66,6 +71,47 @@ pub fn events() -> Vec<NetEvent> {
         objects.push(o);
     }
     log::info!("alpha mask AB: scene={spec} layers={layers} touch={touch}");
+    vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+/// `shells:<layers>[:white]`: `layers` spheres one inside the other, 3 to 5 m
+/// in radius, 9 m ahead of the start view (or of AURORA_DEMO_POS="x,y": the
+/// plaza's own objects stand ahead of the default start) and 5.5 m above
+/// its ground.
+/// Each is a plain veil, 5 % opaque, black or white: the stack of #5563,
+/// hardly visible, where each layer of each pixel is lit (black, the
+/// lighting has nothing to add: common.wgsl `light_skip`).
+fn shells(spec: &str, layers: u32, white: bool) -> Vec<NetEvent> {
+    let eye = std::env::var("AURORA_DEMO_POS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).collect::<Vec<_>>())
+        .filter(|p| p.len() >= 2)
+        .map_or(Vec3::new(132.0, 126.0, 0.0), |p| Vec3::new(p[0], p[1], 0.0));
+    let ahead = eye + Vec3::new(0.8, 0.4, 0.0).normalize() * 9.0;
+    let centre = Vec3::new(ahead.x, ahead.y, height(eye.x, eye.y) + 5.5);
+    let grey = if white { 1.0 } else { 0.0 };
+    let mut te = TextureEntry::default();
+    for f in &mut te.faces {
+        f.texture = BLANK_TEXTURE;
+        f.color = [grey, grey, grey, 0.05];
+    }
+    let te = Arc::new(te);
+    let objects: Vec<_> = (0..layers)
+        .map(|k| {
+            let radius = 3.0 + 2.0 * k as f32 / (layers.max(2) - 1) as f32;
+            prim(
+                96_000 + k,
+                centre,
+                Quat::IDENTITY,
+                Vec3::splat(radius * 2.0),
+                shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0),
+                te.clone(),
+                ExtraParams::default(),
+                "",
+            )
+        })
+        .collect();
+    log::info!("alpha mask AB: scene={spec} shells={layers} white={white}");
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 

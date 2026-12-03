@@ -2029,7 +2029,6 @@ keybinds-numpad-2 = + (teclado numérico)
 keybinds-numpad-3 = - (teclado numérico)
 ui-land-dialogs-select = - Seleccionar -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit requiere un valor entre 1 y 500
-cli-login-requires-three-values = --login requiere un nombre, un apellido y una contraseña
 cli-unknown-grid = Red desconocida para --grid: { $grid } (agni, aditi, un nombre de red guardado o una URI de inicio de sesión)
 keybinds-numpad-4 = . (teclado numérico)
 keybinds-numpad-5 = / (teclado numérico)
@@ -6994,7 +6993,6 @@ ui-options-mouse = Ratón
 keybinds-mouse-back = Botón atrás del ratón
 keybinds-mouse-forward = Botón adelante del ratón
 keybinds-mouse = { "Ratón " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Debajo del nombre en las etiquetas y al lado del nombre en el chat.
 ui-options-below-the-name-from-green-to-red-based-on = Debajo del nombre, de verde a rojo según el límite de complejidad (como en el Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Debajo del nombre, de verde a rojo según el límite de complejidad (como en el Legacy Viewer); gris para usted mismo
 common-subdivide = Subdividir
@@ -9357,7 +9355,6 @@ hud-move-locked = Bloquear el movimiento rápido
 hud-local-scale-reset = Restablecer al 100 %
 hud-local-scale-forget = Olvidar el tamaño guardado
 hud-local-scale-help = Mantenga pulsada la tecla de HUD: arrastre con el botón izquierdo para mover, use la rueda para cambiar el tamaño, Mayús para pasos más finos. El tamaño se guarda en este equipo por nombre y creador, para esta cuenta. Al editar un HUD, la rueda sin esta tecla hace zoom en la vista de todos los HUD.
-cli-help = { "Aurora Viewer\u000A\u000AUso: aurora-viewer [--title <texto>] [--fps-limit <fps>] [--vr] [--language <código>] [--grid <nombre>]\u000A                    [--login <nombre> <apellido> <contraseña>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <texto>   Da nombre a esta ventana (\"Aurora Viewer <versión> - <texto>\") y a su archivo\u000A                    de registro (aurora-<texto>.log, aurora-demo-<texto>.log en modo demo)\u000A  --fps-limit <fps>  Limita este proceso a 1..500 FPS sin guardar las preferencias\u000A  --language <código>  Cambia el idioma de la interfaz de este proceso (" }{ $languages }{ ")\u000A  --grid <nombre>   Inicia en agni, aditi, el nombre de una red guardada o una URI de inicio de sesión (también --loginuri <uri>)\u000A  --login <nombre> <apellido> <contraseña>  Inicia sesión de inmediato con esta cuenta\u000A  <slurl>, --url <slurl>  Inicia en este lugar; no se lee nada después. Si ya hay un\u000A                        visor abierto, lo recibe él\u000A  --vr             Entra en realidad virtual cuando se muestra el mundo (visor de RV conectado)\u000A  -V, --version   Muestra la versión compilada del visor sin iniciarlo\u000A  --uninstall      Elimina lo que Aurora registró fuera de sus carpetas (gestor de enlaces,\u000A                   almacén de credenciales, complemento de Blender), lo muestra junto con las carpetas que quedan y sale\u000A  -h, --help       Muestra esta ayuda\u000A\u000ALos interruptores de prueba son variables de entorno (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Aconsulte README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Multimedia de Aurora</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='¡Pulsado!'\" style='font-size:48px;padding:10px 40px'>Pulsar</button><br><input placeholder='Escriba aquí' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Cine de la plaza</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cine</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcela de al lado</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Al lado</h1></body></html>" }
