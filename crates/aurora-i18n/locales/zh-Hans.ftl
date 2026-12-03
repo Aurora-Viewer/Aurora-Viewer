@@ -14463,7 +14463,6 @@ wearable-not-worn = 请先穿戴此项目再编辑。
 wearable-changed = 此外观项目已更改或不再穿戴。请重新打开以编辑。
 wearable-error = 无法读取或保存此外观资源。
 wearable-readonly = 此项目无法修改。
-wearable-texture-inventory = 从库存中选择一张纹理。
 wearable-local-preview = 保存时将保留本地纹理的引用，而不会上传图像。
 wearable-loading = 正在加载装扮物件…
 wearable-saving = 正在保存…

@@ -14513,7 +14513,6 @@ wearable-not-worn = Düzenlemeden önce bu öğeyi giyin.
 wearable-changed = Bu görünüm öğesi değiştirildi veya artık kullanılmıyor. Düzenlemek için tekrar açın.
 wearable-error = Bu görünüm varlığı okunamadı veya kaydedilemedi.
 wearable-readonly = Bu öğe değiştirilemez.
-wearable-texture-inventory = Envanterinizden bir doku seçin.
 wearable-local-preview = Kaydetmek, resimleri karşıya yüklemeden yerel doku referanslarını korur.
 wearable-loading = Görünüm öğesi yükleniyor…
 wearable-saving = Kaydediliyor…

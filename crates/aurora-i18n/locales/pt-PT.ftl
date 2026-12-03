@@ -14556,7 +14556,6 @@ wearable-not-worn = Vista este item antes de o editar.
 wearable-changed = Este item de aparência mudou ou já não está vestido. Abra-o novamente para o editar.
 wearable-error = Não foi possível ler nem guardar este recurso de aparência.
 wearable-readonly = Este item não pode ser modificado.
-wearable-texture-inventory = Escolha uma textura do seu inventário.
 wearable-local-preview = Guardar mantém as referências às texturas locais sem enviar as imagens.
 wearable-loading = A carregar o item de aparência…
 wearable-saving = A guardar…
