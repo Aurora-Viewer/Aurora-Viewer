@@ -244,6 +244,7 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+#[path = "vulpex/map_export.rs"]
 mod map_export;
 mod texture_picker;
 mod typing_pointer;

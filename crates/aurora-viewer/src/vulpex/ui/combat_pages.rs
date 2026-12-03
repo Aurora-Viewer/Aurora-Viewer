@@ -1,10 +1,10 @@
 //! The seven tabs of the Combat window, each a dashboard of cards
 //! (`combat_cards`). They edit the settings directly: Combat's settings
 //! live in this window and nowhere else.
-use super::combat_cards::{
+use crate::ui::combat_cards::{
     Card, asset_row, color_row, columns, field_row, gap, muted, notice_action, percent_row, section, slider_row, switch_row, under,
 };
-use super::options::{OptionsResult, OptionsUi};
+use crate::ui::options::{OptionsResult, OptionsUi};
 use crate::combat::undo::{self, Undo};
 use crate::{combat::tactical::Settings as Tactical, settings::Settings, theme::Palette};
 use aurora_i18n::tr;
@@ -39,11 +39,11 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut Op
             5 => pings(ui, p, s, st, &d, r),
             6 => {
                 let available = s.combat.enabled && s.maps.tactical.tools_enabled;
-                super::combat_sharing::show(ui, p, &mut s.maps.tactical, &st.tactical_context, available, &mut st.combat_goto)
+                crate::ui::combat_sharing::show(ui, p, &mut s.maps.tactical, &st.tactical_context, available, &mut st.combat_goto)
             }
             _ => {
                 let available = s.combat.enabled && s.maps.tactical.tools_enabled;
-                super::combat_allies::show(ui, p, &mut s.maps.tactical, &st.tactical_context, available, &mut st.combat_allies)
+                crate::ui::combat_allies::show(ui, p, &mut s.maps.tactical, &st.tactical_context, available, &mut st.combat_allies)
             }
         };
     });
@@ -272,7 +272,7 @@ fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, r: &
                         let mut style = usize::from(c.feed_style.min(crate::combat::feed::STYLE_CARDS));
                         let styles = [(tr!("combat-feed-style-compact"), false), (tr!("combat-feed-style-cards"), false)];
                         let mut any = field_row(ui, tr!("combat-feed-style"), "", |ui| {
-                            super::widgets::segmented(ui, p, &mut style, &styles)
+                            crate::ui::widgets::segmented(ui, p, &mut style, &styles)
                         });
                         c.feed_style = style as u8;
                         any |= slider_row(ui, tr!("combat-size"), "", &mut c.feed_size, 9.0..=32.0, "");
@@ -287,7 +287,7 @@ fn feedback(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, r: &
                             (tr!("combat-feed-filter-allies"), false),
                         ];
                         any |= field_row(ui, tr!("combat-feed-filter"), tr!("combat-feed-filter-help"), |ui| {
-                            super::widgets::segmented(ui, p, &mut filter, &filters)
+                            crate::ui::widgets::segmented(ui, p, &mut filter, &filters)
                         });
                         c.feed_filter = filter as u8;
                         any |= switch_row(ui, p, &mut c.feed_always_mine, tr!("combat-feed-always-mine"), "");
@@ -336,7 +336,7 @@ fn awards(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut OptionsUi, 
         changed = true;
     }
     gap(ui);
-    changed |= super::combat_rewards::show(ui, *p, &mut s.combat, st, r);
+    changed |= crate::ui::combat_rewards::show(ui, *p, &mut s.combat, st, r);
     gap(ui);
     let c = &mut s.combat;
     let banner = (c.chips, c.banner_scale, c.banner_seconds, c.banner_top, c.banner_calm);

@@ -161,7 +161,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: Firestorm's colors of the mini-map (objects, avatars, tracking) and its marks over the map",
     ),
     (
-        "ui/combat_annotate.rs",
+        "vulpex/ui/combat_annotate.rs",
         COLOR,
         "content: the markers of a map in their own colours, with a halo and a contrast ink that read over any map",
     ),
@@ -199,7 +199,7 @@ const MARKER: &str = "// theme-guard:";
 const ROOTS: &[&str] = &[
     "ui",
     "build/ui",
-    "combat",
+    "vulpex",
     "crash/window.rs",
     "splash/window.rs",
     "imports/ui",

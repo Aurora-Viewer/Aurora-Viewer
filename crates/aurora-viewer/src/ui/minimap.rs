@@ -2707,6 +2707,7 @@ mod dot_tests {
 }
 
 #[cfg(test)]
+#[path = "../vulpex/minimap_tests.rs"]
 mod combat_tests;
 
 #[cfg(test)]

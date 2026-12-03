@@ -1,7 +1,7 @@
 //! The Sharing tab of the Combat window: who receives your pings and marker
 //! sets, whom you accept them from, what is on its way and what arrived.
 //! The rules themselves live in `app/bridge.rs`; this page only shows them.
-use super::combat_cards::{badge, muted, pill};
+use crate::ui::combat_cards::{badge, muted, pill};
 use crate::{
     combat::tactical::{Context, Settings},
     theme::Palette,
@@ -206,7 +206,7 @@ fn who_card(ui: &mut egui::Ui, p: &Palette, context: &Context, goto: &mut Option
         )
         .clicked()
         {
-            *goto = Some(super::combat_window::ALLIES_TAB);
+            *goto = Some(crate::ui::combat_window::ALLIES_TAB);
         }
     });
 }

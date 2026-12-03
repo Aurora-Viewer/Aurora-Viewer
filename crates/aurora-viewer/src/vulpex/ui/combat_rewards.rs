@@ -1,6 +1,6 @@
 //! Compact reward studio for Combat: one selected medal, one preview and one
 //! editor. The same presentation metadata drives the in-world medal banner.
-use super::{combat_cards, options, widgets};
+use crate::ui::{combat_cards, options, widgets};
 use crate::{
     combat::awards::{Award, Family},
     theme::Palette,
@@ -260,15 +260,15 @@ pub(crate) fn show(
                     changed |= ui
                         .add(egui::TextEdit::singleline(&mut cfg.announcement_assets[slot]).hint_text(tr!("combat-reward-optional-sound")))
                         .changed();
-                    super::combat_cards::tidy_asset(&mut cfg.announcement_assets[slot]);
-                    super::combat_cards::asset_note(ui, &p, &cfg.announcement_assets[slot]);
+                    crate::ui::combat_cards::tidy_asset(&mut cfg.announcement_assets[slot]);
+                    crate::ui::combat_cards::asset_note(ui, &p, &cfg.announcement_assets[slot]);
                     ui.add_space(8.0);
                     ui.label(RichText::new(tr!("combat-medal-image-uuid")).strong());
                     changed |= ui
                         .add(egui::TextEdit::singleline(&mut cfg.medal_textures[slot]).hint_text(tr!("combat-reward-optional-image")))
                         .changed();
-                    super::combat_cards::tidy_asset(&mut cfg.medal_textures[slot]);
-                    super::combat_cards::asset_note(ui, &p, &cfg.medal_textures[slot]);
+                    crate::ui::combat_cards::tidy_asset(&mut cfg.medal_textures[slot]);
+                    crate::ui::combat_cards::asset_note(ui, &p, &cfg.medal_textures[slot]);
                 });
             });
         });

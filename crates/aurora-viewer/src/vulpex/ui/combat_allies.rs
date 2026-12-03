@@ -3,7 +3,7 @@
 //! see over other residents' heads. Allies receive your pings, may send you
 //! theirs, and the mini-map draws them in their own colour. The rules live in
 //! `combat/allies.rs`; the pings are sent by `app/bridge.rs`.
-use super::{
+use crate::ui::{
     combat_cards::{badge, color_row, muted, switch_row},
     combat_sharing::{tile, title},
 };
@@ -189,7 +189,7 @@ fn confirm_clear(ctx: &egui::Context, p: &Palette, cfg: &mut Settings, context: 
         String::new()
     };
     let title = tr!("allies-clear-confirm-title", count = ticked.len());
-    let answer = super::combat_cards::confirm(ctx, p, "allies-clear", &title, &body, "user-minus", tr!("allies-clear-confirm"));
+    let answer = crate::ui::combat_cards::confirm(ctx, p, "allies-clear", &title, &body, "user-minus", tr!("allies-clear-confirm"));
     let Some(yes) = answer else { return false };
     view.confirm_clear = false;
     if !yes || ticked.is_empty() {

@@ -1,5 +1,5 @@
 //! Dedicated Combat workspace, using Aurora's shared floater and preference rows.
-use super::{options, widgets};
+use crate::ui::{options, widgets};
 use crate::{settings::Settings, theme::Palette};
 use aurora_i18n::tr;
 
@@ -14,21 +14,21 @@ pub(crate) const ALLIES_TAB: usize = 7;
 pub(crate) struct CombatWindow {
     pub tab: usize,
     controls: options::OptionsUi,
-    editor: super::combat_editor::Editor,
+    editor: crate::ui::combat_editor::Editor,
 }
 
 impl CombatWindow {
     pub fn editor_open(&self) -> bool {
         self.editor.open
     }
-    pub fn map_images(&mut self, images: Vec<super::minimap::RegionImage>) {
+    pub fn map_images(&mut self, images: Vec<crate::ui::minimap::RegionImage>) {
         self.editor.images = images;
     }
     pub fn open_editor(&mut self) {
         self.editor.open = true;
     }
     /// A picture of the map the person asked for, once.
-    pub fn take_export(&mut self) -> Option<super::combat_editor::ExportJob> {
+    pub fn take_export(&mut self) -> Option<crate::ui::combat_editor::ExportJob> {
         self.editor.take_export()
     }
     /// A picture is being made: the editor's button waits for it.
@@ -121,7 +121,7 @@ impl CombatWindow {
                         egui::ScrollArea::vertical().id_salt((WINDOW, self.tab)).show(ui, |ui| {
                             // The preference row engine, native cogs included, draws the cards.
                             let mut r = options::OptionsResult::default();
-                            result.changed |= super::combat_pages::show(ui, p, settings, &mut self.controls, &mut r, self.tab);
+                            result.changed |= crate::ui::combat_pages::show(ui, p, settings, &mut self.controls, &mut r, self.tab);
                             result.combat_preview = r.combat_preview;
                             result.combat_test_sound = r.combat_test_sound;
                         });
@@ -133,7 +133,7 @@ impl CombatWindow {
                 let now = std::time::Instant::now();
                 let text = crate::combat::undo::current(&mut settings.maps.tactical, now).map(|u| u.text.clone());
                 if let Some(text) = text
-                    && super::combat_cards::undo_strip(ui, p, ui.max_rect(), &text)
+                    && crate::ui::combat_cards::undo_strip(ui, p, ui.max_rect(), &text)
                     && let Some(step) = settings.maps.tactical.session.undo.take()
                 {
                     result.changed |= step.restore(Some(&mut settings.combat), &mut settings.maps.tactical);

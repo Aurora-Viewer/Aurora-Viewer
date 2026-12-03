@@ -1,7 +1,7 @@
 //! The building blocks of the Combat window's pages: a titled card, a
 //! switch row, a slider row, a pill, two columns that stack when narrow.
 //! Every tab is made of these, so the window reads as one dashboard.
-use super::widgets;
+use crate::ui::widgets;
 use crate::theme::Palette;
 use egui::{Color32, RichText, Vec2, vec2};
 
@@ -59,7 +59,7 @@ impl<'a> Card<'a> {
         widgets::surface(ui, p, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                if let Some(picture) = super::icons::global(self.icon) {
+                if let Some(picture) = crate::ui::icons::global(self.icon) {
                     ui.add(egui::Image::new((picture.id(), Vec2::splat(16.0))).tint(p.muted));
                 }
                 ui.label(RichText::new(self.title).strong().size(14.0).color(p.ink));

@@ -4,7 +4,7 @@
 //! minimap, through the shared history, so undo and redo cover both.
 //!
 //! The colours of the markers and of the map are content, not the theme's.
-use super::{
+use crate::ui::{
     combat_annotate::{self as annotate, Handle, Look, Project},
     combat_cards as cards,
     minimap::RegionImage,
@@ -519,7 +519,7 @@ impl Editor {
                 .filter(|u| !u.needs_combat())
                 .map(|u| u.text.clone());
             if let Some(text) = text
-                && super::combat_cards::undo_strip(ui, p, ui.max_rect(), &text)
+                && crate::ui::combat_cards::undo_strip(ui, p, ui.max_rect(), &text)
                 && let Some(step) = cfg.session.undo.take()
             {
                 step.restore(None, cfg);
@@ -1138,7 +1138,7 @@ impl Editor {
         self.paint_selection(&clip, p, cfg, &map);
         self.paint_drafts(&clip, p, cfg, &map, pointer, z, &snap);
         // the agent
-        let me = super::minimap::to_global(world, world.agent.position);
+        let me = crate::ui::minimap::to_global(world, world.agent.position);
         let at = map.at(me.0, me.1);
         if canvas.contains(at) {
             clip.circle_stroke(at, 6.0, Stroke::new(2.0, p.teal));
@@ -2136,7 +2136,7 @@ impl Editor {
         ui_in
             .painter()
             .rect_filled(chip, ui_in.visuals().window_corner_radius, crate::combat::tactical::color(m.color));
-        if let Some(icon) = super::icons::global(shape_icon(m.shape())) {
+        if let Some(icon) = crate::ui::icons::global(shape_icon(m.shape())) {
             ui_in.add(egui::Image::new((icon.id(), Vec2::splat(14.0))).tint(p.muted));
         }
         if self.renaming == Some(id) {

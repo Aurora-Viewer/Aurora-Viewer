@@ -40,14 +40,10 @@ pub mod bidi;
 pub mod blacklist;
 pub mod board;
 pub mod bumps;
-pub(crate) mod combat_allies;
-pub(crate) mod combat_annotate;
-pub(crate) mod combat_cards;
-pub(crate) mod combat_editor;
-pub(crate) mod combat_pages;
-pub(crate) mod combat_rewards;
-pub(crate) mod combat_sharing;
-pub(crate) mod combat_window;
+pub(crate) use crate::vulpex::ui::{
+    combat_allies, combat_annotate, combat_cards, combat_editor, combat_pages, combat_rewards, combat_sharing,
+    combat_window,
+};
 pub mod sound_explorer;
 pub mod voice_controls;
 // Bug report form (disabled, see main.rs):
