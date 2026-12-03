@@ -2451,6 +2451,40 @@ fn gi_grid_step(step: u32) -> u32 {
     step.clamp(2, 4)
 }
 
+/// The world's pixels up to which a quality's grid traces as it says:
+/// 1.4 times 2560 x 1440, so that a 3440 x 1440 screen keeps it.
+const GI_GRID_PIXELS: u64 = 2560 * 1440 * 14 / 10;
+
+/// The grid of the indirect light for a world of `width` x `height`: the
+/// quality's (`gi_grid_step`) up to [`GI_GRID_PIXELS`], coarser past it,
+/// so that a larger world traces about as many rays as that one does. The
+/// indirect light is soft and upsampled through the depth: at 3840 x 2054
+/// a grid of 3 gives each ray the screen's share a grid of 2 gives it at
+/// 2560 x 1369, the same picture, where the grid of 2 traced 1.97 million
+/// rays, half of the frame's ray tracing in a forest with a crowd
+/// (24.4 ms of 42.4 on an RTX 5080 Laptop GPU, 2026-12-03).
+fn gi_grid_step_at(step: u32, width: u32, height: u32) -> u32 {
+    let base = gi_grid_step(step);
+    if gi_grid_kept() {
+        return base;
+    }
+    let pixels = width as u64 * height as u64;
+    // the rays the quality's grid traces at GI_GRID_PIXELS
+    let rays = GI_GRID_PIXELS / (base * base) as u64;
+    (base..=4).find(|s| pixels / (s * s) as u64 <= rays).unwrap_or(4)
+}
+
+/// `AURORA_RT_GI_GRID=quality`: the quality's grid at every size, as
+/// before [`gi_grid_step_at`], to compare the two on the grid.
+fn gi_grid_kept() -> bool {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    *KEPT.get_or_init(|| gi_grid_kept_named(std::env::var("AURORA_RT_GI_GRID").ok().as_deref()))
+}
+
+fn gi_grid_kept_named(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("quality"))
+}
+
 /// The neighbours the indirect light's reuse weighs (rt_gi.wgsl
 /// `NEIGHBOURS` at most), for `RtTuning::gi_neighbours`: one at least.
 const GI_NEIGHBOURS: u32 = 2;
@@ -3648,7 +3682,15 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
-        let step = gi_grid_step(gi_step);
+        let step = gi_grid_step_at(gi_step, size.0, size.1);
+        if step != gi_grid_step(gi_step) {
+            log::info!(
+                "ray tracing: indirect light traced on a grid of {step} at {}x{} (the quality asks {})",
+                size.0,
+                size.1,
+                gi_grid_step(gi_step)
+            );
+        }
         let half = (size.0.div_ceil(step), size.1.div_ceil(step));
         let layer = LayerTargets {
             size: half,
@@ -6747,6 +6789,32 @@ mod tests {
         // one ray for each 2x2 to each 4x4
         for (asked, step) in [(0, 2), (1, 2), (2, 2), (3, 3), (4, 4), (9, 4)] {
             assert_eq!(gi_grid_step(asked), step);
+        }
+        // the quality's grid up to 1.4 times 1440p, coarser past it, never
+        // past 4, and never more rays than that size traces
+        assert!(gi_grid_kept_named(Some(" Quality ")));
+        assert!(!gi_grid_kept_named(Some("auto")) && !gi_grid_kept_named(None));
+        for (asked, (w, h), step) in [
+            (2, (1920, 1080), 2),
+            (2, (2560, 1440), 2),
+            (2, (3440, 1440), 2),
+            (2, (3187, 1704), 3),
+            (2, (3840, 2160), 3),
+            (3, (3840, 2160), 4),
+            (4, (3840, 2160), 4),
+            (2, (7680, 4320), 4),
+            (3, (1920, 1080), 3),
+        ] {
+            assert_eq!(gi_grid_step_at(asked, w, h), step, "quality {asked} at {w}x{h}");
+        }
+        for asked in 2..=4u32 {
+            let base = gi_grid_step(asked);
+            for (w, h) in [(2560u32, 1440u32), (3187, 1704), (3840, 2160), (5120, 2880)] {
+                let step = gi_grid_step_at(asked, w, h);
+                if step < 4 {
+                    assert!((w as u64 * h as u64) / (step * step) as u64 <= GI_GRID_PIXELS / (base * base) as u64);
+                }
+            }
         }
         // the traced pixels cover the screen, each the first of its block
         for step in 2..=4u32 {
