@@ -845,6 +845,13 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own: Firestorm draws an object whole or not at all
+        // (scene/edge_fade.rs)
+        cx.experimental().keywords("draw distance dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
+        );
         cx.row(
             tr!("common-particles"),
             tr!("ui-options-maximum-particles-0-disabled"),

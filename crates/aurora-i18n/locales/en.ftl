@@ -16922,6 +16922,8 @@ ui-options-trees = Trees
 ui-options-trees-hint = Detail of Linden trees at a distance (0.5 by default). At 0, trees and grass are not drawn.
 ui-options-smooth-lod = Smooth detail changes
 ui-options-smooth-lod-hint = When an object changes its level of detail, the two levels blend over a quarter of a second instead of swapping at once, and an object at the limit no longer switches back and forth.
+ui-options-object-fade = Fade objects at the draw distance
+ui-options-object-fade-help = Objects that come within the draw distance, or go past it, appear and vanish over a moment instead of all at once. Avatars and what they wear are not faded. Smoothest with TAA or FSR. Differs from Firestorm
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = What a prim made with the Create tool starts as.

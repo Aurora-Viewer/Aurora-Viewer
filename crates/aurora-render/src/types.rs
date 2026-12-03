@@ -3482,6 +3482,7 @@ mod tests {
             planes: [Vec4::ZERO; 6],
             eye: Vec3::ONE,
             draw_distance: 128.0,
+            edge: [0.0; 2],
             shadow_distance: 64.0,
             reflection_distance: 128.0,
             pixel_scale: 900.0,

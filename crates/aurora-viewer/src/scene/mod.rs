@@ -63,6 +63,7 @@ pub(crate) mod default_motions;
 pub mod describe;
 pub mod draw_limits;
 pub mod drawn;
+pub mod edge_fade;
 pub mod face_pattern;
 pub mod fetch_priority;
 pub(crate) mod flexible;
@@ -1358,6 +1359,8 @@ pub struct Scene {
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
     pub draw_distance: f32,
+    /// Objects fade there (edge_fade.rs).
+    pub edge_fade: edge_fade::EdgeFade,
     last_origin: Option<(u32, u32)>,
     blend_tmp: Vec<blend_order::BlendEntry>,
     pub anims: anim::AnimStreamer,
@@ -2173,6 +2176,7 @@ impl Scene {
             lod_factor: 2.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
+            edge_fade: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
             sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
@@ -6702,6 +6706,7 @@ impl Scene {
                 planes: view.planes,
                 eye: view.eye,
                 draw_distance: dd,
+                edge: self.edge_fade.next(dd, Instant::now()),
                 shadow_distance: shadow_dist,
                 reflection_distance: refl_dist,
                 pixel_scale: view.screen_height / view.tan_half_fov.max(1e-6),
@@ -9787,6 +9792,7 @@ mod tests {
             planes: view.planes,
             eye,
             draw_distance: ctx.draw_distance,
+            edge: [0.0; 2],
             shadow_distance: ctx.shadow_distance,
             reflection_distance: ctx.reflection_distance,
             pixel_scale: view.screen_height / view.tan_half_fov,

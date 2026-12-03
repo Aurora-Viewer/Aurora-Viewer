@@ -6063,6 +6063,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_CROWD=<n>[,busy]` or `<n>,<worn>[,<triangles>]` | Sync load test: n avatars; with `busy` what the sync still places itself, with `<worn>` avatars dressed in rigged meshes |
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
+| `AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]` | Rows of objects, and a draw distance that goes out and back every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
 | `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442); `shells:<layers>[:white][:inside]`: faint spheres one inside the other, seen from outside or from within (#5563) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
@@ -6221,6 +6222,14 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_CROWD=52,100`, `AURORA_DEMO_HAIR=3` and `AURORA_SYNC_CHECK=1`,
   the `impostor pictures` line must count no stale picture, centre or anchor
   (`AURORA_IMPOSTOR_POSES`).
+- **`AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]`** (48 and 120 m
+  by default): boxes, cylinders, panes of glass and glowing lamps across the
+  region, and a draw distance that goes from near to far and back, `seconds`
+  each way, so that they keep coming and going where they stand. Without
+  `AURORA_OBJECT_FADE=1` they appear and vanish at once: the before. With it
+  each takes 0.4 s: look for a smooth fade under TAA and FSR and a still
+  stipple under the others, no hole in a solid object that stays, no glow left
+  behind by a lamp, and nothing from beyond the draw distance that flashes up.
 - **Crowded avatar impostor capacity (#1579)**: Use `AURORA_DEMO_CROWD=120`, `AURORA_DEMO_ANIMESH=1` and
   `AURORA_DEMO_IMPOSTOR_FLIP=3`. Keep Fully rendered avatars at 16. Turn the
   camera through the crowd and back: visible avatars must retain a picture, or a
@@ -14860,6 +14869,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
+| `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance, or do not, over Preferences' switch |
 | `AURORA_LIST_INDEX=0` or `check` | Draw lists that walk all the objects as before, or check of their index |
 | `AURORA_TEXTURE_TODO=0` or `check` | Texture streaming that walks every texture as before, or check of its to-do list |
 | `AURORA_CPU_ATTACH=1` | Worn objects and rigged meshes placed by the sync, without the GPU anchors |
@@ -16950,6 +16960,15 @@ What the inventory must show with these scenarios:
   fallback when the GPU does not have `MULTI_DRAW_INDIRECT_COUNT`) instead
   of sorting them on the GPU, to compare; `cull=cpu|gpu` in the
   `perf summary` line.
+- **`AURORA_OBJECT_FADE=1`** or **`=0`**: objects that come within the draw
+  distance or go past it fade over 0.4 s, or do not, whatever Preferences ›
+  Graphics "Fade objects at the draw distance" says (off by default). The GPU
+  culling keeps how much of each face is gone (gpu_cull.rs `edge_fade`): solid
+  faces are dithered with the masked ones, blended faces thin out. Avatars,
+  what they wear, rigged meshes and HUDs are left whole, and so is everything
+  with `AURORA_CPU_CULL=1`. An object going away is drawn a little past the
+  draw distance until it is gone, in the main view alone (its shadow and its
+  reflections go at once). See `AURORA_DEMO_EDGE_FADE`.
 - **`AURORA_WINDOW_HOLD=0`** (Windows): by default, the viewer keeps
   drawing while Windows holds its window: a mouse button pressed on the
   title bar, a border or the close / maximize / minimize button, a move or
