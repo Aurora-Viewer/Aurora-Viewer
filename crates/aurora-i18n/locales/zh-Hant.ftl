@@ -3500,8 +3500,6 @@ common-debug = 除錯
 world-mod-requesting-teleport = 正在請求瞬間傳送…
 common-request-teleport = 請求瞬間傳送
 ui-contacts-ask-to-teleport-you = { "請求 " }{ $value0 }{ " 瞬間傳送您？" }
-ui-contacts-message-hint = 訊息（可選）
-ui-contacts-enter-to-confirm = 按 Enter 確認
 ui-contacts-offer-teleport-to = { "向 " }{ $value0 }{ " 傳送瞬間傳送邀請，附帶以下訊息？" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] 向 { $count } 位居民傳送瞬間傳送邀請，附帶以下訊息？

@@ -3576,8 +3576,6 @@ common-debug = Debugowanie
 world-mod-requesting-teleport = Wysyłanie prośby o teleport…
 common-request-teleport = Poproś o teleport
 ui-contacts-ask-to-teleport-you = { "Poprosić osobę " }{ $value0 }{ " o teleport?" }
-ui-contacts-message-hint = Wiadomość (opcjonalnie)
-ui-contacts-enter-to-confirm = Naciśnij Enter, aby potwierdzić
 ui-contacts-offer-teleport-to = { "Zaproponować osobie " }{ $value0 }{ " teleport do bieżącego położenia z następującą wiadomością?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Zaproponować { $count } rezydentowi teleport do bieżącego położenia z następującą wiadomością?

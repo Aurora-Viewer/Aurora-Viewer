@@ -3512,8 +3512,6 @@ common-debug = Hata Ayıklama
 world-mod-requesting-teleport = Işınlanma isteniyor…
 common-request-teleport = Işınlanma İste
 ui-contacts-ask-to-teleport-you = { "" }{ $value0 }{ " adlı kişiden sizi ışınlaması istensin mi?" }
-ui-contacts-message-hint = İleti (isteğe bağlı)
-ui-contacts-enter-to-confirm = Onaylamak için Enter'a basın
 ui-contacts-offer-teleport-to = { "" }{ $value0 }{ " adlı kişiye aşağıdaki iletiyle konumunuza ışınlanma teklif edilsin mi?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] { $count } sakine aşağıdaki iletiyle konumunuza ışınlanma teklif edilsin mi?

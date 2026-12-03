@@ -3521,8 +3521,6 @@ common-debug = Depuración
 world-mod-requesting-teleport = Solicitando teleporte…
 common-request-teleport = Solicitar teleporte
 ui-contacts-ask-to-teleport-you = { "¿Pedir a " }{ $value0 }{ " que le teleporte?" }
-ui-contacts-message-hint = Mensaje (opcional)
-ui-contacts-enter-to-confirm = Pulse Intro para confirmar
 ui-contacts-offer-teleport-to = { "¿Ofrecer a " }{ $value0 }{ " un teleporte a su ubicación con el siguiente mensaje?" }
 ui-contacts-offer-teleport-to-residents =
     { $count ->
