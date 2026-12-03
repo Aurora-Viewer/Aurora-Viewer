@@ -54,7 +54,8 @@ pub struct Frame<'a> {
 }
 
 /// The Studio's window (a floater: moved, resized, minimized, remembered).
-const PANEL_ID: &str = "shape_studio";
+/// It stays in the viewer's window (`widgets::STAYS_INSIDE`).
+pub(crate) const PANEL_ID: &str = "shape_studio";
 /// Its smallest size: the rail, a slider row and the header still fit.
 const PANEL_MIN: Vec2 = Vec2::new(380.0, 460.0);
 
