@@ -222,6 +222,10 @@ pub mod keywords;
 /// A lamp switched off and on every few frames (AURORA_DEMO_LAMP_BLINK).
 #[path = "demo_lamp.rs"]
 pub mod lamp;
+/// Many lamps over a floor low walls mostly hide from them
+/// (AURORA_DEMO_LAMP_ROWS).
+#[path = "demo_lamp_rows.rs"]
+pub mod lamp_rows;
 /// About Land answers (AURORA_DEMO_LAND).
 #[path = "demo_land.rs"]
 pub mod land;
@@ -830,6 +834,33 @@ fn track_particles(accel: Vec3) -> Vec<u8> {
     out[part + 4..part + 6].copy_from_slice(&(((3.5 * 256.0) as u16).to_le_bytes())); // max age
     out[part + 6..part + 14].copy_from_slice(&[94, 234, 212, 255, 94, 234, 212, 0]);
     out[part + 14..part + 18].copy_from_slice(&[(0.4 * 32.0) as u8, (2.5 * 32.0) as u8, (0.4 * 32.0) as u8, (2.5 * 32.0) as u8]);
+    out
+}
+
+/// Aura script (legacy block), worn on the avatar: translucent particles
+/// burst all around the body, red fading to white, as wide as the torso,
+/// like a dash or an aura effect. They sit within centimetres of the body,
+/// where the soft fade Aurora had (and the Legacy Viewer has not) erased
+/// them.
+fn aura_particles() -> Vec<u8> {
+    use aurora_prim::particles::*;
+    let ufix16 = |v: f32| ((v * 256.0) as u16).to_le_bytes();
+    let mut out = fountain_particles();
+    out[0..4].copy_from_slice(&0xA0E0_0004u32.to_le_bytes()); // crc
+    out[4..8].copy_from_slice(&0u32.to_le_bytes()); // source flags
+    out[8] = LL_PART_SRC_PATTERN_EXPLODE;
+    out[15..17].copy_from_slice(&ufix16(0.05)); // burst rate
+    out[17..19].copy_from_slice(&ufix16(0.25)); // burst radius
+    out[19..21].copy_from_slice(&ufix16(0.05)); // speed min
+    out[21..23].copy_from_slice(&ufix16(0.2)); // speed max
+    out[23] = 3; // particles per burst
+    out[30..36].copy_from_slice(&[0, 128, 0, 128, 0, 128]); // no acceleration
+    let part = PS_SYS_DATA_BLOCK_SIZE;
+    let flags = LL_PART_INTERP_COLOR_MASK | LL_PART_INTERP_SCALE_MASK | LL_PART_EMISSIVE_MASK;
+    out[part..part + 4].copy_from_slice(&flags.to_le_bytes());
+    out[part + 4..part + 6].copy_from_slice(&ufix16(1.2)); // max age
+    out[part + 6..part + 14].copy_from_slice(&[230, 40, 60, 200, 255, 255, 255, 0]);
+    out[part + 14..part + 18].copy_from_slice(&[(0.5 * 32.0) as u8, (0.5 * 32.0) as u8, 32, 32]);
     out
 }
 
@@ -1446,6 +1477,24 @@ pub fn gifs_scenario() -> Option<Gifs> {
 /// Whether `AURORA_DEMO_RECENT_EMOJIS` is set: the row is shown then.
 pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
+}
+
+/// AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off: what turns the recent
+/// emojis' row for the run, in place of Preferences › Chat's `chosen`;
+/// nothing saved. Read once (asked every frame).
+pub fn emoji_toggle_or(chosen: crate::settings::RecentEmojisToggle) -> crate::settings::RecentEmojisToggle {
+    use crate::settings::RecentEmojisToggle;
+    static MODE: std::sync::OnceLock<Option<RecentEmojisToggle>> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("AURORA_DEMO_EMOJI_TOGGLE").ok()?.trim() {
+        "right-click" => Some(RecentEmojisToggle::RightClick),
+        "arrow" => Some(RecentEmojisToggle::Arrow),
+        "off" => Some(RecentEmojisToggle::Off),
+        other => {
+            log::warn!("AURORA_DEMO_EMOJI_TOGGLE={other}: unknown");
+            None
+        }
+    });
+    mode.unwrap_or(chosen)
 }
 
 /// AURORA_DEMO_RECENT_EMOJIS=1|<emojis>: the row by the chat fields, the
@@ -6453,6 +6502,7 @@ pub fn events() -> Vec<NetEvent> {
                 || mode == "leash"
                 || mode == "track"
                 || (mode == "worn" && wind)
+                || mode == "aura"
             {
                 continue;
             }
@@ -6511,6 +6561,25 @@ pub fn events() -> Vec<NetEvent> {
             );
             collar.particles = aurora_net::objects::ParticleUpdate::Set(leash_particles(target));
             add(collar);
+            id += 1;
+        }
+        if mode == "aura" {
+            // an aura worn on our avatar's chest, its particles against the
+            // body and the ground (no soft fade, as in the Legacy Viewer)
+            let mut o = prim(
+                id,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                Vec3::splat(0.05),
+                boxp,
+                te([1.0, 1.0, 1.0, 0.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            o.particles = aurora_net::objects::ParticleUpdate::Set(aura_particles());
+            o.parent_id = action_avatar(false).local_id;
+            o.state = 0x10; // chest
+            add(o);
             id += 1;
         }
         if mode == "track" {
@@ -7324,6 +7393,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
+    ev.extend(lamp_rows::events());
     ev.extend(veils::events());
     ev.extend(alpha_mask_ab::events());
     ev.extend(oit_column::events());

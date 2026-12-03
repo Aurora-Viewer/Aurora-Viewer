@@ -126,7 +126,7 @@ struct Frame {
     screen: vec4<f32>,          // width, height, 1/w, 1/h
     misc: vec4<f32>,            // x ssao, y ssr, z water reflection texture, w reflection pass (2: mirrored)
     clip_plane: vec4<f32>,      // reflection passes: keep dot(n, p) + w >= 0
-    cam_right: vec4<f32>,       // camera right axis, w = particle soft fade distance
+    cam_right: vec4<f32>,       // camera right axis, w unused
     cam_up: vec4<f32>,          // camera up axis, camera-local macro waterline
     water_fog: vec4<f32>,       // linear fog color, w density (kd)
     water_params: vec4<f32>,    // x ks, y fresnel scale, z fresnel offset, w blur multiplier
@@ -304,7 +304,7 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x the OIT tie-break of the face (types.rs `oit_tie`: the object's id and face index hashed, the same on every launch); y, z, w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z, w spare
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;

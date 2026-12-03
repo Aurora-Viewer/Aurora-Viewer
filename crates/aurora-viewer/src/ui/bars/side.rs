@@ -135,7 +135,7 @@ pub(crate) fn bars(
 ) -> (Rect, BarAction) {
     let mut room = room;
     let mut action = BarAction::None;
-    let screen = ui.ctx().content_rect();
+    let screen = crate::ui::bar_scale::screen(ui.ctx());
     let mut edges = [screen.left(), screen.right()];
     let dragging = ToolbarUi::dragging(ui.ctx()) && !settings.locked;
     for (bar, shown) in [(Bar::Left, shown[0]), (Bar::Right, shown[1])] {
@@ -180,6 +180,8 @@ pub(crate) fn bars(
             }
         }
     }
+    // on the screen, for the hidden interface's edges
+    let edges = edges.map(|edge| crate::ui::bar_scale::to_screen_coord(ui.ctx(), edge));
     ui.ctx().data_mut(|d| d.insert_temp(Id::unique("toolbar_side_edges"), edges));
     (room, action)
 }
@@ -187,7 +189,7 @@ pub(crate) fn bars(
 /// The inner sides of the left and right toolbars last frame (the screen's
 /// edges without them), for the hidden interface's edges.
 pub fn edges(ctx: &egui::Context) -> [f32; 2] {
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(ctx);
     ctx.data(|d| d.get_temp::<[f32; 2]>(Id::unique("toolbar_side_edges")))
         .unwrap_or([screen.left(), screen.right()])
 }
@@ -223,7 +225,7 @@ fn column(
     display: &crate::ui::toolbar::structure::Display,
 ) -> Rect {
     let ctx = ui.ctx().clone();
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(&ctx);
     let style = row.style;
     let natural = |square: f32| -> Vec<f32> {
         buttons

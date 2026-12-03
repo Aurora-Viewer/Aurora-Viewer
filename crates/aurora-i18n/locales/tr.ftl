@@ -2024,7 +2024,6 @@ keybinds-numpad-2 = + (sayısal tuş takımı)
 keybinds-numpad-3 = - (sayısal tuş takımı)
 ui-land-dialogs-select = - Seçin -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit 1 ile 500 arasında bir değer gerektirir
-cli-login-requires-three-values = --login bir ad, bir soyadı ve bir parola gerektirir
 cli-unknown-grid = --grid için bilinmeyen grid: { $grid } (agni, aditi, kayıtlı bir grid adı veya bir oturum açma URI'si)
 keybinds-numpad-4 = . (sayısal tuş takımı)
 keybinds-numpad-5 = / (sayısal tuş takımı)
@@ -9062,8 +9061,6 @@ common-scale = Ölçek
 demo-scale-scale-alpha-mask = Ölçek (SCALE), alfa maskesi
 ui-environment-hdr-scale = HDR ölçeği
 ui-land-media-automatic-scaling = Otomatik ölçeklendirme
-ui-options-interface-scale = Arayüz ölçeği
-ui-options-interface-scale-help = Arayüzü canlı olarak yeniden boyutlandırmak için sürükleyin. Orta nokta varsayılan boyuttur (%100). Bir yüzde yazıp Enter'a da basabilirsiniz.
 ui-environment-personal-lighting = Kişisel aydınlatma
 common-personal-lighting = Kişisel aydınlatma…
 ui-options-listen = Dinle
@@ -9329,7 +9326,6 @@ hud-move-locked = Hızlı hareketi kilitle
 hud-local-scale-reset = %100'e geri döndür
 hud-local-scale-forget = Kaydedilen boyutu unut
 hud-local-scale-help = BÜG tuşunu basılı tutun: taşımak için sol sürükleyin, yeniden boyutlandırmak için tekerleği çevirin, daha ince adımlar için Shift. Boyut bu bilgisayarda, ad ve oluşturana göre, bu hesap için kaydedilir. Bir BÜG'ü düzenlerken, bu tuş olmadan tekerlek tüm BÜG'lerin görünümünü yakınlaştırır.
-cli-help = { "Aurora Viewer\u000A\u000AKullanım: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Bu pencereyi (\"Aurora Viewer <version> - <text>\") ve günlük\u000A                   dosyasını adlandırır (aurora-<text>.log, demo modunda aurora-demo-<text>.log)\u000A  --fps-limit <fps>  Bu işlemi tercihleri kaydetmeden 1..500 FPS ile sınırlar\u000A  --language <code>  Bu işlemin arayüz dilini geçersiz kılar (" }{ $languages }{ ")\u000A  --grid <name>    agni, aditi, kayıtlı bir grid adı veya bir oturum açma URI'si üzerinde başlatır (ayrıca --loginuri <uri>)\u000A  --login <first> <last> <password>  Bu hesapla hemen oturum açar\u000A  <slurl>, --url <slurl>  Bu yerde başlatır; ondan sonrası okunmaz. Zaten çalışan\u000A                   bir görüntüleyici varsa onu o alır\u000A  --vr             Dünya görününce VR'a girer (VR gözlüğü bağlıyken)\u000A  -V, --version   Derlenmiş görüntüleyici sürümünü, başlatmadan gösterir\u000A  --uninstall      Aurora'nın klasörleri dışında kaydettiklerini kaldırır (bağlantı işleyici,\u000A                   kimlik bilgisi deposu, Blender eklentisi), bunları ve kalan klasörleri yazdırır, sonra çıkar\u000A  -h, --help       Bu yardımı gösterir\u000A\u000ATest anahtarları ortam değişkenleridir (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Abkz. README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora medyas%C4%B1</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='T%C4%B1kland%C4%B1!'\" style='font-size:48px;padding:10px 40px'>T%C4%B1kla</button><br><input placeholder='Buraya yaz%C4%B1n' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Meydan sinemas%C4%B1</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Sinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Yandaki parsel</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Yan parsel</h1></body></html>" }
@@ -14725,7 +14721,6 @@ about-commit = Derleme commit'i
 about-build = Derleme profili
 about-language = Dil
 about-window-size = Pencere boyutu
-about-ui-scale = Arayüz ölçeklendirmesi
 about-rlva = RestrainedLove API
 about-off = Kapalı
 about-os = İşletim sistemi sürümü

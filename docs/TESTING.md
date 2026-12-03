@@ -813,8 +813,8 @@ their edge). A layout is only written by a normal exit, for example
 `AURORA_DEMO_EXIT=quit` without `AURORA_CAPTURE`.
 
 `AURORA_CAPTURE` with a sky scenario (`AURORA_DEMO_CLOUDS`,
-`AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`): the scenario's camera is
-held until the last frame captured. A key reaching the window (another
+`AURORA_DEMO_SKY_OPTICS`, `AURORA_DEMO_NIGHT_SKY`) or `AURORA_DEMO_LAMP_ROWS`:
+the scenario's camera is held until the last frame captured. A key reaching the window (another
 automation, a stray press) would otherwise bring the camera back behind the
 avatar, and the capture would show the avatar instead of the sky (#3964); the
 log then says `demo sky view: the camera was moved before the capture; put
@@ -1217,7 +1217,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
-| `AURORA_DEMO_SECOND_CAMERA=face\|body\|back` | The second camera's window open on that framing (see Details) |
+| `AURORA_DEMO_SECOND_CAMERA=face\|body\|back[,w,h]` | The second camera's window open on that framing, at that size (see Details) |
 | `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
 | `AURORA_DEMO_HOVER_HEIGHT=<scenario>` | Manual/automatic avatar grounding and camera toggle |
@@ -1280,6 +1280,15 @@ when unfocused") is ignored during a screenshot.
   the face; hovered, the window shows its three framings over the bottom of
   the picture. Closed, the log says `second camera: renderer let go` about
   two seconds later.
+  With a size in points (`body,1400,900`), the window opens there, at the
+  top left of the work area: the picture stays sharp, drawn at the
+  window's pixel size up to 2560 x 1440 pixels, whatever the render scale
+  and the FSR or DLSS mode (the second renderer's `world resolution` line
+  in the log gives its size, `scale 100%`). With `AURORA_GPU_OOM=8,30,2`
+  the video memory refuses the picture: the log says `second camera:
+  picture … refused`, then `the picture drawn with at most … pixels`, and
+  the window shows a smaller picture a moment later, the 3D view never
+  black.
 - **`AURORA_DEMO_DIRECTOR=1|play|lock|green|record|record-alpha|orbit|capture|anim|montage|titles|render`**: at frame 620, the Director (toolbar
   `director`) opens on a track of four keyframes around our avatar, 9 s
   long, the third keyframe selected (`director demo: 4 keyframes over 9.0 s`
@@ -2302,7 +2311,7 @@ falls back, and `inject` also presses Inject at frame 760 (the window shows
 scale follow the interpolation flags, angles the pattern) and, with `1`, the
 prim's own particles hidden while the editor is open.
 
-`AURORA_DEMO_BUILD_OPTIONS` turns on Build › Options entries from the start: `hidden` (Show hidden selection: the far edges of the selection outline, fainter), `light` (Show light radius for selection: three circles of the selected light's radius, in its colour), `probes` (Show reflection probe volumes: the box or sphere of every probe of the plaza, in teal), `locked` and `copyable` (the selection filters), `no-group` (Include group-owned objects off). With `AURORA_DEMO_BUILD=move,object:108` the teal lamp on a pillar of the plaza is selected and the camera looks at it from frame 700: look for its radius circles and the far edges of its outline; add `AURORA_DEMO_PROBES=1` for probes to outline. `AURORA_DEMO_MENU_SEARCH=` a word of an entry (`only`, `show`) lists the entries in the wolf menu's search.
+`AURORA_DEMO_BUILD_OPTIONS` turns on Build › Options entries from the start: `hidden` (Show hidden selection: selection lines are visible through opaque objects), `light` (Show light radius for selection: three circles of the selected light's radius, in its colour), `probes` (Show reflection probe volumes: the box or sphere of every probe of the plaza, in teal), `locked` and `copyable` (the selection filters), `no-group` (Include group-owned objects off). With `AURORA_DEMO_BUILD=move,object:108` the teal lamp on a pillar of the plaza is selected and the camera looks at it from frame 700: look for its radius circles and the selection lines on the far side of the lamp; add `AURORA_DEMO_PROBES=1` for probes to outline. `AURORA_DEMO_MENU_SEARCH=` a word of an entry (`only`, `show`) lists the entries in the wolf menu's search.
 
 `AURORA_DEMO_BUILD=physics,object:99621` selects an encoded ring mesh with a
 separate triangular collision surface. `physics-analysed` uses two convex
@@ -5098,7 +5107,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TERRAIN_CROSSING=1` | Two render-origin crossings preserving the transition position (#2335) |
 | `AURORA_DEMO_PARCEL_VISIBILITY=<mode>` | Parcel content isolation and same-owner neighbours |
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
-| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, or particle load |
+| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, or particle load |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
 | `AURORA_DEMO_PBR_METAL=1` | White PBR metal, polished to rough, and a cube with an occlusion map |
@@ -5145,6 +5154,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
+| `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
+| `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
@@ -5257,6 +5268,16 @@ both open states and the selection count. Capture at frame 620.
   Footprints off at that frame, for that run only (never the settings):
   the trail must go at once, none left frozen on the ground (#4019).
   Capture before and after that frame (`=500`: frames 450 and 650).
+  `AURORA_DEMO_WEATHER_OFF=<frame>` presses the same trail, then turns
+  the Weather window's main switch off at that frame, for that run only
+  (never the settings): the trail, the lying snow and the wet ground must
+  go at once, not melt away (`AURORA_SNOW_LYING` no longer holds it).
+  Capture before and after that frame (`=500`: frames 450 and 650).
+  `AURORA_DEMO_FALLING_OFF=<frame>` presses the same trail, then turns
+  only the Falling card off at that frame, for that run only, and drops
+  `AURORA_SNOW_LYING`'s floor with it: the snow must stay and melt slowly
+  (the same for about 5 minutes, nearly bare after 15), not go at once.
+  Capture some minutes apart.
   `AURORA_RAIN_DEBUG=1` colours the
   ground by its wetness memory: yellow, outside the memory; red, only
   assumed open (seen beyond the shelter map); green, wet; blue, dry under
@@ -5400,6 +5421,11 @@ both open states and the selection count. Capture at frame 620.
   `worn`: the smoke emitter worn on our avatar's chest; turning off
   Preferences › Graphics "Particles from worn objects" (RenderAttachedParticles)
   clears it at once.
+  `aura`: a red-to-white aura worn on our avatar's chest, translucent
+  particles as wide as the torso bursting around the body, like a dash
+  effect. Particles are clipped hard where they cut into the body or the
+  ground, with no soft fade, as in the Legacy Viewer: the aura must look
+  as bright against the body as in the open air.
   These two modes frame the plumes automatically and close the demo's
   Inventory/AO windows so saved camera preferences cannot hide the comparison.
   `leash`: a leash script in front of the panel, a white ribbon chain from a
@@ -5927,7 +5953,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
-| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696) |
+| `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
 | `AURORA_ALPHA_FACE_SORT=0\|1` | World/HUD nonrigged alpha face-depth sorting, on by default; 0 retains object-centre sorting for A/B |
 | `AURORA_DEMO_STREAM=<n>[,<wave>][,leave][,j2k=<folder>][,net=<ms>][,size=<m>]` | Streaming stutter test; with `net=`, textures downloaded from a local server |
@@ -5966,6 +5992,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
+| `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
@@ -6014,6 +6041,10 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_HOVER=800,350` and `AURORA_DEMO_TOD=5`; compare
   `planes:64:mask` with the `planes:64:blend` control. Use `planes:4:mask`
   for visible holes and edge checks after loading (`AURORA_CAPTURE_FRAMES=1500`).
+  `marsh:<tufts>[:mask|blend]` (1 to 512 tufts) scatters clumps of three
+  crossed cut-out grass cards over a 26 m disc around (64, 128), in the
+  lagoon and on its bank; start at `AURORA_DEMO_POS=70,128` to see the grass
+  and its water reflection from any camera direction (#3442).
 
 - **`AURORA_DEMO_TEXTURES=<n>`**: n small cubes (9000 if the value is
   not a number), each with its own texture, of several sizes (including
@@ -6592,6 +6623,26 @@ both open states and the selection count. Capture at frame 620.
   it; with `AURORA_RT_GI=1` the glow on the walls must go with the lamp.
   The viewer smooths an object's movement, so the lamp drawn is about
   two frames behind the place sent.
+- **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
+  ahead of the start view, a pale plate level whatever the terrain, seven
+  low walls (1.2 m high, 1 m apart) running away from the camera, and 64
+  small lamps of 3 m in an 8 × 8 grid 1.5 m apart, 2.2 m above the plate.
+  About twenty lamps reach each point of the floor between two walls, and
+  the walls hide all but the few along its row. The camera looks down the
+  walls from 6 m above the plate (held until the capture, as a sky
+  scenario's; `AURORA_DEMO_CAM` replaces it). For the traced lamps'
+  shadows where many lamps reach a pixel: with
+  `AURORA_RT_SHADOWS=1 AURORA_RT_LIGHTS=1 AURORA_RT_LAMPS=high` and
+  `AURORA_LOCAL_LIGHTS=64` (the scene's lights are first cut to "Maximum
+  nearby lights", a setting every viewer on the PC shares: without it the
+  capture may run with fewer lamps), at night (`AURORA_DEMO_TOD=4`),
+  `AURORA_DEMO_POS="100,100"` (clear of the
+  plaza's props) and `AURORA_CAPTURE_FRAMES` 1800 to 1839, the floor
+  between the walls must keep still from frame to frame: no blotches a
+  hand wide that crawl over it (a pixel's light drawn at random among
+  candidates and carried over from last frame did that, the history could
+  not average it out). A fine grain that changes every frame and is gone
+  in the average stays, more where more lamps meet at a soft edge.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -6792,6 +6843,7 @@ both open states and the selection count. Capture at frame 620.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
+| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|refuse` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `refuse` one the bars do not take. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
@@ -6851,10 +6903,16 @@ Objects outside the viewer's received scene cannot be enumerated by this window.
 
 `AURORA_DEMO_TOOLBAR=contexts-bug|contexts-menu|contexts-navigation|contexts-status|contexts-balance|contexts-clock|contexts-fps|contexts-media|contexts-music|contexts-volume|contexts-notifications|contexts-inventory`
 right-clicks the actual control at frame 400. Every context has the same
-sections, the bars edited or not: the control's own actions, Button settings
-(Edit button…, Remove this button), Block settings, Parent block settings for a
-block's button standing in a block, then Customize interface last; a bar's own
-control (address bar, clock, volume…) included. Bug version copying and bell
+sections: the control's own actions, Button settings (Remove this button),
+Block settings with the block's type, Lock interface (a closed lock ticked,
+an open lock unticked), then Customize interface last; a bar's own control
+(address bar, clock, volume…) included. Split, merge, Edit block…, Remove
+block and Parent block settings show only while the interface is customized,
+where Customize interface is gone. A row that can never be chosen (a type the
+block cannot take) is not listed, and locked, the settings are hidden while
+Customize interface stays. Customizing a locked interface only pauses the
+lock: Lock interface stays ticked and the editor's header says the interface
+locks again when the window closes. Bug version copying and bell
 DND must only run when chosen. `contexts-icons-inventory` opens the Edit button
 window at frame 450 (name, icon, shortcut, display with Inherited first),
 clicks its icon at frame 500 and filters the icon picker beside the window to
@@ -6867,6 +6925,13 @@ locked layouts, and the native versus ordinary button.
 `contexts-repeat-inventory|contexts-repeat-bug|contexts-repeat-edit-bug` right-click
 again at the same position at frame 500: the context must be closed at frame 620,
 without executing a button action or reopening in the same input frame.
+`contexts-customize-inventory|contexts-customize-balance` click "Customize
+interface" in that right click at frame 450: customization opens and the menu
+closes; the block's split, merge, edit and removal rows are in the next right
+click. A `locked-` prefix (`contexts-locked-inventory`,
+`contexts-locked-customize-inventory`) starts with the interface locked: the
+menu ends with a ticked Lock interface and Customize interface, and the editor
+it opens says the interface locks again when the window closes.
 
 `AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
 saved bars, whatever the settings say; the demo never shows it otherwise. Its
@@ -6894,16 +6959,14 @@ offline bar captures. Real preset clicks must update the complete look, preserve
 non-interface settings, honor layout locks and survive restart. Clicking a
 selected toolbar control must not add an action strip or move the search/catalogue.
 The redundant Add block spacing entry is absent; split before/after still works.
-`notecard-save|notecard-load|notecard-roundtrip|notecard-roundtrip-legacy|notecard-invalid|notecard-readable|notecard-library|notecard-library-load` use the actual interface notecard controls and synthetic inventory only. The roundtrip creates and acknowledges a new native notecard, switches to the opposite Aurora/Legacy bar base and changes the toolbar, then loads that saved item through the normal preview callback. `notecard-roundtrip` restores Aurora bars from Legacy; `notecard-roundtrip-legacy` restores Legacy bars from Aurora. Neither displays a load-success message. `notecard-readable` opens the actual newly saved card in the native notecard editor: technical JSON must have indentation and line breaks, with no added prose or comments. `notecard-library` creates the missing dedicated folder path and saves a card whose inventory name appears below the built-in presets. `notecard-library-load` switches layouts after saving so a real click on that saved entry must restore the original arrangement. Confirm no duplicate folders, refresh after rename/move/removal, disabled no-copy entries and locked layouts. The version-2 JSON requires `base: aurora` or `base: legacy`; old cards are unsupported. Invalid data must retain the current layout. On the grid, the human saves a named layout, changes buttons/drawers/icons/separator settings and switches the bar base, then selects its notecard and confirms that the saved base and all bar presentation return while other preferences remain unchanged. Test no-copy cards, locks, errors and changes during a pending download. Documents are versioned and limited to the native 65,536-byte text limit; loading never executes their commands.
+`notecard-save|notecard-library|notecard-library-load|notecard-roundtrip|notecard-roundtrip-legacy|notecard-import-picker|notecard-import|notecard-invalid|notecard-export|notecard-readable|notecard-migration` use the editor's saved-interface controls with a list kept in memory (the scenarios write nothing to the demo profile's `interfaces.json`) and synthetic inventory only. `notecard-save` opens the Save dialog. `notecard-library` saves the bars as an interface of the PC's list: it appears below the built-in presets, and nothing is sent to the inventory. "Import from notecard" and "Export to notecard" end the editor's first row, right of Save and Delete: named in full where the row keeps the selected interface's name whole, else "Import" and "Export", else their two icons (narrow window, or Save and Delete both shown). `notecard-library-load` switches layouts after saving so a real click on that saved entry must restore the original arrangement, without a download. The roundtrips save, switch to the opposite Aurora/Legacy bar base and change the toolbar, then load the saved interface: `notecard-roundtrip` restores Aurora bars from Legacy; `notecard-roundtrip-legacy` restores Legacy bars from Aurora. Neither displays a message. `notecard-import-picker` opens the notecard picker of "Import from notecard", under that title and with an "Import" button. `notecard-import` imports the demo's interface notecard: its interface joins the list under the notecard's name, a message says so and the bars do not change. `notecard-invalid` imports the other notecard: it is refused and nothing is added. `notecard-export` saves then exports: the `#Aurora/Aurora Interfaces` folders are created, one notecard named after the interface is written and a message names the folder. `notecard-readable` opens that notecard in the native notecard editor: technical JSON must have indentation and line breaks, with no added prose or comments. `notecard-migration` gives the demo account a folder of two interface notecards and one other notecard, as an account had before the list was kept on the PC: the two interfaces appear in the list under their names, nothing is shown and the inventory is unchanged. The version-2 JSON requires `base: aurora` or `base: legacy`; old cards are unsupported. Invalid data must retain the current layout and list. Outside these scenarios the demo keeps its list in the demo profile's `interfaces.json`: an interface saved by hand is still there at the next launch. On the grid, with two accounts of the same PC, the human checks: at each account's first login after the update, the interfaces of its `#Aurora/Aurora Interfaces` notecards appear once in "Saved interfaces" (log line `saved interfaces: reading … notecard(s)`), with no duplicate for an interface both accounts hold, nothing changed in the inventory, and nothing read at the next login; each account sees, loads, saves over and deletes the other's interfaces; each account finds its own bars and selected interface back at login, an unsaved change included, whatever the other chose meanwhile; an interface the other account saved over comes at the next login unless this account has unsaved changes; one the other account deleted leaves the bars as a custom interface; "Export to notecard" creates or replaces the notecard of the interface's name in the folder and refuses a no-modify or twice-present one; "Import from notecard" of that notecard on the other account adds nothing when the interface is already there, adds "Name (2)" for a different interface of that name, and refuses a no-copy notecard; under RLVa's @viewnote the import is unavailable while saved interfaces still load; with two viewers open on the two accounts, a save in one shows in the other's list within seconds. Documents are versioned and limited to the native 65,536-byte text limit; loading never executes their commands.
 `notecard-preset-clean|notecard-preset-dirty|notecard-preset-personal|notecard-preset-selector|notecard-preset-delete`
-exercise preset identity, unsaved changes, a confirmed personal preset and its Save
-selector with synthetic inventory. The editor shows the active name, highlights its
-preset and exposes Save; no Load from a notecard button remains. Save accepts a new
-name or an existing personal preset and updates that item without a duplicate.
-On the grid, the human verifies creation, replacement, restart, reverting edits,
-no-copy/no-modify and Library refusal, upload errors, edits during saving and switching
-to a different preset before an upload completes. A failed or unrelated reply must
-never clear unsaved changes. The deletion scenario removes the selected personal notecard through the native Trash mutation, keeps the layout and shows a custom unsaved interface. Check protected/Library refusal, the inventory confirmation preference and cancellation, failures and later selections. Save is absent for clean built-in/personal interfaces and reappears after editing; reverting hides it again. Closing the editor ends customization without a Finish action. Check the extra heading space and divider beside Main/Advanced, including drag/insertion and during search. The selected-interface header and Save/Delete actions precede presets; the Save dialog uses interface wording with a centered destination hint and button row.
+exercise preset identity, unsaved changes, a saved interface and its Save
+selector, on the same in-memory list. The editor shows the active name, highlights its
+preset and exposes Save. Save accepts a new name or an existing saved interface and
+updates it without a duplicate; it is immediate and sends nothing to the inventory.
+On the grid, the human verifies creation, replacement, restart and reverting edits.
+The deletion scenario removes the selected saved interface from the list as its confirmation does, keeps the layout and shows a custom unsaved interface; no notecard goes to Trash. Check the confirmation and its cancellation, and later selections. Save is absent for clean built-in/personal interfaces and reappears after editing; reverting hides it again. Closing the editor ends customization without a Finish action. The Interfaces block of a bar closes when its "Customize interface" opens the editor and when the editor closes; an eye clicked in the editor opens it, the interface coming or going in it, and it then stays open until its button is clicked or the editor closes. Check the extra heading space and divider beside Main/Advanced, including drag/insertion and during search. The selected-interface header and Save/Delete actions precede presets; the Save dialog uses interface wording with a centered destination hint and button row.
 `contexts-microphone|contexts-edit-microphone` verify that display modes and voice
 options remain, while Change icon and the appearance editor's icon grid are absent.
 `chat-top|chat-bottom|chat-left|chat-right` moves the nearby-chat field to that edge;
@@ -6938,6 +7001,26 @@ reflow. `menu-hover` hovers Aurora from frame 500: capture at 620 and check that
 exactly one tooltip is shown. Category headings, the filter and collapsed toolbar
 settings must use the shared theme, and narrow windows must keep their tiles clear
 of the scrollbar.
+
+`AURORA_DEMO_ITEM_BUTTONS` (inventory items as toolbar buttons, `ui/toolbar/items.rs`):
+`1` ends the bottom bar with two buttons once the demo inventory is read: the
+demo's first landmark under its own name and the Settings folder's "My purple sky"
+named "Environment" by "Edit button…". A click on the first teleports there, a
+click on the second applies the sky to the avatar alone; "Edit button…" names them
+and gives them a shortcut (a function key alone works too, a text field having
+the keyboard or not); the right click removes them. `drag` carries the first
+landmark from the middle of the view (frame 700) to the end of the bottom bar
+(720), where the bar shows its place, and lets go of it (760): its button stands
+there. `refuse` carries the same landmark with its modify right taken away, onto
+the bar's last button: the cursor says no, no button is made, and a notice in the
+chat says that only an item held with full permissions becomes one. The bars of
+the run are the demo's own, kept until it ends and never saved: drag other
+landmarks and environments from the inventory window onto a bar, a block, a drawer
+or another button's face (held there, it makes a drawer of the two); a notecard, a
+folder, several entries or a right-button drag make no button, and locked bars
+take none. Near a bar, the landmark dropped makes its button, not a portal. A
+button names its asset, not its item: it keeps working once its item is deleted,
+and on an account that never had it.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three
@@ -7436,6 +7519,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_PICKER=1\|<text>` | Conversations open on the emoji picker, a text in the input field |
 | `AURORA_DEMO_EMOJI_CODES=<text>` | Conversations input holding a text with the keyboard: emoji code suggestions |
 | `AURORA_DEMO_RECENT_EMOJIS=1\|<emojis>` | Recent emojis over the chat fields (under the Conversations field with the Legacy chat style): a full row, or the emojis given |
+| `AURORA_DEMO_EMOJI_TOGGLE=right-click\|arrow\|off` | What shows and hides the recent emojis' row for the run: a right-click on the emoji button, the arrow, or neither |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
@@ -7453,6 +7537,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
+| `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
+| `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
@@ -9553,10 +9639,40 @@ failure. Grid validation and any paid upload are performed by the human.
   the chat field; `top`: an island at the top right of the windows' area;
   `off`: none. One square per open conversation (picture, insignia or
   conference glyph) with the red unread counter; with more conversations
-  than room (`AURORA_DEMO_CONV=many`), a "+N" square lists the others and
-  the unread ones stay in sight. With `AURORA_DEMO_FLASH=1`, Tess's
-  thumbnail flashes from the 10th second (eight rises, then a faint mark
-  until her conversation is opened).
+  than room (`AURORA_DEMO_CONV=many`), a "+N" slot lists the rest with
+  unread kept in sight (a lone "+N" included in the bar), or the arrows of
+  `AURORA_DEMO_THUMBNAILS_SCROLL=on` scroll them. With
+  `AURORA_DEMO_FLASH=1`, Tess's thumbnail flashes from the 10th second
+  (eight rises, then a faint mark until her conversation is opened).
+- **`AURORA_DEMO_THUMBNAILS_SCROLL=on|off`**: Preferences › Chat › "Scroll
+  the thumbnails with arrows" for the run, the setting left alone (off by
+  default). `off`: as before #3552, a "+N" slot lists the conversations
+  that do not fit, the strip takes the room it needs and the dock stands
+  after it. `on`: left and right scroll arrows step one thumbnail per
+  click, per wheel notch over the strip, or while an arrow is held, when
+  both arrows and one square fit (unread behind an arrow shows above that
+  arrow; else the "+N" slot), beside the chat bar and at the top right;
+  and a screen-centred dock with no aligned block or stretch separator
+  stays put when the gap before it holds a strip with a face (when it
+  cannot, no square or only a lone "+N" in that gap, the strip stays left
+  of the dock). Shipped presets with a start-aligned chat block move with
+  the strip either way. Compare both with `AURORA_DEMO_THUMBNAILS=bar` and
+  `AURORA_DEMO_CONV=many`.
+- **`AURORA_DEMO_UNREAD_MARK=tick|pulse|glow`**: how the Conversations
+  column of the Aurora and Compact styles marks a conversation with unread
+  messages for the run (`ui/chat/sidebar.rs`), Preferences › Chat ›
+  Unread conversations in the list left alone. `tick`: a short tick at the
+  entry's left edge; `pulse`: a grey wash behind the entry, with no
+  edge; `glow`: a grey glow round the entry's picture; no tick with
+  either. With `AURORA_DEMO_CONV=aurora:group:collapsed` and
+  `AURORA_DEMO_FLASH=1`, the entry in the rail of pictures that receives
+  the demo's "Are you there?" messages (it reads "Nova ♪" in this scene)
+  is unread from the 10th second: with `pulse` or `glow` it rises and
+  falls three times, slowly (1.6 seconds each), with each message, then
+  stays faint until that conversation is opened. Every unread entry rises
+  and falls on the same beat: a flash waits for the beat's next low.
+  `AURORA_DEMO_OPTIONS=chat:unread-mark` opens Preferences on its row
+  (shown in the Aurora and Compact styles only).
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
   8 seconds ("Are you there? (n)"), while the Conversations window is
   open. With another conversation shown, her entry (the column in
@@ -9564,7 +9680,8 @@ failure. Grid validation and any paid upload are performed by the human.
   rises and falls softly eight times over four seconds, then stays faint
   until her conversation is opened; each message starts it again.
   Preferences › Chat › Flash unread conversations turned off: no wash, the
-  unread count only. Combine with `AURORA_DEMO_CONV=aurora:group` (or
+  unread count only (with `AURORA_DEMO_UNREAD_MARK=pulse` or `glow`, its
+  faint rest, still). Combine with `AURORA_DEMO_CONV=aurora:group` (or
   `bubbles:group`) so that her conversation is not the one shown.
 
 - **`AURORA_DEMO_CONFERENCE=1|<seconds>`**: every 20 seconds (or every
@@ -9931,11 +10048,23 @@ failure. Grid validation and any paid upload are performed by the human.
   the emoji at the caret; a message sent moves its emojis to the front.
   Unset, the row takes no room until a first emoji is sent. Set, the row
   shows even though Preferences › Chat › Show recent emojis is off by
-  default, and the arrow before the emoji buttons (the chat bar's, the
-  Conversations composers') hides and shows it for the run: down while the
-  row is shown, up while it is hidden. Unset, the arrow turns the
-  Preferences switch itself, which is saved. The Legacy bars
+  default, and what turns the row from the fields (a right-click on the
+  emoji buttons of the chat bar and the Conversations composers by
+  default, or the arrow before them: `AURORA_DEMO_EMOJI_TOGGLE` below)
+  hides and shows it for the run; the arrow points down while the row is
+  shown, up while it is hidden. Unset, they turn the Preferences switch
+  itself, which is saved. The Legacy bars
   (`AURORA_DEMO_BARS=legacy`) have no emojis in their field, so no row.
+- **`AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off`**: Preferences ›
+  Chat › Show and hide recent emojis with, for the run; nothing is saved.
+  `right-click` is the default: no arrow, and a right-click on the emoji
+  buttons of the chat bar and both Conversations composers shows and hides
+  the row; their tooltip gains a second line saying what it does now.
+  `arrow` draws the arrow before those emoji buttons. `off` draws no
+  arrow and the right-click does nothing: the row stays as its switch (or
+  `AURORA_DEMO_RECENT_EMOJIS`) says. Without the arrow, the chat bar's
+  field reaches over its place. Pair it with `AURORA_DEMO_RECENT_EMOJIS=1`
+  to see the row come and go.
 - **`AURORA_DEMO_FAVORITE_EMOJIS=<emojis>`**: the favourites of the run:
   first in the row with a small star, and the emoji picker opening on their
   tab (with `AURORA_DEMO_BARS=emoji`). The right-click menu of an emoji in
@@ -14178,6 +14307,8 @@ What the inventory must show with these scenarios:
 | `AURORA_OCCLUSION=0` or `1` | Overrides the "Occlusion" setting (Graphics › Quality) |
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
+| `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
+| `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_NOVSYNC=1` | Turns off vertical sync |
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
@@ -14244,6 +14375,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MEDIA_DEBUG=1` | Media diagnostics |
 | `AURORA_FONT_FALLBACK=0` | Without the system fallback fonts |
 | `AURORA_UI_FONT=<font>`, `AURORA_UI_SCALE=<scale>` | Interface font and scale for this launch, without changing the Preferences |
+| `AURORA_BAR_SCALE=<scale>` | The bars' scale for this launch, beside the windows' (`AURORA_UI_SCALE`) |
 | `AURORA_TEXT_SIZE=<size>` | Text size for this launch, without changing the Preferences |
 | `AURORA_CHAT_TEXT_SIZE=<size>` | Chat text size for this launch, without changing the Preferences |
 | `AURORA_TEXTURE_BUDGET_MB=<n>` | Forces the texture memory budget |
@@ -14331,8 +14463,7 @@ What the inventory must show with these scenarios:
 
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
-  the temporal history and the à-trous filter (ReSTIR's reuse of last
-  frame's light choices stays), `spatial` the à-trous filter only, `0`
+  the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
   neither; with DLSS Ray Reconstruction drawing, the default keeps every
   pass's own denoiser, and these force it either way.
   `AURORA_RT_GI_RAW=1` hands the ray-traced indirect light to Ray
@@ -15576,6 +15707,15 @@ What the inventory must show with these scenarios:
   name, buttons, menu rows) centred alike with every font; the test
   `the_place_island_centres_its_badge_and_texts_with_every_font` measures
   the place island.
+- **`AURORA_BAR_SCALE=<scale>`**: the scale (0.75 to 2) of the bars for
+  this launch (the top bar, the toolbars, the dock, the chat bar and the
+  menus they open), without touching Preferences › Interface › Bar scale.
+  `AURORA_UI_SCALE` alone scales the windows and the bars together, as one
+  interface scale did; with both, the windows take `AURORA_UI_SCALE` and the
+  bars this one. What to look for: the bars' text as sharp as the windows'
+  at every pair (1.5 / 1, 1 / 1.5, 0.75 / 2), their menus and tooltips at
+  the bars' size, opening from their button and staying on the screen, and
+  the windows laid out under the bars' room (`ui::bar_scale`).
 - **`AURORA_TEXT_SIZE=<size>`**: the text size (0.8 to 2, Preferences ›
   Appearance › Text size) of this launch, never saved: to capture any
   scenario at a large text size, for example the Conversations window and
@@ -15926,6 +16066,31 @@ What the inventory must show with these scenarios:
   the processor. To compare, alternate runs of both on a load scene
   (`AURORA_DEMO_ARRIVAL=<folder>,net=20,n=12000,avatars=60,worn=8`) and read
   the worst frame of each second (`max=`) and its `off_cpu:` segment.
+- **`AURORA_MASK_DEPTH=write|test`**: without MSAA (SMAA, FXAA, TAA, none),
+  scene pass A starts from the single-sample prepass, which already holds the
+  depth of the alpha-masked faces (`fs_depth_mask`, the same alpha test as
+  `fs_mask`, the same `vs_main` and `@invariant` position). By default their
+  pipelines pass only that surface (`Equal`, no write): a layer of grass or
+  hair behind the nearest one, and the empty texels of a layer in front of
+  what shows through it, are rejected before the shader, so each pixel is
+  lit once. `write` restores the old state (`GreaterEqual`, written again:
+  a shader that can discard and writes depth is tested after it runs, so
+  every layer was lit in turn); `test` keeps `GreaterEqual` without the
+  write (the hidden layers are rejected, not the empty texels in front).
+  Compare them on the same scene with `AURORA_PROFILE=1` and the
+  `g_objects` time (`AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at
+  `AURORA_DEMO_POS=70,128`). With MSAA the masked faces write depth in
+  every mode.
+- **`AURORA_REFLECT_LATE_MASK=1`**: `fs_reflect` (the water reflection, the
+  mirror and the probe faces) tests the reflection's clip plane and a masked
+  face's alpha before it lights the fragment, as `fs_mask` does in the main
+  view; before, every empty texel of a grass blade and everything beyond the
+  water plane was lit in full, then discarded (#3442, where the water
+  reflection took about half the frame). The alpha tested is the
+  material's, which the lighting does not change on a masked face, so the
+  image is the same. This variable restores the old order for an A/B
+  (`g_planar` and `g_probe` of `AURORA_PROFILE=1`, the scene of
+  `AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at `AURORA_DEMO_POS=70,128`).
 - **`AURORA_MSAA_PREPASS=0|alt`**: with MSAA, the scene pass has its own
   multisampled depth and cannot reuse that of the single-sample prepass. By
   default, a second prepass fills this depth just before (terrain and

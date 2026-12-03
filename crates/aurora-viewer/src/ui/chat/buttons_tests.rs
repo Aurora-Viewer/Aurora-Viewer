@@ -2124,6 +2124,56 @@ fn a_click_away_closes_the_pickers() {
     }
 }
 
+/// What turns the recent emojis' row from the field, in every style
+/// (Preferences › Chat): the right click on the emoji button by default,
+/// with no arrow; the arrow before the emoji button; or neither. The emoji
+/// button's left click opens its picker whatever the choice, and its right
+/// click never does.
+#[test]
+fn the_emoji_buttons_right_click_or_the_arrow_turns_the_recent_emojis() {
+    use crate::settings::RecentEmojisToggle;
+    for style in ALL {
+        for control in [RecentEmojisToggle::RightClick, RecentEmojisToggle::Arrow, RecentEmojisToggle::Off] {
+            let mut h = H::new(style);
+            h.st.recent_emojis.control = control;
+            h.open(Some(JANE));
+            let (emoji_button, arrow) = if style.workspace() {
+                (control_id("box-mood-smile-filled"), control_id("box-chevron-up"))
+            } else {
+                (classic_id("mood-smile-filled"), classic_id("chevron-up"))
+            };
+            assert_eq!(
+                h.shown(arrow).is_some(),
+                control == RecentEmojisToggle::Arrow,
+                "{style:?}, {control:?}: the arrow is drawn with its choice alone"
+            );
+            let pos = h
+                .shown(emoji_button)
+                .unwrap_or_else(|| panic!("{style:?}: the emoji button"))
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(pos)]);
+            h.frame(vec![button(true)]);
+            h.frame(vec![button(false)]);
+            h.settle();
+            assert_eq!(
+                h.st.recent_emojis.take_toggle(),
+                control == RecentEmojisToggle::RightClick,
+                "{style:?}, {control:?}: the right click turns the row"
+            );
+            assert!(!h.st.emoji_open, "{style:?}, {control:?}: the right click opens no picker");
+            h.press(emoji_button);
+            assert!(h.st.emoji_open, "{style:?}, {control:?}: the left click opens the picker");
+            assert!(!h.st.recent_emojis.take_toggle(), "{style:?}, {control:?}: and leaves the row");
+        }
+    }
+}
+
 /// The field's pickers in every style (#4867): a press away closes one
 /// before its release, the press that starts a drag included; a click on
 /// its own button closes it, and does not open it again; another

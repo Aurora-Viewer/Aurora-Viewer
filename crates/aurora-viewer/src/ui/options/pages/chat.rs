@@ -84,6 +84,21 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(show_recent_emojis_legacy),
                     );
                 });
+                // what turns the switch above from the fields: a right click
+                // on the emoji button (the default, the human's choice of
+                // 2026-12-03), the arrow before it (as the Legacy Viewer
+                // always draws it), or neither; both chat styles
+                use crate::settings::RecentEmojisToggle;
+                cx.combo(
+                    tr!("ui-options-recent-emojis-toggle"),
+                    tr!("ui-options-recent-emojis-toggle-hint"),
+                    &field!(recent_emojis_toggle),
+                    &[
+                        (RecentEmojisToggle::RightClick, tr!("ui-options-recent-emojis-toggle-right-click")),
+                        (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
+                        (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
+                    ],
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(
@@ -298,6 +313,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
@@ -354,6 +386,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-chat-thumbnails-flash"),
                         tr!("ui-options-chat-thumbnails-flash-hint"),
                         &field!(chat_thumbnails_flash),
+                    );
+                });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
                     );
                 });
                 conversation_rows(cx);

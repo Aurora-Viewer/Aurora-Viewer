@@ -16,7 +16,7 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-vision"), |cx| {
-        cx.borrow(Page::Layout, 0, &["ui_scale"]);
+        cx.borrow(Page::Layout, 0, &["ui_scale", "bar_scale"]);
         cx.borrow(Page::Appearance, 0, &["font_scale", "font"]);
         cx.borrow(Page::Chat, 0, &["chat_font_scale"]);
         cx.toggle(

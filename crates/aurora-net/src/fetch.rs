@@ -293,7 +293,7 @@ pub fn redact_urls(text: &str) -> String {
 
 /// Kind of a transport error, without the URL that reqwest's own message
 /// includes, followed by the underlying causes.
-fn describe_transport_error(e: &reqwest::Error) -> String {
+pub(crate) fn describe_transport_error(e: &reqwest::Error) -> String {
     let kind = if e.is_timeout() {
         "timeout"
     } else if e.is_connect() {

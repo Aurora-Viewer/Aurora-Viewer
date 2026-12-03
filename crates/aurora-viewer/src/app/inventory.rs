@@ -67,9 +67,14 @@ impl App {
         let session = self.world.login.as_ref().map(|login| login.session_id);
         for effect in self.world.inventory.poll_offers(session) {
             match effect {
-                Effect::Sent { recipient, name, folder } => {
+                Effect::Sent {
+                    recipient,
+                    name,
+                    folder,
+                    context,
+                } => {
                     let in_session = self.inventory_ui.offers_in_session.contains(&recipient);
-                    self.world.inventory_offer_sent(recipient, &name, folder, in_session);
+                    self.world.inventory_offer_sent(recipient, &name, folder, in_session, context);
                     self.fire_beam(recipient, glam::DVec3::ZERO);
                 }
                 Effect::Feedback(reason) => self.offer_feedback(reason),
@@ -889,10 +894,15 @@ impl App {
                     for &id in &roots {
                         match rules::offer_for_residents(&self.world.inventory, id, &worn, residents.len()) {
                             Ok(bucket) => {
-                                let command =
-                                    self.world
-                                        .inventory
-                                        .begin_offer(self.world.login.as_ref().map(|l| l.session_id), resident, id, bucket);
+                                // the Chat Service boundary before it leaves (#4891)
+                                let context = self.world.inventory_offer_context(resident);
+                                let command = self.world.inventory.begin_offer(
+                                    self.world.login.as_ref().map(|l| l.session_id),
+                                    resident,
+                                    id,
+                                    bucket,
+                                    context,
+                                );
                                 match command {
                                     Ok(command) => {
                                         if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
