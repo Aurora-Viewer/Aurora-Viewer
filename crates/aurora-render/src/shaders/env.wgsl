@@ -4801,6 +4801,8 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // how much of it stands (the lowest any edge allows), how fast it falls
     // there (m/m, of its height) and which way
     var keep = 1.0;
+    // how clearly the surface drops away within the lip's reach
+    var drops = 0.0;
     var fall = 0.0;
     var fall_dir = vec2<f32>(0.0);
     let dirs = array<vec2<f32>, 4>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
@@ -4827,6 +4829,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
             // stopped round a hollow in a cut, a hole down to the ground)
             if (c.w > 0.5 && a.w > 0.5) { a_drop = 0.0; }
             if (c.w > 0.5 && b.w > 0.5) { b_drop = 0.0; }
+            drops = max(drops, max(a_drop, b_drop));
             let sh = snow_shoulder(edge_at[r], shoulder);
             let ka = mix(1.0, sh.x, a_drop);
             if (ka < keep) { keep = ka; fall = sh.y * a_drop; fall_dir = dirs[axis * 2]; }
@@ -4923,15 +4926,17 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // edge (a roof's, a ledge's), round over and tucked back under it. Near
     // my avatar, where the cells draw it
     let lip_near = 1.0 - smoothstep(0.085, 0.13, span);
-    if (keep < 0.999 && c.y > 0.02 && c.w < 0.5 && lip_near > 0.0) {
-        let edge_at = snow_edge(xy, c.x, ground, 3.5 * span);
+    if (drops > 0.0 && c.y > 0.02 && c.w < 0.5 && lip_near > 0.0) {
+        let edge_at = snow_edge(xy, c.x, ground, SNOW_LIP_WIDE);
         let lip = edge_at.w * lip_near;
         if (lip > 0.0) {
-            // over the last 3.5 cells: the top runs out to the edge, over
-            // it and back under, the last cell and what it gives for the
-            // edge's own place all at its foot
+            // over the last `SNOW_LIP_WIDE` (the bend is never tighter than
+            // the cells draw smoothly: 7 of them near me; over 3 or 4, each
+            // row drew another curve, a wrinkle a row): the top runs out to
+            // the edge, over it and back under, the last cell and what it
+            // gives for the edge's own place all at its foot.
             let d = edge_at.z;
-            let starts = min(3.5 * span, 0.2);
+            let starts = SNOW_LIP_WIDE;
             let q = clamp((starts - d) / max(starts - span, 0.06), 0.0, 1.0);
             let a = 1.5707963 - q * 3.1415927;
             // (as uneven as its mounds)
@@ -4963,9 +4968,12 @@ fn snow_shoulder(edge: f32, shoulder: f32) -> vec2<f32> {
     return vec2<f32>(1.0 - (1.0 - u) * (1.0 - u), 2.0 * (1.0 - u) / shoulder);
 }
 
+// How far in from a clear edge deep snow's lip begins to bend (m).
+const SNOW_LIP_WIDE: f32 = 0.28;
+
 // The clear edge of what deep snow stands on near `xy` (its surface `z`
 // there, facing `ground`), looked for within `reach` m: xy the way out
-// across it, z how far it is (m, below 0: past it), w how much of an edge
+// across it, z how far it is (m), w how much of an edge
 // it is (0 none: whole, narrow, or not clear of it). The share of the
 // shelter map's texels around that lie on this surface, weighed by the
 // area of them in a square: it crosses a half at the edge, as steadily as
@@ -4977,13 +4985,16 @@ fn snow_edge(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> vec4<f32> 
     if (min(st.z, min(sx.z, sy.z)) < 0.5) { return vec4<f32>(0.0); }
     // metres a texel, with the map's way along each axis
     let m = vec2<f32>(0.25 / (sx.x - st.x), 0.25 / (sy.y - st.y));
-    // (a small square: a wide one cuts corners off)
-    let r = clamp(reach / abs(m.x), 1.5, 2.5);
+    // (as wide as the lip: it rounds corners as it does the edge)
+    let r = clamp(reach / abs(m.x), 1.5, 3.6);
     let sp = st.xy - vec2<f32>(0.5);
     let c = vec2<i32>(floor(sp));
     let n = i32(ceil(r)) + 1;
     var total = 0.0;
     var on = 0.0;
+    // (and along each axis alone, in a band: x the axis x's, y the axis y's)
+    var band_total = vec2<f32>(0.0);
+    var band_on = vec2<f32>(0.0);
     var higher = 0.0;
     var pull = vec2<f32>(0.0);
     for (var j = -n; j <= n; j++) {
@@ -5003,6 +5014,10 @@ fn snow_edge(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> vec4<f32> 
             let here = 1.0 - smoothstep(0.12 + far, 0.25 + far, -off);
             total += w;
             on += w * here;
+            let narrow = clamp(vec2<f32>(1.5) - abs(t), vec2<f32>(0.0), vec2<f32>(1.0));
+            let band = w2 * narrow.yx;
+            band_total += band;
+            band_on += band * here;
             higher += w * smoothstep(0.12, 0.25, off);
             pull += w * here * dm;
         }
@@ -5010,8 +5025,19 @@ fn snow_edge(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> vec4<f32> 
     let share = on / max(total, 1e-6);
     let len = length(pull);
     if (share > 0.995 || len < 1e-6) { return vec4<f32>(0.0); }
-    let out_way = -pull / len;
-    let d = (share - 0.5) * 2.0 * r * abs(m.x) / (abs(out_way.x) + abs(out_way.y));
+    // how far the edge is along each axis, and from both its distance and
+    // the way out: a straight edge at any angle has 1/d^2 = 1/dx^2 + 1/dy^2,
+    // and at a corner that is nothing on both its edges right to the tip,
+    // and turns in a smooth arc between them inside (one blurred share cut
+    // the tip off). An axis that finds no edge within the square counts none
+    let side = 2.0 * r * abs(m);
+    let dxy = max((band_on / max(band_total, vec2<f32>(1e-6)) - vec2<f32>(0.5)) * side, vec2<f32>(0.004));
+    let none = 1.0 / (0.5 * side);
+    let each = max(1.0 / dxy - none, vec2<f32>(0.0));
+    let near = length(each);
+    if (near < 1e-4) { return vec4<f32>(0.0); }
+    let out_way = normalize(each * sign(-pull) - pull / len * 1e-3);
+    let d = 1.0 / (near + none.x);
     // (one clear side: a straight edge pulls about (1 - share) of the
     // square's half to its other side; a rail's two sides cancel)
     let one_side = smoothstep(0.35, 0.7, len / max(on * (1.0 - share) * r * abs(m.x), 1e-6));
