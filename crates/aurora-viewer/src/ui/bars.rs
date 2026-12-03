@@ -4712,9 +4712,26 @@ pub fn bottom_bar(
                 // the conversations' thumbnails beside the chat bar (#1134);
                 // the toolbar keeps a narrow button per command
                 let size = super::chat::thumbnails::BAR_SIZE;
-                let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0;
+                // The chat as a block of the row (#3552): the thumbnails
+                // never stand before the row, or the chat would move with
+                // every conversation. They stand after the chat's block, as
+                // Firestorm's chiclets after its nearby chat bar, when the
+                // row leaves the chat where it is without them
+                // (`sizing::row_beside_chat`), else in the room the row
+                // leaves (`sizing::spare_beside_chat`), else at the top right.
+                let chat_block = buttons.iter().position(|button| button.command == "bar_chat").map(|at| {
+                    let sep = buttons[at..]
+                        .iter()
+                        .position(|button| super::toolbar::structure::is_separator(&button.command))
+                        .map(|sep| at + sep);
+                    (at, sep)
+                });
+                // (beside a chat block they keep a gap and the islands'
+                // padding from the blocks around them)
+                let beside = if chat_block.is_some() { 4.0 + islands::PAD * 2.0 } else { 0.0 };
+                let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0 - beside;
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
-                if thumbs > 0.0 {
+                if thumbs > 0.0 && chat_block.is_none() {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
                     chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
                 }
@@ -4736,25 +4753,31 @@ pub fn bottom_bar(
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
-                let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
-                let mut widths: Vec<f32> = widths
-                    .into_iter()
-                    .zip(buttons)
-                    .map(|(w, button)| {
-                        if super::toolbar::structure::is_separator(&button.command)
-                            || super::toolbar::structure::is_divider(&button.command)
-                        {
-                            w
-                        } else {
-                            w.max(MIN_BTN)
-                        }
-                    })
-                    .collect();
-                let aligned = sizing::alignment(ui.ctx(), buttons, &mut widths, remaining - 1.0, gap, style);
-                let used = widths.iter().sum::<f32>() + gap * (n - 1.0);
-                let lead = aligned
-                    .unwrap_or_else(|| sizing::place(style.align, 0.0, remaining - 1.0, used))
-                    .max(0.0);
+                let ctx = ui.ctx().clone();
+                let layout = |room: f32| {
+                    let widths = sizing::toolbar(&ctx, buttons, &natural, style.sizing, labelled, room, gap, MIN_BTN);
+                    let mut widths: Vec<f32> = widths
+                        .into_iter()
+                        .zip(buttons)
+                        .map(|(w, button)| {
+                            if super::toolbar::structure::is_separator(&button.command)
+                                || super::toolbar::structure::is_divider(&button.command)
+                            {
+                                w
+                            } else {
+                                w.max(MIN_BTN)
+                            }
+                        })
+                        .collect();
+                    let aligned = sizing::alignment(&ctx, buttons, &mut widths, room, gap, style);
+                    let used = widths.iter().sum::<f32>() + gap * (n - 1.0);
+                    let lead = aligned.unwrap_or_else(|| sizing::place(style.align, 0.0, room, used)).max(0.0);
+                    (widths, lead)
+                };
+                let (widths, lead) = match chat_block {
+                    Some((at, sep)) => sizing::row_beside_chat(layout, remaining - 1.0, gap, islands::PAD, at, sep, thumbs),
+                    None => layout(remaining - 1.0),
+                };
                 let zone = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(remaining.max(4.0), row_height));
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
@@ -4801,6 +4824,22 @@ pub fn bottom_bar(
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
                         });
                     });
+                if let Some((at, sep)) = chat_block.filter(|_| thumbs > 0.0) {
+                    let spans: Vec<(f32, f32)> = rects.iter().map(|rect| (rect.left(), rect.right())).collect();
+                    let gaps: Vec<bool> = buttons
+                        .iter()
+                        .map(|button| super::toolbar::structure::is_separator(&button.command))
+                        .collect();
+                    let spare = sizing::spare_beside_chat(&spans, &gaps, zone.left(), zone.right(), at, sep, gap, islands::PAD);
+                    let middle = rects.get(at).map_or(zone.center().y, |rect| rect.center().y);
+                    let strip = spare.into_iter().find_map(|(from, to)| {
+                        let width = chat.thumbnails.bar_width(size, 0.0, to - from);
+                        (width > 0.0).then(|| egui::Rect::from_min_size(egui::pos2(from, middle - size / 2.0), Vec2::new(width, size)))
+                    });
+                    if let Some(strip) = strip {
+                        chat.thumbnails.reserve(strip, size, false, Some(ui.layer_id()));
+                    }
+                }
                 toolbar.drop_bar(
                     &target,
                     bar,
