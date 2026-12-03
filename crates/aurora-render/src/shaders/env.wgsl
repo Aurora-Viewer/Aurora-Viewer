@@ -4480,7 +4480,7 @@ fn snow_mesh_grid() -> vec3<f32> {
 
 // The finest level's side (m): 4 cm cells at High (renderer.rs
 // `SNOW_MESH_FIRST`, the same).
-const SNOW_MESH_FIRST: f32 = 5.12;
+const SNOW_MESH_FIRST: f32 = 7.68;
 
 // Deep snow thins to nothing toward its reach, from this share of it to
 // SNOW_MESH_EDGE_END (renderer.rs, the same: no level reaches past it).
@@ -5198,9 +5198,22 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     for (var k = 0u; k < 3u; k++) { lone = lone || snow_base_own(b[k]) < -1e8; }
     // an edge runs between its corners; or past one the upper surface ends
     // with nothing known under it (a face)
-    let edge = hi_ref - lo_ref > apart || lone;
+    // (an edge between coarse corners too: halfway along a slope is its middle
+    // height, halfway over a step is one side's. By the cells' own size alone,
+    // far snow bridged steps in slopes that sank into place as I came near)
+    let range = hi_ref - lo_ref;
+    var bent = 0.0;
+    if (range > 0.15 && range <= apart && s > 0.1) {
+        for (var k = 0u; k < 3u; k++) {
+            let o = (k + 1u) % 3u;
+            let half_way = snow_base_own(snow_base_at(0.5 * (at[k] + at[o])));
+            if (half_way > -1e8) { bent = max(bent, abs(half_way - 0.5 * (snow_base_own(b[k]) + snow_base_own(b[o])))); }
+        }
+    }
+    let edge = range > apart || lone || bent > 0.06 + 0.2 * range;
+    let side = select(apart, min(apart, 0.5 * range), range > 0.15);
     if (!edge && layer == 1u) { return out; }
-    if (lone && layer == 0u && hi_ref - lo_ref <= apart) { return out; }
+    if (lone && layer == 0u && range <= apart && bent < 0.06 + 0.2 * range) { return out; }
     let high = edge && layer == 1u;
     // my surface's height (carried on where it has ended) and whether I
     // stand on it
@@ -5208,7 +5221,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     var mine_on = true;
     if (edge) {
         let ref_z = select(lo_ref, hi_ref, high);
-        mine_on = own_z > -1e8 && abs(own_z - ref_z) <= apart;
+        mine_on = own_z > -1e8 && abs(own_z - ref_z) <= side;
         // (the upper surface carried on past its edge, where the map knows it)
         if (!mine_on) { z = select(ref_z, b[mine].x, high && b[mine].x > -1e8 && abs(b[mine].x - ref_z) < 0.2); }
     }

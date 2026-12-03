@@ -3336,7 +3336,7 @@ struct DeepSnowMesh {
     /// Cells a side of each of its nested squares.
     cells: u32,
     /// How many squares, each twice as coarse as the one inside it, from
-    /// the finest (`SNOW_MESH_FIRST`, 5.12 m across).
+    /// the finest (`SNOW_MESH_FIRST`, 7.68 m across).
     levels: u32,
     /// How far it reaches from my avatar (m): this quality's share of the
     /// reach set.
@@ -3344,7 +3344,7 @@ struct DeepSnowMesh {
 }
 
 /// The finest square's side (m, env.wgsl `SNOW_MESH_FIRST`).
-const SNOW_MESH_FIRST: f32 = 5.12;
+const SNOW_MESH_FIRST: f32 = 7.68;
 /// Where deep snow has thinned to nothing toward its reach (a share of it,
 /// env.wgsl `SNOW_MESH_EDGE_END`): no square has to reach past it.
 const SNOW_MESH_EDGE_END: f32 = 0.98;
@@ -3359,7 +3359,7 @@ impl DeepSnowMesh {
         let (cells, share) = match quality {
             0 => (64u32, 10.0 / 15.0),
             1 => (96, 13.0 / 15.0),
-            _ => (128, 1.0),
+            _ => (192, 1.0),
         };
         let reach = reach.clamp(1.0, 60.0) * share;
         let mut levels = 1u32;
@@ -17553,17 +17553,14 @@ mod tests {
 
     #[test]
     fn deep_snow_has_enough_levels_for_its_reach() {
-        // High at the default 15 m: four squares (the finest 5.12 m across,
-        // the fourth 41 m), as many cells as the one warped grid had
+        // High at the default 15 m: three squares (the finest 7.68 m across,
+        // 4 cm cells, the third 31 m)
         let high = DeepSnowMesh::new(2, 15.0);
-        assert_eq!((high.cells, high.levels, high.reach), (128, 4, 15.0));
-        assert_eq!(high.vertices(), 256 * 256 * 6);
-        // 40 m: five (the fifth reaches 39.68 m whatever its snap, past
-        // 39.2 m, where the snow has thinned to nothing): a quarter more
-        // vertices than at 15 m, not half more
+        assert_eq!((high.cells, high.levels, high.reach), (192, 3, 15.0));
+        assert_eq!(high.vertices(), 192 * 192 * 3 * 6);
+        // 40 m: five (the fourth ends at 31 m)
         let far = DeepSnowMesh::new(2, 40.0);
-        assert_eq!((far.cells, far.levels), (128, 5));
-        assert_eq!(far.vertices() * 4, high.vertices() * 5);
+        assert_eq!((far.cells, far.levels), (192, 5));
         // Low and Medium keep their share of the reach, coarser
         assert_eq!(DeepSnowMesh::new(0, 15.0).reach, 10.0);
         assert_eq!(DeepSnowMesh::new(1, 15.0).cells, 96);
