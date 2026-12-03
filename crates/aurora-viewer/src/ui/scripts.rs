@@ -2530,7 +2530,11 @@ impl Editors {
                         || egui::Id::unique((&Self::document_id(e), "source_text")).with("processed") == owner)
             })
         });
-        if (ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed"))) || window_owns_keyboard)
+        // an open picker of this window closes on the key in its own draw
+        // below: opening another here would eat the toggle before it
+        let picker_shut = self.quick_open.as_ref().is_none_or(|open| open.root != root);
+        if picker_shut
+            && (ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed"))) || window_owns_keyboard)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
         {
             self.quick_open = Some(QuickOpen {
