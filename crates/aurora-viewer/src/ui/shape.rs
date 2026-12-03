@@ -475,7 +475,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                     if widgets::action_button_if(
                         ui,
                         p,
-                        "copy-filled",
+                        "device-floppy-filled",
                         aurora_i18n::tr!("common-save-as"),
                         ActionKind::Flat,
                         size,
