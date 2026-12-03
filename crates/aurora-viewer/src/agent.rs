@@ -654,17 +654,28 @@ impl AgentState {
         };
         // from the heading alone: a pitch about this axis leaves it whole
         let left = Vec3::new(-self.yaw.sin(), self.yaw.cos(), 0.0);
+        let strafe_left = input.strafe_left || (mouselook && input.turn_left);
+        let strafe_right = input.strafe_right || (mouselook && input.turn_right);
+        // A key in its nudge phase next to a held one: the simulator keeps
+        // playing the held key, as Aurora's prediction expects
+        // (Intent::from_flags, #4012).
+        let (fb_full, lr_full) = (
+            (input.forward || input.back) && !input.nudge_fb,
+            (strafe_left || strafe_right) && !input.nudge_lr,
+        );
+        let any_full = fb_full || lr_full;
+        let (fb_on, lr_on) = if any_full { (fb_full, lr_full) } else { (true, true) };
         let mut dir = Vec3::ZERO;
-        if input.forward {
+        if fb_on && input.forward {
             dir += fwd;
         }
-        if input.back {
+        if fb_on && input.back {
             dir -= fwd;
         }
-        if input.strafe_left || (mouselook && input.turn_left) {
+        if lr_on && strafe_left {
             dir += left;
         }
-        if input.strafe_right || (mouselook && input.turn_right) {
+        if lr_on && strafe_right {
             dir -= left;
         }
         let speed = if self.flying {
@@ -676,7 +687,7 @@ impl AgentState {
         } else {
             3.2
         };
-        let nudge = if (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
+        let nudge = if !any_full && (input.nudge_fb || input.nudge_lr) && !(native_flight && self.flying) {
             0.4
         } else {
             1.0

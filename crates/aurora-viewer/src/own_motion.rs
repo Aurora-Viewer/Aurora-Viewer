@@ -94,6 +94,10 @@ pub struct Intent {
     pub direction: Vec3,
     /// +1 up, -1 down, 0: flying only.
     pub vertical: f32,
+    /// A key in its nudge phase sent next to a held one, left out of
+    /// `direction` (#4012). The simulator's request still changed: the
+    /// follow check starts again when it comes or goes.
+    pub nudged: bool,
 }
 
 impl Intent {
@@ -139,6 +143,7 @@ impl Intent {
         // lead keeps its direction until the nudge becomes a full key (a
         // full-weight diagonal led ahead of the simulator, #4012).
         let direction = if full { full_direction } else { nudge_direction }.normalize_or_zero();
+        let nudged = full && nudge;
         let up = flags & control::UP_POS != 0;
         let down = flags & control::UP_NEG != 0;
         if flags & control::FLY != 0 {
@@ -147,6 +152,7 @@ impl Intent {
                 mode: Mode::Fly,
                 direction,
                 vertical,
+                nudged,
             });
         }
         if direction == Vec3::ZERO {
@@ -165,6 +171,7 @@ impl Intent {
             mode,
             direction,
             vertical: 0.0,
+            nudged,
         })
     }
 
@@ -174,7 +181,9 @@ impl Intent {
     fn same(a: Option<Intent>, b: Option<Intent>) -> bool {
         match (a, b) {
             (None, None) => true,
-            (Some(a), Some(b)) => a.mode == b.mode && a.vertical == b.vertical && a.direction.dot(b.direction) > 0.9,
+            (Some(a), Some(b)) => {
+                a.mode == b.mode && a.vertical == b.vertical && a.nudged == b.nudged && a.direction.dot(b.direction) > 0.9
+            }
             _ => false,
         }
     }
@@ -1003,6 +1012,7 @@ mod tests {
             mode: Mode::Walk,
             direction,
             vertical: 0.0,
+            nudged: false,
         })
     }
 
@@ -1073,6 +1083,51 @@ mod tests {
         assert!(i.direction.distance((forward + left).normalize()) < 1e-6);
     }
 
+    /// #4012, over time: forward held, then a side key added. Whatever the
+    /// simulator plays for the nudge (here the worst case, a slow diagonal),
+    /// the lead stays on forward without a sideways burst, and the nudge
+    /// restarts the follow check instead of being taken for a simulator
+    /// that does not follow.
+    #[test]
+    fn a_side_key_added_to_a_held_one_leads_no_burst_and_no_failure() {
+        let mut p = Prediction::default();
+        let now = Instant::now();
+        let (rtt, dt) = (0.05, 1.0 / 100.0);
+        let flags = |t: f32| {
+            control::AT_POS
+                | if t < 2.0 {
+                    0
+                } else if t < 2.25 {
+                    control::NUDGE_LEFT_POS
+                } else {
+                    control::LEFT_POS
+                }
+        };
+        // the simulator's velocity as reported: the keys one round trip late
+        let server = |t: f32| match flags(t - rtt) {
+            f if f & control::NUDGE_LEFT_POS != 0 => Vec3::new(1.0, 1.0, 0.0).normalize() * 3.2 * 0.4,
+            f if f & control::LEFT_POS != 0 => Vec3::new(1.0, 1.0, 0.0).normalize() * 3.2,
+            _ => Vec3::X * 3.2,
+        };
+        for n in 0..300 {
+            let t = n as f32 * dt;
+            p.step(Step {
+                intent: Intent::from_flags(flags(t), 0.0, false),
+                server_velocity: if t < rtt { Vec3::ZERO } else { server(t) },
+                rtt,
+                flying: false,
+                dt,
+                now: at(now, t),
+            });
+            if (2.0..2.25).contains(&t) {
+                assert!(p.lead().y.abs() < 1e-4, "t {t:.2}: a sideways lead {:?}", p.lead());
+                assert!(p.lead().x > 0.1, "t {t:.2}: the forward lead was dropped");
+            }
+        }
+        assert!(p.failures.is_empty(), "taken for a simulator that does not follow");
+        assert!(p.lead().y > 0.05, "the diagonal is led once the side key is full");
+    }
+
     /// The end of a flight at 16 m/s, forward held (Agni, 2026-10-16): the
     /// simulator carries the avatar on at the flight's speed until it lands
     /// 0.5 s later. The drawn avatar slows down by `COAST_DRAIN` at most
@@ -1089,6 +1144,7 @@ mod tests {
             mode: Mode::Fly,
             direction: Vec3::X,
             vertical: 0.0,
+            nudged: false,
         });
         let (mut server, mut previous_drawn, mut previous_speed) = (0.0_f32, None::<f32>, None::<f32>);
         let mut worst_change = 0.0_f32;
@@ -1254,6 +1310,7 @@ mod tests {
             mode: Mode::Run,
             direction: Vec3::X,
             vertical: 0.0,
+            nudged: false,
         });
         c.observe(run, 0.25, 0.2, Vec3::X * 1.0, at(now, 0.25), at(now, 0.25));
         c.observe(run, 0.40, 0.2, Vec3::X * 4.8, at(now, 0.40), at(now, 0.40));
