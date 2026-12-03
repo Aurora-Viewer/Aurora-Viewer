@@ -35,6 +35,9 @@ use crate::control;
 const BITS: usize = 32;
 /// CONTROL_UP's bit.
 const UP_BIT: usize = control::UP_POS.trailing_zeros() as usize;
+/// The controls Aurora's bridge takes, all at once (bridge.lsl CONTROLS:
+/// CONTROL_FWD, BACK, LEFT, RIGHT, UP, DOWN).
+const BRIDGE_CONTROLS: u32 = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
 
 /// How many scripts hold each control bit, taken outright or passed on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,9 +47,23 @@ pub struct ScriptControls {
     /// The viewer asks its own bridge to take the movement controls
     /// outright (its capture modes, set by the app each frame).
     own_capture: bool,
-    /// One of the outright Up holders counted in `taken` is the bridge's:
-    /// a take of Up that arrived while `own_capture` was set.
-    own_up: bool,
+    /// What the outright holders of Up are known to be since the capture
+    /// was asked (`OwnUp`).
+    own_up: OwnUp,
+}
+
+/// Whether the one outright holder of Up can only be the bridge's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnUp {
+    /// The capture was asked with no outright holder of Up, and nothing
+    /// about Up has been counted since.
+    Awaited,
+    /// Then exactly one outright take, of exactly the bridge's controls.
+    Counted,
+    /// Anything else: no capture asked, a holder already there when it was
+    /// asked, another take or a release of Up since. Every holder is a
+    /// script's until the capture is asked again.
+    Unknown,
 }
 
 impl Default for ScriptControls {
@@ -55,7 +72,7 @@ impl Default for ScriptControls {
             taken: [0; BITS],
             passed_on: [0; BITS],
             own_capture: false,
-            own_up: false,
+            own_up: OwnUp::Unknown,
         }
     }
 }
@@ -71,28 +88,29 @@ impl ScriptControls {
             }
             *count = if take { count.saturating_add(1) } else { count.saturating_sub(1) };
         }
-        // Which Up holder is the bridge's: the simulator does not say which
-        // script a block is from, so the first outright take of Up while
-        // the bridge is asked to capture is taken for its own; a second
-        // one counts as another script. The bridge lets go after the
-        // viewer has left its capture modes, so a release from then on is
-        // its own. Every doubt leaves the holder counted as a script's.
+        // The simulator does not say which script a block is from: the one
+        // outright holder of Up is the bridge's only when nobody held Up as
+        // the capture was asked and the single take since is exactly the
+        // bridge's controls. A second take or any release of Up leaves every
+        // holder a script's until the capture is asked again.
         if !pass_on && controls & control::UP_POS != 0 {
-            if take {
-                self.own_up |= self.own_capture;
-            } else if !self.own_capture {
-                self.own_up = false;
-            }
-        }
-        if self.taken[UP_BIT] == 0 {
-            self.own_up = false;
+            self.own_up = match self.own_up {
+                OwnUp::Awaited if take && controls == BRIDGE_CONTROLS => OwnUp::Counted,
+                _ => OwnUp::Unknown,
+            };
         }
     }
 
     /// Whether the viewer asks its own bridge to take the movement controls
     /// outright (bridge.lsl syncControls, its capture modes). Set before the
-    /// simulator's ScriptControlChange for that capture can arrive.
+    /// simulator's ScriptControlChange for that capture can arrive: the
+    /// count of Up holders at that moment is the other scripts'.
     pub fn set_own_capture(&mut self, requested: bool) {
+        if requested && !self.own_capture {
+            self.own_up = if self.taken[UP_BIT] == 0 { OwnUp::Awaited } else { OwnUp::Unknown };
+        } else if !requested {
+            self.own_up = OwnUp::Unknown;
+        }
         self.own_capture = requested;
     }
 
@@ -117,11 +135,13 @@ impl ScriptControls {
         self.taken_only(control::UP_POS)
     }
 
-    /// `up_grabbed` without the bridge's own outright hold of Up, when the
-    /// caller confirms the bridge still holds it (`bridge_holds`) and its
-    /// take has been counted. Another script that took Up still counts.
+    /// `up_grabbed` without the bridge's own outright hold of Up: only when
+    /// the caller confirms the bridge's capture (`bridge_holds`) and the one
+    /// holder counted can only be the bridge's (`OwnUp::Counted`). In any
+    /// other case every holder is a script's.
     pub fn up_grabbed_by_scripts(&self, bridge_holds: bool) -> bool {
-        self.taken[UP_BIT] > u16::from(bridge_holds && self.own_up)
+        let own = bridge_holds && self.own_up == OwnUp::Counted && self.taken[UP_BIT] == 1;
+        self.taken[UP_BIT] > u16::from(own)
     }
 
     /// A control bit taken outright (`pass_on` false), ignoring pass-on holds.
@@ -332,69 +352,103 @@ mod tests {
         assert!(!c.up_grabbed());
     }
 
-    /// The bridge's capture, as bridge.lsl takes it (FWD, BACK, LEFT,
-    /// RIGHT, UP, DOWN, not passed on).
-    const BRIDGE: u32 = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
+    /// The bridge's capture, as bridge.lsl takes it.
+    const BRIDGE: u32 = BRIDGE_CONTROLS;
+    /// Another script's outright hold of Up (a vehicle's controls).
+    const VEHICLE: u32 = control::AT_POS | control::AT_NEG | control::UP_POS | control::UP_NEG | control::YAW_POS | control::YAW_NEG;
 
+    /// The bridge's take alone: its hold is left out while its capture is
+    /// confirmed, and only then.
     #[test]
-    fn the_bridge_s_own_counted_up_hold_is_left_out() {
+    fn the_bridge_s_take_alone_is_left_out() {
         let mut c = ScriptControls::default();
         assert!(!c.up_grabbed_by_scripts(true) && !c.up_grabbed_by_scripts(false));
         c.set_own_capture(true);
+        assert!(!c.up_grabbed_by_scripts(true), "nobody holds Up yet");
         c.apply(true, BRIDGE, false);
-        assert!(c.up_grabbed() && c.up_grabbed_by_scripts(false));
+        assert!(c.up_grabbed() && c.up_grabbed_by_scripts(false), "capture not confirmed");
         assert!(!c.up_grabbed_by_scripts(true), "the bridge's own hold");
-        // another script takes Up as well
-        c.apply(true, control::UP_POS, false);
-        assert!(c.up_grabbed_by_scripts(true));
-        c.apply(false, control::UP_POS, false);
+        c.set_own_capture(true); // asked again on the next frame: no change
+        assert!(!c.up_grabbed_by_scripts(true));
         // a pass-on holder never counts
         c.apply(true, control::UP_POS, true);
         assert!(!c.up_grabbed_by_scripts(true));
-        // the bridge lets go once the viewer left its capture modes
+        // the capture ends and the bridge lets go
         c.set_own_capture(false);
         c.apply(false, BRIDGE, false);
         assert!(!c.up_grabbed());
-        c.apply(true, control::UP_POS, false);
+        c.apply(true, VEHICLE, false);
         assert!(c.up_grabbed_by_scripts(true), "a later script's hold is not the bridge's");
     }
 
-    /// Another script holds Up and the bridge's capture is asked: until the
-    /// simulator has counted the bridge's take (its acknowledgement over
-    /// HTTP can come first), the one holder is the other script's.
+    /// A script already holding Up when the capture is asked blocks for the
+    /// whole capture, whatever arrives after.
     #[test]
-    fn another_script_s_up_hold_still_counts_before_the_bridge_s_take_arrives() {
-        let mut c = ScriptControls::default();
-        c.apply(true, control::UP_POS, false);
-        c.set_own_capture(true);
-        assert!(c.up_grabbed_by_scripts(true), "no bridge holder counted yet");
-        c.apply(true, BRIDGE, false);
-        assert!(c.up_grabbed_by_scripts(true), "two holders, one of them not ours");
-        // the capture ends, then starts again: the stale attribution is gone
-        c.set_own_capture(false);
-        c.apply(false, BRIDGE, false);
-        c.set_own_capture(true);
-        assert!(c.up_grabbed_by_scripts(true));
+    fn a_script_holding_up_before_the_capture_keeps_blocking() {
+        for bridge_shaped in [VEHICLE, BRIDGE] {
+            let mut c = ScriptControls::default();
+            c.apply(true, bridge_shaped, false);
+            c.set_own_capture(true);
+            assert!(c.up_grabbed_by_scripts(true), "ack before the bridge's take");
+            c.apply(true, BRIDGE, false);
+            assert!(c.up_grabbed_by_scripts(true), "after the bridge's take");
+            // that script lets go: still unknown until the capture is asked again
+            c.apply(false, bridge_shaped, false);
+            assert!(c.up_grabbed_by_scripts(true));
+            c.set_own_capture(false);
+            c.apply(false, BRIDGE, false);
+            c.set_own_capture(true);
+            c.apply(true, BRIDGE, false);
+            assert!(!c.up_grabbed_by_scripts(true), "a fresh capture with the bridge alone");
+        }
     }
 
-    /// The other order: the bridge's take first, then another script's
-    /// while the capture lasts. Neither a release by that script nor the
-    /// bridge's later take is mistaken for a lone bridge hold.
+    /// Another script's take during the capture, before the bridge's own,
+    /// with the acknowledgement already in: blocked at every step.
     #[test]
-    fn a_script_taking_up_during_the_bridge_s_capture_still_counts() {
+    fn another_take_before_the_bridge_s_take_blocks_at_every_step() {
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.apply(true, VEHICLE, false);
+        assert!(c.up_grabbed_by_scripts(true), "the other take, the bridge's still on its way");
+        c.apply(true, BRIDGE, false);
+        assert!(c.up_grabbed_by_scripts(true), "both counted");
+        c.apply(false, VEHICLE, false);
+        assert!(c.up_grabbed_by_scripts(true), "a release during the capture is not attributed");
+    }
+
+    /// The acknowledgement before both takes: nobody holds Up (nothing to
+    /// block), then each take is checked as it comes.
+    #[test]
+    fn an_acknowledgement_before_both_takes() {
+        for (first, second) in [(BRIDGE, VEHICLE), (VEHICLE, BRIDGE)] {
+            let mut c = ScriptControls::default();
+            c.set_own_capture(true);
+            assert!(!c.up_grabbed_by_scripts(true));
+            c.apply(true, first, false);
+            assert_eq!(c.up_grabbed_by_scripts(true), first != BRIDGE, "{first:#x} first");
+            c.apply(true, second, false);
+            assert!(c.up_grabbed_by_scripts(true), "two holders");
+        }
+    }
+
+    /// The bridge's take never arrives: another script's take is never
+    /// taken for it, and a bridge-shaped take that is not the bridge's is
+    /// unmasked as soon as the bridge's own arrives.
+    #[test]
+    fn a_missing_bridge_take_never_frees_another_script_s_hold() {
+        let mut c = ScriptControls::default();
+        c.set_own_capture(true);
+        c.apply(true, VEHICLE, false);
+        assert!(c.up_grabbed_by_scripts(true));
+        c.apply(true, control::UP_POS, false);
+        assert!(c.up_grabbed_by_scripts(true));
+        // the one ambiguity left: a script taking exactly the bridge's
+        // controls before the bridge's own take arrives
         let mut c = ScriptControls::default();
         c.set_own_capture(true);
         c.apply(true, BRIDGE, false);
-        c.apply(true, control::UP_POS, false);
-        assert!(c.up_grabbed_by_scripts(true));
-        c.apply(false, control::UP_POS, false);
-        assert!(!c.up_grabbed_by_scripts(true), "the bridge alone again");
-        // a script's take before the bridge's own, during a capture: the
-        // bridge's take adds a second holder, never a free pass
-        let mut c = ScriptControls::default();
-        c.set_own_capture(true);
-        c.apply(true, control::UP_POS, false);
         c.apply(true, BRIDGE, false);
-        assert!(c.up_grabbed_by_scripts(true));
+        assert!(c.up_grabbed_by_scripts(true), "the second take unmasks it");
     }
 }
