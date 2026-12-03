@@ -9522,7 +9522,9 @@ impl Backend {
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 // the other settings now, the samples, SSR, soft shadows and
-                // Ray Reconstruction with their pipelines (the soft shadows'
+                // Ray Reconstruction with their pipelines (the sun shadows
+                // and the traced light wait for theirs in the frame,
+                // `shader_paths`; the soft shadows'
                 // mask is made once the pipelines that read it are there; the
                 // G-buffer keeps the format of the pipelines in use,
                 // `gbuf_pipelines`)
@@ -12126,7 +12128,7 @@ impl Backend {
             mut writes,
             uploads: mut frame_uploads,
             scene,
-            params,
+            mut params,
             lists: mut draw_lists,
             ui: mut egui_frame,
             // (taken by `render` before the frame)
@@ -12643,6 +12645,11 @@ impl Backend {
             stats.ui_vertices = ui.vertices as u32;
         }
         prof.mark("tessellate");
+        // the sun shadows wait for the pipelines that read them: while the
+        // set with `SHADOW_PATH` compiles, the frames stay as before (no
+        // cascades, contact or projector maps drawn for shaders that ignore
+        // them), `ShaderPaths`
+        params.shadows &= self.shader_paths.shadows;
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -12928,7 +12935,10 @@ impl Backend {
 
         self.show_ao_method();
         self.contact_now = self.contact_on(f.shadows);
-        self.rt_now = f.shadows && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        // (and the traced light for the pipelines that read it: while the
+        // set with `TRACE_PATH` compiles, the soft shadows and the
+        // projectors' maps stay, `ShaderPaths`)
+        self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
