@@ -419,7 +419,7 @@ fn title_bar_positions_are_kept_in_the_room() {
         right: false,
         bottom: false,
     };
-    let keep = |x, y, edges| keep_title_in(area, egui::pos2(x, y), egui::vec2(440.0, 300.0), edges, 0.0);
+    let keep = |x, y, edges| keep_title_in(area, egui::pos2(x, y), egui::vec2(440.0, 300.0), edges);
     // well inside: untouched
     assert_eq!(keep(300.0, 200.0, all), egui::pos2(300.0, 200.0));
     // by default the whole window comes back in

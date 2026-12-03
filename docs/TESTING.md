@@ -8646,21 +8646,25 @@ failure. Grid validation and any paid upload are performed by the human.
   Take screenshots at `620,740,900,1120` to check content, collapse, move and
   restored dimensions. The "−" button stays usable; the other
   title bar buttons and the content do not trigger the title bar double-click.
-  `reach-top`, `reach-bottom`, `reach-right`, `reach-left` and `reach-down`
-  instead drag the inventory by its title bar at frames 700–709 (no
-  collapse) into the widest gap between the top islands, between the bottom
-  ones, or far past the right, left or bottom edge, and release it there:
-  with the islands the windows move over the whole screen, a title left
-  under an island comes out below the top row (above the bottom one), and
-  an edge whose stop is on keeps the window whole on the screen. Capture at
+  `reach-top`, `reach-bottom`, `reach-right`, `reach-left`, `reach-down` and
+  `reach-chat` instead drag the inventory by its title bar at frames
+  700–709 (no collapse) into the widest gap between the top islands,
+  between the bottom ones, far past the right, left or bottom edge, or far
+  past the bottom at the left of the screen, over the chat bar, and release
+  it there: with the islands the windows move over the whole screen, a
+  title left under an island comes out below the top row (above the bottom
+  one), a window dragged past the bottom over the chat bar stops with the
+  top 16 points of its title above it and stays there once let go, and an
+  edge whose stop is on keeps the window whole on the screen. Capture at
   `690,760` with `AURORA_FPS_LIMIT=60`.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
   Interface, "Windows stop at the screen edges", not saved): past the right
-  edge or the bottom `EDGE_GRIP` (16 points) of the window stays on screen,
-  as Firestorm keeps of a floater, past the left edge the title bar's buttons
-  and 16 points. With `AURORA_DEMO_WINDOWS=reach-right` (`r`),
-  `reach-left` (`l`) or `reach-down` (`b`).
+  edge, the left one or the bottom `EDGE_GRIP` (16 points) of the window
+  stays on screen, as Firestorm keeps of a floater; past the bottom over the
+  chat bar, 16 points of its title above the bar. With
+  `AURORA_DEMO_WINDOWS=reach-right` (`r`), `reach-left` (`l`), `reach-down`
+  or `reach-chat` (`b`).
 - **`AURORA_DEMO_WINDOW_TEAR_OFF=1`**: as Preferences › Interface, "Drag a
   window outside the viewer's window", for the run, not saved: a window
   whose title bar is dragged past the viewer's edge becomes a window of its

@@ -381,10 +381,9 @@ fn title_in_reach(
         .unwrap_or(egui::vec2(TITLE_GRIP, TITLE_BAR_H));
     let pos = asked.or_else(|| state.as_ref().map(|s| s.left_top_pos()))?;
     let edges = edges_for(ctx, id);
-    let buttons = super::layout::title_buttons(ctx, id);
-    let mut kept = keep_title_in(area, pos, size, edges, buttons);
+    let mut kept = keep_title_in(area, pos, size, edges);
     if !ctx.input(|i| i.pointer.any_down()) {
-        kept = clear_of_islands(area, kept, size, edges, buttons, &islands(ctx));
+        kept = clear_of_islands(area, kept, size, edges, &islands(ctx));
     }
     (asked.is_some() || kept != pos).then_some(kept)
 }
@@ -1509,10 +1508,15 @@ impl<'a> Floater<'a> {
         w = if resized.is_some() || reset_size.is_some() {
             w.constrain(false)
         } else {
-            w.constrain_to(
-                slot.limits
-                    .unwrap_or_else(|| super::layout::reach(room, size, edges, super::layout::title_buttons(ctx, window_id))),
-            )
+            // over the islands at the bottom from where it stood last frame
+            // (`layout::reach_over_islands`)
+            let at = egui::AreaState::load(ctx, window_id).map(|s| s.left_top_pos());
+            w.constrain_to(slot.limits.unwrap_or_else(|| match at {
+                Some(at) => {
+                    super::layout::reach_over_islands(room, egui::Rect::from_min_size(at, size), edges, &super::layout::islands(ctx))
+                }
+                None => super::layout::reach(room, size, edges),
+            }))
         };
         let placed_pos = ctx
             .data_mut(|d| d.remove_temp::<egui::Pos2>(window_id.with(PLACE_POS)))
@@ -1769,8 +1773,6 @@ impl<'a> Floater<'a> {
                 ui.painter().hline(header.rect.x_range(), header.rect.bottom(), divider_stroke(p));
             }
             title_rect.max.x = buttons_left;
-            // past the left edge the buttons stay on the screen (`layout::reach`)
-            super::layout::set_title_buttons(ctx, window_id, buttons_left);
             // Keep the title buttons outside the double-click target; Window
             // still owns dragging the bar, including when it is minimized.
             // While renaming, do not place the title-bar's invisible click
