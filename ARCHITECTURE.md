@@ -3203,6 +3203,35 @@ right-click Appearance › Export my appearance XML… runs the whole-avatar
 export of the Appearance window's gear menu (`world::appearance_xml`).
 `shape_editor/camera.rs` frames the posed skeleton by category (whole body,
 head, torso or legs), using the existing camera transition.
+The editor has two styles (`Settings::classic_shape_editor`, Preferences ›
+Aurora): the Legacy window above, and the Shape Studio (the default), ported
+from MCD Next. `shape_editor/studio.rs` holds its logic: twelve categories with
+region pictograms (`studio::catalogue`, "System only" from
+`ShapeParams::moves_skeleton`), slider values 0..100, the search, the edit
+`History` (undo / redo, revert, reset category, hold to compare: `State::changed`
+previews the saved shape while comparing), MCD's camera framing per category
+(`frame_camera`, `CameraGlide`, a critically damped glide) and the glow timing;
+`studio::Session` keeps the Studio's state in `State::studio`. `shape_editor/drafts.rs` keeps local drafts of an
+unsaved edit per account (`<account>/shape_drafts.json`, never uploaded).
+`shape_editor/pose.rs` builds the Studio's poses (Standard, MCD Next's calm
+stand with a breath; A; T) as local animations: `World::editor_pose` draws
+them on our avatar instead of its AO and the grid's animations, on this viewer
+only (`App::update_shape_studio_pose`); a change of pose and the way back on
+closing blend through their ease in and out. AO, the default, draws our
+avatar's own animations. The Studio sends no customise animation
+(`avatar_health::appearance_editing`): the other residents keep seeing the AO.
+The eyes and eyelids are left to the head (look-at ahead while it is open).
+While a slider is dragged each value rebuilds our avatar's morphs: a part
+keeps its former morph until the new one is built
+(`Scene::keep_morphs_while_building`), so the body never flashes unmorphed. `ui/shape_studio.rs`
+draws the glass panel, action bar and camera pill; `ui/shape_studio/scene.rs`
+paints over the world (dimming with an avatar-shaped cut-out, glow, pin, height
+ruler, viewfinder) and `ui/shape_studio/pictogram.rs` MCD's region pictograms as
+vectors. `app/shape_editor.rs` drives the Studio's camera through the camera's
+track override (`Camera::set_track_view`, the camera underneath is given back on
+Done after a glide), its depth of field (`App::shape_studio_lens`, the blur
+behind the avatar) and its mouse (a drag turns, the wheel zooms). Both styles
+edit the same `Draft` and save through `State::save` under the same rights.
 
 The draft overrides only our avatar's visual parameter view in `World`; incoming
 appearances stay authoritative underneath and Cancel restores the newest one.

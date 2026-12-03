@@ -5559,7 +5559,7 @@ impl App {
 
     /// Mouse motion: mouselook, camera drags (steering, Alt), right drag orbit.
     fn camera_mouse_delta(&mut self, dx: f32, dy: f32) {
-        if self.studio_transition.busy() {
+        if self.studio_transition.busy() || self.shape_studio_drag(dx) {
             return;
         }
         if self.avatar_studio.active && !self.viewfinder_on() {
@@ -6869,7 +6869,9 @@ impl App {
         let (cx, cy) = self.cursor_pos;
         let still = (cx - self.look_cursor.0).abs() < 0.5 && (cy - self.look_cursor.1).abs() < 0.5;
         self.look_cursor = (cx, cy);
-        let (kind, object, offset) = if still && !turning {
+        // (the Shape Studio: the head looks ahead, never after the cursor,
+        // so the face holds still while sliders are dragged)
+        let (kind, object, offset) = if (still && !turning) || self.shape_studio_owns_camera() {
             let v = self.world.agent.velocity;
             let ahead = if v.length_squared() > 4.0 {
                 v
@@ -22298,31 +22300,7 @@ impl App {
                 self.wearable_favorites_window(&ctx, &p);
                 self.outfit_portrait_window(&ctx, &p);
                 self.outfit_batch_window(&ctx, &p);
-                self.update_demo_shape_mesh();
-                self.shape_ui.update(&mut self.world, &self.scene, &ctx);
-                let shape_preferences = (self.shape_ui.hints, self.shape_ui.feet);
-                let shape_group = self.shape_ui.group;
-                let (shape_actions, visible) = ui::shape::show(&ctx, &p, &mut self.world, &mut self.shape_ui, (&self.settings).into());
-                self.demo_shape_drag();
-                if shape_preferences != (self.shape_ui.hints, self.shape_ui.feet) {
-                    self.settings.shape_show_hints = self.shape_ui.hints;
-                    self.settings.shape_height_feet = self.shape_ui.feet;
-                    self.settings.save();
-                }
-                self.shape_ui.request_hints(&self.world, &self.scene.jobs, &ctx, &visible);
-                for action in shape_actions {
-                    self.shape_action(action);
-                }
-                if self.shape_ui.open && self.shape_camera.is_some() && (self.shape_ui.group != shape_group || self.shape_ui.camera_pending)
-                {
-                    self.focus_shape_category();
-                }
-                if !self.shape_ui.open
-                    && !self.wearable_ui.open
-                    && let Some(camera) = self.shape_camera.take()
-                {
-                    self.camera = camera;
-                }
+                self.shape_window(&ctx, &p, projector);
                 self.physics_window(&ctx, &p);
                 self.wearable_window(&ctx, &p);
                 self.ao_window(&ctx, &p);
@@ -27990,7 +27968,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                if self.studio_scroll(steps) {
+                if self.studio_scroll(steps) || self.shape_studio_scroll(steps) {
                     return;
                 }
                 if self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {

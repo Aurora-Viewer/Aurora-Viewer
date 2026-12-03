@@ -166,6 +166,7 @@ pub mod scripts;
 pub mod search;
 pub mod second_camera;
 pub mod shape;
+pub mod shape_studio;
 pub mod sheet;
 pub mod signup;
 pub mod sim_console;

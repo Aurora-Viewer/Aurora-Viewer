@@ -951,6 +951,10 @@ pub struct World {
     pub animations: HashMap<Uuid, Vec<PlayingAnimation>>,
     /// AO remapping applies only to our rendered pose, never movement signals.
     pub ao_pose: Option<Vec<PlayingAnimation>>,
+    /// The Shape Studio's pose (Standard, A or T) while it is open: drawn
+    /// on our avatar instead of its AO and the grid's animations, on this
+    /// viewer only (`shape_editor::pose`).
+    pub editor_pose: Option<Vec<PlayingAnimation>>,
     /// Aurora's movement: our walk, run, crouch and fly started and
     /// stopped with the keys over the simulator's signals (own_motion.rs),
     /// and the list drawn instead of `animations` while it differs.
@@ -1411,6 +1415,7 @@ impl World {
             received_items: Default::default(),
             animations: HashMap::new(),
             ao_pose: None,
+            editor_pose: None,
             own_locomotion: Default::default(),
             own_drawn: None,
             received: None,
@@ -7360,6 +7365,9 @@ impl World {
             return playing;
         }
         if *owner == self.agent_id {
+            if let Some(pose) = &self.editor_pose {
+                return pose;
+            }
             if let Some(pose) = &self.ao_pose {
                 return pose;
             }

@@ -646,7 +646,11 @@ impl App {
         self.director.aim = self.director.d.current_aim().and_then(|aim| found.get(&aim).copied());
         let view = self.director.d.view(|aim| found.get(&aim).copied());
         self.director.aims = found;
-        self.camera.set_track_view(view);
+        // (the Shape Studio drives the view through the same override while
+        // it is open: the Director leaves it alone unless it has a view)
+        if view.is_some() || !self.shape_studio_owns_camera() {
+            self.camera.set_track_view(view);
+        }
         if open {
             self.director_thumbnail_refresh();
         }
