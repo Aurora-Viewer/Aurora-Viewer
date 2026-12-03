@@ -2426,7 +2426,8 @@ struct Denoise {
     /// The variance under which a pixel is left as it is.
     floor: f32,
     /// The à-trous passes `encode` runs, of [`ATROUS_PASSES`]: the lamps'
-    /// take fewer at a lower ray tracing quality ([`LampQuality`]).
+    /// take their ray tracing quality's ([`LampQuality`]), all of them at
+    /// every level today.
     passes: usize,
     /// What says it still runs when Ray Reconstruction takes the traced
     /// passes undenoised (`set_raw`): `KEEP_GI`, `KEEP_REFLECTIONS` or
