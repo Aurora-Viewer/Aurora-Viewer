@@ -7436,6 +7436,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_PICKER=1\|<text>` | Conversations open on the emoji picker, a text in the input field |
 | `AURORA_DEMO_EMOJI_CODES=<text>` | Conversations input holding a text with the keyboard: emoji code suggestions |
 | `AURORA_DEMO_RECENT_EMOJIS=1\|<emojis>` | Recent emojis over the chat fields (under the Conversations field with the Legacy chat style): a full row, or the emojis given |
+| `AURORA_DEMO_EMOJI_ARROW=off` | The recent emojis' arrow hidden for the run, as its Preferences switch turned off |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
@@ -9969,6 +9970,12 @@ failure. Grid validation and any paid upload are performed by the human.
   row is shown, up while it is hidden. Unset, the arrow turns the
   Preferences switch itself, which is saved. The Legacy bars
   (`AURORA_DEMO_BARS=legacy`) have no emojis in their field, so no row.
+- **`AURORA_DEMO_EMOJI_ARROW=off`**: the arrow before the emoji buttons
+  (the chat bar's, both Conversations composers') is not drawn, as with
+  Preferences › Chat › Show the recent emojis arrow turned off; nothing is
+  saved. The chat bar's field reaches over the arrow's place; the row stays
+  as its switch (or `AURORA_DEMO_RECENT_EMOJIS`) says. Pair it with
+  `AURORA_DEMO_RECENT_EMOJIS=1` to see the row without its arrow.
 - **`AURORA_DEMO_FAVORITE_EMOJIS=<emojis>`**: the favourites of the run:
   first in the row with a small star, and the emoji picker opening on their
   tab (with `AURORA_DEMO_BARS=emoji`). The right-click menu of an emoji in

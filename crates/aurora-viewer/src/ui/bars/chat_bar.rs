@@ -854,6 +854,18 @@ mod tests {
         chat.input.clear();
         settle(&mut frame, &mut chat);
         assert_eq!((field(), top(), button()), (plain, bar, beside), "a line again: all as before");
+
+        // Preferences › Chat › Show the recent emojis arrow turned off: no
+        // arrow, the field takes its room, the emoji button keeps its place
+        chat.recent_emojis.hide_arrow = true;
+        settle(&mut frame, &mut chat);
+        assert!(ctx.read_response(dock::recent_arrow_id()).is_none(), "no arrow is drawn");
+        let wider = field();
+        assert!(
+            wider.right() > plain.right() + chevron.width() / 2.0,
+            "the field reaches over the arrow's place: {wider:?}, {plain:?}"
+        );
+        assert_eq!((wider.left(), top(), button()), (plain.left(), bar, beside), "nothing else moves");
     }
 
     /// On the dock, the chat block's island alone rises for the recent

@@ -1479,6 +1479,13 @@ pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
 }
 
+/// AURORA_DEMO_EMOJI_ARROW=off: the recent emojis' arrow hidden for the run,
+/// as Preferences › Chat › Show the recent emojis arrow turned off; nothing
+/// saved.
+pub fn emoji_arrow_hidden() -> bool {
+    std::env::var("AURORA_DEMO_EMOJI_ARROW").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+}
+
 /// AURORA_DEMO_RECENT_EMOJIS=1|<emojis>: the row by the chat fields, the
 /// given emojis or a full row, shown even though Preferences › Chat keeps it
 /// off by default; unset, it starts empty as a new account's.

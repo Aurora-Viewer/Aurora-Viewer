@@ -517,9 +517,10 @@ pub(super) fn chat_island(
     }
 
     // the recent emojis' arrow, before the emoji (the human's request,
-    // 2026-11-27; `emoji::recent`): up shows the row, down hides it
+    // 2026-11-27; `emoji::recent`): up shows the row, down hides it; none
+    // when Preferences › Chat turns it off
     let mut text_right = smile.left();
-    if emoji.is_some() {
+    if emoji.is_some() && chat.recent_emojis.arrow_shown() {
         let arrow = Rect::from_center_size(
             Pos2::new(smile.left() - 8.0 - EMOJI_ICON / 2.0, smile.center().y),
             Vec2::splat(EMOJI_ICON),

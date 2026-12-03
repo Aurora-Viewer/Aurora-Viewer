@@ -187,11 +187,14 @@ pub(super) fn show(
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         // the recent emojis' arrow, before the emoji button
-                        // (`emoji::recent`): up shows the row, down hides it
-                        let (arrow, tip) = st.recent_emojis.arrow();
-                        if box_button(ui, p, arrow, tip, false).clicked() {
-                            st.recent_emojis.ask_toggle();
-                            st.conv_focus_request = true;
+                        // (`emoji::recent`): up shows the row, down hides
+                        // it; none when Preferences › Chat turns it off
+                        if st.recent_emojis.arrow_shown() {
+                            let (arrow, tip) = st.recent_emojis.arrow();
+                            if box_button(ui, p, arrow, tip, false).clicked() {
+                                st.recent_emojis.ask_toggle();
+                                st.conv_focus_request = true;
+                            }
                         }
                         let b = box_button(ui, p, "mood-smile-filled", aurora_i18n::tr!("ui-chat-emoji"), st.emoji_open);
                         emoji_btn = Some(b.rect);

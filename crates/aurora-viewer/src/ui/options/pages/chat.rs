@@ -84,6 +84,14 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(show_recent_emojis_legacy),
                     );
                 });
+                // the arrow before the emoji buttons that turns the switch
+                // above, on as the Legacy Viewer always draws it; both chat
+                // styles (the human's request, 2026-12-01)
+                cx.toggle(
+                    tr!("ui-options-show-recent-emojis-arrow"),
+                    tr!("ui-options-show-recent-emojis-arrow-hint"),
+                    &field!(show_recent_emojis_arrow),
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(

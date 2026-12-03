@@ -158,6 +158,10 @@ pub struct Recent {
     /// `AURORA_DEMO_RECENT_EMOJIS`, whose row shows whatever the switch
     /// says: the arrow hid it, for the run.
     pub demo_hidden: bool,
+    /// Preferences › Chat › Show the recent emojis arrow turned off, given
+    /// every frame by the app: the chat bar and both Conversations
+    /// composers draw no arrow (`arrow_shown`).
+    pub hide_arrow: bool,
     /// The row's place in Conversations, given every frame by the app:
     /// above the chat field, nearer the lines read (the human's choice,
     /// 2026-11-09); under it with the Legacy chat style, as
@@ -258,6 +262,11 @@ impl Recent {
     pub fn arrow_under(&self) -> (&'static str, &'static str) {
         let (_, tip) = self.arrow();
         (if self.enabled { "chevron-up" } else { "chevron-down" }, tip)
+    }
+
+    /// Whether the fields draw the arrow before their emoji button.
+    pub fn arrow_shown(&self) -> bool {
+        !self.hide_arrow
     }
 
     /// The arrow was clicked.
@@ -593,6 +602,18 @@ mod tests {
         recent.toggle_favorite('❤');
         assert_eq!(recent.favorites(), ['❤']);
         assert_eq!(recent.in_row().collect::<Vec<_>>(), ['❤', '🔥', '😂']);
+    }
+
+    /// The arrow is drawn unless Preferences › Chat turns it off, and hiding
+    /// it leaves the row as the switch says.
+    #[test]
+    fn the_arrow_is_shown_unless_its_switch_is_off() {
+        let mut recent = Recent::demo("😂");
+        assert!(recent.arrow_shown(), "shown by default");
+        recent.enabled = true;
+        recent.hide_arrow = true;
+        assert!(!recent.arrow_shown());
+        assert!(recent.enabled, "the row keeps its switch");
     }
 
     /// The arrow points where a click takes the row, and its click is asked

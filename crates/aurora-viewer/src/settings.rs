@@ -1164,6 +1164,13 @@ pub struct Settings {
     /// The same row with the Legacy chat style: off, as the Legacy Viewer's
     /// row starts closed behind its arrow (the human's choice, 2026-11-09).
     pub show_recent_emojis_legacy: bool,
+    /// The small arrow before the emoji buttons (the chat bar's, the
+    /// Conversations composers') that shows and hides the recent emojis'
+    /// row: on, as the Legacy Viewer always draws its
+    /// `emoji_recent_panel_toggle_btn`; off leaves the row to the
+    /// Preferences switches above (the human's request, 2026-12-01; not in
+    /// the Legacy Viewer). Preferences > Chat, both chat styles.
+    pub show_recent_emojis_arrow: bool,
     /// Our own objects' script errors in the nearby chat, with a red
     /// warning sign, instead of opening the Script debug window, which
     /// still keeps them (ShowScriptErrorsLocation 0; on, the human's choice
@@ -2920,6 +2927,7 @@ impl Default for Settings {
             show_chat_channel: false,
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
+            show_recent_emojis_arrow: true,
             script_errors_in_chat: true,
             script_errors_to_channel: false,
             script_errors_channel: 1,
@@ -6042,6 +6050,22 @@ mod tests {
         // (favourites are always there): it loads, the switch is dropped
         let kept: Settings = serde_json::from_str(r#"{"favorite_emojis":true}"#).expect("a profile with the removed switch");
         assert!(!serde_json::to_string(&kept).expect("serialize").contains("favorite_emojis"));
+    }
+
+    /// The recent emojis' arrow is shown by default, for a profile saved
+    /// before its switch too, and a hidden arrow stays hidden.
+    #[test]
+    fn the_recent_emojis_arrow_is_shown_by_default_and_its_choice_survives_reload() {
+        assert!(Settings::default().show_recent_emojis_arrow, "on by default");
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert!(old.show_recent_emojis_arrow, "a profile from before the switch keeps its arrow");
+        let original = Settings {
+            show_recent_emojis_arrow: false,
+            ..Settings::default()
+        };
+        let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
+        let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
+        assert!(!loaded.sanitized().show_recent_emojis_arrow);
     }
 
     /// The arrow beside the emoji buttons turns the switch of the chat style
