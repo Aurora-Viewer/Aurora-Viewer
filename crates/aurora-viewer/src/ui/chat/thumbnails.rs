@@ -129,6 +129,12 @@ impl Slot {
 }
 
 impl Thumbnails {
+    /// Reduce motion, as `prepare` was given it this frame: the pulsing
+    /// and glowing entries of the list hold their flash as the thumbnails do.
+    pub(super) fn still(&self) -> bool {
+        self.still
+    }
+
     /// The thumbnails beside the chat bar: the room they take, a row of
     /// `size` squares with `pad` at each end, at most `room` (0: none).
     /// Overflow without the option to scroll (`plus_n`): the squares that

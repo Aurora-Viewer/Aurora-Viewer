@@ -298,6 +298,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
