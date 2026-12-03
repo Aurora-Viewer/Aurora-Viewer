@@ -433,7 +433,7 @@ fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(
 
 /// The source of the shader function `name`, with the comment-free
 /// constants named before it.
-fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
+pub(crate) fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
     let mut source = String::new();
     for constant in constants {
         let line = shader
@@ -454,7 +454,7 @@ fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
 
 /// `rule(v: vec4<f32>) -> f32` of `source` for each of `inputs`, run on
 /// the GPU; none without one.
-fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
+pub(crate) fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
     evaluate_with_texels(source, inputs, None)
 }
 
