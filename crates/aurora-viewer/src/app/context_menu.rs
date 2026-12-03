@@ -216,6 +216,12 @@ impl App {
         let near = |world: &World, idx: usize| {
             near_root.is_some() && world.objects.get(linkset_root(world, idx)).map(|root| root.key) == near_root
         };
+        // selected and outlined while the menu is open
+        // (LLToolSelect::handleObjectSelection, temp_select)
+        if let Some(idx) = picked.filter(|&idx| selects_for_menu(&self.world, idx)) {
+            let near = near(&self.world, idx);
+            self.select_for_menu(idx, extend, near);
+        }
         let me = self.world.agent_id;
         let target = match picked.and_then(|i| self.world.objects.get(i).map(|o| (i, o))) {
             Some((_, o)) if o.is_avatar() => Target::Avatar {
@@ -226,19 +232,7 @@ impl App {
             Some((idx, o)) => {
                 let (key, full_id) = (o.key, o.full_id);
                 match ui::context::wearer(&self.world, idx) {
-                    Some(w) if w == me => {
-                        let near = near(&self.world, idx);
-                        if self.build.open
-                            && crate::build::menu_selectable(&self.world, idx, near)
-                            && crate::build::BuildTool::menu_only(&self.world, idx)
-                        {
-                            self.build.close(&mut self.world, &mut self.settings.build);
-                        }
-                        self.build
-                            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
-                        self.flush_build();
-                        Target::Attachment { key }
-                    }
+                    Some(w) if w == me => Target::Attachment { key },
                     // someone's attachment: their avatar's entries and its own
                     // (menu_attachment_other.xml), outlined by `menu_outline`
                     Some(w) => Target::Avatar {
@@ -250,18 +244,6 @@ impl App {
                         let ray = self.object_menu.ray;
                         let offset =
                             super::object_actions::object_sit_offset(&self.world, &self.camera, idx, point, ray).unwrap_or(Vec3::ZERO);
-                        // selected and outlined while the menu is open
-                        // (LLToolSelect::handleObjectSelection, temp_select)
-                        let near = near(&self.world, idx);
-                        if self.build.open
-                            && crate::build::menu_selectable(&self.world, idx, near)
-                            && crate::build::BuildTool::menu_only(&self.world, idx)
-                        {
-                            self.build.close(&mut self.world, &mut self.settings.build);
-                        }
-                        self.build
-                            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
-                        self.flush_build();
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
@@ -287,6 +269,18 @@ impl App {
             pie_path: Vec::new(),
             pie_input_frame: None,
         });
+    }
+
+    /// Select `idx` for the menu's time. The build tools close first on an
+    /// object the selection can only hold temporarily (`menu_only`).
+    fn select_for_menu(&mut self, idx: usize, extend: bool, near: bool) {
+        if self.build.open && crate::build::menu_selectable(&self.world, idx, near) && crate::build::BuildTool::menu_only(&self.world, idx)
+        {
+            self.build.close(&mut self.world, &mut self.settings.build);
+        }
+        self.build
+            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
+        self.flush_build();
     }
 
     /// Ctrl+right click on object `idx` set to "Edit the object": what the
@@ -1299,6 +1293,18 @@ impl App {
     }
 }
 
+/// Whether a right click on `idx` selects it for its menu: any object but
+/// an avatar, ours or someone else's attachment included.
+fn selects_for_menu(world: &World, idx: usize) -> bool {
+    let Some(o) = world.objects.get(idx) else {
+        return false;
+    };
+    if o.is_avatar() {
+        return false;
+    }
+    ui::context::wearer(world, idx).is_none_or(|w| w == world.agent_id)
+}
+
 /// The root prim of object `idx`'s linkset (not the avatar it is worn by).
 pub(super) fn linkset_root(world: &World, idx: usize) -> usize {
     let mut i = idx;
@@ -1320,6 +1326,51 @@ pub(super) fn linkset_root(world: &World, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world with our avatar, someone else's, an attachment on each and
+    /// a prim on the ground: (ours, theirs, our attachment, their
+    /// attachment, prim).
+    fn menu_world() -> (World, [usize; 5]) {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut me = crate::demo::action_avatar(false);
+        me.local_id = 99201;
+        me.full_id = crate::demo::action_id(99201);
+        world.agent_id = me.full_id;
+        let mut other = me.clone();
+        other.local_id = 99202;
+        other.full_id = crate::demo::action_id(99202);
+        let mut prim = me.clone();
+        prim.local_id = 99203;
+        prim.full_id = crate::demo::action_id(99203);
+        prim.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let mut mine = prim.clone();
+        mine.local_id = 99204;
+        mine.full_id = crate::demo::action_id(99204);
+        mine.parent_id = me.local_id;
+        let mut theirs = prim.clone();
+        theirs.local_id = 99205;
+        theirs.full_id = crate::demo::action_id(99205);
+        theirs.parent_id = other.local_id;
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![me, other, prim, mine, theirs],
+        });
+        let index = |local| world.objects.index_of_uuid(&crate::demo::action_id(local)).expect("fixture object");
+        let indices = [99201, 99202, 99204, 99205, 99203].map(index);
+        (world, indices)
+    }
+
+    #[test]
+    fn right_click_selects_any_object_but_an_avatar() {
+        let (world, [me, other, mine, theirs, prim]) = menu_world();
+        assert!(!selects_for_menu(&world, me), "our avatar");
+        assert!(!selects_for_menu(&world, other), "someone's avatar");
+        assert!(selects_for_menu(&world, mine), "our attachment");
+        assert!(selects_for_menu(&world, prim), "a prim of the world");
+        // LLToolPie::handleRightClickPick selects someone's attachment too:
+        // the Build window shows it, read-only (`worn_by_other`)
+        assert!(selects_for_menu(&world, theirs), "someone's attachment");
+    }
 
     #[test]
     fn script_information_of_a_seated_avatar_does_not_inspect_its_seat() {
