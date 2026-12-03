@@ -7506,10 +7506,6 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
 | `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|turn-left\|locked\|zoom-out\|draft\|drafts-menu\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
-| `AURORA_DEMO_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
-| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
-| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
-| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|classic-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
