@@ -915,9 +915,9 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         );
         // Their voice only, the mute of People › Block voice and of the voice
         // row's microphone (LLAvatarActions::toggleMuteVoice and
-        // isVoiceMuted, indra/newview/llavataractions.cpp; "Block Voice" of
-        // menu_avatar_icon.xml). Greyed for a Linden (canBlock) and, like
-        // Ignore, while `@shownames` hides the resident.
+        // isVoiceMuted, indra/newview/llavataractions.cpp). Greyed for a
+        // Linden (canBlock) and, like Ignore, while `@shownames` hides the
+        // resident.
         ui.check(
             "microphone-off",
             aurora_i18n::tr!("ui-people-block-voice"),
