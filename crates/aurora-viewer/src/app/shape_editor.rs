@@ -228,6 +228,14 @@ impl App {
         if mode == "save-as" {
             self.shape_ui.copy_name = Some(aurora_i18n::tr!("shape-demo-name").into());
         }
+        if matches!(mode.as_str(), "rename" | "rename-edit") {
+            // a name typed in the title, not saved
+            let name = crate::text_validation::default_name("wearable-demo-renamed");
+            self.shape_ui.name = Some(name.into());
+            if mode == "rename-edit" {
+                self.shape_ui.name_edit.begin(name);
+            }
+        }
         if let Some(draft) = &mut self.shape_ui.draft {
             if mode == "male" {
                 draft.edited.params.insert(80, 1.0);
