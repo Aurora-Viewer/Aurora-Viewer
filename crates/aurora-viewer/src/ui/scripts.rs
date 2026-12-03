@@ -1592,10 +1592,12 @@ impl Editors {
             .memory(|m| m.area_rect(egui::Id::unique(Self::window_name(root))))
             .map(|window| egui::pos2(window.center().x - 210.0, window.top() + 52.0))
             .unwrap_or_else(|| ctx.content_rect().center() - Vec2::new(210.0, 120.0));
+        let mut picker_layer = None;
         let area = egui::Area::new(egui::Id::unique(("script_quick_open", root)))
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
+                picker_layer = Some(ui.layer_id());
                 super::widgets::overlay(ui, p, egui::Margin::same(8), |ui| {
                     ui.set_width(420.0);
                     let (step, enter, escape, toggle) = ui.ctx().input_mut(|i| {
@@ -1682,6 +1684,14 @@ impl Editors {
                     close = escape || toggle;
                 });
             });
+        // the open picker holds the keyboard for its window: its layer counts
+        // as the front script's, so that Ctrl+P still reaches the toggle
+        // above (to close) instead of the viewer's shortcuts
+        if let (Some(layer), Some(target)) = (picker_layer, self.script_in_front(root))
+            && let Some(e) = self.documents.iter().find(|e| e.target == target && !e.closed)
+        {
+            focus::claim(ctx, layer, egui::Id::unique((&Self::document_id(e), "source_text")));
+        }
         if let Some(pos) = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten())
             && !area.response.rect.contains(pos)
         {
@@ -2509,7 +2519,18 @@ impl Editors {
             aurora_i18n::tr!("script-window-title", name = name.as_str()).to_string()
         };
         let source_id = egui::Id::unique((&Self::document_id(&self.documents[active_index]), "source_text"));
-        if ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed")))
+        // Ctrl+P opens the picker for the window holding the keyboard, not
+        // only for the source holding it: the tree, the dock and the other
+        // controls count too, through the window's active editor
+        let window_owns_keyboard = focus::active(ctx).is_some_and(|owner| {
+            self.documents.iter().any(|e| {
+                !e.closed
+                    && e.linkset == root
+                    && (egui::Id::unique((&Self::document_id(e), "source_text")) == owner
+                        || egui::Id::unique((&Self::document_id(e), "source_text")).with("processed") == owner)
+            })
+        });
+        if (ctx.memory(|m| m.has_focus(source_id) || m.has_focus(source_id.with("processed"))) || window_owns_keyboard)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::P))
         {
             self.quick_open = Some(QuickOpen {
