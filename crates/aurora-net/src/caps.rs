@@ -33,6 +33,7 @@
 
 //! Capabilities: seed resolution and the `EventQueueGet` long-poll.
 
+use crate::http_body;
 use crate::probe::{self, HttpKind};
 use aurora_llsd::{Llsd, from_xml, llsd_map, to_xml};
 use std::collections::HashMap;
@@ -427,11 +428,17 @@ async fn send_llsd(req: reqwest::RequestBuilder, kind: HttpKind) -> Result<Llsd,
         finish(timed, status.as_u16(), 0, false);
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = match resp.bytes().await {
+    // an inventory read is the largest answer a capability gives
+    let limit = if matches!(kind, HttpKind::Inventory) {
+        http_body::INVENTORY_REPLY
+    } else {
+        http_body::CAPABILITY_REPLY
+    };
+    let bytes = match http_body::read(resp, limit).await {
         Ok(bytes) => bytes,
         Err(e) => {
             finish(timed, 0, 0, false);
-            return Err(CapsError::Http(e.without_url().to_string()));
+            return Err(CapsError::Http(e.to_string()));
         }
     };
     finish(timed, status.as_u16(), bytes.len(), true);
@@ -799,7 +806,7 @@ pub async fn event_queue_loop(
         // (errors are described without their URL: it is a capability)
         let (end, why) = match send_timed(req, GridReply::EventQueue).await {
             Ok(resp) => match resp.status().as_u16() {
-                200 => match resp.bytes().await {
+                200 => match http_body::read(resp, http_body::EVENT_QUEUE_REPLY).await {
                     Ok(bytes) => {
                         match from_xml(&bytes) {
                             // like Firestorm, a reply without an id keeps the previous ack
@@ -821,7 +828,7 @@ pub async fn event_queue_loop(
                         }
                         (PollEnd::Reply, String::new())
                     }
-                    Err(e) => (PollEnd::Transport, e.without_url().to_string()),
+                    Err(e) => (PollEnd::Transport, e.to_string()),
                 },
                 status => (PollEnd::Status(status), format!("status {status}")),
             },

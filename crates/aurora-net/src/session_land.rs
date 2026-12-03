@@ -647,7 +647,7 @@ impl Session<'_> {
                 EnvVerb::Delete => http.delete(&url),
             };
             let result = match req.header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => match r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                Ok(r) if r.status().is_success() => match crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
                     // a refused change comes back as success = false with a message
                     Some(v) if v.has("success") && !v["success"].as_bool() => Err(v["message"].to_string_value()),
                     Some(v) => Ok(v["environment"].clone()),
@@ -675,7 +675,7 @@ impl Session<'_> {
             for (url, _) in crate::experience::info_urls(&base, &ids) {
                 match http.get(&url).header("Accept", "application/llsd+xml").send().await {
                     Ok(r) if r.status().is_success() => {
-                        if let Some(v) = r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        if let Some(v) = crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
                             let list = v["experience_keys"]
                                 .as_array()
                                 .iter()
@@ -714,7 +714,7 @@ impl Session<'_> {
                 .send()
                 .await;
             let answer = match first {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
                 Ok(r) => {
                     log::warn!("LandResources: HTTP {}", r.status().as_u16());
                     None
@@ -733,8 +733,7 @@ impl Session<'_> {
                 let http = http.clone();
                 async move {
                     match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                        Ok(r) if r.status().is_success() => r
-                            .bytes()
+                        Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                             .await
                             .ok()
                             .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -782,8 +781,7 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let result = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r
-                    .bytes()
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
                     .await
                     .ok()
                     .and_then(|b| aurora_llsd::from_xml(&b).ok())
@@ -808,7 +806,7 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
                     v["experience_keys"]
                         .as_array()
                         .iter()
@@ -849,7 +847,7 @@ impl Session<'_> {
         let events = self.sh.events.clone();
         tokio::spawn(async move {
             let results = match http.get(&url).header("Accept", "application/llsd+xml").send().await {
-                Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
+                Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()).map(|v| {
                     v["agents"]
                         .as_array()
                         .iter()
