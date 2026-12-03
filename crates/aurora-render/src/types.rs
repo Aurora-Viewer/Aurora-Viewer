@@ -2604,6 +2604,9 @@ pub struct FrameParams {
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
+    /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
+    /// none, at no cost.
+    pub far_terrain: Option<crate::far_terrain::FarFrame>,
 }
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
@@ -2901,6 +2904,11 @@ pub struct RenderStats {
     /// GPU time of the volumetric clouds' compute passes and weather map
     /// (ms), part of [`GpuElement::TerrainSky`]; None while off.
     pub gpu_clouds: Option<f32>,
+    /// GPU time of the far terrain's draws (ms), part of
+    /// [`GpuElement::Objects`]; None while off.
+    pub gpu_far: Option<f32>,
+    /// Far terrain: patches handed to the GPU, video memory held (bytes).
+    pub far_terrain: (u32, u64),
     /// GPU time of the soft sun shadows alone (ms), part of
     /// [`GpuElement::Effects`] (0 while off).
     pub gpu_soft: Option<f32>,

@@ -1550,6 +1550,8 @@ struct GpuTimer {
     last_traced: Option<f32>,
     /// Last time of the volumetric clouds' compute (ms).
     last_clouds: Option<f32>,
+    /// Last time of the far terrain's draws (ms).
+    last_far: Option<f32>,
     /// Last time of the soft sun shadows (ms).
     last_soft: Option<f32>,
     /// Last time of the bloom levels (ms).
@@ -1644,7 +1646,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 44;
+const GPU_MARKS: u32 = 45;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1756,6 +1758,8 @@ const MARK_TRACE_BEGIN: u32 = 44;
 /// after the clouds and before the fog (`MARK_FOG_BEGIN` ends it); written
 /// every frame.
 const MARK_DEBRIS_BEGIN: u32 = 45;
+/// Before the far terrain, the last of scene pass A (far_terrain.rs).
+const MARK_FAR_BEGIN: u32 = 46;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1891,6 +1895,7 @@ impl GpuTimer {
             last_contact: None,
             last_traced: None,
             last_clouds: None,
+            last_far: None,
             last_soft: None,
             last_bloom: None,
             st_sum: [0.0; 4],
@@ -1944,6 +1949,7 @@ impl GpuTimer {
                             self.last_contact = Some(ms(MARK_SSAO_END, MARK_TRACE_BEGIN));
                             self.last_traced = self.slot_traced[slot].get().then(|| ms(MARK_TRACE_BEGIN, MARK_CONTACT_END));
                             self.last_clouds = Some(ms(MARK_AURORA_END, MARK_CLOUDS_END));
+                            self.last_far = Some(ms(MARK_FAR_BEGIN, MARK_SCENE_A_END));
                             self.last_soft = Some(ms(MARK_CONTACT_END, MARK_SOFT_END));
                             self.last_bloom = Some(ms(MARK_BLOOM_BEGIN, MARK_BLOOM_END));
                             self.last_st = None;
@@ -2528,6 +2534,8 @@ pub(crate) struct Backend {
     clouds: Option<crate::clouds::Clouds>,
     /// This frame draws the volumetric clouds over the sky.
     clouds_now: bool,
+    /// The far terrain, made when it is first drawn and let go once off.
+    far_terrain: Option<crate::far_terrain::FarTerrain>,
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
@@ -6227,6 +6235,7 @@ impl Backend {
             contact,
             clouds: None,
             clouds_now: false,
+            far_terrain: None,
             rt,
             rt_build: None,
             rt_failed: false,
@@ -16198,6 +16207,46 @@ impl Backend {
             }
         }
         mark(&mut encoder, MARK_FOG_END);
+        // ---- the far terrain's patches (before the pass that draws them)
+        // (nor on a cut-out photo, whose background is empty)
+        match f.far_terrain.as_ref().filter(|_| !f.cutout) {
+            Some(wanted) => {
+                // (the anti-aliasing over time averages a dither that moves)
+                let jitter = if self.taa_jitter == glam::Vec2::ZERO {
+                    0.0
+                } else {
+                    (self.frame_index % 64) as f32 * 0.618_034 % 1.0
+                };
+                self.far_terrain
+                    .get_or_insert_with(|| crate::far_terrain::FarTerrain::new(&self.device, &self.queue))
+                    .prepare(
+                        &self.device,
+                        &self.queue,
+                        &mut encoder,
+                        [&self.frame_layout, &self.records_layout, &self.tex_layout],
+                        crate::far_terrain::Key {
+                            samples: scene_samples,
+                            gbuf: scene_gbuf,
+                            albedo: scene_albedo,
+                            soft: self.soft_pipelines,
+                        },
+                        crate::far_terrain::Formats {
+                            color: HDR_FORMAT,
+                            depth: DEPTH_FORMAT,
+                        },
+                        wanted,
+                        crate::far_terrain::View {
+                            view_proj: main_vp,
+                            eye: f.camera_pos,
+                            pixels_per_radian: world_size.1 as f32 / f.fov_y.max(0.01),
+                            curvature: Curvature::new(f.camera_pos, f.curvature).inv_2r,
+                            jitter,
+                        },
+                        f.photo_job,
+                    );
+            }
+            None => self.far_terrain = None,
+        }
         // ---- scene pass A: sky, terrain, opaque, masked
         {
             let (view, resolve) = match &self.targets.color_msaa {
@@ -16335,6 +16384,11 @@ impl Backend {
                 pass.set_bind_group(3, &self.impostors.bind_group, &[]);
                 pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
                 pass.draw(0..6, 0..n_sprites as u32);
+            }
+            // the far terrain last: what stands before it is drawn
+            pass_mark(&mut pass, MARK_FAR_BEGIN);
+            if let Some(far) = &self.far_terrain {
+                far.draw(&mut pass);
             }
         }
 
@@ -18927,6 +18981,8 @@ impl Backend {
         stats.gpu_contact = self.timer.as_ref().and_then(|t| t.last_contact);
         stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
+        stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
+        stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
@@ -19726,6 +19782,7 @@ mod tests {
         MARK_SKY_END,
         MARK_TERRAIN_END,
         MARK_OBJECTS_END,
+        MARK_FAR_BEGIN,
         MARK_SCENE_A_END,
         MARK_WEATHER_MEMORY_BEGIN,
         MARK_WEATHER_MEMORY_END,

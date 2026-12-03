@@ -76,6 +76,7 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
