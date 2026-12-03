@@ -644,3 +644,13 @@ as `aurora.previous.log`. Demo sessions have their own logs
   practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.
+- **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
+  published build does or what the agents are told to do (workflows, scripts,
+  the agents' rules, Cargo files, packaging, the updater, the trust store,
+  licences) and gives them to the `founders` team: GitHub asks it for a review
+  on every PR that touches them. It is a request, not a lock: the `main`
+  ruleset does not require a code owner's approval, so nothing is blocked.
+  An admin can make it binding in Settings › Rules (the `main` ruleset,
+  "Require review from Code Owners"); AGENTS.md must then say that an agent
+  waits for that approval before it merges. When a path should have a second
+  reader, add it to the file in a PR.
