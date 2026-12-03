@@ -12483,14 +12483,17 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 **`AURORA_DEMO_WEARABLE=<type>[:mode]`** opens the shared editor on a worn
 skin, hair, eyes, shirt, pants, shoes, socks, jacket, gloves, undershirt,
 underpants, skirt, alpha, tattoo or universal item. Optional modes are
-`readonly` (no Modify: greyed controls, the name a title instead of a field),
+`readonly` (no Modify: greyed controls, the name a plain title without the
+pencil, which takes no click),
 `nocopy`, `dirty` (the unsaved-changes dialog), `preview` (a real
 local texture/mask change), `save-as`,
 `save` (a changed asset saved through the normal offline acknowledgement at
-frame 650), `rename` (a new name typed in the name field at the top: Save
-lights up, closing asks to save), `rename-save` (the same, saved at frame 650:
-capture after frame 760, the field then shows the new name the inventory item
-got back, and the asset keeps its old name, as Firestorm's saveWearable),
+frame 650), `rename` (a new name typed in the title at the top, its field
+closed again: the title shows it with its pencil, Save lights up, closing asks
+to save), `rename-edit` (the same with the field still open, its name
+selected), `rename-save` (`rename`, saved at frame 650: capture after frame
+760, the title then shows the new name the inventory item got back, and the
+asset keeps its old name, as Firestorm's saveWearable),
 `drag` (an inventory texture carried over the first texture row
 from frame 700, without a press: capture at frame 712 for the violet outline)
 and `drop` (the same, released there at frame 720: the swatch, the avatar
@@ -12751,11 +12754,14 @@ a worn mesh body/head, rigid and flexible attachments, creator HUD clicks,
 shape edits and outfit changes. The stage is local; no teleport, rezzed object,
 agent relocation or inspection-driven heading change should occur.
 
-**`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**
+**`AURORA_DEMO_SHAPE=body|head|eyes|ears|nose|mouth|chin|torso|legs|male|readonly|nocopy|dirty|save-as|rename|rename-edit|saving|save-feedback|mesh-head|static-head|pbr-head|mesh-drag|layered-head|t-pose`**
 opens the editor with a synthetic worn shape, without reading a real inventory or
 connecting to a grid. Category modes select the corresponding controls; `male`
 selects the male shape, `readonly` removes Modify, `nocopy` removes Copy, `dirty`
 opens the unsaved-changes confirmation and `save-as` opens the copy name dialog.
+`rename` types a new name in the shape's title (the layer editors' clickable
+title: Save lights up), and `rename-edit` leaves its field open, the name
+selected; `readonly` shows a plain title without the pencil.
 `saving` holds a synthetic save pending, and `save-feedback` shows a wrapped
 save error. In both, the editor must keep its size, with the three buttons
 reachable at the bottom; only the parameter list gives space to the status.
