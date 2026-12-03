@@ -7337,6 +7337,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
+| `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
 | `AURORA_DEMO_PERF=compact`, `full`, `network` or `monitor-<section>` | Opens the Performance window: compact, the resource monitor, or one of its sections |
 | `AURORA_DEMO_AUTOTUNE=1\|slow\|once` | The target frame rate (Autotune) running: on the real frames, or on a simulated heavy scene (with `AURORA_DEMO_CROWD=20`), with or without "Continuous" |
 | `AURORA_DEMO_SUITCASE=1` | The question before a Hypergrid teleport that leaves worn items behind |
@@ -9279,7 +9280,8 @@ failure. Grid validation and any paid upload are performed by the human.
     row on), `keywords`, `gifs` (Chat › Nearby chat › GIFs,
     its keys explained), `7:voice`, `7:processing`,
     `7:indicators` (Sound and voice › Voice), `13:animations` /
-    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock).
+    `13:animations-sync` (Aurora › Behaviour, Legacy / Synchronized clock),
+    `layout:title-bars` (Layout › Window title bars).
     `8:<text>` searches the shortcuts (`8:Ctrl`, `8:HUD`).
 
   What to look for: the sidebar's sections, each page's tabs, the rows in
@@ -9363,6 +9365,17 @@ failure. Grid validation and any paid upload are performed by the human.
   world through the windows' backgrounds, panes, fields and buttons while
   their text, icons and pictures stay solid; click a window then the world
   to see it change between active and inactive.
+- **`AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/outside:0`** (demo
+  mode only): the choice of the title bar buttons for this run, over the
+  saved one, never saved. `<key>:0|1` hides or shows a button in every
+  window, `<kind>/<key>:0|1` in one kind of window (the window's id without
+  its number or uuid parts: `profile`, `script_editor`). The keys:
+  `collapse` (an open window's), `expand` (a collapsed bar's), `outside`,
+  `inside`, `help` and `reset`; a window's own buttons always stay. `sync:1` turns on "Sync to every
+  window", which draws every window with the every-window choices alone.
+  What to look for: the buttons gone from the bars, the close cross and
+  each window's own buttons always there, and every action still in the
+  title bar's right-click menu.
 - **`AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>`**: the
   interface colors for this run, any of the three, as Preferences ›
   Appearance › Skin › Interface colors does, without touching the saved
