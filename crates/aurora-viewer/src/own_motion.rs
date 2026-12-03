@@ -1,8 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llagent.cpp, newview/llagent.h, llcharacter/llanimationstates.cpp,
-//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewermessage.cpp,
-//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//   newview/lldrawable.cpp, newview/lldrawable.h, newview/llviewerinput.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -109,7 +110,7 @@ impl Intent {
         }
         let forward = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
         let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
-        let mut direction = Vec3::ZERO;
+        let (mut full_direction, mut nudge_direction) = (Vec3::ZERO, Vec3::ZERO);
         let (mut full, mut nudge) = (false, false);
         for (flag, towards, is_full) in [
             (control::AT_POS, forward, true),
@@ -122,12 +123,22 @@ impl Intent {
             (control::NUDGE_LEFT_NEG, -left, false),
         ] {
             if flags & flag != 0 {
-                direction += towards;
+                if is_full {
+                    full_direction += towards;
+                } else {
+                    nudge_direction += towards;
+                }
                 full |= is_full;
                 nudge |= !is_full;
             }
         }
-        let direction = direction.normalize_or_zero();
+        // A key added while another is held is sent as a nudge for its first
+        // 0.25 s (agent_push_forwardbackward / agent_slide_leftright,
+        // indra/newview/llviewerinput.cpp, LLAgent::moveAtNudge /
+        // moveLeftNudge): the simulator keeps playing the held key, so the
+        // lead keeps its direction until the nudge becomes a full key (a
+        // full-weight diagonal led ahead of the simulator, #4012).
+        let direction = if full { full_direction } else { nudge_direction }.normalize_or_zero();
         let up = flags & control::UP_POS != 0;
         let down = flags & control::UP_NEG != 0;
         if flags & control::FLY != 0 {
@@ -1018,6 +1029,48 @@ mod tests {
         let up = Intent::from_flags(control::FLY | control::UP_POS, 0.0, false).expect("climb");
         assert_eq!((up.mode, up.direction, up.vertical), (Mode::Fly, Vec3::ZERO, 1.0));
         assert_eq!(Intent::from_flags(control::FLY, 0.0, false), None);
+    }
+
+    /// #4012: a key added to a held one is a nudge for its first 0.25 s.
+    /// The lead keeps the held key's direction and speed until it becomes
+    /// a full key, walking, running, crouching or flying; a nudge alone
+    /// still leads at the nudge's speed.
+    #[test]
+    fn a_nudge_added_to_a_held_key_keeps_the_held_direction() {
+        let yaw = std::f32::consts::FRAC_PI_2;
+        let forward = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+        let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+        for (held, towards) in [
+            (control::AT_POS, forward),
+            (control::AT_NEG, -forward),
+            (control::LEFT_POS, left),
+            (control::LEFT_NEG, -left),
+        ] {
+            for nudge in [
+                control::NUDGE_AT_POS,
+                control::NUDGE_AT_NEG,
+                control::NUDGE_LEFT_POS,
+                control::NUDGE_LEFT_NEG,
+            ] {
+                for (extra, running, mode) in [
+                    (0, false, Mode::Walk),
+                    (0, true, Mode::Run),
+                    (control::UP_NEG, false, Mode::Crouch),
+                    (control::FLY, false, Mode::Fly),
+                ] {
+                    let i = Intent::from_flags(held | nudge | extra, yaw, running).expect("the held key still moves");
+                    assert_eq!(i.mode, mode, "{held:#x} + {nudge:#x}");
+                    assert!(i.direction.distance(towards) < 1e-6, "{held:#x} + {nudge:#x}: {:?}", i.direction);
+                }
+            }
+        }
+        // once the nudge phase ends, the diagonal is led
+        let i = Intent::from_flags(control::AT_POS | control::LEFT_POS, yaw, false).expect("diagonal");
+        assert!(i.direction.distance((forward + left).normalize()) < 1e-6);
+        // nudges alone: the nudge's own mode and direction
+        let i = Intent::from_flags(control::NUDGE_AT_POS | control::NUDGE_LEFT_POS, yaw, true).expect("nudge");
+        assert_eq!(i.mode, Mode::Nudge);
+        assert!(i.direction.distance((forward + left).normalize()) < 1e-6);
     }
 
     /// The end of a flight at 16 m/s, forward held (Agni, 2026-10-16): the
