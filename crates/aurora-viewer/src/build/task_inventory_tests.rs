@@ -83,19 +83,77 @@ fn no_copy_attachments_and_anonymous_or_mismatched_sources_are_rejected() {
     let o = world.objects.get_mut(idx).unwrap();
     o.parent_id = 1;
     o.state = 0x10;
+    let scripted = o.update_flags & (1 << 6) != 0;
     item.owner_mask = 0;
+    // An owned worn attachment moves the item. Someone else's still refuses it.
+    assert_eq!(kind(&world, object, &item, true), Ok(TransferKind::Move { scripted }));
     assert_eq!(
-        kind(&world, object, &item, true),
+        kind(&world, object, &item, false),
         Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"))
     );
     item.owner_mask = perm::COPY;
     assert_eq!(kind(&world, object, &item, true), Ok(TransferKind::Copy));
+    assert_eq!(kind(&world, object, &item, false), Ok(TransferKind::Copy));
     assert!(kind(&world, Uuid::from_u128(99102), &item, true).is_err());
     item.parent_id = Uuid::nil();
     assert!(kind(&world, object, &item, true).is_err());
     item.parent_id = object;
     item.is_folder = true;
     assert!(kind(&world, object, &item, true).is_err());
+}
+
+#[test]
+fn rlva_locked_attachment_refuses_a_no_copy_move() {
+    use aurora_net::{ChatMessage, ChatSourceType, ChatType};
+    let (mut world, _, _) = fixture();
+    let worn = Uuid::from_u128(99050);
+    world.inventory.items.insert(
+        worn,
+        aurora_net::inventory::InvItem {
+            id: worn,
+            asset_type: 6,
+            flags: 1,
+            ..Default::default()
+        },
+    );
+    let region = world.main_region.expect("demo region");
+    world.objects.upsert(
+        region,
+        crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+            item_id: worn,
+            owner_id: Uuid::nil(),
+            point: 1,
+            add: true,
+            flags: 1,
+            group_mask: 0,
+            everyone_mask: 0,
+            next_owner_mask: 0,
+            name: String::new(),
+            desc: String::new(),
+        }),
+    );
+    world.rlva.configure(true);
+    assert!(world.rlva.receive(&ChatMessage {
+        from_name: "RLVa test object".into(),
+        source_id: Uuid::from_u128(1),
+        owner_id: world.agent_id,
+        source_type: ChatSourceType::Object,
+        chat_type: ChatType::OwnerSay,
+        region: None,
+        position: glam::Vec3::ZERO,
+        message: "@remattach:chest=n".into(),
+    }));
+    let idx = world.objects.index_of_uuid(&worn).expect("worn attachment");
+    assert!(world.rlva_contents_locked(idx));
+    let item = TaskItem {
+        item_id: Uuid::from_u128(99051),
+        parent_id: worn,
+        owner_id: world.agent_id,
+        owner_mask: 0,
+        name: "Cube".into(),
+        ..Default::default()
+    };
+    assert_eq!(kind(&world, worn, &item, true), Err(aurora_i18n::tr!("rlva-blocked")));
 }
 
 #[test]
@@ -301,6 +359,32 @@ fn contents_copy_copies_moves_or_refuses_the_whole_object() {
         contents_transfer(&world, object, &[folder], true),
         Err(aurora_i18n::tr!("contents-copy-nothing").to_owned())
     );
+}
+
+#[test]
+fn owned_attachment_moves_no_copy_contents_and_still_copies_the_rest() {
+    let (mut world, object, item) = fixture();
+    let idx = world.objects.index_of_uuid(&object).unwrap();
+    let o = world.objects.get_mut(idx).unwrap();
+    o.parent_id = 1;
+    o.state = 0x10;
+    let card = TaskItem {
+        item_id: Uuid::from_u128(99020),
+        name: "Card".into(),
+        owner_mask: perm::COPY | perm::TRANSFER,
+        ..item.clone()
+    };
+    let cube = TaskItem {
+        item_id: Uuid::from_u128(99021),
+        name: "Cube".into(),
+        owner_mask: 0,
+        ..item
+    };
+    let ours = contents_transfer(&world, object, &[card.clone(), cube.clone()], true).expect("owned attachment");
+    assert_eq!(ours.moved, vec![cube.item_id]);
+    let refused = contents_transfer(&world, object, &[card, cube.clone()], false).expect_err("unowned attachment");
+    assert!(refused.contains(&cube.name), "{refused}");
+    assert!(refused.contains(aurora_i18n::tr!("task-transfer-attachment-no-copy")), "{refused}");
 }
 
 #[test]
