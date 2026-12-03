@@ -5290,7 +5290,6 @@ impl Lights {
                 tlas_entry(5),
                 tlas_entry(6),
                 texture_entry(12, unfiltered),
-                texture_entry(13, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
             ],
         });
@@ -5766,7 +5765,6 @@ impl RtShadows {
                     resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
                 },
                 view(12, motion),
-                view(13, &lt.guide[read]),
                 view(15, &lt.mid),
             ],
         });
