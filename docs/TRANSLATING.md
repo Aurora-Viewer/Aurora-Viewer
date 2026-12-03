@@ -166,7 +166,12 @@ Japanese, beyond the plural:
   Viewer's Japanese interface writes them the same way. A unit that has a
   squared sign uses it (㎅, ㎆, ㎇, ㎳, ㎜, ㎡, ㎏); the others are full
   width (ｐｘ, ＦＰＳ, ｋｂｐｓ, ＭｉＢ, ＬＩ), after a placeable too
-  (`{ $n }㎆`, `{ $size }ｐｘ`). The value of a
+  (`{ $n }㎆`, `{ $size }ｐｘ`). A rate, never /s, is written as a unit
+  with ／秒 where it stands as one: a suffix, a column, a readout after a
+  label (`{ $speed }ｍ／秒`, `{ $value }㎆／秒`, `ｋｂ／秒`, 速度：
+  `{ $velocity }ｍ／秒`). Inside a sentence it reads 毎秒 before the number
+  (最大帯域幅を毎秒`{ $value }`ｋｂに設定しました, 視点を毎秒２０回). The
+  same goes for any other per-unit rate. The value of a
   placeable is formatted by the code and stays as it is, and so does what
   the user types or compares with another text: key names (Ctrl, WASD), chat
   commands, file names and extensions, the identifiers of the Dev Toolbox
@@ -191,6 +196,8 @@ Japanese, beyond the plural:
   ＵＵＩＤをコピー, コピーを購入), even when it is the right that allows it
   (「複製権限のあるアイテムを１つコピーしてください」). Duplicate (a new
   object from a selected one) is 複製 too.
+  The active group is アクティブなグループ, never 有効: the tag アクティブ,
+  the action グループをアクティブにする, its reverse アクティブを解除.
   A map is マップ, never 地図: the world map is ワールドマップ, the minimap
   ミニマップ, and a map in general (マップタイル, the map's HTTP traffic) マップ.
   The Me menu is 私, as in the official viewer and Alchemy (the Legacy
