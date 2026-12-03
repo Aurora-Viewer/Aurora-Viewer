@@ -7091,7 +7091,6 @@ ui-options-mouse = Миша
 keybinds-mouse-back = Миша: назад
 keybinds-mouse-forward = Миша: вперед
 keybinds-mouse = { "Миша " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Під іменем на іменних табличках, поруч із ним у чаті
 ui-options-below-the-name-from-green-to-red-based-on = Під іменем, від зеленого до червоного залежно від ліміту складності (як у класичному переглядачі)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Під іменем, від зеленого до червоного залежно від ліміту складності (як у класичному переглядачі); сірим для вас самих
 common-subdivide = Поділити

@@ -7097,7 +7097,6 @@ ui-options-mouse = Mysz
 keybinds-mouse-back = Mysz: wstecz
 keybinds-mouse-forward = Mysz: do przodu
 keybinds-mouse = { "Mysz " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Pod imieniem w tagach imion, obok imienia w czacie
 ui-options-below-the-name-from-green-to-red-based-on = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Pod imieniem, od zielonego do czerwonego według limitu złożoności (jak w Legacy Viewer); szary dla własnego awatara
 common-subdivide = Podziel

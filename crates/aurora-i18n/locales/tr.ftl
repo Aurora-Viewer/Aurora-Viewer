@@ -6978,7 +6978,6 @@ ui-options-mouse = Fare
 keybinds-mouse-back = Fare geri
 keybinds-mouse-forward = Fare ileri
 keybinds-mouse = { "Fare " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = Ad etiketlerinde adın altında, sohbette adın yanında
 ui-options-below-the-name-from-green-to-red-based-on = Adın altında, karmaşıklık sınırına göre yeşilden kırmızıya (Legacy Viewer'daki gibi)
 ui-options-below-the-name-from-green-to-red-based-on-2 = Adın altında, karmaşıklık sınırına göre yeşilden kırmızıya (Legacy Viewer'daki gibi); kendiniz için gri
 common-subdivide = Alt Bölümlere Ayır
