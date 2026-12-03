@@ -104,6 +104,12 @@ impl App {
     fn recompile_send(&mut self, slot: usize, need: Need) {
         let no_permission = || aurora_i18n::tr!("script-no-permission").to_string();
         match need {
+            Need::Relist(object) => {
+                log::info!("recompile: no running state yet for a script of object {object}: its contents are listed again");
+                if let Some(idx) = self.world.objects.index_of_uuid(&object) {
+                    self.build.request_contents(&self.world, idx, true);
+                }
+            }
             Need::AskRunning(target) => {
                 let Some(info) = self.script_info(target) else {
                     self.recompile_abandon(slot, no_permission());

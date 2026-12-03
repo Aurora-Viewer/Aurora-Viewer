@@ -62,6 +62,9 @@ use uuid::Uuid;
 
 /// QUEUE_INVENTORY_FETCH_TIMEOUT: a step whose answer does not come.
 pub const STEP_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a script waits for its running state before its object is
+/// listed again and the state asked anew.
+pub const RUNNING_WAIT: Duration = Duration::from_secs(4);
 
 /// A script of a listed object, with what the app knows of it.
 #[derive(Debug, Clone)]
@@ -187,6 +190,9 @@ pub fn outcome_label(outcome: Option<&Outcome>, target: CompileTarget) -> String
 pub enum Need {
     /// GetScriptRunning; the answer lands in `build.contents.running`.
     AskRunning(ScriptTarget),
+    /// The object's contents listed again (RequestTaskInventory): its
+    /// rows follow their scripts to the item ids the listing gives.
+    Relist(Uuid),
     Experiences {
         request: Uuid,
         target: ScriptTarget,
@@ -223,6 +229,8 @@ struct Current {
     row: usize,
     stage: Stage,
     since: Instant,
+    /// When its running state was last asked.
+    asked: Instant,
     running: bool,
     experience: Uuid,
 }
@@ -618,7 +626,19 @@ impl Recompile {
             }
             match &current.stage {
                 Stage::Running => {
-                    let Some(is_running) = running(target) else { break };
+                    let Some(is_running) = running(target) else {
+                        // no answer: the item may be listed under another id
+                        // since a save (the simulator's listing can lag
+                        // behind it, seen on the grid on 2026-12-03); the
+                        // contents are listed again, the row follows its
+                        // script, and it is asked by the id it has then
+                        if now.saturating_duration_since(current.asked) >= RUNNING_WAIT {
+                            current.asked = now;
+                            self.out.push(Need::Relist(target.object));
+                            self.out.push(Need::AskRunning(target));
+                        }
+                        break;
+                    };
                     current.running = is_running;
                     current.since = now;
                     if self.rows[current.row].experiences {
@@ -702,6 +722,7 @@ impl Recompile {
             row,
             stage: Stage::Running,
             since: now,
+            asked: now,
             running: false,
             experience: Uuid::nil(),
         });
@@ -1168,6 +1189,36 @@ mod tests {
         assert!(q.saved(request, &saved(false, &["(1, 1) : ERROR : Syntax error"])));
         assert!(!q.owns(request) && !q.saved(request, &saved(true, &[])), "once");
         assert!(q.finished());
+    }
+
+    /// A script whose running state does not come (listed under an id the
+    /// simulator no longer knows) has its object listed again and is asked
+    /// anew, by the id its row follows to.
+    #[test]
+    fn a_running_state_that_does_not_come_lists_the_object_again() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        let first = q.poll(now, |_| None);
+        let old = q.rows[0].target;
+        assert_eq!(first, vec![Need::AskRunning(old)]);
+        assert!(q.poll(now + RUNNING_WAIT / 2, |_| None).is_empty(), "not yet");
+        let later = now + RUNNING_WAIT;
+        assert_eq!(q.poll(later, |_| None), vec![Need::Relist(door), Need::AskRunning(old)]);
+        // the listing comes: the row follows its script
+        let new = ScriptTarget {
+            object: door,
+            item: Uuid::from_u128(77),
+        };
+        q.rows[0].target = new;
+        assert_eq!(
+            q.poll(later + RUNNING_WAIT, |_| None),
+            vec![Need::Relist(door), Need::AskRunning(new)]
+        );
+        // answered: it goes on
+        assert!(matches!(q.poll(later + RUNNING_WAIT, |_| Some(true))[..], [Need::Load { .. }]));
     }
 
     /// A save let go whose answer never comes (a teleport, the region gone)
