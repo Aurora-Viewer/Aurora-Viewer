@@ -94,6 +94,21 @@ pub enum BlockedChat {
     Greyed,
 }
 
+/// What shows and hides the recent emojis' row from the chat fields
+/// (Preferences › Chat; the human's request, 2026-12-01): a right click on
+/// the emoji button, with no arrow (the default, the human's choice of
+/// 2026-12-03); the small arrow before the emoji button, as the Legacy
+/// Viewer always draws its `emoji_recent_panel_toggle_btn`; or neither, the
+/// row left to the Preferences switches. The right click and neither are
+/// Aurora's, not in the Legacy Viewer.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RecentEmojisToggle {
+    #[default]
+    RightClick,
+    Arrow,
+    Off,
+}
+
 /// How the Conversations window looks (Preferences › Aurora): Aurora's
 /// workspace (the default: a column of conversations, messages grouped by
 /// author with their picture, `ui/chat/aurora.rs`), its compact variant (one
@@ -1164,13 +1179,11 @@ pub struct Settings {
     /// The same row with the Legacy chat style: off, as the Legacy Viewer's
     /// row starts closed behind its arrow (the human's choice, 2026-11-09).
     pub show_recent_emojis_legacy: bool,
-    /// The small arrow before the emoji buttons (the chat bar's, the
-    /// Conversations composers') that shows and hides the recent emojis'
-    /// row: on, as the Legacy Viewer always draws its
-    /// `emoji_recent_panel_toggle_btn`; off leaves the row to the
-    /// Preferences switches above (the human's request, 2026-12-01; not in
-    /// the Legacy Viewer). Preferences > Chat, both chat styles.
-    pub show_recent_emojis_arrow: bool,
+    /// What shows and hides that row from the chat bar and both
+    /// Conversations composers: a right click on their emoji button (the
+    /// default), their arrow, or neither (Preferences > Chat, both chat
+    /// styles; `RecentEmojisToggle`).
+    pub recent_emojis_toggle: RecentEmojisToggle,
     /// Our own objects' script errors in the nearby chat, with a red
     /// warning sign, instead of opening the Script debug window, which
     /// still keeps them (ShowScriptErrorsLocation 0; on, the human's choice
@@ -2927,7 +2940,7 @@ impl Default for Settings {
             show_chat_channel: false,
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
-            show_recent_emojis_arrow: true,
+            recent_emojis_toggle: RecentEmojisToggle::RightClick,
             script_errors_in_chat: true,
             script_errors_to_channel: false,
             script_errors_channel: 1,
@@ -6052,20 +6065,31 @@ mod tests {
         assert!(!serde_json::to_string(&kept).expect("serialize").contains("favorite_emojis"));
     }
 
-    /// The recent emojis' arrow is shown by default, for a profile saved
-    /// before its switch too, and a hidden arrow stays hidden.
+    /// The recent emojis' row is turned by a right click on the emoji
+    /// button by default, for a profile saved before the choice too, and
+    /// each choice survives a reload.
     #[test]
-    fn the_recent_emojis_arrow_is_shown_by_default_and_its_choice_survives_reload() {
-        assert!(Settings::default().show_recent_emojis_arrow, "on by default");
+    fn the_right_click_is_the_default_toggle_of_recent_emojis_and_each_choice_survives_reload() {
+        assert_eq!(
+            Settings::default().recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "the right click by default"
+        );
         let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
-        assert!(old.show_recent_emojis_arrow, "a profile from before the switch keeps its arrow");
-        let original = Settings {
-            show_recent_emojis_arrow: false,
-            ..Settings::default()
-        };
-        let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
-        let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
-        assert!(!loaded.sanitized().show_recent_emojis_arrow);
+        assert_eq!(
+            old.recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "a profile from before the choice too"
+        );
+        for toggle in [RecentEmojisToggle::Arrow, RecentEmojisToggle::Off, RecentEmojisToggle::RightClick] {
+            let original = Settings {
+                recent_emojis_toggle: toggle,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
+            let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
+            assert_eq!(loaded.sanitized().recent_emojis_toggle, toggle);
+        }
     }
 
     /// The arrow beside the emoji buttons turns the switch of the chat style

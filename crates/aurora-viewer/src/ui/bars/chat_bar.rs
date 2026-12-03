@@ -423,6 +423,7 @@ mod tests {
         let rect = |id: egui::Id| ctx.read_response(id).map(|r| r.rect);
 
         chat.recent_emojis = crate::ui::emoji::recent::Recent::demo("👍😂");
+        chat.recent_emojis.control = crate::settings::RecentEmojisToggle::Arrow;
         chat.recent_emojis.enabled = true;
         for _ in 0..3 {
             frame(&mut chat, vec![]);
@@ -652,6 +653,7 @@ mod tests {
         assert!(field.center().x < 768.0, "the chat block is at the left of the dock: {field:?}");
 
         chat.recent_emojis = crate::ui::emoji::recent::Recent::demo("👍😂");
+        chat.recent_emojis.control = crate::settings::RecentEmojisToggle::Arrow;
         chat.recent_emojis.enabled = true;
         let raised = settle(&mut chat);
         let shown = (button("sit"), button("fly"));
@@ -679,6 +681,8 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let mut panels = Panels::from_settings(&crate::settings::Settings::default());
         let mut chat = crate::ui::chat::ChatUi::default();
+        // the arrow, chosen over the default right click
+        chat.recent_emojis.control = crate::settings::RecentEmojisToggle::Arrow;
         let gestures = crate::gestures::Manager::default();
         let mut toolbar = ToolbarUi::default();
         toolbar.islands = true;
@@ -799,6 +803,7 @@ mod tests {
         );
 
         chat.recent_emojis = crate::ui::emoji::recent::Recent::demo("👍😂");
+        chat.recent_emojis.control = crate::settings::RecentEmojisToggle::Arrow;
         chat.recent_emojis.enabled = true;
         settle(&mut frame, &mut chat);
         assert_eq!(top(), bar, "the bar keeps its place and its height");
@@ -855,17 +860,52 @@ mod tests {
         settle(&mut frame, &mut chat);
         assert_eq!((field(), top(), button()), (plain, bar, beside), "a line again: all as before");
 
-        // Preferences › Chat › Show the recent emojis arrow turned off: no
-        // arrow, the field takes its room, the emoji button keeps its place
-        chat.recent_emojis.hide_arrow = true;
-        settle(&mut frame, &mut chat);
-        assert!(ctx.read_response(dock::recent_arrow_id()).is_none(), "no arrow is drawn");
-        let wider = field();
-        assert!(
-            wider.right() > plain.right() + chevron.width() / 2.0,
-            "the field reaches over the arrow's place: {wider:?}, {plain:?}"
-        );
-        assert_eq!((wider.left(), top(), button()), (plain.left(), bar, beside), "nothing else moves");
+        // Preferences › Chat chooses the right click or neither: no arrow,
+        // the field takes its room, the emoji button keeps its place
+        use crate::settings::RecentEmojisToggle;
+        let smile = || rect(egui::Id::unique("chat_island_emoji"), "the emoji button");
+        let with_arrow = smile();
+        for control in [RecentEmojisToggle::RightClick, RecentEmojisToggle::Off] {
+            chat.recent_emojis.control = control;
+            settle(&mut frame, &mut chat);
+            assert!(
+                ctx.read_response(dock::recent_arrow_id()).is_none(),
+                "{control:?}: no arrow is drawn"
+            );
+            let wider = field();
+            assert!(
+                wider.right() > plain.right() + chevron.width() / 2.0,
+                "{control:?}: the field reaches over the arrow's place: {wider:?}, {plain:?}"
+            );
+            assert_eq!(
+                (wider.left(), smile(), top(), button()),
+                (plain.left(), with_arrow, bar, beside),
+                "{control:?}: nothing else moves"
+            );
+            // the emoji button's right click turns the row with the right
+            // click chosen alone, and never opens the picker
+            let pos = smile().center();
+            let press = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(pos), press(true)], &mut chat);
+            frame(vec![press(false)], &mut chat);
+            frame(vec![], &mut chat);
+            assert_eq!(
+                chat.recent_emojis.take_toggle(),
+                control == RecentEmojisToggle::RightClick,
+                "{control:?}: the right click turns the row"
+            );
+            assert!(!chat.bar_emoji_open, "{control:?}: the picker stays closed");
+            // its left click still opens the picker
+            click(&mut frame, &mut chat, pos);
+            assert!(chat.bar_emoji_open, "{control:?}: the left click opens the picker");
+            click(&mut frame, &mut chat, pos);
+            assert!(!chat.recent_emojis.take_toggle(), "{control:?}: and asks nothing of the row");
+        }
     }
 
     /// On the dock, the chat block's island alone rises for the recent

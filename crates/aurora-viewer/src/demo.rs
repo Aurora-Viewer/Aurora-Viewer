@@ -1479,11 +1479,20 @@ pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
 }
 
-/// AURORA_DEMO_EMOJI_ARROW=off: the recent emojis' arrow hidden for the run,
-/// as Preferences › Chat › Show the recent emojis arrow turned off; nothing
-/// saved.
-pub fn emoji_arrow_hidden() -> bool {
-    std::env::var("AURORA_DEMO_EMOJI_ARROW").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+/// AURORA_DEMO_EMOJI_TOGGLE=arrow|right-click|off: what turns the recent
+/// emojis' row for the run, as Preferences › Chat's choice; nothing saved.
+pub fn emoji_toggle() -> Option<crate::settings::RecentEmojisToggle> {
+    use crate::settings::RecentEmojisToggle;
+    let value = std::env::var("AURORA_DEMO_EMOJI_TOGGLE").ok()?;
+    match value.trim() {
+        "arrow" => Some(RecentEmojisToggle::Arrow),
+        "right-click" => Some(RecentEmojisToggle::RightClick),
+        "off" => Some(RecentEmojisToggle::Off),
+        other => {
+            log::warn!("AURORA_DEMO_EMOJI_TOGGLE={other}: unknown");
+            None
+        }
+    }
 }
 
 /// AURORA_DEMO_RECENT_EMOJIS=1|<emojis>: the row by the chat fields, the

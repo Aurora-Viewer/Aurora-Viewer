@@ -509,8 +509,15 @@ pub(super) fn chat_island(
     let on_smile = smile_resp.contains_pointer();
     let hot = smile_resp.hovered() || chat.bar_emoji_open;
     paint_icon(ui, icons, "mood-smile-filled", smile, EMOJI_ICON, slot_ink(p, hot, true));
-    if smile_resp.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+    let smile_resp = smile_resp.on_hover_text(chat.recent_emojis.emoji_tip());
+    if smile_resp.clicked() {
         chat.bar_emoji_open = !chat.bar_emoji_open;
+    }
+    // its right click turns the recent emojis' row when Preferences › Chat
+    // chooses it over the arrow
+    if smile_resp.secondary_clicked() && chat.recent_emojis.right_click_toggles() {
+        chat.recent_emojis.ask_toggle();
+        chat.focus_request = true;
     }
     if super::demo::get().open == Some(super::demo::Open::Emoji) && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == 300 {
         chat.bar_emoji_open = true;
@@ -518,7 +525,7 @@ pub(super) fn chat_island(
 
     // the recent emojis' arrow, before the emoji (the human's request,
     // 2026-11-27; `emoji::recent`): up shows the row, down hides it; none
-    // when Preferences › Chat turns it off
+    // when Preferences › Chat chooses the right click or neither
     let mut text_right = smile.left();
     if emoji.is_some() && chat.recent_emojis.arrow_shown() {
         let arrow = Rect::from_center_size(

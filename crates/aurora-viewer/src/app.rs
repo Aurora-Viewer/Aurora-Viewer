@@ -21608,10 +21608,12 @@ impl App {
                     *self.settings.recent_emojis_switch()
                 };
                 self.chat_ui.recent_emojis.above = self.settings.chat_style != crate::settings::ChatStyle::Legacy;
-                // AURORA_DEMO_EMOJI_ARROW=off hides it for the run, nothing
-                // saved
-                self.chat_ui.recent_emojis.hide_arrow =
-                    !self.settings.show_recent_emojis_arrow || (self.demo && crate::demo::emoji_arrow_hidden());
+                // AURORA_DEMO_EMOJI_TOGGLE chooses for the run, nothing saved
+                self.chat_ui.recent_emojis.control = self
+                    .demo
+                    .then(crate::demo::emoji_toggle)
+                    .flatten()
+                    .unwrap_or(self.settings.recent_emojis_toggle);
                 self.chat_ui.send_typing = self.settings.send_typing_state;
                 self.chat_ui.typing_chevron = self.settings.typing_chevron;
                 // the Legacy Viewer's conversation options, read by the tabs
