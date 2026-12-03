@@ -8,8 +8,9 @@
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterchangeitemthumbnail.cpp,
 //   newview/llfloaterchangeitemthumbnail.h,
-//   newview/llfloatermarketplacelistings.cpp, newview/llfloaterproperties.cpp,
-//   newview/llfloaterproperties.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloatermarketplacelistings.cpp, newview/llfloateropenobject.cpp,
+//   newview/llfloaterproperties.cpp, newview/llfloaterproperties.h,
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h,
 //   newview/llfloatersidepanelcontainer.cpp,
 //   newview/llfloatersidepanelcontainer.h, llui/llfolderview.cpp,
 //   llui/llfolderview.h, llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
@@ -4098,6 +4099,84 @@ mod tests {
             assert_eq!(st.reveal, Some(folder));
             assert!(st.reveal_path.contains(&inv.root));
         }
+    }
+
+    /// #5646: the folder is empty when "Copy to inventory" selects it, so
+    /// Recent Items does not list it yet; it shows, still selected, once
+    /// its items arrive.
+    #[test]
+    fn a_copied_folder_stays_selected_on_recent_until_its_items_arrive() {
+        let ctx = egui::Context::default();
+        let mut inv = view_inventory(false);
+        let root = inv.root;
+        let folder = Uuid::from_u128(7_000_001);
+        inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        let agent = Uuid::from_u128(2);
+        let facts = Facts {
+            agent,
+            ..Default::default()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+            let (search, filters) = (st.search.clone(), st.filters.clone());
+            st.view
+                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+            headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(
+                        ui,
+                        &palette,
+                        &icons,
+                        inv,
+                        st,
+                        &mut prefs,
+                        &facts,
+                        &mut vec![],
+                        360.0,
+                        root,
+                        true,
+                        true,
+                    );
+                },
+            ));
+        };
+        st.show_copied_folder(&inv, folder);
+        frame(&mut inv, &mut st);
+        assert_eq!(st.tab, RECENT_TAB);
+        assert!(!st.visible.contains(&folder), "an empty folder is not recent");
+        assert_eq!(st.selected, Some(folder));
+        assert_eq!(st.reveal, Some(folder));
+        // the moved items arrive
+        inv.add_items(vec![aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(7_000_002),
+            parent: folder,
+            name: "Copied notecard".into(),
+            asset_type: 7,
+            inv_type: 7,
+            owner: agent,
+            created_at: view::now(),
+            ..Default::default()
+        }]);
+        inv.generation += 1;
+        frame(&mut inv, &mut st);
+        frame(&mut inv, &mut st);
+        assert_eq!(st.tab, RECENT_TAB);
+        assert_eq!(st.selected, Some(folder));
+        assert!(st.visible.contains(&folder), "the folder shows on Recent Items");
+        assert_eq!(st.reveal, None, "scrolled to once drawn");
     }
 
     #[test]
