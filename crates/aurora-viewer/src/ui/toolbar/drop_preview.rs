@@ -104,7 +104,11 @@ pub(super) fn snapped(ctx: &egui::Context, command: &str) -> bool {
     shadow(ctx).is_some_and(|state| state.command == command)
         && ctx
             .read_response(bars::tool_button_id(display_command(command)))
-            .is_some_and(|response| response.rect.intersects(crate::ui::bar_scale::screen(ctx)) && response.interact_rect.is_positive())
+            // (on the screen, the bar at its own scale or not: `bar_scale`)
+            .is_some_and(|response| {
+                crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.rect).intersects(ctx.content_rect())
+                    && response.interact_rect.is_positive()
+            })
 }
 
 pub(super) fn is_item(ctx: &egui::Context, command: &str) -> bool {

@@ -576,7 +576,8 @@ impl ToolbarUi {
             && dragged
                 .as_ref()
                 .filter(|_| !from_inventory)
-                .is_some_and(|drag| super::drop_preview::removal(ctx, drag, settings));
+                // (the bars' drop zones, in their points: `bar_scale`)
+                .is_some_and(|drag| crate::ui::bar_scale::scope(ctx, || super::drop_preview::removal(ctx, drag, settings)));
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drag_remove"), removing));
         if removing
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
@@ -593,7 +594,10 @@ impl ToolbarUi {
         if self.pending.is_none()
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             && let Some(drag) = &dragged
-            && let Some(pos) = super::drop_preview::floating_spot(ctx, drag, settings)
+            // found in the bars' points, the block a window on the screen
+            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || {
+                super::drop_preview::floating_spot(ctx, drag, settings).map(|pos| crate::ui::bar_scale::to_screen_pos(ctx, pos))
+            })
         {
             self.pending = Some(Edit::FloatingNew(pos - Vec2::splat(22.0)));
             egui::DragAndDrop::clear_payload(ctx);

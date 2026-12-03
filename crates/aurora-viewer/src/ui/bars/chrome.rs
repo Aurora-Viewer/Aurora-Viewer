@@ -702,16 +702,17 @@ pub fn show(
                     egui::pos2(response.rect.left(), slot.rect.bottom()),
                 ));
                 notif.bell = Some(crate::ui::bar_scale::to_screen(child.ctx(), response.rect));
-                let screen = crate::ui::bar_scale::screen(child.ctx());
+                // the centre's column, on the screen and at the windows' scale:
+                // its width the centre's, its right end and its band the bar's
+                let to_screen = |coord: f32| crate::ui::bar_scale::to_screen_coord(child.ctx(), coord);
+                let bars = crate::ui::bar_scale::screen(child.ctx());
+                let screen = child.ctx().content_rect();
                 let inset = islands::MARGIN.min(screen.width().max(0.0) * 0.5);
                 let width = crate::ui::notification_center::WIDTH.min((screen.width() - inset * 2.0).max(0.0));
-                let right = slot.rect.right().clamp(screen.left() + inset + width, screen.right() - inset);
-                notif.column = Some(crate::ui::bar_scale::to_screen(
-                    child.ctx(),
-                    Rect::from_min_max(
-                        egui::pos2(right - width, screen.top() + islands::MARGIN),
-                        egui::pos2(right, screen.top() + islands::MARGIN + islands::HEIGHT),
-                    ),
+                let right = to_screen(slot.rect.right()).clamp(screen.left() + inset + width, screen.right() - inset);
+                notif.column = Some(Rect::from_min_max(
+                    egui::pos2(right - width, to_screen(bars.top() + islands::MARGIN)),
+                    egui::pos2(right, to_screen(bars.top() + islands::MARGIN + islands::HEIGHT)),
                 ));
                 if response.clicked() {
                     notif.open = !notif.open;
