@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
-//   newview/llmediactrl.h, llui/llview.cpp, llui/llview.h,
+//   newview/llmediactrl.h, newview/llurldispatcher.cpp,
+//   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llviewerwindow.h, newview/llweb.cpp, newview/llweb.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
