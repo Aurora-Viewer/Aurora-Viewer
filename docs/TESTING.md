@@ -5077,7 +5077,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
 | `AURORA_THUNDER_HOLD=<flash>` | The lightning's light on the world held at this brightness |
-| `AURORA_NORTHERN_LIGHTS=<0..1>[,<deg>[,<colours>]]` | The northern lights at this brightness until the Aurora Weather window is used |
+| `AURORA_NORTHERN_LIGHTS=off\|<0..1>[,<deg>[,<colours>[,<height>]]]` | The northern lights off, or at this brightness, until the Aurora Weather window is used |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
@@ -5220,12 +5220,18 @@ both open states and the selection count. Capture at frame 620.
   1.6 for the nearest), to capture the lit sky and scene; it does not hold
   the bolt. A capture of the bolt itself: `AURORA_THUNDER_AT` with
   `AURORA_CAPTURE_FRAMES` set to land within a tenth of a second of it.
-  `AURORA_NORTHERN_LIGHTS=<0..1>[,<deg>[,<colours>]]` turns the northern
-  lights on at that brightness, toward `deg` (compass, 0 north; default
-  0) with `colours` 0 green, 1 violet or 2 red (default 0), until the
-  window is touched; they show only at night: with
-  `AURORA_DEMO_NIGHT_SKY=real:<azimuth>,20` looking their way, curtains
-  low over the horizon, green at their foot, folding and drifting.
+  `AURORA_NORTHERN_LIGHTS=<0..1>[,<deg>[,<colours>[,<height>]]]` turns the
+  northern lights on at that brightness, toward `deg` (compass, 0 north;
+  default 0) with `colours` 0 green, 1 violet, 2 red or 3 the brand's
+  (default 0), their foot `height` up the sky from 0 (the horizon) to 1
+  (overhead; default the settings'), until the window is touched; they
+  show only at night: with `AURORA_DEMO_NIGHT_SKY=real:<azimuth>,20`
+  looking their way, soft folded curtains, rayed in places, brightest at
+  a green lower edge (pink along it above 0.6), the colours chosen toward
+  the top, thinning out into the sky, drifting, pulsing and flickering.
+  `1,0,0,0.95` with `real:0,75` looks up into an overhead display. `AURORA_WEATHER_QUALITY=low|medium` shows the same curtains,
+  coarser. `off` turns them off whatever the settings say (the weather
+  profile's scenes without them use it).
 - **`AURORA_DEMO_TERRAIN_CROSSING=1`** seeds a neighbouring region's terrain
   at frame 60, then changes the main region at frames 600 and 900 while
   preserving the global position at each transition. Capture frames `590,601,605,610`:

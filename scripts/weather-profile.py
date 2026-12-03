@@ -56,7 +56,7 @@ SCENES = {
 }
 
 # what a scene does not set: no weather (the demo's saved settings may hold some)
-NEUTRAL = {"AURORA_RAIN": "0", "AURORA_SNOW_DEEP": "0", "AURORA_WEATHER_QUALITY": "high"}
+NEUTRAL = {"AURORA_RAIN": "0", "AURORA_SNOW_DEEP": "0", "AURORA_WEATHER_QUALITY": "high", "AURORA_NORTHERN_LIGHTS": "off"}
 
 # the columns, from each summary line
 KEYS = ["fps", "frame", "gpu", "g_weather", "g_shelter", "g_weather_memory", "g_wet_ground", "g_drops", "g_terrain_sky"]

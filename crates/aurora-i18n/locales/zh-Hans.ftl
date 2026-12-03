@@ -14980,7 +14980,6 @@ ui-weather-northern-lights-direction-tip = 极光出现的位置方向，按罗�
 ui-weather-northern-lights-height = 仰角高度
 ui-weather-northern-lights-height-tip = 极光底部在空中的高度：低垂于地平线上方，或高悬于头顶夜空
 ui-weather-northern-lights-colours = 极光色彩
-ui-weather-northern-lights-colours-tip = 通体翠绿、下绿上紫，或如强地磁暴时的下绿上红
 ui-weather-northern-lights-green = 绿色
 ui-weather-northern-lights-violet = 紫色
 ui-weather-northern-lights-red = 红色

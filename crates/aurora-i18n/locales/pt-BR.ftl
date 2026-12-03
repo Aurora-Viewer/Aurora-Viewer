@@ -15172,7 +15172,6 @@ ui-weather-northern-lights-direction-tip = Posição da aurora na bússola (0° 
 ui-weather-northern-lights-height = Altura
 ui-weather-northern-lights-height-tip = Altura da base da aurora, baixa no horizonte ou alta acima da cabeça.
 ui-weather-northern-lights-colours = Cores
-ui-weather-northern-lights-colours-tip = Toda verde, verde sob violeta ou verde sob vermelho como em uma tempestade forte.
 ui-weather-northern-lights-green = Verde
 ui-weather-northern-lights-violet = Violeta
 ui-weather-northern-lights-red = Vermelho

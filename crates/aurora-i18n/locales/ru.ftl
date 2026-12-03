@@ -15516,7 +15516,6 @@ ui-weather-northern-lights-direction-tip = Направление сияния �
 ui-weather-northern-lights-height = Высота
 ui-weather-northern-lights-height-tip = Высота нижнего края сияния от горизонта до зенита
 ui-weather-northern-lights-colours = Цвета
-ui-weather-northern-lights-colours-tip = Полностью зелёное, с фиолетовым верхом или с красным верхом, как при сильной магнитной буре
 ui-weather-northern-lights-green = Зелёный
 ui-weather-northern-lights-violet = Фиолетовый
 ui-weather-northern-lights-red = Красный

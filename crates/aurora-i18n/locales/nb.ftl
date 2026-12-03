@@ -15014,7 +15014,6 @@ ui-weather-northern-lights-direction-tip = Hvor nordlyset står, som på et komp
 ui-weather-northern-lights-height = Høyde
 ui-weather-northern-lights-height-tip = Hvor høyt foten ses: lavt over horisonten eller høyt over hodet
 ui-weather-northern-lights-colours = Farger
-ui-weather-northern-lights-colours-tip = Grønt hele veien, grønt under fiolett, eller under rødt som i en kraftig storm
 ui-weather-northern-lights-green = Grønn
 ui-weather-northern-lights-violet = Fiolett
 ui-weather-northern-lights-red = Rød

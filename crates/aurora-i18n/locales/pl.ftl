@@ -15381,7 +15381,6 @@ ui-weather-northern-lights-direction-tip = Gdzie stoi zorza, jak na kompasie (0�
 ui-weather-northern-lights-height = Wysokość
 ui-weather-northern-lights-height-tip = Jak wysoko widać jej podstawę: nisko nad horyzontem lub wysoko nad głową
 ui-weather-northern-lights-colours = Kolory
-ui-weather-northern-lights-colours-tip = Cała zielona, zielona pod fioletem lub pod czerwienią jak przy silnej burzy
 ui-weather-northern-lights-green = Zielona
 ui-weather-northern-lights-violet = Fioletowa
 ui-weather-northern-lights-red = Czerwona

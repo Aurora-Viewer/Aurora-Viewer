@@ -15347,7 +15347,6 @@ ui-weather-northern-lights-direction-tip = Де стоїть сяйво, як н
 ui-weather-northern-lights-height = Висота
 ui-weather-northern-lights-height-tip = На якій висоті видно його нижній край: низько над обрієм або високо над головою
 ui-weather-northern-lights-colours = Кольори
-ui-weather-northern-lights-colours-tip = Повністю зелене, або зелене під фіолетовим, або під червоним, як у сильну бурю
 ui-weather-northern-lights-green = Зелений
 ui-weather-northern-lights-violet = Фіолетовий
 ui-weather-northern-lights-red = Червоний
