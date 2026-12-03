@@ -44,7 +44,7 @@ pub fn width(ui: &egui::Ui, settings: &ToolbarSettings, button: &crate::ui::skin
 /// Whether the top row of a narrow window turns compact (#2737): the bug
 /// report, the balance and all but the first system readout give way.
 fn compact_row(ctx: &egui::Context) -> bool {
-    ctx.content_rect().width() < 800.0
+    crate::ui::bar_scale::screen(ctx).width() < 800.0
 }
 
 /// The top row without the buttons a compact row hides. The chrome blocks
