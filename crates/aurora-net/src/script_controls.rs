@@ -84,6 +84,14 @@ impl ScriptControls {
         self.taken_only(control::UP_POS)
     }
 
+    /// `up_grabbed` when `own` of the holders are the viewer's own: Aurora's
+    /// bridge takes Up outright while it holds the avatar on water. Another
+    /// script that took Up still counts.
+    pub fn up_grabbed_besides(&self, own: u16) -> bool {
+        let bit = control::UP_POS.trailing_zeros() as usize;
+        self.taken[bit] > own
+    }
+
     /// A control bit taken outright (`pass_on` false), ignoring pass-on holds.
     fn taken_only(&self, flag: u32) -> bool {
         let bit = flag.trailing_zeros() as usize;
@@ -290,5 +298,26 @@ mod tests {
         assert!(c.up_grabbed());
         c.apply(false, control::UP_POS, false);
         assert!(!c.up_grabbed());
+    }
+
+    #[test]
+    fn up_grabbed_besides_leaves_out_the_viewer_s_own_holder() {
+        let mut c = ScriptControls::default();
+        assert!(!c.up_grabbed_besides(0) && !c.up_grabbed_besides(1));
+        // the bridge's own capture while walking on water
+        c.apply(
+            true,
+            control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG,
+            false,
+        );
+        assert!(c.up_grabbed() && c.up_grabbed_besides(0));
+        assert!(!c.up_grabbed_besides(1), "the bridge's own hold");
+        // another script takes Up as well
+        c.apply(true, control::UP_POS, false);
+        assert!(c.up_grabbed_besides(1));
+        // a pass-on holder never counts
+        c.apply(false, control::UP_POS, false);
+        c.apply(true, control::UP_POS, true);
+        assert!(!c.up_grabbed_besides(1));
     }
 }
