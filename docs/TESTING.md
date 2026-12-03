@@ -5063,6 +5063,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SNOW_SPIN=1\|settles-off` | Boxes turning slowly, fast and by a script's steps in the lying snow |
 | `AURORA_DEMO_SNOW_SPIN=timer` | The same, the script's box stepped every 10 s (a move's hold between steps) |
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
+| `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
+| `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not) |
 | `AURORA_THUNDER_AT=<s>[:<m>]` | A lightning strike this many seconds after the start, 1 km away or `<m>` metres |
@@ -5175,6 +5177,16 @@ both open states and the selection count. Capture at frame 620.
   Footprints off at that frame, for that run only (never the settings):
   the trail must go at once, none left frozen on the ground (#4019).
   Capture before and after that frame (`=500`: frames 450 and 650).
+  `AURORA_DEMO_WEATHER_OFF=<frame>` presses the same trail, then turns
+  the Weather window's main switch off at that frame, for that run only
+  (never the settings): the trail, the lying snow and the wet ground must
+  go at once, not melt away (`AURORA_SNOW_LYING` no longer holds it).
+  Capture before and after that frame (`=500`: frames 450 and 650).
+  `AURORA_DEMO_FALLING_OFF=<frame>` presses the same trail, then turns
+  only the Falling card off at that frame, for that run only, and drops
+  `AURORA_SNOW_LYING`'s floor with it: the snow must stay and melt slowly
+  (the same for about 5 minutes, nearly bare after 15), not go at once.
+  Capture some minutes apart.
   `AURORA_RAIN_DEBUG=1` colours the
   ground by its wetness memory: yellow, outside the memory; red, only
   assumed open (seen beyond the shelter map); green, wet; blue, dry under
@@ -6733,6 +6745,7 @@ both open states and the selection count. Capture at frame 620.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_TOOLBAR=1` | Open the "Toolbar buttons" window; the bars mockup's custom state, side toolbars, labels. |
+| `AURORA_DEMO_ITEM_BUTTONS=1\|drag\|refuse` | Inventory items as toolbar buttons: a landmark and a renamed environment on the bottom bar; `drag` drops a landmark from the inventory onto it, `refuse` one the bars do not take. |
 | `AURORA_DEMO_AREA_SEARCH=1\|market,select\|card\|filters\|table\|owners\|…` | Open Area Search on the plaza or a market of 360 pieces; options separated by commas |
 | `AURORA_DEMO_TEXTURE_LIBRARY=<mode>` | Compact inventory library with synthetic folders, eight types and thumbnails. |
 | `AURORA_DEMO_UNINSTALL=confirm\|running\|result\|left` | "Remove Aurora from this computer" as a dry run: its confirmation, or the result window. |
@@ -6792,10 +6805,16 @@ Objects outside the viewer's received scene cannot be enumerated by this window.
 
 `AURORA_DEMO_TOOLBAR=contexts-bug|contexts-menu|contexts-navigation|contexts-status|contexts-balance|contexts-clock|contexts-fps|contexts-media|contexts-music|contexts-volume|contexts-notifications|contexts-inventory`
 right-clicks the actual control at frame 400. Every context has the same
-sections, the bars edited or not: the control's own actions, Button settings
-(Edit button…, Remove this button), Block settings, Parent block settings for a
-block's button standing in a block, then Customize interface last; a bar's own
-control (address bar, clock, volume…) included. Bug version copying and bell
+sections: the control's own actions, Button settings (Remove this button),
+Block settings with the block's type, Lock interface (a closed lock ticked,
+an open lock unticked), then Customize interface last; a bar's own control
+(address bar, clock, volume…) included. Split, merge, Edit block…, Remove
+block and Parent block settings show only while the interface is customized,
+where Customize interface is gone. A row that can never be chosen (a type the
+block cannot take) is not listed, and locked, the settings are hidden while
+Customize interface stays. Customizing a locked interface only pauses the
+lock: Lock interface stays ticked and the editor's header says the interface
+locks again when the window closes. Bug version copying and bell
 DND must only run when chosen. `contexts-icons-inventory` opens the Edit button
 window at frame 450 (name, icon, shortcut, display with Inherited first),
 clicks its icon at frame 500 and filters the icon picker beside the window to
@@ -6808,6 +6827,13 @@ locked layouts, and the native versus ordinary button.
 `contexts-repeat-inventory|contexts-repeat-bug|contexts-repeat-edit-bug` right-click
 again at the same position at frame 500: the context must be closed at frame 620,
 without executing a button action or reopening in the same input frame.
+`contexts-customize-inventory|contexts-customize-balance` click "Customize
+interface" in that right click at frame 450: customization opens and the menu
+closes; the block's split, merge, edit and removal rows are in the next right
+click. A `locked-` prefix (`contexts-locked-inventory`,
+`contexts-locked-customize-inventory`) starts with the interface locked: the
+menu ends with a ticked Lock interface and Customize interface, and the editor
+it opens says the interface locks again when the window closes.
 
 `AURORA_DEMO_TOOLBAR=notice` shows the modular interface's one-time notice over the
 saved bars, whatever the settings say; the demo never shows it otherwise. Its
@@ -6879,6 +6905,26 @@ reflow. `menu-hover` hovers Aurora from frame 500: capture at 620 and check that
 exactly one tooltip is shown. Category headings, the filter and collapsed toolbar
 settings must use the shared theme, and narrow windows must keep their tiles clear
 of the scrollbar.
+
+`AURORA_DEMO_ITEM_BUTTONS` (inventory items as toolbar buttons, `ui/toolbar/items.rs`):
+`1` ends the bottom bar with two buttons once the demo inventory is read: the
+demo's first landmark under its own name and the Settings folder's "My purple sky"
+named "Environment" by "Edit button…". A click on the first teleports there, a
+click on the second applies the sky to the avatar alone; "Edit button…" names them
+and gives them a shortcut (a function key alone works too, a text field having
+the keyboard or not); the right click removes them. `drag` carries the first
+landmark from the middle of the view (frame 700) to the end of the bottom bar
+(720), where the bar shows its place, and lets go of it (760): its button stands
+there. `refuse` carries the same landmark with its modify right taken away, onto
+the bar's last button: the cursor says no, no button is made, and a notice in the
+chat says that only an item held with full permissions becomes one. The bars of
+the run are the demo's own, kept until it ends and never saved: drag other
+landmarks and environments from the inventory window onto a bar, a block, a drawer
+or another button's face (held there, it makes a drawer of the two); a notecard, a
+folder, several entries or a right-button drag make no button, and locked bars
+take none. Near a bar, the landmark dropped makes its button, not a portal. A
+button names its asset, not its item: it keeps working once its item is deleted,
+and on an account that never had it.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three
@@ -7394,6 +7440,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
+| `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
@@ -9494,10 +9541,25 @@ failure. Grid validation and any paid upload are performed by the human.
   the chat field; `top`: an island at the top right of the windows' area;
   `off`: none. One square per open conversation (picture, insignia or
   conference glyph) with the red unread counter; with more conversations
-  than room (`AURORA_DEMO_CONV=many`), a "+N" square lists the others and
-  the unread ones stay in sight. With `AURORA_DEMO_FLASH=1`, Tess's
-  thumbnail flashes from the 10th second (eight rises, then a faint mark
-  until her conversation is opened).
+  than room (`AURORA_DEMO_CONV=many`), a "+N" slot lists the rest with
+  unread kept in sight (a lone "+N" included in the bar), or the arrows of
+  `AURORA_DEMO_THUMBNAILS_SCROLL=on` scroll them. With
+  `AURORA_DEMO_FLASH=1`, Tess's thumbnail flashes from the 10th second
+  (eight rises, then a faint mark until her conversation is opened).
+- **`AURORA_DEMO_THUMBNAILS_SCROLL=on|off`**: Preferences › Chat › "Scroll
+  the thumbnails with arrows" for the run, the setting left alone (off by
+  default). `off`: as before #3552, a "+N" slot lists the conversations
+  that do not fit, the strip takes the room it needs and the dock stands
+  after it. `on`: left and right scroll arrows step one thumbnail per
+  click, per wheel notch over the strip, or while an arrow is held, when
+  both arrows and one square fit (unread behind an arrow shows above that
+  arrow; else the "+N" slot), beside the chat bar and at the top right;
+  and a screen-centred dock with no aligned block or stretch separator
+  stays put when the gap before it holds a strip with a face (when it
+  cannot, no square or only a lone "+N" in that gap, the strip stays left
+  of the dock). Shipped presets with a start-aligned chat block move with
+  the strip either way. Compare both with `AURORA_DEMO_THUMBNAILS=bar` and
+  `AURORA_DEMO_CONV=many`.
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
   8 seconds ("Are you there? (n)"), while the Conversations window is
   open. With another conversation shown, her entry (the column in

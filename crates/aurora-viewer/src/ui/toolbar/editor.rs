@@ -172,7 +172,10 @@ impl ToolbarUi {
         let w = width(screen);
         let islands = self.islands;
         super::blocks::show(ctx, p, settings);
-        let dragged = egui::DragAndDrop::payload::<Drag>(ctx);
+        let dragged = Self::carried(ctx);
+        // an inventory item on its way to a bar (`items`): the bars draw
+        // where it lands, and the inventory's own drag follows the pointer
+        let from_inventory = dragged.is_some() && !egui::DragAndDrop::has_payload_of_type::<Drag>(ctx);
         let mut open = self.open;
         // undo and redo as the poser's title arrows (`history`)
         let (mut undo, mut redo) = (false, false);
@@ -561,9 +564,15 @@ impl ToolbarUi {
         self.show_shortcut_editor(ctx, p, settings, layout);
         super::surface_drop::show(ctx, p, self, settings, layout);
         super::drop_preview::show(ctx, p, self, settings, layout);
+        if from_inventory && super::drop_preview::taking(ctx) {
+            super::items::claim(ctx);
+        }
+        // (an inventory item let go elsewhere is the world's, or nobody's:
+        // its button, if it has one, stays)
         let removing = self.pending.is_none()
             && dragged
                 .as_ref()
+                .filter(|_| !from_inventory)
                 .is_some_and(|drag| super::drop_preview::removal(ctx, drag, settings));
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drag_remove"), removing));
         if removing
@@ -635,7 +644,7 @@ impl ToolbarUi {
                 self.confirm = None;
             }
         }
-        if let Some(drag) = dragged
+        if let Some(drag) = dragged.filter(|_| !from_inventory)
             && let Some(pointer) = ctx.pointer_interact_pos()
         {
             ghost(ctx, p, &drag, pointer, self.islands);
@@ -904,6 +913,8 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
         *settings = ToolbarSettings::default();
         settings.compose_top();
         settings.compose_chat(layout);
+        // the same right click with the interface locked
+        settings.locked = mode.starts_with("contexts-locked-");
         if mode.contains("microphone") {
             settings.buttons = Some(vec![crate::ui::bars::top::button("speak", "microphone-filled")]);
             settings.bottom_style = super::BarStyle {
@@ -1598,8 +1609,27 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     }
     if let Some(target) = mode.strip_prefix("contexts-") {
+        let target = target.trim_start_matches("locked-");
         let repeated = target.starts_with("repeat-");
         let target = target.trim_start_matches("repeat-");
+        // "Customize interface" clicked in the right click opened at 400
+        let customize = target.starts_with("customize-");
+        let target = target.trim_start_matches("customize-");
+        if customize
+            && matches!(frame, 450 | 451)
+            && let Some(rect) = ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique("toolbar_context_customize_row")))
+        {
+            let pos = rect.center();
+            return vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 450,
+                    modifiers: Default::default(),
+                },
+            ];
+        }
         let icons = target.starts_with("icons-");
         let target = target.trim_start_matches("icons-");
         let editing = target.starts_with("edit-");

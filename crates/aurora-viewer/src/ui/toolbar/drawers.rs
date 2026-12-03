@@ -1172,8 +1172,7 @@ pub fn show(
                 let target = ui.interact(zone, Id::unique(("drawer_drop", &button.command)), egui::Sense::hover());
                 super::drop_preview::protect(ctx, zone, ui.layer_id());
                 if !settings.locked
-                    && target.dnd_hover_payload::<Drag>().is_some()
-                    && let Some(drag) = target.dnd_release_payload::<Drag>()
+                    && let Some(drag) = ToolbarUi::released_on(&target)
                 {
                     ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));
                     let rank = ctx.pointer_interact_pos().map_or(drawer.buttons.len(), |pos| {

@@ -353,6 +353,7 @@ mod teleport_lookup;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
+mod toolbar_items;
 mod toolbar_notecards;
 mod ui_image_cache;
 mod uninstall;
@@ -1677,6 +1678,34 @@ fn shortcut_while_typing(typing: bool, mods: Mods, code: KeyCode, logical: Optio
     typing && (mods.ctrl || mods.alt) && bound && !crate::keybinds::text_field_keeps_key(code, logical, mods)
 }
 
+/// A toolbar shortcut on a function key, alone or with Shift, runs while a
+/// text field has the keyboard too (human request, 2026-12-02): the key
+/// types nothing there, which is why `ui::toolbar::shortcuts::refusal` lets
+/// it be a shortcut without Ctrl or Alt. `toolbar` is whether the press is
+/// a working toolbar shortcut.
+fn toolbar_function_key(input: &Input, mods: Mods, toolbar: bool) -> bool {
+    toolbar && !mods.ctrl && !mods.alt && matches!(input, Input::Key(key) if ui::toolbar::shortcuts::function_key(key))
+}
+
+/// What a key press is bound to: a toolbar shortcut goes before the
+/// Preferences action of the same key (`App::on_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Nothing,
+    Preferences,
+    Toolbar,
+}
+
+/// Whether the focused inventory list keeps a key it handles itself
+/// (`ui::inventory::list_keeps_chord`). Not one a toolbar shortcut has: the
+/// shortcut window said it takes the list's command over
+/// (`ui::toolbar::shortcuts::conflict`), and F5 alone, the list's Refresh,
+/// did nothing on a button right after its item was dragged from the list
+/// (human report, 2026-12-02).
+fn inventory_list_keeps(ctx: &egui::Context, code: KeyCode, mods: Mods, shift: bool, alt: bool, toolbar: bool) -> bool {
+    !toolbar && ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt)
+}
+
 fn fullscreen_shortcut(
     pressed: bool,
     repeat: bool,
@@ -1699,7 +1728,9 @@ fn fullscreen_shortcut(
 
 /// The shortcut wins over the focused widget, so egui must not also treat
 /// the key as editing. Find, the script editor and a document save still
-/// own their chords (the checks in the key handler).
+/// own their chords (the checks in the key handler). A toolbar shortcut on
+/// a function key alone claims it too (`toolbar_function_key`): the focused
+/// widget must not run its own command of that key as well.
 fn shortcut_claims_focus(
     ctx: &egui::Context,
     code: KeyCode,
@@ -1707,9 +1738,12 @@ fn shortcut_claims_focus(
     mods: Mods,
     shift: bool,
     alt: bool,
-    bound: bool,
+    bound: Bound,
 ) -> bool {
-    if !shortcut_while_typing(true, mods, code, Some(logical), bound) {
+    let toolbar = bound == Bound::Toolbar;
+    if !shortcut_while_typing(true, mods, code, Some(logical), bound != Bound::Nothing)
+        && !toolbar_function_key(&Input::key(code), mods, toolbar)
+    {
         return false;
     }
     let letter = |ch: &str| matches!(logical, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case(ch));
@@ -1724,7 +1758,7 @@ fn shortcut_claims_focus(
     }
     // a focused inventory list keeps its file manager's chords (Ctrl+Shift+A
     // inverts there, not People; Ctrl+Shift+N makes a folder, not the sunset)
-    if ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt) {
+    if inventory_list_keeps(ctx, code, mods, shift, alt, toolbar) {
         return false;
     }
     true
@@ -6065,6 +6099,18 @@ impl App {
         (!keys.is_empty()).then_some(keys)
     }
 
+    /// What a key press is bound to, the toolbar's shortcut first.
+    fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
+        let input = Input::key(code);
+        if self.toolbar_shortcut(&input, mods).is_some() {
+            Bound::Toolbar
+        } else if self.settings.keybinds.triggered(&input, mods).is_some() {
+            Bound::Preferences
+        } else {
+            Bound::Nothing
+        }
+    }
+
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
         // the Director's playback (or a held playhead) ends on Escape,
@@ -6099,6 +6145,7 @@ impl App {
         // a toolbar button's, drawer's or floating block's shortcut, before
         // a Preferences action a modifier-less binding would fall back to
         if let Some(keys) = self.toolbar_shortcut(&input, mods) {
+            log::info!("toolbar shortcut {input:?}: {}", keys.join(", "));
             ui::toolbar::shortcuts::press_all(&self.egui_ctx, keys);
             return;
         }
@@ -12398,10 +12445,17 @@ impl App {
         }
         self.update_native_movelock();
         self.update_movement();
+        let weather_was_on = self.weather_now.enabled;
         self.update_weather_now();
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+        }
+        // Aurora Weather: the main switch off takes everything the weather
+        // left on the ground with it (the Falling card off lets it melt)
+        if crate::weather::clean_on_switch_off(weather_was_on, &self.weather_now) {
+            log::info!("weather: main switch off, ground cleaned up");
+            self.env_ui.weather_clean = true;
         }
         self.update_audio();
         self.update_wind_sound(dt);
@@ -13892,13 +13946,10 @@ impl App {
         }
         // Aurora Weather: the feet set down in the lying snow this frame, kept
         // with the region's other footprints; only while snow falls or lies
-        // (as the renderer's footprint map: in clear weather no avatar
-        // skeleton, prim scan or ground ray)
-        if self.weather_now.snow_footprints
-            && self.weather_now.snow_settles
-            && self.in_world()
-            && (self.weather_now.snowing() || gfx.renderer.snow_lying())
-        {
+        // (as the renderer's footprint map: in clear weather or with the
+        // Weather window's main switch off, no avatar skeleton, prim scan or
+        // ground ray)
+        if self.in_world() && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
@@ -14127,7 +14178,12 @@ impl App {
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
                 // frame (#3642)
-                snow_lying: if self.weather_now.snow_settles {
+                // (nor with the weather off: nothing of it is drawn; nor
+                // once AURORA_DEMO_FALLING_OFF's frame is reached)
+                snow_lying: if self.weather_now.enabled
+                    && self.weather_now.snow_settles
+                    && !(self.demo && crate::demo::footprints::falling_is_off(self.frame_count))
+                {
                     static LYING: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
                     LYING
                         .get_or_init(|| std::env::var("AURORA_SNOW_LYING").ok().and_then(|v| v.parse().ok()))
@@ -14379,6 +14435,7 @@ impl App {
             self.give_demo_input(&mut raw, vp, (w, h));
             self.contents_drop_demo_input(&mut raw, vp, (w, h));
             self.contents_folder_drag_demo_input(&mut raw);
+            self.toolbar_item_demo_input(&mut raw);
             if self.frame_count == 420
                 && std::env::var("AURORA_DEMO_ACTIONS").as_deref() == Ok("open-multi")
                 && let Some(c) = &self.interactions.contents
@@ -17801,6 +17858,10 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
+        // an inventory item the bars refuse was let go on them
+        if self.toolbar_ui.take_item_refused() {
+            self.toolbar_item_refused();
+        }
         match a.bar {
             BarAction::ImportStreamList => self.import_stream_list(),
             BarAction::ExportStreamList => self.export_stream_list(),
@@ -17943,6 +18004,7 @@ impl App {
                     false,
                 );
             }
+            BarAction::InventoryItem(item) => self.toolbar_item_clicked(item),
             BarAction::TeleportPlace { region, handle, position } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
@@ -20332,12 +20394,14 @@ impl App {
                 // the conversations' thumbnails (#1134): the bars reserve
                 // their room, `thumbnails::show` draws them below
                 let thumbnails = if self.demo { ui::chat::thumbnails::demo_place() } else { None };
+                let scroll = if self.demo { ui::chat::thumbnails::demo_scroll() } else { None };
                 ui::chat::thumbnails::prepare(
                     &mut self.chat_ui,
                     &self.world,
                     thumbnails.unwrap_or(self.settings.chat_thumbnails),
                     self.settings.chat_thumbnails_flash,
                     self.settings.reduce_motion,
+                    scroll.unwrap_or(self.settings.chat_thumbnails_scroll),
                 );
                 self.toolbar_ui.show_name_tags = self.settings.show_name_tags;
                 self.toolbar_ui.show_huds = self.settings.show_huds;
@@ -20377,6 +20441,7 @@ impl App {
                         .map(|b| b.label())
                         .unwrap_or_default(),
                     conversation_thumbnails: self.chat_ui.thumbnails.top_count(),
+                    conversation_thumbnails_scroll: self.chat_ui.thumbnails.scrolls(),
                     region: if self.world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -20629,6 +20694,19 @@ impl App {
                     t.compose_top();
                     demo_toolbar = Some(t);
                 }
+                // AURORA_DEMO_ITEM_BUTTONS: inventory items as buttons, on
+                // bars of the run's own
+                if self.demo && toolbar_items::demo() {
+                    let layout = if classic_bars {
+                        layout
+                    } else {
+                        self.dock_layout.of(layout, autohide_chat_bar)
+                    };
+                    let base = self.settings.toolbar.clone().unwrap_or_default();
+                    if let Some(t) = toolbar_items::demo_toolbar(&ctx, &self.world.inventory, &base, layout) {
+                        demo_toolbar = Some(t);
+                    }
+                }
                 if self.demo && ui::bars::demo::get().access == Some(crate::settings::FavoritesAccess::Dock) {
                     let layout = self.dock_layout.of(layout, autohide_chat_bar).clone();
                     let mut t = demo_toolbar
@@ -20732,6 +20810,8 @@ impl App {
                 {
                     ui::toolbar::drawers::set_open(&ctx, drawer, true);
                 }
+                // the inventory items that are buttons, and the one on its way
+                toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
                 ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
                 ui::bars::chrome::prepare_chat(
@@ -20767,6 +20847,21 @@ impl App {
                 self.grid_status_listed = toolbar_settings.placed("gridstatus", bar_layout);
                 self.toolbar_ui.islands = !classic_bars;
                 self.toolbar_ui.keybinds = self.toolbar_ui.shortcut_editing().then(|| self.settings.keybinds.clone());
+                // and the keys of the active gestures, by their items' names
+                self.toolbar_ui.gesture_keys = if self.toolbar_ui.shortcut_editing() {
+                    let inventory = &self.world.inventory;
+                    self.gesture_state
+                        .manager
+                        .keys()
+                        .map(|(item, key, mask, trigger)| ui::toolbar::shortcuts::GestureKey {
+                            key,
+                            mask,
+                            name: inventory.items.get(&item).map_or(trigger, |it| it.name.as_str()).to_owned(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.chat_ui.keep_focus = self.settings.chat_keep_focus;
                 self.chat_ui.hide_latest = !self.settings.chat_latest_button;
                 self.chat_ui.enter_toggles = self.settings.chat_enter_toggles;
@@ -21041,6 +21136,7 @@ impl App {
                     ui::toolbar::shortcuts::Fallback::None => {}
                     ui::toolbar::shortcuts::Fallback::Changed => toolbar_changed = true,
                     ui::toolbar::shortcuts::Fallback::ImportBar => a.bar = BarAction::ImportBar,
+                    ui::toolbar::shortcuts::Fallback::Item(item) => a.bar = BarAction::InventoryItem(item),
                     ui::toolbar::shortcuts::Fallback::Interface(key) => {
                         if key == ui::toolbar::drawers::INTERFACE_CUSTOMIZE {
                             a.bar = BarAction::CustomizeBars;
@@ -21067,6 +21163,7 @@ impl App {
                     };
                 }
                 ui::toolbar::ToolbarUi::restore_lock(toolbar_settings, lock_suspended);
+                toolbar_items::demo_keep(&ctx, toolbar_settings);
                 if toolbar_changed || chat_width_set || toolbar_migrated {
                     if toolbar_settings.composed {
                         self.settings.show_bug_report = toolbar_settings.placed("report_bug", bar_layout);
@@ -27247,8 +27344,7 @@ impl ApplicationHandler for App {
                             key_mods,
                             self.shift,
                             self.alt,
-                            self.settings.keybinds.triggered(&Input::key(code), key_mods).is_some()
-                                || self.toolbar_shortcut(&Input::key(code), key_mods).is_some(),
+                            self.bound(code, key_mods),
                         ))
         );
         let fullscreen_toggle = matches!(
@@ -27619,7 +27715,16 @@ impl ApplicationHandler for App {
                     // history shows: the build tools, the poser, or the
                     // interface editor
                     let history_open = self.build.open || (self.ik_editor.open && self.ik_editor.posing()) || self.toolbar_ui.open;
+                    // A key the user gave a toolbar button is the button's,
+                    // before the gesture of the same key (human report,
+                    // 2026-12-02: F5 on a button played the account's F5
+                    // gesture instead). Aurora's own: in Firestorm no menu
+                    // accelerator goes before a gesture's key, and the
+                    // shortcut window says which gesture loses it
+                    // (`ui::toolbar::shortcuts::gesture_conflict`).
+                    let toolbar_bound = pressed && self.toolbar_shortcut(&input, mods).is_some();
                     if pressed
+                        && !toolbar_bound
                         && !lens_shortcut
                         && !build_shortcut.is_some_and(|s| s.takes_gesture_key(history_open))
                         && (!ke.repeat || gesture_key.is_some_and(crate::gestures::Manager::repeat_triggers))
@@ -27709,13 +27814,13 @@ impl ApplicationHandler for App {
                     // Ctrl / Alt shortcuts of the viewer still work while a text
                     // field has the focus (chat bar, login fields...)
                     let shortcut = pressed
-                        && shortcut_while_typing(
+                        && (shortcut_while_typing(
                             typing,
                             mods,
                             code,
                             Some(&ke.logical_key),
-                            self.settings.keybinds.triggered(&input, mods).is_some() || self.toolbar_shortcut(&input, mods).is_some(),
-                        );
+                            self.settings.keybinds.triggered(&input, mods).is_some() || toolbar_bound,
+                        ) || toolbar_function_key(&input, mods, toolbar_bound));
                     // Ctrl+F belongs to the window with its own find when the
                     // script editor is active, the keyboard is in a conversation, or the
                     // pointer over a conversation with the keyboard nowhere:
@@ -27736,9 +27841,9 @@ impl ApplicationHandler for App {
                         && matches!(&ke.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("s"))
                         && ui::inventory::document_save_focused(&self.egui_ctx);
                     // the focused inventory list's chord is the list's only
-                    // (shortcut_claims_focus gave it to egui)
-                    let inventory_chord =
-                        pressed && ui::inventory::list_keeps_chord(&self.egui_ctx, &Input::key(code), mods.ctrl, self.shift, self.alt);
+                    // (shortcut_claims_focus gave it to egui), unless a
+                    // toolbar shortcut has the key
+                    let inventory_chord = pressed && inventory_list_keeps(&self.egui_ctx, code, mods, self.shift, self.alt, toolbar_bound);
                     if pressed
                         && ((!resp.consumed && !typing) || shortcut || chat_pass)
                         && !ke.repeat
@@ -28654,6 +28759,50 @@ mod tests {
         assert!(held(4501, true, true));
     }
 
+    /// A toolbar shortcut takes its key from the focused inventory list
+    /// (human report, 2026-12-02: F5 alone, the list's Refresh, did nothing
+    /// on a button just dragged from the inventory): the list keeps a key
+    /// of its own from a Preferences action, never from the bars.
+    #[test]
+    fn a_toolbar_shortcut_takes_its_key_from_the_focused_inventory_list() {
+        use super::{Bound, inventory_list_keeps, shortcut_claims_focus};
+        use crate::keybinds::Mods;
+        use winit::keyboard::{Key, KeyCode, NamedKey};
+        let ctx = egui::Context::default();
+        let f5 = Key::Named(NamedKey::F5);
+        let n = Key::Character("n".into());
+        let none = Mods::default();
+        let new_folder = Mods {
+            ctrl: true,
+            shift: true,
+            alt: false,
+        };
+        let refresh = |bound| shortcut_claims_focus(&ctx, KeyCode::F5, &f5, none, false, false, bound);
+        let folder = |bound| shortcut_claims_focus(&ctx, KeyCode::KeyN, &n, new_folder, true, false, bound);
+        // no list has the keyboard: a toolbar shortcut claims its function
+        // key from whatever has it, a Preferences action needs Ctrl or Alt
+        assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false));
+        assert!(refresh(Bound::Toolbar));
+        assert!(!refresh(Bound::Preferences), "a key alone is the focused widget's");
+        assert!(!refresh(Bound::Nothing));
+        assert!(folder(Bound::Toolbar) && folder(Bound::Preferences) && !folder(Bound::Nothing));
+        for explorer in [false, true] {
+            crate::ui::inventory::focus_list_for_test(&ctx, explorer);
+            assert!(inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false), "Refresh");
+            assert!(
+                inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, false),
+                "New folder"
+            );
+            assert!(!folder(Bound::Preferences), "the list's, not the action's");
+            assert!(!refresh(Bound::Preferences));
+            // the bars' shortcut: the list neither keeps the key nor gets it
+            assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, true));
+            assert!(!inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, true));
+            assert!(refresh(Bound::Toolbar), "explorer {explorer}");
+            assert!(folder(Bound::Toolbar), "explorer {explorer}");
+        }
+    }
+
     /// Ctrl+P opens the preferences from the login screen, a login field
     /// focused or not, as in the world; it types no "p" in the field.
     #[test]
@@ -28693,6 +28842,27 @@ mod tests {
         assert!(!shortcut_while_typing(true, alt, KeyCode::ArrowLeft, None, true));
         // a plain P while typing is the field's
         assert!(!shortcut_while_typing(true, Mods::default(), KeyCode::KeyP, None, false));
+        // a toolbar shortcut on a function key, alone or with Shift, runs
+        // from a field too: it types nothing there
+        use super::toolbar_function_key;
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(toolbar_function_key(&Input::key(KeyCode::F5), Mods::default(), true));
+        assert!(toolbar_function_key(&Input::key(KeyCode::F5), shift, true));
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::F5), Mods::default(), false),
+            "no shortcut on it"
+        );
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::KeyP), Mods::default(), true),
+            "a key that types"
+        );
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::F5), ctrl, true),
+            "Ctrl goes the usual way"
+        );
         assert!(login_shortcut(&Screen::Login, action));
         // the other shortcuts wait for the world
         assert!(!login_shortcut(&Screen::Login, Some(Action::Fly)));
