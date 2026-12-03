@@ -154,11 +154,19 @@ Japanese, beyond the plural:
   sentences, hints and errors use the polite です／ます form.
 - Japanese punctuation is full width (、。「」（）！？：); no space between
   Japanese text and a placeable, a number or a unit (`{ $seconds }秒`,
-  `{ $distance }ｍ`).
+  `{ $distance }ｍ`). One exception: an address (a URL, a SLurl, a domain,
+  a server, an e-mail address, written out or as a placeable) is set off
+  by a half-width space where it touches Japanese text, so that it does not
+  run into the sentence (`{ $server } のログインアドレスは https:// ではなく
+  http:// で始まる`, `{ $domain } からのメディア`); full-width brackets,
+  quotes or a colon around it need no space (`（https://…）`).
 - Abbreviations, units and digits written in the Japanese text are full
-  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ３Ｄ, ｍ, ＭＢ, ％, １つ):
+  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ３Ｄ, ｍ, ％, １つ):
   half-width capitals look squashed next to kana and kanji, and the Legacy
-  Viewer's Japanese interface writes them the same way. The value of a
+  Viewer's Japanese interface writes them the same way. A unit that has a
+  squared sign uses it (㎅, ㎆, ㎇, ㎳, ㎜, ㎡, ㎏); the others are full
+  width (ｐｘ, ＦＰＳ, ｋｂｐｓ, ＭｉＢ, ＬＩ), after a placeable too
+  (`{ $n }㎆`, `{ $size }ｐｘ`). The value of a
   placeable is formatted by the code and stays as it is, and so does what
   the user types or compares with another text: key names (Ctrl, WASD), chat
   commands, file names and extensions, the identifiers of the Dev Toolbox
@@ -177,6 +185,14 @@ Japanese, beyond the plural:
   テクスチャ, フォルダ, フィルタ, セレクタ (no final ー), 会話 (a conference),
   ごみ箱; look an existing one up in `ja.ftl` before choosing a new
   one.
+  The copy permission and its states are 複製 (複製可, 複製不可, 複製可能,
+  複製権限, 「Ｃ‐複製」, the 複製 checkbox): the word names a right the item
+  has. Copying as an action is コピー (フォルダにコピー, Ctrl＋Cでコピー,
+  ＵＵＩＤをコピー, コピーを購入), even when it is the right that allows it
+  (「複製権限のあるアイテムを１つコピーしてください」). Duplicate (a new
+  object from a selected one) is 複製 too.
+  A map is マップ, never 地図: the world map is ワールドマップ, the minimap
+  ミニマップ, and a map in general (マップタイル, the map's HTTP traffic) マップ.
   The Me menu is 私, as in the official viewer and Alchemy (the Legacy
   Viewer's Japanese interface says アバター there); a hint that names one of
   its items writes 「私」＞「…」.
