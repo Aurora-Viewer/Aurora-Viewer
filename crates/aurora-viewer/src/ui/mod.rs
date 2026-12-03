@@ -188,11 +188,13 @@ mod theme_guard;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;
+pub mod url_history;
 pub mod viewfinder;
 pub mod voice_tag;
 pub mod wearable;
 pub mod weather_window;
 pub mod web_browser;
+pub mod web_toolbar;
 pub mod web_view;
 pub mod widgets;
 

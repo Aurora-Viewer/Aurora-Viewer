@@ -7546,6 +7546,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GRID_HELP=<page>` | Help › Knowledge base shown, opening this page |
 | `AURORA_DEMO_MARKETPLACE=<page>` | Marketplace window open at start on this page |
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
+| `AURORA_DEMO_URL_HISTORY=<url>\|<url>…` | Visited addresses listed under the web windows' address field |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
@@ -12094,6 +12095,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the status line and load bar under the page. An http(s) link clicked in
   a page opens in the same window; a SLURL acts in the viewer; a link that
   asks for a new window (`target="_blank"`) does nothing.
+- **`AURORA_DEMO_URL_HISTORY=<url>|<url>…`**: the account's visited
+  addresses in demo, newest first (LLURLHistory's "browser" list; the demo
+  never reads or writes the account's `url_history.json`). The arrow at the
+  end of the address field of the Web browser and Marketplace windows lists
+  the pages the window showed, whole, then these, each without its query
+  (`?…`); a choice goes there at once. Without it the list starts empty and
+  fills as pages are shown. Check: a page shown in one window appears in the
+  other's list (its address without the query); ten addresses at most.
 - **`AURORA_DEMO_AVATAR_WELCOME=<page>|sl`**: the Avatar Welcome Pack
   (toolbar `avatar`, Me › Avatar Welcome Pack… after Experiences,
   LLFloaterAvatarWelcomePack) stands for this page in demo and opens at
@@ -12154,6 +12163,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   at start on it, the menu entry shows, and a link to an address under it
   opens in the window instead of the system browser. Without it the demo
   has no Marketplace (the entry is hidden, as on a grid without one).
+  Check the navigation bar it shares with the Web browser window (see
+  `AURORA_DEMO_WEB_BROWSER`): edit the address and press Enter to go there,
+  stop while a page loads, the padlock, the list of visited addresses
+  (`AURORA_DEMO_URL_HISTORY`), the status line and load bar under the page.
   For keyboard regression checks (#1725, #1968), use a local HTML page with
   an input and a textarea. Click the input, type letters and AltGr characters,
   edit with arrows/Backspace/Delete, select all, and Tab to the textarea.
