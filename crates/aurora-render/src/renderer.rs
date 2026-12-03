@@ -3491,17 +3491,27 @@ pub(crate) struct ShaderPaths {
     pub soft: bool,
     /// What the ray tracer made (`TRACE_PATH`, [`traced_path`]).
     pub traced: bool,
+    /// The sun's shadow maps, with the contact and projector shadows drawn
+    /// only with them (`SHADOW_PATH`): the settings draw sun shadows
+    /// (`shadow_resolution` above 0). The frame's own flag
+    /// (`FrameParams::shadows`) comes from the same shadow quality.
+    pub shadows: bool,
 }
 
 impl ShaderPaths {
     /// Every path compiled in: the source as it stands.
     #[cfg(test)]
-    pub(crate) const ALL: ShaderPaths = ShaderPaths { soft: true, traced: true };
-    /// Neither.
+    pub(crate) const ALL: ShaderPaths = ShaderPaths {
+        soft: true,
+        traced: true,
+        shadows: true,
+    };
+    /// None of them.
     #[cfg(test)]
     pub(crate) const NONE: ShaderPaths = ShaderPaths {
         soft: false,
         traced: false,
+        shadows: false,
     };
 
     /// The paths the frames of settings `s` take on this device.
@@ -3509,6 +3519,7 @@ impl ShaderPaths {
         ShaderPaths {
             soft: soft_path(s),
             traced: traced_path(device, external, s),
+            shadows: s.shadow_resolution > 0,
         }
     }
 }
@@ -3525,6 +3536,7 @@ fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> boo
 
 const SOFT_PATH_ON: &str = "const SOFT_PATH: bool = true;";
 const TRACE_PATH_ON: &str = "const TRACE_PATH: bool = true;";
+const SHADOW_PATH_ON: &str = "const SHADOW_PATH: bool = true;";
 
 /// The common shader with the optional `paths` compiled in, the others'
 /// `const …_PATH` line set to `false`: their branches are folded away at
@@ -3534,6 +3546,7 @@ pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static,
     for (on, line, name) in [
         (paths.soft, SOFT_PATH_ON, "soft shadows'"),
         (paths.traced, TRACE_PATH_ON, "ray tracer's"),
+        (paths.shadows, SHADOW_PATH_ON, "sun shadows'"),
     ] {
         if on {
             continue;
@@ -9462,12 +9475,13 @@ impl Backend {
             .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.paths) != (samples, gbuf, albedo, paths))
         {
             log::info!(
-                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}, traced {}",
+                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}, traced {}, sun shadows {}",
                 if s.ssr { "on" } else { "off" },
                 gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
                 if albedo { "on" } else { "off" },
                 if paths.soft { "on" } else { "off" },
-                if paths.traced { "on" } else { "off" }
+                if paths.traced { "on" } else { "off" },
+                if paths.shadows { "on" } else { "off" }
             );
             if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
                 // (what `gbuf_wanted` read, when the precision changes
@@ -18632,16 +18646,30 @@ mod tests {
         let with = common_shader_for(ShaderPaths::ALL);
         assert!(with.contains(SOFT_PATH_ON), "common.wgsl has its SOFT_PATH line");
         assert!(with.contains(TRACE_PATH_ON), "common.wgsl has its TRACE_PATH line");
-        let unsoft = common_shader_for(ShaderPaths { soft: false, traced: true });
+        assert!(with.contains(SHADOW_PATH_ON), "common.wgsl has its SHADOW_PATH line");
+        let unsoft = common_shader_for(ShaderPaths {
+            soft: false,
+            ..ShaderPaths::ALL
+        });
         assert!(!unsoft.contains(SOFT_PATH_ON) && unsoft.contains("const SOFT_PATH: bool = false;"));
         assert!(unsoft.contains(TRACE_PATH_ON));
         assert_eq!(unsoft.len(), with.len() + 1);
-        let untraced = common_shader_for(ShaderPaths { soft: true, traced: false });
+        let untraced = common_shader_for(ShaderPaths {
+            traced: false,
+            ..ShaderPaths::ALL
+        });
         assert!(!untraced.contains(TRACE_PATH_ON) && untraced.contains("const TRACE_PATH: bool = false;"));
         assert!(untraced.contains(SOFT_PATH_ON));
+        let unshadowed = common_shader_for(ShaderPaths {
+            shadows: false,
+            ..ShaderPaths::ALL
+        });
+        assert!(!unshadowed.contains(SHADOW_PATH_ON) && unshadowed.contains("const SHADOW_PATH: bool = false;"));
+        assert!(unshadowed.contains(SOFT_PATH_ON) && unshadowed.contains(TRACE_PATH_ON));
         let none = common_shader_for(ShaderPaths::NONE);
         assert!(none.contains("const SOFT_PATH: bool = false;") && none.contains("const TRACE_PATH: bool = false;"));
-        assert_eq!(none.len(), with.len() + 2);
+        assert!(none.contains("const SHADOW_PATH: bool = false;"));
+        assert_eq!(none.len(), with.len() + 3);
     }
 
     /// The traced bits of the frame are read through the switch only: a
