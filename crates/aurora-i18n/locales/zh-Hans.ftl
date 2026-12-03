@@ -3497,8 +3497,6 @@ common-debug = 调试
 world-mod-requesting-teleport = 正在请求瞬间传送…
 common-request-teleport = 请求瞬间传送
 ui-contacts-ask-to-teleport-you = { "请求 " }{ $value0 }{ " 瞬间传送您？" }
-ui-contacts-message-hint = 消息（可选）
-ui-contacts-enter-to-confirm = 按 Enter 确认
 ui-contacts-offer-teleport-to = { "向 " }{ $value0 }{ " 发送瞬间传送邀请，附带以下消息？" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] 向 { $count } 位居民发送瞬间传送邀请，附带以下消息？

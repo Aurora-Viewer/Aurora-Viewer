@@ -10503,10 +10503,7 @@ impl App {
         let gamepad = self.joystick.motion.gamepad && self.joystick.motion.moving();
         if self.camera.free().is_some() {
             // the photo's free camera takes the movement keys: the avatar
-            // stays where it is (no walk, turn, jump or flight start).
-            // The viewfinder pad must be applied here: this path returns
-            // before `viewfinder_pad`, so Look / Glide / Forward were ignored.
-            self.apply_viewfinder_free_pad();
+            // stays where it is (no walk, turn, jump or flight start)
             self.photo_free_move(&i, dt);
             self.input = MoveInput::default();
             self.fb_since = None;

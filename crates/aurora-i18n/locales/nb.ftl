@@ -3511,8 +3511,6 @@ common-debug = Feilsøking
 world-mod-requesting-teleport = Ber om teleport…
 common-request-teleport = Be om teleport
 ui-contacts-ask-to-teleport-you = { "Be " }{ $value0 }{ " om å teleportere deg?" }
-ui-contacts-message-hint = Melding (valgfritt)
-ui-contacts-enter-to-confirm = Trykk Enter for å bekrefte
 ui-contacts-offer-teleport-to = { "Tilby " }{ $value0 }{ " en teleport til posisjonen din med følgende melding?" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] Tilby { $count } beboer en teleport til posisjonen din med følgende melding?
