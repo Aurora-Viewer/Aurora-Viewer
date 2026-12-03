@@ -4944,7 +4944,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // (`snow_fill`). Deeper snow fills higher ones
     // (the same wherever the snow stands: by its depth there, which differs
     // from tread to tread, some triangles over a step were left out)
-    let cap = max(SNOW_FILL_STEP * smoothstep(0.02, 0.06, c.y) * (1.0 - smoothstep(0.17, 0.32, s)) * select(0.0, 1.0, snow_map_fine()), 0.001);
+    let cap = max(SNOW_FILL_STEP * smoothstep(0.02, 0.06, c.y) * snow_edge_near(gv, s, half, me, last) * select(0.0, 1.0, snow_map_fine()), 0.001);
     let first = (vertex % 6u) / 3u * 3u;
     var whole = 0.0;
     if (vertex % 6u == first) {
@@ -5021,6 +5021,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     }
     // (what lowers it but an edge: thin snow beyond, a ridge)
     var keep_other = 1.0;
+    let fine_at = snow_edge_near(gv, s, half, me, last);
     // The grid's own neighbours (a cell away, along both axes and the
     // diagonal its cells are split on): where one cannot hold deep snow
     // (none to stand on, a jump either way, a surface too narrow or a
@@ -5049,7 +5050,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
                 let held = snow_mesh_support_ex(at);
                 // (and the last cell before a jump: a thin post slips between
                 // the bands `snow_brink` reads, and stood in spikes)
-                other = max(max(flat * (1.0 - jump), held.y), select(0.0, jump, ring == 1));
+                other = max(max(flat * (1.0 - jump), held.y), select(0.0, jump, ring == 1 && t.x < c.x) * (1.0 - fine_at));
                 fails = max(max(jump, flat), 1.0 - held.x);
             }
             keep_other = min(keep_other, mix(1.0, sh.x, other));
@@ -5060,15 +5061,22 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // near my avatar, the edge as it runs, at any angle (`snow_brink`): found
     // along the grid's axes and its cells, a diagonal railing's snow came and
     // went cell by cell, a row of boxes
-    let fine_here = 1.0 - smoothstep(0.085, 0.13, span);
+    let fine_here = snow_edge_near(gv, s, half, me, last) * select(0.0, 1.0, snow_map_fine());
+    var snap = vec2<f32>(0.0);
     if (keep < 0.999 && fine_here > 0.0) {
-        let brink = snow_brink(xy, c.x, ground, SNOW_BRINK_WIDE, cap);
-        // (nothing within a cell and a half of it, the triangles' own reach
-        // across their diagonal)
-        let sh = snow_shoulder(max(brink.z - 1.5 * span, 0.0), min(shoulder, max(SNOW_BRINK_WIDE - 1.5 * span, 0.1)));
-        let smooth_keep = min(select(1.0, sh.x, brink.z < SNOW_BRINK_WIDE), keep_other);
+        let wide = max(SNOW_BRINK_WIDE, 1.15 * span);
+        let brink = snow_brink(xy, c.x, ground, wide, cap);
+        // the last vertex before an edge or a wall is moved onto it: the
+        // snow reaches it whatever the cells (kept a cell and a half short
+        // of it, it shrank as they grew, and stood away from every wall)
+        let onto = 1.0 - smoothstep(0.85 * span, 1.0 * span, brink.z);
+        snap = brink.xy * max(brink.z - 0.02, 0.0) * onto * fine_here;
+        // (lowered toward a drop only; against a wall it stands whole)
+        let away_by = brink.w * (1.0 - onto);
+        let sh = snow_shoulder(away_by, min(shoulder, wide));
+        let smooth_keep = min(select(1.0, sh.x, brink.w < wide), keep_other);
         fall_dir = normalize(mix(fall_dir, brink.xy, fine_here) + vec2<f32>(1e-5, 0.0));
-        fall = mix(fall, sh.y, fine_here);
+        fall = mix(fall, select(0.0, sh.y, brink.w < wide), fine_here);
         keep = mix(keep, smooth_keep, fine_here);
     }
     // fresh snow lies in soft pillows (`snow_pillow`: mounds about 40 cm
@@ -5142,7 +5150,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     }
     out.dip = dip;
     out.room = select(0.0, cap * stepped, cap > 0.02);
-    out.world = vec3<f32>(xy, top + lift - dip);
+    out.world = vec3<f32>(xy + snap, top + lift - dip - dot(ground.xy, snap) / max(ground.z, 0.3));
     out.n = nrm;
     out.home = vec4<f32>(xy, c.x, 0.0);
     out.stand = top + lift - c.x;
@@ -5373,29 +5381,39 @@ fn snow_fill(xy: vec2<f32>, z: f32, ground: vec3<f32>, cap: f32) -> vec3<f32> {
 // How steeply it lies there (m/m).
 const SNOW_FILL_SLOPE: f32 = 0.8;
 
+// How near my avatar deep snow's vertices (`gv` of the cells `s`) are moved
+// onto edges: whole to 8 m, less and less to 20 m, over the levels' own
+// morph and not at any one's border.
+fn snow_edge_near(gv: vec2<f32>, s: f32, half: f32, me: vec2<f32>, last: bool) -> f32 {
+    let d = abs(gv * s - me);
+    return 1.0 - smoothstep(8.0, 19.0, max(d.x, d.y));
+}
+
 // How far in from an edge `snow_brink` looks (m).
 const SNOW_BRINK_WIDE: f32 = 0.28;
 
 // Where the surface `z` at `xy` (facing `ground`) ends, up or down, within
-// `reach` m: xy the way to the edge, z how far it is (`reach` or more: none).
+// `reach` m: xy the way to the edge, z how far it is (`reach` or more: none), w how far a
+// drop is (an edge the snow falls away at, not a wall).
 // The share of the shelter map's texels on this surface, in a band along
 // each axis, crosses a half at the edge, as steadily as the point moves; a
 // straight edge at any angle has 1/d^2 = 1/dx^2 + 1/dy^2.
-fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32, cap: f32) -> vec3<f32> {
-    let clear = vec3<f32>(1.0, 0.0, 1e3);
+fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32, cap: f32) -> vec4<f32> {
+    let clear = vec4<f32>(1.0, 0.0, 1e3, 1e3);
     let st = rain_shelter_texel(xy, frame.camera_pos.z);
     let sx = rain_shelter_texel(xy + vec2<f32>(0.25, 0.0), frame.camera_pos.z);
     let sy = rain_shelter_texel(xy + vec2<f32>(0.0, 0.25), frame.camera_pos.z);
     if (min(st.z, min(sx.z, sy.z)) < 0.5) { return clear; }
     // metres a texel, with the map's way along each axis
     let m = vec2<f32>(0.25 / (sx.x - st.x), 0.25 / (sy.y - st.y));
-    let r = clamp(reach / abs(m.x), 1.5, 3.6);
+    let r = clamp(reach / abs(m.x), 1.5, 5.0);
     let sp = st.xy - vec2<f32>(0.5);
     let c = vec2<i32>(floor(sp));
     let n = i32(ceil(r)) + 1;
     var total = vec2<f32>(0.0);
     var on = vec2<f32>(0.0);
     var pull = vec2<f32>(0.0);
+    var over_drop = vec2<f32>(0.0);
     for (var j = -n; j <= n; j++) {
         for (var i = -n; i <= n; i++) {
             let t = vec2<f32>(c + vec2<i32>(i, j)) - sp;
@@ -5404,11 +5422,13 @@ fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32, cap: f32) ->
             if (max(band.x, band.y) <= 0.0) { continue; }
             let dm = t * m;
             let h = rain_shelter_height_at(c + vec2<i32>(i, j));
-            let off = select(abs(h - z + dot(ground.xy, dm) / max(ground.z, 0.3)), 9.0, h < -1e8);
+            let rise = select(h - z + dot(ground.xy, dm) / max(ground.z, 0.3), -9.0, h < -1e8);
+            let off = abs(rise);
             let far = 0.1 + 0.7 * length(dm);
             let here = 1.0 - smoothstep(far * 0.8, far * 1.25, off) * snow_step_open(off, cap);
             total += band;
             on += band * here;
+            over_drop += band * select(here, 1.0, rise > 0.0);
             pull += band * here * dm;
         }
     }
@@ -5419,8 +5439,11 @@ fn snow_brink(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32, cap: f32) ->
     let near = length(each);
     if (near < 1e-4) { return clear; }
     let way = each * sign(-pull);
-    if (length(way) < 1e-6) { return vec3<f32>(1.0, 0.0, 1.0 / (near + none.x)); }
-    return vec3<f32>(normalize(way), 1.0 / (near + none.x));
+    let away = 1.0 / (near + none.x);
+    let drop_xy = max((over_drop / max(total, vec2<f32>(1e-6)) - vec2<f32>(0.5)) * side, vec2<f32>(0.004));
+    let drop_near = length(max(1.0 / drop_xy - none, vec2<f32>(0.0)));
+    let drop = select(1.0 / (drop_near + none.x), 1e3, drop_near < 1e-4);
+    return vec4<f32>(normalize(way + vec2<f32>(1e-6, 0.0)), away, drop);
 }
 
 // Whether what deep snow would stand on at `xy` is wide enough to hold it:
