@@ -5111,8 +5111,16 @@ fn snow_base_own(v: vec4<f32>) -> f32 {
 // The terrain's own height where a surface is it (smooth, at any cell).
 fn snow_base_terrain(z: f32, xy: vec2<f32>) -> vec2<f32> {
     let t = rain_terrain(xy);
-    if (z > -1e8 && t > -1e8 && abs(z - t) < 0.35) { return vec2<f32>(t, 1.0); }
-    return vec2<f32>(z, 0.0);
+    if (z < -1e8 || t < -1e8 || abs(z - t) > 0.35) { return vec2<f32>(z, 0.0); }
+    // (as far as the map is off it on a slope, no more: within 35 cm, the top
+    // of what is half sunk in the ground was taken for the ground, its snow
+    // under it, a hole)
+    let n = rain_terrain_normal(xy);
+    let steep = select(0.0, length(n.xy) / max(n.z, 0.3), n.z > 0.0);
+    // (a steep hill: all of it, the map is far off there, flecks of snow)
+    let off = max(0.05 + 0.1 * min(steep, 1.5) + max(rain_terrain_bend(xy, t), 0.0), 0.35 * smoothstep(0.55, 0.85, steep));
+    if (abs(z - t) > off) { return vec2<f32>(z, 0.0); }
+    return vec2<f32>(t, 1.0);
 }
 
 @vertex
