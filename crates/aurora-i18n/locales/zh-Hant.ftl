@@ -2012,7 +2012,6 @@ keybinds-numpad-2 = +（小鍵盤）
 keybinds-numpad-3 = -（小鍵盤）
 ui-land-dialogs-select = - 請選擇 -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit 需要一個 1 到 500 之間的值
-cli-login-requires-three-values = --login 需要名字、姓氏和密碼
 cli-unknown-grid = --grid 的伺服器未知：{ $grid }（agni、aditi、已儲存的伺服器名或登入 URI）
 keybinds-numpad-4 = .（小鍵盤）
 keybinds-numpad-5 = /（小鍵盤）
@@ -9302,7 +9301,6 @@ hud-move-locked = 鎖定快速移動
 hud-local-scale-reset = 重設為 100%
 hud-local-scale-forget = 清除已儲存的大小
 hud-local-scale-help = 按住 HUD 鍵：左鍵拖動可移動，滾輪可調整大小，Shift 進行更精細的步進。大小按名稱和創造者儲存在此電腦上，僅對應此帳號。編輯 HUD 時，不按此鍵的滾輪會縮放所有 HUD 的檢視。
-cli-help = { "Aurora Viewer\u000A\u000A用法：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   為視窗命名（\"Aurora Viewer <version> - <text>\"）並命名其日誌\u000A                   檔案（aurora-<text>.log，演示模式下為 aurora-demo-<text>.log）\u000A  --fps-limit <fps>  將本處理程序限制在 1..500 FPS，不儲存偏好設定\u000A  --language <code>  覆蓋本處理程序的介面語言（" }{ $languages }{ "）\u000A  --grid <name>    以 agni、aditi、已儲存的伺服器名或登入 URI 啟動（亦可用 --loginuri <uri>）\u000A  --login <first> <last> <password>  立即以此帳號登入\u000A  <slurl>, --url <slurl>  以此地點啟動；其後的引數不再讀取。若已有檢視器在執行，則由它接收\u000A  --vr             世界顯示後進入 VR（需已連線頭戴裝置）\u000A  -V, --version   顯示編譯的檢視器版本後退出\u000A  --uninstall      移除 Aurora 在其資料夾之外登記的內容（連結處理程式、\u000A                   憑證儲存、Blender 外掛），列出這些內容與剩餘的資料夾，然後退出\u000A  -h, --help       顯示此說明\u000A\u000A測試開關為環境變數（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000A參見 README.md。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>廣場影院</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>影院</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隔壁地塊</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隔壁</h1></body></html>" }
