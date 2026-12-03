@@ -844,17 +844,19 @@ pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot:
         } else {
             // A card can fill the ray towards the middle. First try the
             // narrow strips beside it, keeping the label near its bearing.
-            [6.0, 12.0, 18.0].into_iter().find_map(|step| {
-                [vec2(0.0, step), vec2(0.0, -step), vec2(step, 0.0), vec2(-step, 0.0)]
-                    .into_iter()
-                    .map(|offset| (p + offset).clamp(room.min, room.max))
-                    .find(|&at| fits(at))
-            })
-            .or_else(|| {
-                (1..=(t / 6.0) as usize)
-                    .map(|step| p - vec2(co, -s) * (step as f32 * 6.0))
-                    .find(|&at| fits(at))
-            })
+            [6.0, 12.0, 18.0]
+                .into_iter()
+                .find_map(|step| {
+                    [vec2(0.0, step), vec2(0.0, -step), vec2(step, 0.0), vec2(-step, 0.0)]
+                        .into_iter()
+                        .map(|offset| (p + offset).clamp(room.min, room.max))
+                        .find(|&at| fits(at))
+                })
+                .or_else(|| {
+                    (1..=(t / 6.0) as usize)
+                        .map(|step| p - vec2(co, -s) * (step as f32 * 6.0))
+                        .find(|&at| fits(at))
+                })
         };
         if let Some(position) = position {
             painter.galley(position - g.size() * 0.5, g, LETTERS);
