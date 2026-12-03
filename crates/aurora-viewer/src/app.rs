@@ -4037,6 +4037,10 @@ impl App {
         // RLVa starts with the login (STATE_LOGIN_CLEANUP, llstartup.cpp),
         // before its forced last location is read
         self.rlva_switch.login_starts(self.settings.rlva_enabled);
+        // a name not remembered has no UUID yet (Firestorm's per-account
+        // settings are named after the account)
+        self.rlva_login
+            .login_as(crate::world::rlva::login::account_key(&catalog_key.0, &catalog_key.1));
         let start = if self.rlva_login.requires_last(self.rlva_switch.running(), login_agent) {
             StartLocation::Last
         } else {

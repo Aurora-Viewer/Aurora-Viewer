@@ -257,7 +257,11 @@ impl App {
             self.appearance_ui.pending_actor = Uuid::nil();
         }
         self.world.rlva_controllers_tick(Instant::now());
-        let login_locked = self.world.rlva.has("tploc") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit"));
+        let login_locked = crate::world::rlva::login::locked(
+            self.world.rlva.has("tploc"),
+            self.world.agent.is_sitting(),
+            self.world.rlva.has("unsit"),
+        );
         self.rlva_login.update(
             self.rlva_switch.running(),
             self.world.agent_id,
