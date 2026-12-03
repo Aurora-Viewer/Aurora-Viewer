@@ -71,6 +71,16 @@ pub struct TaskInventory {
 }
 
 impl TaskInventory {
+    /// The listing failed: nothing is under way any more, and no request
+    /// waits behind it. The contents stay as last listed, settled, so that
+    /// the queues go on with them rather than waiting out their time.
+    pub fn failed(&mut self) {
+        self.loading = false;
+        self.again = false;
+    }
+}
+
+impl TaskInventory {
     /// A listing answers every request made so far: none under way, none
     /// waiting to be sent again.
     pub fn settled(&self) -> bool {
@@ -147,6 +157,8 @@ impl BuildTool {
         inv.loading = true;
         inv.requested = Some(Instant::now());
         inv.asked_serial = serial;
+        // this request answers any asked for while the last was under way
+        inv.again = false;
         let (handle, local_id) = (o.key.region, o.key.local_id);
         self.send(BuildCmd::RequestTaskInventory {
             handle,
@@ -563,6 +575,44 @@ mod tests {
         assert!(!build.contents.objects[&object].settled());
         build.on_task_inventory(&world, object, Some(2), Vec::new());
         assert_eq!(requests(&build), 2);
+        assert!(build.contents.objects[&object].settled());
+    }
+
+    /// A listing that fails while another is asked for behind it leaves
+    /// the contents settled as last listed: the queues go on, as before a
+    /// request could wait behind another.
+    #[test]
+    fn a_failed_listing_with_one_waiting_behind_it_settles() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        build.request_contents(&world, idx, true);
+        build.request_contents(&world, idx, true);
+        assert!(!build.contents.objects[&object].settled());
+        build.replacement_task_inventory_error(object, "refused".into());
+        assert!(build.contents.objects[&object].settled(), "nothing waits for an answer any more");
+    }
+
+    /// A request sent anew (its answer lost, past RETRY) answers what was
+    /// asked behind the lost one: no extra listing after its answer.
+    #[test]
+    fn a_request_sent_anew_answers_what_waited_behind_the_last() {
+        let (world, mut build, idx) = fixture(true);
+        let object = world.objects.get(idx).unwrap().full_id;
+        let requests = |b: &BuildTool| {
+            b.out
+                .iter()
+                .filter(|c| matches!(c, aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { .. })))
+                .count()
+        };
+        build.request_contents(&world, idx, true);
+        build.request_contents(&world, idx, true);
+        // the first answer is lost: past RETRY, a request goes out again
+        let inv = build.contents.objects.get_mut(&object).expect("listing");
+        inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));
+        build.request_contents(&world, idx, true);
+        assert_eq!(requests(&build), 2);
+        build.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert_eq!(requests(&build), 2, "no listing more");
         assert!(build.contents.objects[&object].settled());
     }
 
