@@ -93,14 +93,18 @@ impl Drop for Writer {
 /// screen still finds it.
 /// Aurora only knows the UUID of a remembered name: a name that is not
 /// remembered is stored as a one-way hash of the grid and the name, in the
-/// same UUID-keyed file, so the file still holds no account names.
+/// same UUID-keyed file, so the file still holds no account names. The name
+/// is read the way the login sends it (`split_username`): "name",
+/// "Name Resident" and "name.resident" are one account, as Firestorm's
+/// canonical `first_last` user id is.
 pub fn account_key(login_uri: &str, username: &str) -> Uuid {
     use sha2::{Digest, Sha256};
+    let (first, last) = aurora_net::login::split_username(username);
     let mut hash = Sha256::new();
     hash.update(b"aurora-rlva-login\0");
     hash.update(login_uri.trim().as_bytes());
     hash.update(b"\0");
-    hash.update(username.trim().to_lowercase().as_bytes());
+    hash.update(format!("{first} {last}").to_lowercase().as_bytes());
     let digest = hash.finalize();
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
@@ -254,8 +258,10 @@ mod tests {
         let stored = std::fs::read_to_string(&path).unwrap().to_lowercase();
         assert!(!stored.contains("resident"), "no name is stored: {stored}");
         let mut state = State::load(path.clone());
-        state.login_as(account_key(uri, " some resident "));
-        assert!(!state.requires_last(true, None), "the chosen start location holds");
+        for typed in [" some resident ", "some", "Some", "some.resident", "SOME RESIDENT"] {
+            state.login_as(account_key(uri, typed));
+            assert!(!state.requires_last(true, None), "the chosen start location holds for {typed:?}");
+        }
         assert!(!state.requires_last(true, Some(agent)));
         state.login_as(account_key(uri, "Other Resident"));
         assert!(state.requires_last(true, None), "accounts stay apart");
