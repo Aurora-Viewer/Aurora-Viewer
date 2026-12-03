@@ -400,7 +400,8 @@ fn title_bars(cx: &mut Cx) {
                 .find(|(k, _)| k == key)
                 .map_or_else(|| key.to_owned(), |(_, l)| l.clone())
         };
-        let name_of = |kind: &str| match seen.get(kind) {
+        // (not drawn yet this run: its name when last seen)
+        let name_of = |kind: &str| match seen.get(kind).or_else(|| cx.s.title_buttons.names.get(kind)) {
             Some(s) if s.many => tr!("ui-options-title-bars-windows-like", title = s.title.clone()).to_string(),
             Some(s) => s.title.clone(),
             None => kind.to_owned(),

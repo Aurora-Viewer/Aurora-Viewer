@@ -109,23 +109,43 @@ pub struct TitleButtons {
     /// window's, and the kinds' own choices wait (kept, not drawn) until
     /// it is turned off.
     pub sync: bool,
+    /// The name of each kind in `windows` when it was last seen, for
+    /// Preferences before that window is drawn again in a run.
+    pub names: BTreeMap<String, Seen>,
 }
 
 impl TitleButtons {
     /// Whether the window `id` shows the button `key`.
     pub fn shown(&self, id: &str, key: &str) -> bool {
+        self.shown_in(window_kind(id), key)
+    }
+
+    /// Whether a window of the kind `kind` (`window_kind`) shows `key`.
+    pub fn shown_in(&self, kind: &str, key: &str) -> bool {
         if self.sync {
             return self.shown_all(key);
         }
-        self.window_choice(window_kind(id), key)
-            .or_else(|| self.all.get(key).copied())
-            .unwrap_or(true)
+        self.window_choice(kind, key).or_else(|| self.all.get(key).copied()).unwrap_or(true)
     }
 
-    /// Whether no button is hidden anywhere and no kind chose its own
-    /// (the sync switch aside: a way of choosing, not a choice).
+    /// Whether no button that can be hidden is hidden anywhere and no kind
+    /// chose its own (the sync switch aside: a way of choosing, not a
+    /// choice; keys this build does not know draw nothing here).
     pub fn all_shown(&self) -> bool {
-        self.all.is_empty() && self.windows.is_empty()
+        let known = |key: &String| KNOWN.iter().any(|k| k.key == key);
+        !self.all.keys().any(known) && !self.windows.values().any(|w| w.keys().any(known))
+    }
+
+    /// Notes the name of each kind with choices of its own seen this run
+    /// (`seen`), so that Preferences names it after a restart too.
+    pub fn name_kinds(&mut self, seen: &BTreeMap<String, Seen>) {
+        for kind in self.windows.keys() {
+            if let Some(s) = seen.get(kind)
+                && self.names.get(kind) != Some(s)
+            {
+                self.names.insert(kind.clone(), s.clone());
+            }
+        }
     }
 
     /// Whether every window shows `key`, where no window chose otherwise.
@@ -142,6 +162,13 @@ impl TitleButtons {
     /// choices: a window's change back to every window's choice drops its
     /// own, and an every-window choice back to shown is dropped.
     pub fn apply(&mut self, edit: Edit) {
+        self.apply_one(edit);
+        // (the names of kinds whose choices are gone go too)
+        let windows = &self.windows;
+        self.names.retain(|kind, _| windows.contains_key(kind));
+    }
+
+    fn apply_one(&mut self, edit: Edit) {
         match edit {
             Edit::Window { kind, key, shown } => {
                 if shown == self.shown_all(&key) {
@@ -175,7 +202,7 @@ impl TitleButtons {
                     }
                     for key in keys {
                         let shown = self.window_choice(&kind, &key).unwrap_or_else(|| self.shown_all(&key));
-                        self.apply(Edit::All { key, shown });
+                        self.apply_one(Edit::All { key, shown });
                     }
                     self.windows.remove(&kind);
                 }
@@ -256,6 +283,7 @@ static CURRENT: RwLock<TitleButtons> = RwLock::new(TitleButtons {
     all: BTreeMap::new(),
     windows: BTreeMap::new(),
     sync: false,
+    names: BTreeMap::new(),
 });
 
 // (each test thread its own: the tests run side by side)
@@ -287,7 +315,8 @@ thread_local! {
 }
 
 /// A kind of window seen this run, for the Preferences list: its title.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Seen {
     pub title: String,
     /// Its id names one of many windows of its kind (a profile).
@@ -309,10 +338,11 @@ pub fn publish(choices: &TitleButtons) {
     CURRENT.with(|c| c.borrow_mut().clone_from(choices));
 }
 
-/// Whether the window `id` shows the button `key`, with the published
+/// Whether a window of the kind `kind` (`window_kind`, worked out once a
+/// frame by its title bar) shows the button `key`, with the published
 /// choices.
-pub fn shown(id: &str, key: &str) -> bool {
-    with_current(|c| c.shown(id, key))
+pub fn shown_in(kind: &str, key: &str) -> bool {
+    with_current(|c| c.shown_in(kind, key))
 }
 
 /// A copy of the published choices (the menu's checks).
@@ -338,22 +368,23 @@ pub fn take_edits() -> Vec<Edit> {
     EDITS.with(|e| std::mem::take(&mut *e.borrow_mut()))
 }
 
-/// Notes a window drawn this frame, for the Preferences list: its title,
-/// the first one for a window of many (two profiles keep the first).
+/// Notes a window drawn this frame, for the Preferences list: its kind's
+/// title. The window whose id is its kind alone names it (the inventory,
+/// not one of its folder windows); otherwise the first window of many
+/// does (two profiles keep the first).
 pub fn saw(id: &str, title: &str) {
     let kind = window_kind(id);
+    let many = names_one_of_many(&id[kind.len()..]);
     let Ok(mut seen) = SEEN.lock() else { return };
     if let Some(s) = seen.get(kind)
-        && (s.many || s.title == title)
+        && if many { s.many } else { s.title == title }
     {
         return;
     }
-    let many = names_one_of_many(&id[kind.len()..]);
-    let entry = seen.entry(kind.to_owned()).or_insert_with(|| Seen {
-        title: String::new(),
-        many,
-    });
-    if !entry.many || entry.title.is_empty() {
+    let entry = seen.entry(kind.to_owned()).or_default();
+    let named = !entry.title.is_empty();
+    entry.many |= many;
+    if !many || !named {
         title.clone_into(&mut entry.title);
     }
 }
@@ -608,6 +639,15 @@ mod tests {
         let s = &seen()["saw_profile"];
         assert!(s.many);
         assert_eq!(s.title, "Bob");
+        // the main window names its kind, a folder window of it does not
+        saw("saw_inventory", "Inventory");
+        saw("saw_inventory_6a0b8c2e-1d2f-4a8b-9c3d-0e1f2a3b4c5d", "Clothing");
+        assert_eq!(seen()["saw_inventory"].title, "Inventory");
+        assert!(seen()["saw_inventory"].many);
+        saw("saw_bag_6a0b8c2e-1d2f-4a8b-9c3d-0e1f2a3b4c5d", "Clothing");
+        saw("saw_bag", "Bag");
+        saw("saw_bag_6a0b8c2e-1d2f-4a8b-9c3d-0e1f2a3b4c5e", "Shoes");
+        assert_eq!(seen()["saw_bag"].title, "Bag", "seen after a folder window, it still names it");
         // a version is not one of many
         saw("saw_imports_v7", "Imports");
         assert!(!seen()["saw_imports"].many);
@@ -713,6 +753,37 @@ mod tests {
         assert!(c.shown("perf", HELP));
         c.apply(Edit::Sync { on: false, from: None });
         assert_eq!(c, TitleButtons::default());
+    }
+
+    #[test]
+    fn a_kind_keeps_its_name_while_it_has_choices() {
+        let seen = BTreeMap::from([(
+            "perf".to_owned(),
+            Seen {
+                title: "Performance".into(),
+                many: false,
+            },
+        )]);
+        let mut c = TitleButtons::default();
+        c.name_kinds(&seen);
+        assert!(c.names.is_empty(), "no choice: no name kept");
+        c.apply(win("perf", HELP, false));
+        c.name_kinds(&seen);
+        assert_eq!(c.names["perf"].title, "Performance");
+        let back: TitleButtons = serde_json::from_str(&serde_json::to_string(&c).expect("saved")).expect("read");
+        assert_eq!(back.names["perf"].title, "Performance", "kept for the next run");
+        c.apply(win("perf", HELP, true));
+        assert_eq!(c, TitleButtons::default(), "its choices gone, its name too");
+    }
+
+    #[test]
+    fn keys_this_build_does_not_know_are_no_choice_to_show() {
+        let mut c = TitleButtons::default();
+        c.apply(all("from-a-later-build", false));
+        c.apply(win("perf", "another-later-key", false));
+        assert!(c.all_shown(), "nothing this build draws is hidden");
+        c.apply(win("perf", HELP, false));
+        assert!(!c.all_shown());
     }
 
     #[test]

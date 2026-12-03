@@ -12036,6 +12036,8 @@ impl App {
                 self.settings.title_buttons.apply(edit.clone());
                 drawn.apply(edit);
             }
+            // (the kinds' names, for Preferences after a restart)
+            self.settings.title_buttons.name_kinds(&ui::widgets::title_buttons::seen());
             self.settings.save();
             ui::widgets::title_buttons::publish(&drawn);
         }

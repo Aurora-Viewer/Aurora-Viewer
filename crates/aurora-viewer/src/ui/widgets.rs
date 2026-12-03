@@ -1600,7 +1600,8 @@ impl<'a> Floater<'a> {
                         // the close cross and the window's own buttons
                         // always; the standard ones as chosen (Preferences ›
                         // Layout, the bar's right-click menu)
-                        let shows = |key: &str| title_buttons::shown(self.id, key);
+                        let kind = title_buttons::window_kind(self.id);
+                        let shows = |key: &str| title_buttons::shown_in(kind, key);
                         if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
                             close = true;
                         }
@@ -2157,8 +2158,8 @@ impl<'a> Floater<'a> {
                         && self.title_rename.is_none()
                         && self.title_note.is_none();
                     // (from the right, in a row laid out that way)
-                    let id = self.id;
-                    let shows = |key: &str| title_buttons::shown(id, key);
+                    let kind = title_buttons::window_kind(self.id);
+                    let shows = |key: &str| title_buttons::shown_in(kind, key);
                     let mut buttons = |ui: &mut egui::Ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if shows(title_buttons::INSIDE)
