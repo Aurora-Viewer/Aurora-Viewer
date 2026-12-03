@@ -5127,7 +5127,7 @@ both open states and the selection count. Capture at frame 620.
   clear (the shelter map, three taps along each view).
 
   `AURORA_WEATHER_PRESET=plain|blood-rain|ash|acid-rain|dust-storm|autumn`
-  sets what that preset of the Aurora Weather window's Colour card sets
+  sets what that preset of the Aurora Weather window's Presets box sets
   (the colour and opacity of the rain or snow and of their puddles and
   snow lying, the fall's speed and flutter, the fog and the wind) until the
   window is used. With `AURORA_RAIN` or `AURORA_SNOW` it shows the tinted

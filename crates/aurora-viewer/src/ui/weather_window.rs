@@ -82,10 +82,6 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherA
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
     summary(ui, p, w);
     ui.add_space(4.0);
-    // the presets set everything together (and turn the weather on): above
-    // the cards, never greyed
-    presets_card(ui, p, w);
-    ui.add_space(4.0);
     let one_row = foot_in_one_row(ui, w);
     let (mut list, footer) = widgets::above_footer(ui);
     egui::ScrollArea::vertical()
@@ -93,6 +89,10 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherA
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            // the presets set everything together (and turn the weather on):
+            // above the cards, never greyed
+            presets_card(ui, p, w);
+            ui.add_space(4.0);
             // the main switch off, every card is greyed, its settings kept
             ui.add_enabled_ui(w.enabled, |ui| cards(ui, p, w));
         });
@@ -1265,12 +1265,12 @@ fn debris_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
 
 /// "Presets": the whole weather at once (what falls and its colour, the
 /// fog, the wind's strength, the debris), full width above the cards: the
-/// built-in ones, then the user's own (the one drawn now marked, with a
+/// built-in ones, then the user's own (what is drawn now marked, each with a
 /// button that deletes it), and the weather now saved under a name.
 fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     use crate::weather::{CurrentPreset, PRESET_NAME_MAX, WeatherPreset};
     card(ui, p, "sparkles-filled", aurora_i18n::tr!("ui-weather-presets"), None, |ui, _| {
-        let current = w.current_preset();
+        let drawn = w.drawn_presets();
         let button = |ui: &mut egui::Ui, name: &str, on: bool, tip: &str| {
             let text = RichText::new(name).size(LABEL_SIZE);
             ui.add(egui::Button::new(text).selected(on)).on_hover_text(tip).clicked()
@@ -1279,21 +1279,20 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         let mut forget = None;
         ui.horizontal_wrapped(|ui| {
             for preset in WeatherPreset::ALL {
-                let on = current == Some(CurrentPreset::BuiltIn(preset));
+                let on = drawn.contains(&CurrentPreset::BuiltIn(preset));
                 if button(ui, preset.label(), on, aurora_i18n::tr!("ui-weather-presets-tip")) {
                     w.apply_preset(preset);
                 }
             }
             for (i, saved) in w.saved.iter().enumerate() {
-                let on = current == Some(CurrentPreset::Saved(i));
+                let on = drawn.contains(&CurrentPreset::Saved(i));
                 if button(ui, &saved.name, on, aurora_i18n::tr!("ui-weather-preset-saved-tip")) {
                     pick = Some(i);
                 }
-            }
-            if let Some(CurrentPreset::Saved(i)) = current
-                && widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-weather-preset-forget-tip"), true)
-            {
-                forget = Some(i);
+                // (its own button: deleting one must not take drawing it first)
+                if widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-weather-preset-forget-tip"), true) {
+                    forget = Some(i);
+                }
             }
         });
         if let Some(i) = pick {
@@ -1303,13 +1302,15 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
             w.saved.remove(i);
         }
         // the weather now, saved under a name (kept while it is typed)
-        let id = egui::Id::new("weather_preset_name");
+        let id = egui::Id::unique("weather_preset_name");
         let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
             let tip = aurora_i18n::tr!("ui-weather-preset-save-tip");
-            let label_w = (ui.available_width() * 0.3).min(90.0);
-            label(ui, p, aurora_i18n::tr!("ui-weather-preset-save"), tip, label_w);
+            let text = RichText::new(aurora_i18n::tr!("ui-weather-preset-save"))
+                .size(LABEL_SIZE)
+                .color(p.ink);
+            ui.label(text).on_hover_text(tip);
             let field = ui.add(
                 egui::TextEdit::singleline(&mut name)
                     .hint_text(aurora_i18n::tr!("ui-weather-preset-save-hint"))
@@ -1845,6 +1846,10 @@ mod tests {
             aurora: true,
             ..WeatherSettings::default()
         };
+        // a dozen saved presets, their names as long as they can be
+        for i in 0..12 {
+            w.save_preset(&format!("{i}{}", "W".repeat(38)));
+        }
         let mut taken = 0.0;
         let mut output = ctx.run_ui(
             egui::RawInput {

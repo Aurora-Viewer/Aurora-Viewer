@@ -54,8 +54,8 @@ impl WeatherSettings {
     /// Save the weather now under `name`, replacing one of the same name;
     /// false without a name.
     pub fn save_preset(&mut self, name: &str) -> bool {
-        let name: String = name.trim().chars().take(PRESET_NAME_MAX).collect();
-        let name = name.trim_end();
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(PRESET_NAME_MAX).collect();
+        let name = name.trim();
         if name.is_empty() {
             return false;
         }
@@ -79,24 +79,34 @@ impl WeatherSettings {
         *self = w;
     }
 
-    /// The preset the weather is now, None once a setting of it changed. A
-    /// saved one first: saved from a built-in, it can still be deleted.
-    pub fn current_preset(&self) -> Option<CurrentPreset> {
+    /// The presets the weather is now (several when saved alike), none once
+    /// a setting of it changed.
+    pub fn drawn_presets(&self) -> Vec<CurrentPreset> {
         let now = self.to_save();
-        if self.enabled
-            && let Some(i) = self.saved.iter().position(|s| s.weather.to_save() == now)
-        {
-            return Some(CurrentPreset::Saved(i));
-        }
-        WeatherPreset::ALL
+        let built_in = WeatherPreset::ALL
             .into_iter()
-            .find(|&preset| {
+            .filter(|&preset| {
                 // (turned off, the weather is no preset but Plain)
                 let mut w = now.clone();
                 w.apply_preset(preset);
                 w == now && (self.enabled || preset == WeatherPreset::Clear)
             })
-            .map(CurrentPreset::BuiltIn)
+            .map(CurrentPreset::BuiltIn);
+        let saved = self.saved.iter().enumerate();
+        let saved = saved.filter(|(_, s)| self.enabled && s.weather.to_save() == now);
+        built_in.chain(saved.map(|(i, _)| CurrentPreset::Saved(i))).collect()
+    }
+
+    /// The saved presets of a settings file, as they are saved here: named,
+    /// on one line, no longer than the field takes, without presets of
+    /// their own.
+    pub fn tidy_saved(&mut self) {
+        self.saved.retain_mut(|s| {
+            let name: String = s.name.trim().chars().filter(|c| !c.is_control()).take(PRESET_NAME_MAX).collect();
+            s.name = name.trim().to_owned();
+            s.weather.saved.clear();
+            !s.name.is_empty()
+        });
     }
 }
 
@@ -122,7 +132,7 @@ mod tests {
         let mut w = storm();
         assert!(w.save_preset("  My storm "));
         assert_eq!(w.saved[0].name, "My storm");
-        assert_eq!(w.current_preset(), Some(CurrentPreset::Saved(0)));
+        assert!(w.drawn_presets().contains(&CurrentPreset::Saved(0)));
         w.apply_preset(WeatherPreset::BloodRain);
         w.wind_from = 200.0;
         w.thunder = false;
@@ -131,19 +141,19 @@ mod tests {
         w.snow_distance = 90.0;
         w.touched = true;
         w.enabled = false;
-        assert_eq!(w.current_preset(), None);
+        assert!(w.drawn_presets().is_empty());
         w.apply_saved(0);
         let was = storm();
         assert!(w.enabled && w.thunder && w.wind_from == 45.0 && w.tumbleweeds);
         assert_eq!(w.fog_colour, was.fog_colour);
         assert_eq!(w.debris_pictures_leaves, was.debris_pictures_leaves);
-        assert_eq!(w.current_preset(), Some(CurrentPreset::Saved(0)));
+        assert!(w.drawn_presets().contains(&CurrentPreset::Saved(0)));
         // how it is drawn stays the computer's
         assert_eq!(w.quality, crate::weather::WeatherQuality::High);
         assert!(w.snow_distance == 90.0 && w.touched && w.saved.len() == 1);
         // a change is no preset any more; a missing one changes nothing
         w.wind_max = 0.2;
-        assert_eq!(w.current_preset(), None);
+        assert!(w.drawn_presets().is_empty());
         let before = w.clone();
         w.apply_saved(7);
         assert_eq!(w, before);
@@ -169,13 +179,13 @@ mod tests {
         for preset in WeatherPreset::ALL {
             let mut w = WeatherSettings::default();
             w.apply_preset(preset);
-            assert_eq!(w.current_preset(), Some(CurrentPreset::BuiltIn(preset)), "{preset:?}");
+            assert_eq!(w.drawn_presets(), [CurrentPreset::BuiltIn(preset)], "{preset:?}");
         }
-        // saved, it is the saved one (which can be deleted)
+        // saved, it is both
         let mut w = WeatherSettings::default();
         w.apply_preset(WeatherPreset::Ash);
         w.save_preset("Ash fall");
-        assert_eq!(w.current_preset(), Some(CurrentPreset::Saved(0)));
+        assert!(w.drawn_presets().contains(&CurrentPreset::Saved(0)));
     }
 
     #[test]
@@ -186,7 +196,7 @@ mod tests {
         let text = serde_json::to_string(&w).expect("written");
         let back: WeatherSettings = serde_json::from_str(&text).expect("read");
         assert_eq!(back, w);
-        assert_eq!(back.current_preset(), Some(CurrentPreset::Saved(0)));
+        assert!(back.drawn_presets().contains(&CurrentPreset::Saved(0)));
         // a file from before has none, and none writes nothing
         let old: WeatherSettings = serde_json::from_str("{}").expect("read");
         assert!(old.saved.is_empty());
@@ -195,6 +205,12 @@ mod tests {
         let part: WeatherSettings = serde_json::from_str(r#"{"saved":[{"name":"x","weather":{"amount":0.3}}]}"#).expect("read");
         assert_eq!(part.saved[0].weather.amount, 0.3);
         assert_eq!(part.saved[0].weather.wind_from, WeatherSettings::default().wind_from);
+        // a file edited by hand is put right
+        let mut hand: WeatherSettings =
+            serde_json::from_str(r#"{"saved":[{"name":" \n "},{"name":"a\nb","weather":{"saved":[{"name":"in"}]}}]}"#).expect("read");
+        hand.tidy_saved();
+        assert_eq!(hand.saved.len(), 1);
+        assert!(hand.saved[0].name == "ab" && hand.saved[0].weather.saved.is_empty());
         // what is drawn carries no presets
         assert!(w.in_effect().saved.is_empty());
     }
