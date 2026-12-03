@@ -1214,8 +1214,9 @@ struct Targets {
     ao_depth: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// That depth takes the blended faces opaque to the eye
     /// (`blend_in_ao_depth`). Not when TAA alone asked for it: it then holds
-    /// the prepass until the blended faces' motion is drawn
-    /// (`fsr_blend_normal`), and nothing else reads it.
+    /// the prepass until the blended faces' motion and the impostor cards'
+    /// depth are drawn (`fsr_blend_normal`); TAA reads it then, and FSR's
+    /// frame generation beside that motion.
     ao_depth_blend: bool,
     /// The prepass with the blended faces solid to the eye drawn over it
     /// (`SCREEN_SOLID_ALPHA`): the occlusion's depth before the texels
@@ -9721,6 +9722,8 @@ impl Backend {
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
             || (s.aa == AntiAliasing::Smaa) != (self.settings.aa == AntiAliasing::Smaa)
+            // (TAA's copy of the depth for the blended faces' motion, #5681)
+            || (taa_blend_motion() && (s.aa == AntiAliasing::Taa) != (self.settings.aa == AntiAliasing::Taa))
             || s.ssao.min(1) != self.settings.ssao.min(1)
             || s.ao_method != self.settings.ao_method
             || s.screen_indirect != self.settings.screen_indirect
@@ -14990,6 +14993,35 @@ impl Backend {
             bind_mesh(&mut pass, &self.groups.a);
             draw_sided(&mut pass, pipe, rg.blend, 0);
             draw_under(&mut pass, pipe, rg.blend_under);
+        }
+        // TAA moves a pixel without motion by the camera, through that
+        // depth: the impostor cards, drawn in scene pass A, have no prepass,
+        // so their depth is drawn here (as for the contact shadows)
+        if let (Some((_, view)), true, true) = (
+            &self.targets.ao_depth,
+            n_sprites > 0 && taa_blend_motion(),
+            self.taa.as_ref().is_some_and(|t| t.fsr.is_none()),
+        ) {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("taa impostor cards depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_pipeline(&self.impostors.sprite_depth);
+            pass.set_bind_group(3, &self.impostors.bind_group, &[]);
+            pass.set_vertex_buffer(0, self.impostors.sprites.slice(..));
+            pass.draw(0..6, 0..n_sprites as u32);
         }
         self.water_effects.encode(&mut encoder);
         // ---- planar reflections
