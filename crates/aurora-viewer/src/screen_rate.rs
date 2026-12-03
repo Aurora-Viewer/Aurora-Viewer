@@ -29,7 +29,9 @@
 //! The name in the log is not winit's `MonitorHandle::name` on Windows:
 //! that unwraps `GetMonitorInfoW` and panics when the handle is stale
 //! (`platform_impl/windows/monitor.rs:155`, #5507). A missing name is
-//! "unknown", and the rate is still kept.
+//! "unknown". When `GetMonitorInfoW` fails, winit's
+//! `refresh_rate_millihertz` returns `None`, so `rate_hz` falls back to
+//! `FALLBACK_HZ` (60 Hz) until a later read succeeds, the same as on `main`.
 //!
 //! Firestorm reads the rate once, of the primary display, when its window is
 //! created (`LLWindowWin32`, indra/llwindow/llwindowwin32.cpp: `mRefreshRate`
