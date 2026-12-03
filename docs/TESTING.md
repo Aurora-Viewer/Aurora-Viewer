@@ -7480,6 +7480,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WEB_BROWSER=<page>` | Toolbar web browser window open at start on this page |
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
+| `AURORA_DEMO_PLACE_SEARCH=bar\|menu\|typo\|all\|discover\|theme\|place\|planet\|quick` | The one place search (MCD Next): the place menu's sections, a typo, Discover, a place, the planet or Ctrl+J, on the made-up guide and regions |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
 | `AURORA_DEMO_BAN=1` | Ban lines |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
@@ -12006,7 +12007,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   opened in its row; `wide`: the wide view (1120), a rail of categories
   with counts, three columns of cards and the preview of a place. Check in both: What's Hot Now first
   (7 places, by population), the G / M / A toggles (A off by default; a
-  rating above the account's is not offered), the order menu (population,
+  rating above the account's is not offered), the order menu (best match, population,
   name, newest), the search (it covers every category: "saiko" lists two
   places), the people count on the pictures, "Already visited" on Lantern
   Isle and Pixel Arcade (from the demo's teleport history), "Until …" on
@@ -12020,6 +12021,43 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   place ("No place with these filters."). `legacy`: the Legacy style for
   this run, the guide's web page (below). When the window closes, the log
   says how many pictures it let go (`destination guide: window closed`).
+- **`AURORA_DEMO_PLACE_SEARCH=bar|menu|typo|all|discover|theme|place|planet|quick`**: the
+  one place search ported from MCD Next (`place_search.rs`,
+  `ui/place_search.rs`, `demo_place_search.rs`), on the made-up guide of
+  `AURORA_DEMO_DESTINATIONS` (no network), its regions put on the world map
+  at made-up squares (some with people) and made-up continents for the
+  planet. `bar`: the place at the top turns into the search field (MCD
+  Next's location field, Preferences › Aurora › Place search: in the
+  location field, the default) and "lantern" is typed (frame 320), the list
+  under it; `menu`: the same in Aurora's place menu for this run (the
+  setting is left as it is): Recently visited (Lantern Pier), Regions
+  (Lantern Isle), Destinations (Lantern Isle, with its picture), then
+  "Search everything for “lantern” in Destinations". `typo`: "harbormor"
+  finds Harbourmoor and Welcome Harbour. `discover`: Search on its Destinations chip
+  (Search and Destinations are one window in Aurora's style; the toolbar's
+  and World › Destinations open it there), widened, on "neonvale": the
+  "Best match" card (Neonvale, Teleport to Neonvale, Show on
+  the map), then the guide's cards. `place`: "lantrn isle", the place
+  previewed. `planet`: the planet page (drag to turn, wheel to zoom, a click
+  on a glowing place picks it and turns to it; Destinations, Events and Live
+  crowds pills; Busiest right now). `quick`: the quick place search
+  (World › Quick place search, Ctrl+J) with "amberhld" typed. `all`: Search on "All" with "lantern": the places first. `theme`: Search on
+  Destinations with "ruhiger japanischer Garten" (Saiko Gardens). Check in each:
+  ↑ / ↓ choose a row, Enter or a click goes (a teleport, a landmark, the
+  region), Enter with no row chosen goes to a SLURL or coordinates as typed,
+  to the region named exactly like the text, else opens Destinations on the
+  text; Escape closes. Search's "All" lists the same places first, above
+  the directories. Destinations lists every category of the whole guide
+  under "All categories" (the demo's: Adventure & Fantasy, Beaches…, read
+  when opened), filters the crowd (busy 20+, quiet 5 or fewer), sorts the
+  nearest first and shows the places listed on the world map ("On the
+  map"); a sentence or a theme is read with a small dictionary ("japanische
+  Stadt mit vielen Geschäften", "Strand", "Mittelalter", "Hogwarts"). The
+  Legacy style's location field keeps the Legacy
+  Viewer's list (`AURORA_DEMO_BARS=legacy,locations`). Typing stops for
+  0.35 s: the region names starting like the text and like its first four
+  letters are asked of the grid (MapNameRequest; the demo grid answers
+  nothing).
 - **`AURORA_DEMO_DESTINATIONS=<page>|sl`**: the Destination Guide
   (toolbar `destinations`, World › Destinations after Places,
   LLFloaterDestinations) stands for this page in demo and opens at start;

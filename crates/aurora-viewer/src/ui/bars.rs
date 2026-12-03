@@ -211,6 +211,11 @@ pub enum BarAction {
     },
     /// The exact visit selected in the place menu, including its grid.
     TeleportSavedPlace(HistoryItem),
+    /// Discover (the Destinations window) opened on a search, from the
+    /// Aurora style's location field or the quick place search.
+    Discover(String),
+    /// The quick place search (Ctrl+J).
+    QuickPlaceSearch,
     /// Communicate > Online status changed.
     SetStatus(crate::world::status::StatusModes),
     /// Open Preferences on the auto-reply texts.
@@ -433,6 +438,9 @@ pub struct StatusInfo<'a> {
     /// Firestorm's full-width bars (Preferences › Aurora) instead of the
     /// islands.
     pub classic_bars: bool,
+    /// The islands' place is the place search itself (MCD Next's location
+    /// field), not a menu (`settings::PlaceSearchStyle`).
+    pub place_search_inline: bool,
     pub islands: IslandsLook,
     /// Our name and profile picture (the account island).
     pub own_name: &'a str,
@@ -1422,6 +1430,11 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             && menu::command(ui, p, "toolbar-command-destinations").item("map-2", aurora_i18n::tr!("toolbar-command-destinations"))
         {
             super::widgets::toggle_floater(ui.ctx(), super::destinations::WINDOW, &mut panels.destinations);
+        }
+        // MCD Next's quick place search, beside the guide (Ctrl+J)
+        let quick = crate::keybinds::chord_label("KeyJ", true, false, false);
+        if menu::command(ui, p, "place-search-quick-title").item_keys("search", aurora_i18n::tr!("place-search-quick-title"), &quick) {
+            *action = BarAction::QuickPlaceSearch;
         }
         // menu_viewer.xml: Parcel Details (About Land), then Region Details
         // (Region / Estate, Alt+R)
@@ -2728,6 +2741,11 @@ fn location_field_scoped(
         }
         return None;
     };
+    // Aurora's islands with MCD Next's location field: the field is the
+    // place search, its list under it
+    if st.place_search_inline && !st.classic_bars {
+        return inline_place_search(ui, p, panels, st, w, id);
+    }
     // the landmarks and places the typed text names: none for the SLURL
     // the field opens with; @showloc keeps them, as
     // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test
@@ -2797,6 +2815,140 @@ fn location_field_scoped(
         panels.nav_edit = None;
         ui.memory_mut(|m| m.surrender_focus(id));
     }
+    None
+}
+
+/// MCD Next's location field (`ui/place_search.rs`, Preferences › Aurora ›
+/// Place search: in the field): the place being typed is searched at once
+/// over the places visited lately, the landmarks, the regions and the
+/// Destination Guide, in sections under the field; the arrows choose, Enter
+/// or a click goes; Enter with no row chosen goes to a SLURL or coordinates
+/// as typed, to the region named so, else opens Search on Destinations.
+/// Ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp, the
+/// user's own logic).
+fn inline_place_search(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, w: f32, id: egui::Id) -> Option<BarAction> {
+    use crate::ui::place_search::{Picker, bar_action, enter_pick, mark_active};
+    let ctx = ui.ctx().clone();
+    let slurl = st.slurl.clone();
+    let mut text = panels.nav_edit.clone().unwrap_or_default();
+    // the field opens on the SLURL, selected: nothing is searched until
+    // something else is typed
+    let query = |t: &str| if t == slurl { String::new() } else { t.to_owned() };
+    let index = crate::place_search::index(&ctx);
+    let limits = crate::place_search::Limits::default();
+    let (list_id, picker_key) = (id.with("mcd_list"), id.with("mcd_picker"));
+    let mut picker = Picker::load(&ctx, picker_key);
+    picker.refresh(&index, &query(&text), &limits);
+    let mut take = if !panels.nav_edit_new && ui.memory(|m| m.has_focus(id)) {
+        picker.keys(ui, id, &index, &query(&text))
+    } else {
+        None
+    };
+    let resp = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .frame(egui::Frame::NONE.inner_margin(crate::ui::widgets::field_text_margin(ui.ctx(), &egui::FontId::proportional(12.0))))
+            .font(egui::FontId::proportional(12.0))
+            .text_color(p.ink)
+            .hint_text(aurora_i18n::tr!("place-search-hint"))
+            .desired_width(w),
+    );
+    if panels.nav_edit_new {
+        resp.request_focus();
+        if resp.has_focus() {
+            let mut state = egui::text_edit::TextEditState::load(&ctx, id).unwrap_or_default();
+            let n = text.chars().count();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(n),
+            )));
+            state.store(&ctx, id);
+            panels.nav_edit_new = false;
+        }
+        ctx.request_repaint();
+    }
+    let q = query(&text);
+    picker.refresh(&index, &q, &limits);
+    picker.ask_regions(&ctx, &q);
+    mark_active(&ctx);
+    // the list under the field, as wide as the place island at least
+    let mut footer = None;
+    let shown = egui::Area::new(list_id)
+        .fade_in(false)
+        .order(egui::Order::Foreground)
+        .pivot(egui::Align2::LEFT_TOP)
+        .fixed_pos(resp.rect.left_bottom() + Vec2::new(-8.0, 8.0))
+        .show(&ctx, |ui| {
+            crate::ui::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
+                let width = (resp.rect.width() + 16.0).max(460.0);
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                let mut picked = None;
+                if !q.trim().is_empty() && !picker.is_empty() {
+                    picked = picker.show(ui, p, &index, &q, 420.0);
+                } else {
+                    ui.label(
+                        RichText::new(aurora_i18n::tr!("place-search-quick-empty"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                }
+                crate::ui::menu::separator(ui, p);
+                if crate::ui::menu::item(ui, p, "info-circle-filled", aurora_i18n::tr!("common-about-land")) {
+                    footer = Some(None);
+                }
+                if crate::ui::menu::item(ui, p, "history", aurora_i18n::tr!("common-teleport-history")) {
+                    footer = Some(Some(BarAction::TeleportHistory));
+                }
+                picked
+            })
+            .inner
+        });
+    if let Some(pick) = shown.inner {
+        take = Some(pick);
+    }
+    let results = picker.results().clone();
+    picker.store(&ctx, picker_key);
+    let close = |panels: &mut Panels, ui: &mut egui::Ui| {
+        panels.nav_edit = None;
+        ui.memory_mut(|m| m.surrender_focus(id));
+    };
+    if let Some(pick) = take {
+        close(panels, ui);
+        return Some(bar_action(pick));
+    }
+    match footer {
+        Some(Some(a)) => {
+            close(panels, ui);
+            return Some(a);
+        }
+        Some(None) => {
+            close(panels, ui);
+            let window = crate::ui::land::window_id(panels.about_land_classic);
+            crate::ui::widgets::toggle_floater(&ctx, window, &mut panels.about_land);
+            return None;
+        }
+        None => {}
+    }
+    let on_list =
+        ctx.pointer_interact_pos().and_then(|pos| ctx.layer_id_at(pos)) == Some(egui::LayerId::new(egui::Order::Foreground, list_id));
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if enter {
+        close(panels, ui);
+        if text == slurl {
+            return None;
+        }
+        return enter_pick(&index, &results, &text).map(bar_action);
+    }
+    // a click elsewhere in the viewer closes it (not the window losing the
+    // system's focus, nor the frame the field is still taking the keyboard)
+    let window_focused = ctx.input(|i| i.focused);
+    if escape || (window_focused && !panels.nav_edit_new && !resp.has_focus() && !on_list) {
+        close(panels, ui);
+        return None;
+    }
+    panels.nav_edit = Some(text);
     None
 }
 

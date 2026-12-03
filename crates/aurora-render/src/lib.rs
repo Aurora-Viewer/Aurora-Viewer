@@ -106,6 +106,7 @@ pub mod panorama;
 mod part_pick;
 mod pick;
 pub mod pipeline_cache;
+pub mod planet;
 #[cfg(test)]
 mod portal_tests;
 pub mod present;

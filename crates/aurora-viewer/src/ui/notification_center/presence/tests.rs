@@ -208,6 +208,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         motd: false,
         grid_help: None,
         classic_bars: classic,
+        place_search_inline: false,
         islands: IslandsLook {
             stretch: true,
             rights_text: false,

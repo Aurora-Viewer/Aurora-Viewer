@@ -297,6 +297,8 @@ pub mod people;
 pub mod physics;
 #[path = "demo_place.rs"]
 pub mod place;
+#[path = "demo_place_search.rs"]
+pub mod place_search;
 /// Linden trees and grass, near, far or as a forest (AURORA_DEMO_PLANTS).
 #[path = "demo_plants.rs"]
 pub mod plants;

@@ -10,6 +10,10 @@
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
+// The place menu's one place search (sections, typos, Enter on a name opens
+// Discover): ported from MCD Next (MCDUnreal/Source/MCDNext/MCDPlaceSuggest.cpp),
+// Copyright (C) 2026 novamcdowell (McDowells), contributed by the author under
+// GPL-3.0-or-later.
 // See NOTICE.md.
 
 //! The place island of the Aurora bars: back, forward, home, favourites,
@@ -541,6 +545,22 @@ fn place(
         }
     }
 
+    // MCD Next's location field (Preferences › Aurora › Place search): a
+    // click turns the place into the search field itself, its list under
+    // it; the place's menu stays on the right click's options
+    if st.place_search_inline {
+        if resp.clicked() {
+            panels.nav_edit = Some(st.slurl.clone());
+            panels.nav_edit_new = true;
+        }
+        if let Some(typed) = crate::demo::place_search::typed_in_bar(ui.ctx()) {
+            panels.nav_edit = Some(typed);
+            panels.nav_edit_new = true;
+        }
+        let resp = resp.on_hover_text(aurora_i18n::tr!("place-search-bar-tip"));
+        place_options(&resp, p, st, &mut action);
+        return action;
+    }
     demo_open(ui.ctx(), &resp, super::demo::Open::Place);
     if !open {
         // the next opening gives the destination field the keyboard again
@@ -683,28 +703,27 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     if super::demo::get().locations && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == super::location_suggest::DEMO_FRAME {
         text = super::location_suggest::DEMO_TYPED.to_owned();
     }
-    // the landmarks and places the text names (kept under @showloc, as
-    // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test)
-    let mut picker = super::location_suggest::Picker::load(ui.ctx(), picker_key);
-    picker.refresh(&st.landmarks, st.tp_session.items, &text, true);
+    if let Some(typed) = crate::demo::place_search::typed_in_bar(ui.ctx()) {
+        text = typed;
+    }
+    // one place search over the places visited lately, the landmarks, the
+    // regions and the Destination Guide, forgiving typos (MCD Next's
+    // location field, `ui/place_search.rs`; the Legacy style keeps the
+    // Legacy Viewer's list). Kept under @showloc, as
+    // LLLocationInputCtrl::rebuildLocationHistory has no RLVa test.
+    let index = crate::place_search::index(ui.ctx());
+    let limits = crate::place_search::Limits::default();
+    let mut picker = crate::ui::place_search::Picker::load(ui.ctx(), picker_key);
+    picker.refresh(&index, &text, &limits);
     // the arrows and Enter go to the list before the field takes them
     let field_id = ui.ctx().data(|d| d.get_temp::<Id>(field_key));
-    let (mut take, moved) = match field_id {
-        Some(id) if ui.memory(|m| m.has_focus(id)) => picker.keys(ui, id),
-        _ => (None, false),
+    let mut take = match field_id {
+        Some(id) if ui.memory(|m| m.has_focus(id)) => picker.keys(ui, id, &index, &text),
+        _ => None,
     };
     let dest = &mut text;
     let field = ui
-        .horizontal(|ui| {
-            crate::ui::widgets::pills::icon_field(
-                ui,
-                p,
-                "send-filled",
-                dest,
-                aurora_i18n::tr!("ui-bars-slurl-region-x-y-z-or-region-name"),
-                WIDTH,
-            )
-        })
+        .horizontal(|ui| crate::ui::widgets::pills::icon_field(ui, p, "search-filled", dest, aurora_i18n::tr!("place-search-hint"), WIDTH))
         .inner;
     // the field takes the keyboard as the menu opens: a click on the place,
     // paste, Enter teleports, as the Legacy Viewer's location field does
@@ -717,21 +736,24 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
             ui.ctx().data_mut(|d| d.insert_temp(focused_id, true));
         }
     }
-    picker.refresh(&st.landmarks, st.tp_session.items, dest, true);
-    // what the text names, under the field; Enter or a click takes a row
-    if !picker.list().is_empty() {
+    picker.refresh(&index, dest, &limits);
+    picker.ask_regions(ui.ctx(), dest);
+    // what the text finds, under the field, in sections; Enter or a click
+    // takes a row
+    if !dest.trim().is_empty() && !picker.is_empty() {
+        crate::ui::place_search::mark_active(ui.ctx());
         ui.add_space(4.0);
-        if let Some(i) = super::location_suggest::rows(ui, p, picker.list(), picker.chosen(), moved) {
-            take = picker.list().get(i).cloned();
+        if let Some(pick) = picker.show(ui, p, &index, dest, 380.0) {
+            take = Some(pick);
         }
     }
-    if let Some(s) = take {
-        action = Some(s.action());
+    if let Some(pick) = take {
+        action = Some(crate::ui::place_search::bar_action(pick));
         dest.clear();
     } else if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
         let typed = std::mem::take(dest);
-        if !typed.trim().is_empty() {
-            action = Some(BarAction::TeleportTo(typed));
+        if let Some(pick) = crate::ui::place_search::enter_pick(&index, picker.results(), &typed) {
+            action = Some(crate::ui::place_search::bar_action(pick));
         }
     }
     picker.store(ui.ctx(), picker_key);

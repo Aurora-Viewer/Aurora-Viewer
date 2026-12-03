@@ -739,6 +739,7 @@ impl SearchUi {
         web: &WebEnv,
         classic: bool,
         open: &mut bool,
+        discover: Option<&mut crate::ui::destinations::Embedded<'_>>,
     ) -> Vec<SearchAction> {
         let mut actions = Vec::new();
         if !*open {
@@ -762,7 +763,7 @@ impl SearchUi {
         floater.min_size = MIN_SIZE;
         floater.show(ctx, p, open, |ui| {
             if !classic {
-                self.aurora_body(ui, c, pics, settings, web, &mut actions);
+                self.aurora_body(ui, c, pics, settings, web, discover, &mut actions);
                 return;
             }
             // "ls_tabs" of floater_fs_search.xml, in its order (Tab::ALL)

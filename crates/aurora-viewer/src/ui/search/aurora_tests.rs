@@ -114,7 +114,7 @@ impl Window {
                 let mut open = true;
                 actions.extend(
                     self.st
-                        .show(ui.ctx(), &mut c, &pics, &mut self.settings, &web, self.classic, &mut open),
+                        .show(ui.ctx(), &mut c, &pics, &mut self.settings, &web, self.classic, &mut open, None),
                 );
                 self.location_drop = crate::ui::places::drag::location_world_drag(ui.ctx());
                 crate::ui::places::drag::ghost(ui.ctx(), &p);

@@ -497,6 +497,10 @@ pub enum Action {
     WorldMap,
     /// World › Teleport history (Firestorm Alt+H).
     TeleportHistory,
+    /// The quick place search (Ctrl+J, MCD Next's `quick_place`): one field
+    /// over the world for the places visited, landmarks, regions and the
+    /// Destination Guide.
+    QuickPlaceSearch,
     /// Show the current SLURL, including when its address bar is hidden.
     AddressBar,
     /// World › Teleport Home (the Legacy Viewer's Ctrl+Shift+H).
@@ -930,6 +934,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::Minimap, aurora_i18n::tr!("common-mini-map")),
                     (Action::WorldMap, aurora_i18n::tr!("common-world-map")),
                     (Action::TeleportHistory, aurora_i18n::tr!("common-teleport-history")),
+                    (Action::QuickPlaceSearch, aurora_i18n::tr!("place-search-quick-title")),
                     (Action::AddressBar, aurora_i18n::tr!("toolbar-location-bar")),
                     (Action::TeleportHome, aurora_i18n::tr!("keybinds-teleport-home")),
                     (Action::RegionEstate, aurora_i18n::tr!("region-title")),
@@ -1428,6 +1433,8 @@ impl KeyBindings {
             (Action::Quit, [kmod(K::KeyQ, true, false), None]),
             (Action::TextureLibrary, [kmod(K::Space, true, false), None]),
             (Action::IkEdit, [kmod(K::KeyK, true, false), None]),
+            // MCD Next's quick place search (Ctrl+K being taken there too)
+            (Action::QuickPlaceSearch, [kmod(K::KeyJ, true, false), None]),
             (Action::Gestures, [kmod(K::KeyG, true, false), None]),
             (Action::Minimap, [kmod(K::KeyM, true, true), None]),
             (Action::WorldMap, [kmod(K::KeyM, true, false), None]),
@@ -2571,7 +2578,7 @@ mod tests {
             ..Default::default()
         };
         let input = Input::key(letter(KeyCode::KeyU));
-        let j = letter(KeyCode::KeyJ);
+        let j = letter(KeyCode::KeyB);
         let mut bindings = KeyBindings::default();
         assert_eq!(bindings.triggered(&input, ctrl), Some(Action::Import));
         assert_eq!(bindings.triggered(&input, Mods::default()), None);
@@ -3254,7 +3261,7 @@ mod tests {
             ctrl: true,
             ..Default::default()
         };
-        let (ik, j) = (Input::key(letter(KeyCode::KeyK)), letter(KeyCode::KeyJ));
+        let (ik, j) = (Input::key(letter(KeyCode::KeyK)), letter(KeyCode::KeyB));
         assert_eq!(keys.triggered(&ik, ctrl), Some(Action::IkEdit));
         assert_eq!(keys.triggered(&ik, Mods::default()), None);
         keys.set(Action::IkEdit, 0, kmod(j, true, false));
@@ -3334,6 +3341,7 @@ mod tests {
             (Action::Conversations, (true, false, false), [K::KeyT; 4]),
             (Action::Inventory, (true, false, false), [K::KeyI; 4]),
             (Action::IkEdit, (true, false, false), [K::KeyK; 4]),
+            (Action::QuickPlaceSearch, (true, false, false), [K::KeyJ; 4]),
             (Action::Gestures, (true, false, false), [K::KeyG; 4]),
             (Action::TeleportHistory, (false, false, true), [K::KeyH; 4]),
             (Action::TeleportHome, (true, true, false), [K::KeyH; 4]),
@@ -3602,13 +3610,13 @@ mod passage_tests {
         keys.set(Action::PassWall, 0, kalt(KeyCode::KeyG, true, false));
         assert_eq!(keys.sanitized().get(Action::PassWall), [None, None]);
         let mut keys = KeyBindings::default();
-        keys.set(Action::PassWall, 0, kmod(KeyCode::KeyJ, true, false));
+        keys.set(Action::PassWall, 0, kmod(KeyCode::KeyB, true, false));
         let keys = keys.sanitized();
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
         };
-        assert!(keys.pass_wall_triggered(&Input::key(KeyCode::KeyJ), ctrl));
+        assert!(keys.pass_wall_triggered(&Input::key(KeyCode::KeyB), ctrl));
         assert!(!keys.pass_wall_triggered(&Input::key(KeyCode::KeyE), ctrl));
     }
 }

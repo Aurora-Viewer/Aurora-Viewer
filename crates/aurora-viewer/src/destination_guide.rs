@@ -64,6 +64,9 @@ const MAX_TEXTURES: usize = 72;
 /// A category's place list as last asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feed {
+    /// A category of the whole guide not asked yet: its places are read when
+    /// it is opened or searched (`DestinationGuide::want`).
+    Idle,
     Waiting,
     Ready,
     Failed,
@@ -78,6 +81,10 @@ pub struct Category {
     pub name: String,
     pub places: Vec<Place>,
     pub feed: Feed,
+    /// One of the viewer's own categories (the `viewer_dg` channel the
+    /// Legacy Viewer's guide shows); else one of the whole guide's
+    /// (`secondlife_dg`, the categories of secondlife.com/destinations).
+    pub featured: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +155,22 @@ pub fn categories_url() -> String {
     format!("{API}categories/bychan/viewer_dg/?format=json")
 }
 
+/// Every category of the feed, each with its channels: the whole guide's
+/// (`secondlife_dg`) are the categories of secondlife.com/destinations.
+/// More than the Legacy Viewer asks (its guide page shows `viewer_dg`
+/// alone): the user's request (2026-12-03), one small list, the places of a
+/// category only when it is opened or searched.
+pub fn all_categories_url() -> String {
+    format!("{API}categories/?format=json")
+}
+
+/// The channel of the whole guide's categories.
+pub const WEB_CHANNEL: &str = "secondlife_dg";
+/// At most this many categories of the whole guide.
+const MAX_ALL_CATEGORIES: usize = 120;
+/// Categories of the whole guide read at once while a search wants them.
+const SEARCH_IN_FLIGHT: usize = 3;
+
 /// guide.js's `fetchCategoryData`: sorted by population, the maturity
 /// asked within what the agent may enter (What's Hot Now never above
 /// Moderate), What's Hot Now with its own limits.
@@ -203,6 +226,37 @@ pub fn parse_categories(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         }
     }
     Ok(out)
+}
+
+/// The whole guide's categories (channel `secondlife_dg`) in that channel's
+/// order: (key, name).
+pub fn parse_all_categories(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
+    if bytes.len() > MAX_LIST_BYTES {
+        return Err("categories too large".into());
+    }
+    let v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let list = v.as_array().ok_or("categories: not a list")?;
+    let mut out: Vec<(i64, String, String)> = Vec::new();
+    for c in list.iter().take(MAX_ALL_CATEGORIES * 2) {
+        let channels = c["channels"].as_array();
+        if !channels.is_some_and(|ch| ch.iter().any(|x| x.as_str() == Some(WEB_CHANNEL))) {
+            continue;
+        }
+        let key = c["simple_name"].as_str().unwrap_or("");
+        let name = text(&c["name"], MAX_NAME, false);
+        let order = c["order"]
+            .as_array()
+            .and_then(|o| o.iter().find(|e| e["name"].as_str() == Some(WEB_CHANNEL)))
+            .and_then(|e| e["order"].as_i64())
+            .unwrap_or(i64::MAX);
+        let empty = c["count"].as_i64() == Some(0);
+        if key_ok(key) && key != HOT && !name.is_empty() && !empty && !out.iter().any(|(_, k, _)| k == key) {
+            out.push((order, key.to_owned(), name));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.to_lowercase().cmp(&b.2.to_lowercase())));
+    out.truncate(MAX_ALL_CATEGORIES);
+    Ok(out.into_iter().map(|(_, k, n)| (k, n)).collect())
 }
 
 /// A place's `location` (url-encoded "Region/x/y/z"), read as the guide's
@@ -338,6 +392,8 @@ pub(crate) fn fit(img: &image::DynamicImage, side: u32) -> egui::ColorImage {
 
 enum Msg {
     Categories(u64, Result<Vec<(String, String)>, String>),
+    /// The whole guide's categories, after the viewer's.
+    AllCategories(u64, Result<Vec<(String, String)>, String>),
     Places(u64, String, Result<Vec<Place>, String>),
     Image(String, Option<egui::ColorImage>),
 }
@@ -407,6 +463,8 @@ pub struct DestinationGuide {
     next: Option<Instant>,
     started: Option<Instant>,
     http: Option<reqwest::Client>,
+    /// The runtime of the last `poll`, for the categories wanted later.
+    rt: Option<tokio::runtime::Handle>,
     tx: crossbeam_channel::Sender<Msg>,
     rx: crossbeam_channel::Receiver<Msg>,
 }
@@ -427,6 +485,7 @@ impl Default for DestinationGuide {
             next: None,
             started: None,
             http: None,
+            rt: None,
             tx,
             rx,
         }
@@ -437,6 +496,32 @@ impl DestinationGuide {
     /// Whether an answer is awaited.
     pub fn busy(&self) -> bool {
         self.pending > 0
+    }
+
+    /// The places of a category of the whole guide, asked when it is opened
+    /// (nothing happens for a category already asked).
+    pub fn want(&mut self, key: &str, rt: Option<&tokio::runtime::Handle>) {
+        if let Some(c) = self.categories.iter_mut().find(|c| c.key == key && c.feed == Feed::Idle) {
+            c.feed = Feed::Waiting;
+            self.pending += 1;
+            self.ask_places(key.to_owned(), rt);
+        }
+    }
+
+    /// A search covers the whole guide: its categories not read yet are
+    /// asked a few at a time, while the search is shown.
+    pub fn want_all(&mut self, rt: Option<&tokio::runtime::Handle>) {
+        while self.pending < SEARCH_IN_FLIGHT {
+            let Some(key) = self.categories.iter().find(|c| c.feed == Feed::Idle).map(|c| c.key.clone()) else {
+                return;
+            };
+            self.want(&key, rt);
+        }
+    }
+
+    /// The runtime the guide's requests go through, kept from `poll`.
+    pub fn runtime(&self) -> Option<tokio::runtime::Handle> {
+        self.rt.clone()
     }
 
     /// The refresh button: at once, unless an answer is awaited or the last
@@ -471,6 +556,7 @@ impl DestinationGuide {
             return;
         }
         self.pictures.frame += 1;
+        self.rt = rt.cloned();
         let letters = access_letters(access);
         if self.source != source || self.letters != letters {
             // another grid, or another content rating: what was read says
@@ -519,6 +605,10 @@ impl DestinationGuide {
         match source {
             Source::Demo(fixture) => {
                 let _ = tx.send(Msg::Categories(asked, parse_categories(demo::categories_json(fixture).as_bytes())));
+                let _ = tx.send(Msg::AllCategories(
+                    asked,
+                    parse_all_categories(demo::all_categories_json(fixture).as_bytes()),
+                ));
             }
             Source::Live => {
                 let (Some(rt), Some(http)) = (rt, self.client()) else {
@@ -530,6 +620,10 @@ impl DestinationGuide {
                         .await
                         .and_then(|b| parse_categories(&b));
                     let _ = tx.send(Msg::Categories(asked, result));
+                    let all = get(&http, &all_categories_url(), MAX_LIST_BYTES as u64, "application/json")
+                        .await
+                        .and_then(|b| parse_all_categories(&b));
+                    let _ = tx.send(Msg::AllCategories(asked, all));
                 });
             }
         }
@@ -570,6 +664,7 @@ impl DestinationGuide {
                     name: String::new(),
                     places: take(HOT),
                     feed: Feed::Waiting,
+                    featured: true,
                 }];
                 for (key, name) in list {
                     let places = take(&key);
@@ -578,13 +673,50 @@ impl DestinationGuide {
                         name,
                         places,
                         feed: Feed::Waiting,
+                        featured: true,
                     });
                 }
+                // the whole guide's categories stay until their list comes
+                // again (`AllCategories`), and are not asked again by
+                // themselves: they are asked when wanted
+                next.extend(old.into_iter().filter(|c| !c.featured).map(|c| Category { feed: Feed::Idle, ..c }));
                 self.categories = next;
                 self.pending = self.categories.len();
-                let keys: Vec<String> = self.categories.iter().map(|c| c.key.clone()).collect();
+                self.pending = self.categories.iter().filter(|c| c.featured).count();
+                let keys: Vec<String> = self.categories.iter().filter(|c| c.featured).map(|c| c.key.clone()).collect();
                 for key in keys {
                     self.ask_places(key, rt);
+                }
+                true
+            }
+            Msg::AllCategories(asked, result) if asked == self.asked => {
+                match result {
+                    Ok(list) => {
+                        let mut old: Vec<Category> = Vec::new();
+                        self.categories.retain(|c| {
+                            if c.featured {
+                                true
+                            } else {
+                                old.push(c.clone());
+                                false
+                            }
+                        });
+                        for (key, name) in list {
+                            // a category of the viewer's own is listed once
+                            if self.categories.iter().any(|c| c.key == key) {
+                                continue;
+                            }
+                            let kept = old.iter().position(|c| c.key == key).map(|i| old.swap_remove(i));
+                            self.categories.push(kept.unwrap_or(Category {
+                                key,
+                                name,
+                                places: Vec::new(),
+                                feed: Feed::Idle,
+                                featured: false,
+                            }));
+                        }
+                    }
+                    Err(e) => log::warn!("destination guide: the whole guide's categories not read: {e}"),
                 }
                 true
             }
