@@ -8656,9 +8656,10 @@ failure. Grid validation and any paid upload are performed by the human.
   `690,760` with `AURORA_FPS_LIMIT=60`.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
-  Interface, "Windows stop at the screen edges", not saved): past a side
-  `TITLE_GRIP` (96 points) of the title bar stays on screen, past the bottom
-  the whole title bar. With `AURORA_DEMO_WINDOWS=reach-right` (`r`),
+  Interface, "Windows stop at the screen edges", not saved): past the right
+  edge or the bottom `EDGE_GRIP` (16 points) of the window stays on screen,
+  as Firestorm keeps of a floater, past the left edge the title bar's buttons
+  and 16 points. With `AURORA_DEMO_WINDOWS=reach-right` (`r`),
   `reach-left` (`l`) or `reach-down` (`b`).
 - **`AURORA_DEMO_WINDOW_TEAR_OFF=1`**: as Preferences › Interface, "Drag a
   window outside the viewer's window", for the run, not saved: a window

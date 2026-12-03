@@ -354,6 +354,37 @@ pub(crate) fn move_area(ctx: &egui::Context) -> Rect {
 pub(crate) const TITLE_BAR_H: f32 = 38.0;
 pub(crate) const TITLE_GRIP: f32 = 96.0;
 
+/// What stays on the screen of a window pushed past an edge let open: a
+/// strip as wide (past a side) or as tall (past the bottom) as Firestorm's
+/// FLOATER_MIN_VISIBLE_PIXELS (indra/llui/llfloater.h), which
+/// getNeededTranslation (indra/llui/llview.cpp) keeps of a floater dragged
+/// partly off screen.
+pub(crate) const EDGE_GRIP: f32 = 16.0;
+
+fn title_buttons_id(id: Id) -> Id {
+    id.with("layout_title_buttons_left")
+}
+
+/// Where the buttons at the right end of a window's title bar begin, this
+/// pass (screen x): past the left edge they stay on the screen
+/// (`title_buttons`).
+pub(crate) fn set_title_buttons(ctx: &egui::Context, id: Id, left: f32) {
+    ctx.data_mut(|d| d.insert_temp(title_buttons_id(id), left));
+}
+
+/// The width the buttons take at the right end of the window's title bar,
+/// from its right edge, as the last pass drew them; 0 for a window without.
+pub(crate) fn title_buttons(ctx: &egui::Context, id: Id) -> f32 {
+    let left = ctx
+        .data(|d| d.get_temp::<f32>(title_buttons_id(id)))
+        .filter(|left| left.is_finite());
+    let rect = ctx.memory(|m| m.area_rect(id));
+    match (left, rect) {
+        (Some(left), Some(rect)) => (rect.right() - left).clamp(0.0, rect.width()),
+        _ => 0.0,
+    }
+}
+
 /// Enabled stops keep windows whole on those sides (`Settings::windows_stop_*`).
 /// With a stop disabled, a window may cross that edge while its title bar
 /// stays within reach. The top edge always stops windows.
@@ -445,26 +476,31 @@ pub(crate) fn edges_for(ctx: &egui::Context, id: Id) -> Edges {
 }
 
 /// The rect a window of `size` is kept in (`egui::Window::constrain_to`):
-/// whole in `area` on the sides whose edge stops it (`edges`); past the
-/// left or right edge otherwise but `TITLE_GRIP` of its title bar, past the
-/// bottom one but its whole title bar. Never above the top.
-pub(crate) fn reach(area: Rect, size: Vec2, edges: Edges) -> Rect {
-    let grip = TITLE_GRIP.min(size.x);
-    let over_x = (size.x - grip).max(0.0);
-    let over_y = (size.y - TITLE_BAR_H).max(0.0);
+/// whole in `area` on the sides whose edge stops it (`edges`); past an edge
+/// let open but `EDGE_GRIP` of it, as Firestorm keeps of a floater: past
+/// the right edge its left end, past the bottom the top of its title bar.
+/// Past the left edge its right end holds the title bar's `buttons` (their
+/// width): those stay with the strip beside them, the strip alone would be
+/// the close button there (Firestorm's close box is the last 16 pixels of
+/// the bar, LLFloater::layoutButtons), clicked by a press meant to drag the
+/// window back. Never above the top.
+pub(crate) fn reach(area: Rect, size: Vec2, edges: Edges, buttons: f32) -> Rect {
+    let over_right = (size.x - EDGE_GRIP).max(0.0);
+    let over_left = (size.x - buttons.max(0.0) - EDGE_GRIP).max(0.0);
+    let over_bottom = (size.y - EDGE_GRIP).max(0.0);
     Rect::from_min_max(
-        Pos2::new(area.left() - if edges.left { 0.0 } else { over_x }, area.top()),
+        Pos2::new(area.left() - if edges.left { 0.0 } else { over_left }, area.top()),
         Pos2::new(
-            area.right() + if edges.right { 0.0 } else { over_x },
-            area.bottom() + if edges.bottom { 0.0 } else { over_y },
+            area.right() + if edges.right { 0.0 } else { over_right },
+            area.bottom() + if edges.bottom { 0.0 } else { over_bottom },
         ),
     )
 }
 
 /// `pos` of a window of `size`, moved within `reach`; a window larger than
 /// the room keeps its top left corner in it.
-pub(crate) fn keep_title_in(area: Rect, pos: Pos2, size: Vec2, edges: Edges) -> Pos2 {
-    let limits = reach(area, size, edges);
+pub(crate) fn keep_title_in(area: Rect, pos: Pos2, size: Vec2, edges: Edges, buttons: f32) -> Pos2 {
+    let limits = reach(area, size, edges, buttons);
     let right = (limits.right() - size.x).max(limits.left());
     let bottom = (limits.bottom() - size.y).max(limits.top());
     Pos2::new(pos.x.clamp(limits.left(), right), pos.y.clamp(limits.top(), bottom))
@@ -530,7 +566,7 @@ const ISLAND_CLEARANCE: f32 = 8.0;
 /// island could not be grabbed again). It goes below the islands of the
 /// upper half of `area`, above those of the lower half, and stays within
 /// reach (`keep_title_in`).
-pub(crate) fn clear_of_islands(area: Rect, pos: Pos2, size: Vec2, edges: Edges, islands: &[Rect]) -> Pos2 {
+pub(crate) fn clear_of_islands(area: Rect, pos: Pos2, size: Vec2, edges: Edges, buttons: f32, islands: &[Rect]) -> Pos2 {
     let width = size.x;
     let title = Rect::from_min_size(pos, Vec2::new(width, TITLE_BAR_H));
     if uncovered(title, area, islands) >= TITLE_GRIP.min(width) {
@@ -549,7 +585,7 @@ pub(crate) fn clear_of_islands(area: Rect, pos: Pos2, size: Vec2, edges: Edges, 
     } else {
         pos.y
     };
-    keep_title_in(area, Pos2::new(pos.x, y), size, edges)
+    keep_title_in(area, Pos2::new(pos.x, y), size, edges, buttons)
 }
 
 /// A screen smaller than this is not one to lay windows out in: the content
@@ -582,6 +618,9 @@ struct Shown {
     frame: u64,
     minimized: bool,
     partial_outside: bool,
+    /// Its title bar's buttons (`title_buttons`), kept on the screen past the
+    /// left edge.
+    buttons: f32,
 }
 
 /// What is known of the windows for the session only.
@@ -797,6 +836,7 @@ impl Slot {
         let screen = ctx.content_rect();
         let room = move_area(ctx);
         let partial_outside = partial_outside(ctx, self.id);
+        let buttons = title_buttons(ctx, self.id);
         windows(ctx, |w| {
             let key = self.id.value();
             let recorded = w.placed.get(&key).copied();
@@ -849,6 +889,7 @@ impl Slot {
                     frame,
                     minimized,
                     partial_outside,
+                    buttons,
                 },
             );
         });
@@ -1167,7 +1208,7 @@ mod tests {
         );
         let small = Rect::from_min_size(Pos2::new(100.0, 80.0), Vec2::new(400.0, 300.0));
         let asked = w.follow(1, screen, small).expect("room changed without a native resize");
-        let constrained = keep_title_in(small, asked, rect.size(), Edges::default());
+        let constrained = keep_title_in(small, asked, rect.size(), Edges::default(), 0.0);
         assert_ne!(constrained, asked);
         // Model the actual constrained rect being recorded by Slot::shown.
         w.placed.get_mut(&1).expect("placed").rect = Rect::from_min_size(constrained, rect.size());
@@ -1517,8 +1558,8 @@ mod tests {
     fn a_window_stays_whole_on_the_screen_with_all_stops_enabled() {
         let room = screen(1280.0, 720.0);
         let size = Vec2::new(400.0, 300.0);
-        assert_eq!(reach(room, size, ALL), room);
-        let keep = |x: f32, y: f32| keep_title_in(room, Pos2::new(x, y), size, ALL);
+        assert_eq!(reach(room, size, ALL, 80.0), room);
+        let keep = |x: f32, y: f32| keep_title_in(room, Pos2::new(x, y), size, ALL, 80.0);
         assert_eq!(keep(5000.0, 5000.0), Pos2::new(880.0, 420.0));
         assert_eq!(keep(-5000.0, -5000.0), Pos2::new(0.0, 0.0));
         assert_eq!(keep(300.0, 200.0), Pos2::new(300.0, 200.0));
@@ -1534,37 +1575,45 @@ mod tests {
         assert!(!defaults.windows_stop_left && !defaults.windows_stop_right && !defaults.windows_stop_bottom);
     }
 
-    /// An edge let open: a window crosses it, by the sides but `TITLE_GRIP`
-    /// of its title bar, by the bottom but its whole title bar; the other
-    /// edges still stop it, the top always does.
+    /// An edge let open: a window crosses it but `EDGE_GRIP` of it, as a
+    /// Firestorm floater; past the left edge its title bar's buttons stay
+    /// with that strip. The other edges still stop it, the top always does.
     #[test]
     fn an_open_edge_lets_a_window_cross_it_within_reach() {
         let room = screen(1280.0, 720.0);
         let size = Vec2::new(400.0, 300.0);
-        let fits = |edges: Edges, pos: Pos2| reach(room, size, edges).contains_rect(Rect::from_min_size(pos, size));
+        let buttons = 80.0;
+        let fits = |edges: Edges, pos: Pos2| reach(room, size, edges, buttons).contains_rect(Rect::from_min_size(pos, size));
         let only = |left, right, bottom| Edges { left, right, bottom };
-        // right open
-        assert!(fits(only(true, false, true), Pos2::new(1280.0 - TITLE_GRIP, 300.0)));
-        assert!(!fits(only(true, false, true), Pos2::new(1281.0 - TITLE_GRIP, 300.0)));
+        // right open: its left end, 16 points
+        assert!(fits(only(true, false, true), Pos2::new(1280.0 - EDGE_GRIP, 300.0)));
+        assert!(!fits(only(true, false, true), Pos2::new(1281.0 - EDGE_GRIP, 300.0)));
         assert!(!fits(only(true, false, true), Pos2::new(-1.0, 300.0)), "the left still stops it");
         assert!(!fits(only(true, false, true), Pos2::new(300.0, 421.0)), "the bottom still stops it");
-        // left open
-        assert!(fits(only(false, true, true), Pos2::new(-(400.0 - TITLE_GRIP), 300.0)));
-        assert!(!fits(only(false, true, true), Pos2::new(-(401.0 - TITLE_GRIP), 300.0)));
+        // left open: its buttons and 16 points beside them
+        let kept = buttons + EDGE_GRIP;
+        assert!(fits(only(false, true, true), Pos2::new(-(400.0 - kept), 300.0)));
+        assert!(!fits(only(false, true, true), Pos2::new(-(401.0 - kept), 300.0)));
         assert!(!fits(only(false, true, true), Pos2::new(881.0, 300.0)), "the right still stops it");
-        // bottom open: down to its title bar
-        assert!(fits(only(true, true, false), Pos2::new(300.0, 720.0 - TITLE_BAR_H)));
-        assert!(!fits(only(true, true, false), Pos2::new(300.0, 721.0 - TITLE_BAR_H)));
+        // bottom open: down to the top 16 points of its title bar
+        assert!(fits(only(true, true, false), Pos2::new(300.0, 720.0 - EDGE_GRIP)));
+        assert!(!fits(only(true, true, false), Pos2::new(300.0, 721.0 - EDGE_GRIP)));
         // all open: never above the top
         assert!(!fits(NONE, Pos2::new(300.0, -1.0)));
         // a saved place comes back by the same rules
         for edges in [ALL, NONE, only(false, true, true), only(true, false, false)] {
             for pos in [Pos2::new(5000.0, -300.0), Pos2::new(-5000.0, 5000.0), Pos2::new(640.0, 360.0)] {
-                assert!(fits(edges, keep_title_in(room, pos, size, edges)), "{edges:?} {pos:?}");
+                assert!(fits(edges, keep_title_in(room, pos, size, edges, buttons)), "{edges:?} {pos:?}");
             }
         }
-        // a window narrower than the grip never crosses a side
-        assert_eq!(reach(room, Vec2::new(60.0, TITLE_BAR_H), NONE), room);
+        // a window no wider than the strip never crosses a side, nor one
+        // whose buttons fill its width the left edge
+        assert_eq!(reach(room, Vec2::new(EDGE_GRIP, TITLE_BAR_H), NONE, 0.0).x_range(), room.x_range());
+        let narrow = reach(room, Vec2::new(60.0, TITLE_BAR_H), NONE, 60.0);
+        assert_eq!(narrow.left(), room.left());
+        assert_eq!(narrow.right(), room.right() + 60.0 - EDGE_GRIP);
+        // buttons wider than the window (a stale measure) keep it whole
+        assert_eq!(reach(room, size, NONE, 900.0).left(), room.left());
     }
 
     /// Islands of the top row at 8..44 px: one 600 px wide on the left, one
@@ -1586,29 +1635,32 @@ mod tests {
         let window = Vec2::new(300.0, 200.0);
         // in the gap, its title over the row: left as it is
         let gap = Pos2::new(700.0, 10.0);
-        assert_eq!(clear_of_islands(room, gap, window, ALL, &islands), gap);
+        assert_eq!(clear_of_islands(room, gap, window, ALL, 0.0, &islands), gap);
         // straddling an island but with a grip in the gap: left as it is
         let straddle = Pos2::new(500.0, 10.0);
-        assert_eq!(clear_of_islands(room, straddle, window, ALL, &islands), straddle);
+        assert_eq!(clear_of_islands(room, straddle, window, ALL, 0.0, &islands), straddle);
         // hidden under the left island: below the row, 8 px under it
         let hidden = Pos2::new(100.0, 10.0);
-        assert_eq!(clear_of_islands(room, hidden, window, ALL, &islands), Pos2::new(100.0, 52.0));
+        assert_eq!(clear_of_islands(room, hidden, window, ALL, 0.0, &islands), Pos2::new(100.0, 52.0));
         // a minimized window wider than the room left beside the island
         let minimized = Vec2::new(180.0, TITLE_BAR_H);
-        assert_eq!(clear_of_islands(room, Pos2::new(1080.0, 20.0), minimized, ALL, &islands).y, 52.0);
+        assert_eq!(
+            clear_of_islands(room, Pos2::new(1080.0, 20.0), minimized, ALL, 0.0, &islands).y,
+            52.0
+        );
         // a minimized one under the dock at the bottom: above it
         let dock = [Rect::from_min_max(Pos2::new(400.0, 668.0), Pos2::new(880.0, 712.0))];
         assert_eq!(
-            clear_of_islands(room, Pos2::new(500.0, 670.0), minimized, ALL, &dock),
+            clear_of_islands(room, Pos2::new(500.0, 670.0), minimized, ALL, 0.0, &dock),
             Pos2::new(500.0, 668.0 - 8.0 - TITLE_BAR_H)
         );
         // a window let past the bottom, its title on the dock: above it too
         assert_eq!(
-            clear_of_islands(room, Pos2::new(500.0, 670.0), window, NONE, &dock),
+            clear_of_islands(room, Pos2::new(500.0, 670.0), window, NONE, 0.0, &dock),
             Pos2::new(500.0, 668.0 - 8.0 - TITLE_BAR_H)
         );
         // no island: nothing moves
-        assert_eq!(clear_of_islands(room, hidden, window, ALL, &[]), hidden);
+        assert_eq!(clear_of_islands(room, hidden, window, ALL, 0.0, &[]), hidden);
     }
 
     /// What shows of a title bar beside the islands crossing its height.

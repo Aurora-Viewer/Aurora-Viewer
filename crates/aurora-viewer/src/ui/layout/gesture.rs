@@ -236,7 +236,8 @@ impl Windows {
             self.live.limits = Some((window, limits));
             limits
         } else {
-            super::reach(room, start.size(), if shown.partial_outside { super::Edges::OPEN } else { edges })
+            let edges = if shown.partial_outside { super::Edges::OPEN } else { edges };
+            super::reach(room, start.size(), edges, shown.buttons)
         };
         let travel = constrained(start.translate(pointer.total), limits, pixels_per_point) - start.min;
         for (id, rect) in moved.start.iter().skip(1) {
