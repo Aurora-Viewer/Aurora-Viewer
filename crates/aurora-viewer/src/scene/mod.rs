@@ -1298,7 +1298,8 @@ pub struct Scene {
     pub landmark_results: Vec<aurora_net::FetchResult>,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
-    /// Palette slots handed out since the last upload: their first pose is
+    /// Palette slots handed out since the last upload (a slot of movers
+    /// stays until `palettes` holds it, anchors.rs): their first pose is
     /// also their previous one (`Renderer::seed_palette_slots`).
     palette_fresh: Vec<usize>,
     palette_count: u32,

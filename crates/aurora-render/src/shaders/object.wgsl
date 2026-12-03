@@ -1120,7 +1120,10 @@ fn shadow_normal(m: Material) -> vec3<f32> {
 // Aurora Weather: how much snow is on the avatar a record belongs to: in
 // its skeleton's palette (AVATAR_SNOW), a rigged mesh's from its base, a
 // worn prim's from its anchor's skeleton (palettes are PALETTE_STRIDE
-// apart); none for the rest.
+// apart); none for the rest. What hangs from a mover (an object that moves
+// by itself, worn ones too) is anchored to a slot that is no skeleton's: its
+// entry is cleared when the slot is taken for movers (the viewer's
+// anchors.rs), so it takes no snow here.
 fn avatar_snow(rec: DrawRecord) -> f32 {
     var entry = 0u;
     if ((rec.flags.x & FLAG_SKINNED) != 0u) {
@@ -4089,15 +4092,12 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }
-    // soft particles: fade where they cut into the scene. Not a ribbon: it
-    // is laid in the world where its script wants it, on a road as skid
-    // marks or along a wall, and would fade out whole there.
-    let d = scene_depth_at(screen_uv(in.clip.xy));
-    if (d > 0.0 && (in.flags & PART_RIBBON) == 0u) {
-        let sp = world_from_depth(screen_uv(in.clip.xy), d);
-        let gap = distance(sp, frame.camera_pos.xyz) - distance(in.world_pos, frame.camera_pos.xyz);
-        alpha *= clamp(gap / max(frame.cam_right.w, 0.01), 0.0, 1.0);
-    }
+    // No soft fade where a particle cuts into the scene: the Legacy Viewer
+    // has none (LLVOPartGroup and its particle shaders clip particles hard
+    // against the depth buffer), and creators build for that. Effects worn
+    // close to an avatar (a dash's ring and swirl, an aura) lay their
+    // particles within centimetres of the body and the ground, where the
+    // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;
     if (additive) {
         col = apply_fog_additive(col, in.world_pos);

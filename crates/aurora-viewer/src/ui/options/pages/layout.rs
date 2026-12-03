@@ -20,6 +20,17 @@ pub fn page(cx: &mut Cx, tab: usize) {
     match tab {
         0 => {
             cx.group(tr!("ui-options-bars"), |cx| {
+                // the bars' own scale, beside the windows' (the zoom keys
+                // move both); applied each frame like the windows'
+                cx.wide().row_with(
+                    tr!("ui-options-bar-scale"),
+                    tr!("ui-options-bar-scale-help"),
+                    &field!(bar_scale),
+                    |ui, s, st, r| {
+                        r.ui_scale_changed |= st.bar_scale.show_bars(ui, &mut s.bar_scale);
+                        false
+                    },
+                );
                 cx.toggle(tr!("bug-toolbar"), tr!("bug-toolbar-help"), &field!(show_bug_report));
                 // the Legacy Viewer's Stand / Stop flying panel
                 cx.toggle(
@@ -106,8 +117,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("common-windows"), |cx| {
                 // the interface's zoom has its own path, each frame
                 cx.wide().row_with(
-                    tr!("ui-options-interface-scale"),
-                    tr!("ui-options-interface-scale-help"),
+                    tr!("ui-options-window-scale"),
+                    tr!("ui-options-window-scale-help"),
                     &field!(ui_scale),
                     |ui, s, st, r| {
                         r.ui_scale_changed |= st.interface_scale.show(ui, &mut s.ui_scale);
