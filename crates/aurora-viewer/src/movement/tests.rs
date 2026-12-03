@@ -202,7 +202,7 @@ fn water_walk_keeps_its_support_behind_another_window_while_a_held_walk_stops() 
 }
 
 #[test]
-fn water_walk_jump_keeps_motor_ownership_and_suppresses_automatic_flight_until_landing() {
+fn water_walk_jump_keeps_motor_ownership_until_landing_and_leaves_automatic_flight_free() {
     let now = Instant::now();
     let prefs = Preferences {
         water_walk: true,
@@ -234,14 +234,16 @@ fn water_walk_jump_keeps_motor_ownership_and_suppresses_automatic_flight_until_l
         assert_eq!(step.flying, Some(false));
         assert_eq!(r.state, State::WaterWalking);
         assert_eq!(r.water_walk.pose(), Some(pose));
-        assert!(!r.native_fly_allowed() && !r.allows_idle_anchor());
+        // A held Up still takes off once AutomaticFly's hold time is
+        // reached, as it does from a ground jump (#3827).
+        assert!(r.native_fly_allowed() && !r.allows_idle_anchor());
     }
     f.position.z = 20.85;
     f.velocity.z = 0.0;
     let landed = r.update(&prefs, &f, &up, now + Duration::from_millis(1000));
     assert_eq!(landed.motion, Motion::motor(13, 5.13, f.height));
     assert_eq!(r.water_walk.pose(), Some(crate::ao::State::Running));
-    assert!(!r.native_fly_allowed());
+    assert!(r.native_fly_allowed());
 }
 
 #[test]
@@ -278,7 +280,7 @@ fn water_walk_intermediate_height_jump_keeps_its_pose_until_the_arc_lands() {
         assert_eq!(step.motion, jump);
         assert_eq!(step.flying, Some(false));
         assert_eq!(runtime.water_walk.pose(), Some(pose));
-        assert!(!runtime.native_fly_allowed() && !runtime.allows_idle_anchor());
+        assert!(runtime.native_fly_allowed() && !runtime.allows_idle_anchor());
     }
     f.position.z = surface;
     f.velocity.z = 0.0;
@@ -1788,7 +1790,7 @@ fn an_automatic_water_exit_drops_the_old_flight_preference_before_platform_arriv
 #[test]
 fn a_water_origin_up_hold_cannot_become_native_flight_after_reaching_land() {
     let now = Instant::now();
-    for state in [State::Surface, State::Submerged, State::Leaving, State::WaterWalking] {
+    for state in [State::Surface, State::Submerged, State::Leaving] {
         let mut r = Runtime {
             state,
             ..Default::default()
@@ -1811,6 +1813,97 @@ fn a_water_origin_up_hold_cannot_become_native_flight_after_reaching_land() {
         r.update(&prefs(), &f, &MoveInput::default(), now + Duration::from_millis(1100));
         assert!(r.native_fly_allowed(), "a fresh ground press keeps ordinary AutomaticFly");
     }
+}
+
+#[test]
+fn a_held_up_while_walking_on_water_jumps_then_takes_off_like_on_land() {
+    // #3827: agent_jump (indra/newview/llviewerinput.cpp) jumps on the press
+    // and flies once the key is held past FLY_TIME. Walking on water keeps
+    // the tap's water jump and no longer latches the hold.
+    let now = Instant::now();
+    let prefs = Preferences {
+        water_walk: true,
+        ..Default::default()
+    };
+    let mut r = Runtime::default();
+    let mut f = frame();
+    f.position.z = 20.85;
+    f.on_ground = false;
+    r.update(&prefs, &f, &MoveInput::default(), now);
+    assert_eq!(r.state, State::WaterWalking);
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let jump = r.update(&prefs, &f, &up, now + Duration::from_millis(10)).motion;
+    assert_eq!(jump.mode, 13);
+    assert!(jump.parameters[2] > 0.0, "the press is a water jump");
+    for ms in [100, 300, 520] {
+        f.position.z = 21.4;
+        f.velocity.z = 1.0;
+        let step = r.update(&prefs, &f, &up, now + Duration::from_millis(ms));
+        assert_eq!(step.motion, jump, "the jump keeps its trajectory while held");
+        assert!(r.native_fly_allowed(), "the hold is not latched at {ms} ms");
+    }
+    // AutomaticFly took off (the app sets the flag before this update).
+    f.flying = true;
+    let flight = r.update(&prefs, &f, &up, now + Duration::from_millis(560));
+    assert_ne!(flight.flying, Some(false), "water walking lets go of a flying avatar");
+    assert_ne!(flight.motion.mode, 13);
+    assert!(!r.water_walk.active());
+    assert_eq!(r.state, State::Flight);
+    let still = r.update(&prefs, &f, &up, now + Duration::from_millis(600));
+    assert_ne!(still.flying, Some(false));
+    assert_eq!(r.state, State::Flight);
+}
+
+#[test]
+fn a_tapped_up_while_walking_on_water_only_jumps() {
+    let now = Instant::now();
+    let prefs = Preferences {
+        water_walk: true,
+        ..Default::default()
+    };
+    let mut r = Runtime::default();
+    let mut f = frame();
+    f.position.z = 20.85;
+    f.on_ground = false;
+    r.update(&prefs, &f, &MoveInput::default(), now);
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let jump = r.update(&prefs, &f, &up, now + Duration::from_millis(10));
+    assert_eq!(jump.motion.mode, 13);
+    assert_eq!(jump.flying, Some(false));
+    f.position.z = 21.6;
+    let released = r.update(&prefs, &f, &MoveInput::default(), now + Duration::from_millis(200));
+    assert_eq!(released.motion, jump.motion, "a tap still plays the whole water jump");
+    assert_eq!(released.flying, Some(false));
+    assert_eq!(r.state, State::WaterWalking);
+}
+
+#[test]
+fn a_held_up_on_land_keeps_automatic_flight_and_a_swimmer_still_latches_it() {
+    let now = Instant::now();
+    let mut f = frame();
+    f.water = None;
+    let up = MoveInput {
+        up: true,
+        ..Default::default()
+    };
+    let mut ground = Runtime::default();
+    for ms in [0, 300, 600] {
+        ground.update(&prefs(), &f, &up, now + Duration::from_millis(ms));
+        assert!(ground.native_fly_allowed());
+        assert_eq!(ground.state, State::Ground);
+    }
+    let mut swimmer = Runtime {
+        state: State::Surface,
+        ..Default::default()
+    };
+    swimmer.update(&prefs(), &frame(), &up, now);
+    assert!(!swimmer.native_fly_allowed(), "a swimmer's Up stays the swim gesture's own");
 }
 
 #[test]
