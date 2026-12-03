@@ -10106,14 +10106,20 @@ impl App {
                 self.settings.save();
             }
         }
+        // in the headset, exactly what the reset view button did before
+        // (ResetOrbit → reset_gamepad_view): each view's own reset, the
+        // avatar view's pan cleared, a flycam levelled and kept flying
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
         let was = self.camera.mouselook();
-        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
+        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
         if was && !self.camera.mouselook() {
             self.set_mouselook_grab(false);
         }
         // and what the reset view button did before (ResetOrbit,
-        // handle_reset_view): the autopilot and the joystick's flycam stop,
-        // the gamepad's and the headset's views reset (`reset_gamepad_view`)
+        // handle_reset_view): the autopilot and the joystick's flycam stop
         self.reset_camera_view();
     }
 
