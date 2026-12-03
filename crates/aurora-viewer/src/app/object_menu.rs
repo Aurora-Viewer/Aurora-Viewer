@@ -590,6 +590,9 @@ impl App {
                 );
                 for (id, name) in &objects {
                     r.queue_object(*id, name.clone(), target, crate::build::recompile::Redo::All);
+                    if let Some((root, root_name)) = self.recompile_linkset(*id) {
+                        r.set_linkset(*id, root, root_name);
+                    }
                 }
                 Some(r)
             }

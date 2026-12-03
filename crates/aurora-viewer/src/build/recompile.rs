@@ -274,6 +274,17 @@ pub struct Object {
     /// the right-click menu or in the object's own menu).
     pub compile: CompileTarget,
     pub listing: Listing,
+    /// The linkset it is a child prim of: the root's id and name. None for
+    /// a root (or a prim alone). The window hangs a linkset's prims under
+    /// one node; each prim keeps its own listing and saves.
+    pub linkset: Option<(Uuid, String)>,
+}
+
+impl Object {
+    /// The id of the linkset node the prim hangs under.
+    pub fn linkset_id(&self) -> Uuid {
+        self.linkset.as_ref().map_or(self.id, |(root, _)| *root)
+    }
 }
 
 /// The scripts of a recompile and the one being worked on.
@@ -354,7 +365,16 @@ impl Recompile {
                 name,
                 compile,
                 listing: Listing::Asked(redo),
+                linkset: None,
             }),
+        }
+    }
+
+    /// The prim `id` is a child of the linkset whose root is `root`, named
+    /// `name`; nothing for the root itself.
+    pub fn set_linkset(&mut self, id: Uuid, root: Uuid, name: String) {
+        if let Some(o) = self.objects.iter_mut().find(|o| o.id == id) {
+            o.linkset = (root != id).then_some((root, name));
         }
     }
 
@@ -1223,6 +1243,23 @@ mod tests {
 
     /// A save let go whose answer never comes (a teleport, the region gone)
     /// is given up after `STEP_TIMEOUT`, so a closed window's queue goes.
+    #[test]
+    fn a_child_prim_knows_its_linkset_and_a_root_does_not() {
+        let (root, child) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut q = Recompile::new(CompileTarget::Mono, Default::default(), Uuid::nil(), String::new());
+        q.queue_object(root, "HUD".into(), CompileTarget::Mono, Redo::All);
+        q.queue_object(child, "Hanger".into(), CompileTarget::Mono, Redo::All);
+        q.set_linkset(root, root, "HUD".into());
+        q.set_linkset(child, root, "HUD".into());
+        assert_eq!(q.objects[0].linkset, None);
+        assert_eq!(q.objects[0].linkset_id(), root);
+        assert_eq!(q.objects[1].linkset, Some((root, "HUD".to_string())));
+        assert_eq!(q.objects[1].linkset_id(), root);
+        // listed again, a prim keeps its linkset
+        q.queue_object(child, "Hanger".into(), CompileTarget::Lsl2, Redo::All);
+        assert_eq!(q.objects[1].linkset_id(), root);
+    }
+
     #[test]
     fn a_save_let_go_without_an_answer_is_given_up() {
         let now = Instant::now();

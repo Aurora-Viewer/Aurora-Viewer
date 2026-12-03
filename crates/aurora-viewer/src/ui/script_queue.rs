@@ -24,7 +24,10 @@
 //! Its rows hang under their objects, a tree that folds: each object says
 //! how far it is, with its own Recompile (its target in a menu beside it)
 //! and a button that takes it out of the list. An object opens by itself
-//! when one of its scripts fails.
+//! when one of its scripts fails. A linkset is one object of the tree,
+//! named for its root: its prims with scripts hang under it, each with
+//! its scripts (the root's own scripts straight under it when no other
+//! prim has any); its prims without scripts are not shown.
 
 use super::widgets;
 use crate::build::recompile::{Listing, Object, Outcome, Recompile, Step, outcome_label};
@@ -319,108 +322,273 @@ fn tree(ui: &mut egui::Ui, p: &Palette, r: &Recompile, lua_scripts: bool, events
             // pitch for both; a little more between the objects
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.spacing_mut().interact_size.y = TREE_ROW;
-            for (n, o) in r.objects.iter().enumerate() {
+            for (n, group) in linksets(&r.objects).iter().enumerate() {
                 if n > 0 {
                     ui.add_space(OBJECT_GAP);
                 }
-                ui.push_id((r.run, o.id), |ui| object(ui, p, r, o, lua_scripts, events));
+                ui.push_id((r.run, group[0].linkset_id()), |ui| match group.as_slice() {
+                    [o] => object(ui, p, r, o, lua_scripts, events),
+                    prims => linkset(ui, p, r, prims, lua_scripts, events),
+                });
             }
         });
 }
 
-/// An object of the tree: its header (name, how far, its buttons), then,
-/// unfolded, its scripts.
-fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
-    let rows: Vec<_> = r.object_rows(o.id).collect();
-    let total = rows.len();
-    let done = rows.iter().filter(|(_, row)| row.outcome.is_some()).count();
-    let compiled = rows
-        .iter()
-        .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Compiled { .. })))
-        .count();
-    let failed = rows
-        .iter()
-        .filter(|(_, row)| matches!(row.outcome, Some(Outcome::Failed { .. } | Outcome::Error(_))))
-        .count();
-    let listing = matches!(o.listing, Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_));
-    let status = match o.listing {
-        Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_) => aurora_i18n::tr!("script-queue-object-listing").to_string(),
-        Listing::Missed => aurora_i18n::tr!("script-queue-object-missed").to_string(),
-        Listing::Listed if total == 0 => aurora_i18n::tr!("script-queue-object-none").to_string(),
-        Listing::Listed => {
-            let mut text = if done < total {
-                aurora_i18n::tr!("script-queue-object-progress", finished = done, total = total).to_string()
-            } else {
-                aurora_i18n::tr!("script-queue-object-compiled", compiled = compiled, total = total).to_string()
-            };
-            if failed > 0 {
-                text.push_str(" · ");
-                text.push_str(&aurora_i18n::tr!("script-queue-object-failed", failed = failed));
-            }
-            text
+/// The objects grouped by linkset, in the order their first prim came.
+fn linksets(objects: &[Object]) -> Vec<Vec<&Object>> {
+    let mut groups: Vec<Vec<&Object>> = Vec::new();
+    for o in objects {
+        match groups.iter_mut().find(|g| g[0].linkset_id() == o.linkset_id()) {
+            Some(g) => g.push(o),
+            None => groups.push(vec![o]),
         }
+    }
+    groups
+}
+
+/// How far some prims are: their rows counted, and the listing that
+/// speaks for them all (one listing under way, else one missed).
+struct Tally {
+    total: usize,
+    done: usize,
+    compiled: usize,
+    failed: usize,
+    listing: Listing,
+    /// The prims with a script to retry.
+    retry: Vec<uuid::Uuid>,
+}
+
+fn tally(r: &Recompile, prims: &[&Object]) -> Tally {
+    let mut t = Tally {
+        total: 0,
+        done: 0,
+        compiled: 0,
+        failed: 0,
+        listing: Listing::Listed,
+        retry: Vec::new(),
     };
-    let badge = object_badge(&o.listing, total, done, compiled, failed);
+    for o in prims {
+        for (_, row) in r.object_rows(o.id) {
+            t.total += 1;
+            t.done += usize::from(row.outcome.is_some());
+            t.compiled += usize::from(matches!(row.outcome, Some(Outcome::Compiled { .. })));
+            t.failed += usize::from(matches!(row.outcome, Some(Outcome::Failed { .. } | Outcome::Error(_))));
+        }
+        if r.object_rows(o.id)
+            .any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable))
+        {
+            t.retry.push(o.id);
+        }
+        match (&t.listing, &o.listing) {
+            (_, Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_)) => {
+                t.listing = Listing::Asked(crate::build::recompile::Redo::All)
+            }
+            (Listing::Listed, Listing::Missed) => t.listing = Listing::Missed,
+            _ => {}
+        }
+    }
+    t
+}
+
+impl Tally {
+    fn listing(&self) -> bool {
+        matches!(self.listing, Listing::Asked(_))
+    }
+
+    /// The badge's words, as its tooltip.
+    fn status(&self) -> String {
+        match self.listing {
+            Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_) => aurora_i18n::tr!("script-queue-object-listing").to_string(),
+            Listing::Missed => aurora_i18n::tr!("script-queue-object-missed").to_string(),
+            Listing::Listed if self.total == 0 => aurora_i18n::tr!("script-queue-object-none").to_string(),
+            Listing::Listed => {
+                let mut text = if self.done < self.total {
+                    aurora_i18n::tr!("script-queue-object-progress", finished = self.done, total = self.total).to_string()
+                } else {
+                    aurora_i18n::tr!("script-queue-object-compiled", compiled = self.compiled, total = self.total).to_string()
+                };
+                if self.failed > 0 {
+                    text.push_str(" · ");
+                    text.push_str(&aurora_i18n::tr!("script-queue-object-failed", failed = self.failed));
+                }
+                text
+            }
+        }
+    }
+
+    fn badge(&self) -> Badge {
+        object_badge(&self.listing, self.total, self.done, self.compiled, self.failed)
+    }
+}
+
+/// An object of the tree with its buttons: the prims they act on, the
+/// target of its last run and its name.
+struct Buttons<'a> {
+    prims: Vec<uuid::Uuid>,
+    compile: CompileTarget,
+    name: &'a str,
+}
+
+/// A node of the tree: its header (name, how far, the object's buttons
+/// when it has them), then, unfolded, `body`. It opens by itself when one
+/// of its scripts fails.
+#[allow(clippy::too_many_arguments)]
+fn node(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    name: String,
+    t: &Tally,
+    buttons: Option<Buttons>,
+    lua_scripts: bool,
+    events: &mut Vec<QueueEvent>,
+    body: impl FnOnce(&mut egui::Ui, &mut Vec<QueueEvent>),
+) {
     let id = ui.make_persistent_id("object");
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
-    // an object opens by itself when one of its scripts fails
     let seen_id = id.with("failed");
     let seen = ui.data(|d| d.get_temp::<usize>(seen_id)).unwrap_or(0);
-    if failed > seen {
+    if t.failed > seen {
         state.set_open(true);
     }
-    ui.data_mut(|d| d.insert_temp(seen_id, failed));
-    let name = if o.compile == r.target {
-        o.name.clone()
-    } else {
-        format!("{} · {}", o.name, short_target(o.compile))
-    };
+    ui.data_mut(|d| d.insert_temp(seen_id, t.failed));
     let header = state.show_header(ui, |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let remove = aurora_i18n::tr!("script-queue-object-remove", object = o.name.clone());
-            if widgets::icon_button(ui, p, "x", &remove, true) {
-                events.push(QueueEvent::RemoveObject(o.id));
+            if let Some(b) = &buttons {
+                object_buttons(ui, p, id, b, t, lua_scripts, events);
             }
-            let retry = rows.iter().any(|(_, row)| row.outcome.as_ref().is_some_and(Outcome::retryable));
-            let open_id = id.with("menu");
-            let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
-            let (face, arrow) = widgets::split_action_button(ui, p, "object_recompile", "refresh", "", !listing, open, 22.0);
-            let tip = if retry {
-                aurora_i18n::tr!(
-                    "script-queue-object-recompile-failed",
-                    object = o.name.clone(),
-                    target = short_target(o.compile)
-                )
-            } else {
-                aurora_i18n::tr!(
-                    "script-queue-object-recompile",
-                    object = o.name.clone(),
-                    target = short_target(o.compile)
-                )
-            };
-            if face.on_hover_text(tip).clicked() {
-                events.push(QueueEvent::RecompileObject(o.id, None));
-            }
-            let arrow = arrow.on_hover_text(aurora_i18n::tr!("script-queue-object-target-hint", object = o.name.clone()));
-            let mut picked = None;
-            let still_open = target_menu(&arrow, p, o.compile, lua_scripts, |t| picked = Some(t));
-            if let Some(t) = picked
-                && !listing
-            {
-                events.push(QueueEvent::RecompileObject(o.id, Some(t)));
-            }
-            ui.data_mut(|d| d.insert_temp(open_id, still_open && picked.is_none()));
-            draw_badge(ui, p, &badge).on_hover_text(status);
-            name_rest(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(name).size(12.5).strong().color(p.ink)).truncate())
-            });
+            draw_badge(ui, p, &t.badge()).on_hover_text(t.status());
+            let text = RichText::new(name).size(12.5).color(p.ink);
+            let text = if buttons.is_some() { text.strong() } else { text };
+            name_rest(ui, |ui| ui.add(egui::Label::new(text).truncate()));
         });
     });
-    header.body(|ui| {
-        for (i, row) in rows {
-            ui.push_id(row.id, |ui| script_row(ui, p, r, i, row, events));
-        }
-    });
+    header.body(|ui| body(ui, events));
+}
+
+/// An object's ✕ and its split Recompile button, right to left.
+fn object_buttons(ui: &mut egui::Ui, p: &Palette, id: egui::Id, b: &Buttons, t: &Tally, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
+    let remove = aurora_i18n::tr!("script-queue-object-remove", object = b.name.to_string());
+    if widgets::icon_button(ui, p, "x", &remove, true) {
+        events.extend(b.prims.iter().map(|&o| QueueEvent::RemoveObject(o)));
+    }
+    let listing = t.listing();
+    let open_id = id.with("menu");
+    let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let (face, arrow) = widgets::split_action_button(ui, p, "object_recompile", "refresh", "", !listing, open, 22.0);
+    let tip = if t.retry.is_empty() {
+        aurora_i18n::tr!(
+            "script-queue-object-recompile",
+            object = b.name.to_string(),
+            target = short_target(b.compile)
+        )
+    } else {
+        aurora_i18n::tr!(
+            "script-queue-object-recompile-failed",
+            object = b.name.to_string(),
+            target = short_target(b.compile)
+        )
+    };
+    if face.on_hover_text(tip).clicked() {
+        // its failures when it has some, else all of it
+        let prims = if t.retry.is_empty() { &b.prims } else { &t.retry };
+        events.extend(prims.iter().map(|&o| QueueEvent::RecompileObject(o, None)));
+    }
+    let arrow = arrow.on_hover_text(aurora_i18n::tr!("script-queue-object-target-hint", object = b.name.to_string()));
+    let mut picked = None;
+    let still_open = target_menu(&arrow, p, b.compile, lua_scripts, |t| picked = Some(t));
+    if let Some(target) = picked
+        && !listing
+    {
+        events.extend(b.prims.iter().map(|&o| QueueEvent::RecompileObject(o, Some(target))));
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, still_open && picked.is_none()));
+}
+
+/// The name of an object, with the target of its last run when it is not
+/// the window's ("Lamp · Legacy").
+fn titled(r: &Recompile, name: &str, compile: CompileTarget) -> String {
+    if compile == r.target {
+        name.to_string()
+    } else {
+        format!("{name} · {}", short_target(compile))
+    }
+}
+
+/// The scripts of a prim, each a row.
+fn scripts(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, events: &mut Vec<QueueEvent>) {
+    for (i, row) in r.object_rows(o.id) {
+        ui.push_id(row.id, |ui| script_row(ui, p, r, i, row, events));
+    }
+}
+
+/// An object alone (a prim of its own, or the one prim of a linkset in
+/// the window): its header, then its scripts.
+fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts: bool, events: &mut Vec<QueueEvent>) {
+    let t = tally(r, &[o]);
+    let buttons = Buttons {
+        prims: vec![o.id],
+        compile: o.compile,
+        name: &o.name,
+    };
+    node(
+        ui,
+        p,
+        titled(r, &o.name, o.compile),
+        &t,
+        Some(buttons),
+        lua_scripts,
+        events,
+        |ui, events| scripts(ui, p, r, o, events),
+    );
+}
+
+/// A linkset of several prims in the window: one object named for its
+/// root, its buttons acting on every prim; under it its prims that have
+/// scripts, each a node of its own, or the root's scripts straight under
+/// it when no other prim has any.
+fn linkset(ui: &mut egui::Ui, p: &Palette, r: &Recompile, prims: &[&Object], lua_scripts: bool, events: &mut Vec<QueueEvent>) {
+    let root = prims[0].linkset_id();
+    let name = prims
+        .iter()
+        .find_map(|o| o.linkset.as_ref().map(|(_, n)| n.clone()))
+        .or_else(|| prims.iter().find(|o| o.id == root).map(|o| o.name.clone()))
+        .unwrap_or_default();
+    let t = tally(r, prims);
+    // the target of the root's last run, else of the first prim's
+    let compile = prims.iter().find(|o| o.id == root).unwrap_or(&prims[0]).compile;
+    let buttons = Buttons {
+        prims: prims.iter().map(|o| o.id).collect(),
+        compile,
+        name: &name,
+    };
+    // a prim listed without scripts is left out
+    let shown: Vec<&Object> = prims
+        .iter()
+        .copied()
+        .filter(|o| !matches!(o.listing, Listing::Listed) || r.object_rows(o.id).next().is_some())
+        .collect();
+    node(
+        ui,
+        p,
+        titled(r, &name, compile),
+        &t,
+        Some(buttons),
+        lua_scripts,
+        events,
+        |ui, events| match shown.as_slice() {
+            [o] if o.id == root => scripts(ui, p, r, o, events),
+            shown => {
+                for o in shown {
+                    ui.push_id(o.id, |ui| {
+                        let t = tally(r, &[o]);
+                        node(ui, p, titled(r, &o.name, o.compile), &t, None, lua_scripts, events, |ui, events| {
+                            scripts(ui, p, r, o, events)
+                        });
+                    });
+                }
+            }
+        },
+    );
 }
 
 /// A script of an object: its name (a click opens it), its result with
@@ -741,6 +909,102 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// Linksets: prims (id, name, scripts, whether the first fails) under
+    /// the root `prims[0]`, named `root`.
+    fn linkset_recompile(prims: &[(u128, &str, u128, bool)]) -> (ScriptQueue, Recompile) {
+        use crate::build::recompile::{Candidate, Redo};
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+        let mut r = Recompile::new(CompileTarget::Mono, Default::default(), Uuid::from_u128(7), "Pip".into());
+        let root = Uuid::from_u128(prims[0].0);
+        for &(n, name, scripts, _) in prims {
+            let id = Uuid::from_u128(n);
+            r.queue_object(id, name.into(), CompileTarget::Mono, Redo::All);
+            r.set_linkset(id, root, prims[0].1.into());
+            let list = (0..scripts)
+                .map(|s| Candidate {
+                    target: ScriptTarget {
+                        object: id,
+                        item: Uuid::from_u128(n * 100 + s),
+                    },
+                    object: name.into(),
+                    name: format!("{name} {s}.lsl"),
+                    flags: 0,
+                    can_edit: true,
+                    experiences: false,
+                })
+                .collect();
+            r.listed(id, list);
+        }
+        r.poll(std::time::Instant::now(), |_| None);
+        for &(n, _, scripts, fails) in prims {
+            if fails && scripts > 0 {
+                let row = r
+                    .rows
+                    .iter_mut()
+                    .find(|row| row.target.object == Uuid::from_u128(n))
+                    .expect("its first row");
+                row.outcome = Some(Outcome::Failed {
+                    errors: vec![format!("(1, 1) : ERROR : in prim {n}")],
+                    warnings: vec![],
+                });
+            }
+        }
+        (ScriptQueue::new(QueueKind::Compile(CompileTarget::Mono), Vec::new()), r)
+    }
+
+    /// A linkset is one object named for its root: its prims with scripts
+    /// hang under it (a failing one opened), those without are left out.
+    #[test]
+    fn a_linkset_hangs_its_prims_with_scripts_under_its_root() {
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            "script_queue",
+            &[Vec2::new(540.0, 600.0)],
+            &[(1.0, 1.0)],
+            || linkset_recompile(&[(10, "HUD", 1, false), (11, "Hanger", 0, false), (12, "Browser", 2, true)]),
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+            |_, _, case, _, texts| {
+                let drawn = |text: &str| texts.iter().filter(|t| t.source == text).count();
+                assert_eq!(drawn("HUD"), 2, "{case}: the linkset, then its root prim");
+                assert_eq!(drawn("Browser"), 1, "{case}: a child prim with scripts");
+                assert_eq!(drawn("Hanger"), 0, "{case}: a prim without scripts is left out");
+                assert_eq!(drawn("(1, 1) : ERROR : in prim 12"), 1, "{case}: the failing prim opened");
+                assert_eq!(drawn("Browser 1.lsl"), 1, "{case}: its scripts under it");
+            },
+        );
+        // only the root has scripts: they hang straight under the linkset
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            "script_queue",
+            &[Vec2::new(540.0, 460.0)],
+            &[(1.0, 1.0)],
+            || linkset_recompile(&[(20, "Box", 2, true), (21, "Lid", 0, false)]),
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+            |_, _, case, _, texts| {
+                let drawn = |text: &str| texts.iter().filter(|t| t.source == text).count();
+                assert_eq!(drawn("Box"), 1, "{case}: the root is not repeated");
+                assert_eq!(drawn("Lid"), 0, "{case}: nor a prim without scripts");
+                assert_eq!(drawn("Box 1.lsl"), 1, "{case}: the root's scripts under the linkset");
+            },
+        );
+    }
+
+    /// The linkset's buttons act on each of its prims: Recompile on the
+    /// failing ones (all when none fails), ✕ on all of them.
+    #[test]
+    fn a_linkset_tally_counts_every_prim_and_retries_the_failing_ones() {
+        let (_, r) = linkset_recompile(&[(10, "HUD", 1, false), (11, "Hanger", 0, false), (12, "Browser", 2, true)]);
+        let groups = linksets(&r.objects);
+        assert_eq!(groups.len(), 1, "one linkset");
+        let t = tally(&r, &groups[0]);
+        assert_eq!((t.total, t.done, t.failed), (3, 1, 1));
+        assert_eq!(t.retry, vec![uuid::Uuid::from_u128(12)]);
+        assert_eq!(t.badge(), Badge::Failed(1));
     }
 
     /// An object's first script sits as far under its header as the next

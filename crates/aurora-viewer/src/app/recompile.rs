@@ -318,12 +318,33 @@ impl App {
     /// contents, then is recompiled for `compile` (all of it, or its
     /// failures).
     pub(super) fn recompile_queue(&mut self, slot: usize, id: Uuid, name: String, compile: aurora_net::scripts::CompileTarget, redo: Redo) {
+        let linkset = self.recompile_linkset(id);
         let Some(w) = self.object_menu.queues.iter_mut().find(|w| w.slot == slot) else {
             return;
         };
         let Some(r) = w.recompile.as_mut() else { return };
         r.queue_object(id, name.clone(), compile, redo);
+        if let Some((root, root_name)) = linkset {
+            r.set_linkset(id, root, root_name);
+        }
         w.queue.add(id, name);
+    }
+
+    /// The root of the prim's linkset (an attachment's stops at the
+    /// avatar) and its name, for the window's tree.
+    pub(super) fn recompile_linkset(&self, id: Uuid) -> Option<(Uuid, String)> {
+        let w = &self.world;
+        let idx = w.objects.index_of_uuid(&id)?;
+        let root = w.objects.get(crate::build::root_of(w, idx))?.full_id;
+        let name = self
+            .build
+            .props
+            .get(&root)
+            .or_else(|| self.interactions.props.get(&root))
+            .map(|p| p.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| aurora_i18n::tr!("common-object").to_string());
+        Some((root, name))
     }
 
     /// The objects of the window with failures, and their targets.
