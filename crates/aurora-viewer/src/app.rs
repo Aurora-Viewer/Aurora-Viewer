@@ -241,6 +241,7 @@ mod cursor_hold;
 mod derender;
 mod describe;
 mod dev_toolbox;
+mod file_drop;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
@@ -22600,6 +22601,7 @@ impl App {
                 self.poll_inventory_animation_stats();
                 self.poll_preview_animations();
                 self.show_imports(&ctx, &p);
+                self.show_file_drop(&ctx, &p);
                 self.show_blender_live(&ctx, &p);
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
@@ -27782,6 +27784,11 @@ impl ApplicationHandler for App {
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
+            return;
+        }
+        // files dragged from the system, over any window of the viewer
+        // (app/file_drop.rs)
+        if self.file_drop_event(&event) {
             return;
         }
         // an item in hand between two windows: the press of the click that

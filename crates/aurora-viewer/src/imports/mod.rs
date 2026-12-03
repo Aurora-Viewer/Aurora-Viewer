@@ -678,6 +678,8 @@ pub struct Imports {
     pub local_rez: Option<local::Rez>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// Files dragged onto a window from the system (`files::Dropped`).
+    dropped: files::Dropped,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -741,6 +743,7 @@ impl Default for Imports {
             local_rez: None,
             persistence: Default::default(),
             local_status: Default::default(),
+            dropped: Default::default(),
         }
     }
 }
