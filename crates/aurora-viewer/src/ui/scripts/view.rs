@@ -684,9 +684,17 @@ pub(super) fn body(
         let total = ui.available_width();
         let pane = docs_width(total, settings);
         let left = (total - gap_x - pane).max(DOCS_SOURCE_MIN);
-        let height = ui.available_height();
+        // the footer is drawn under the row: a row as tall as the room leaves
+        // it no room, and the window grows by the footer every frame, as it
+        // grew by the row's own air before the spacing above. The closed path
+        // keeps the footer's room out of its column the same way.
+        let height = (ui.available_height() - footer - gap).max(60.0);
         let row = ui
             .horizontal_top(|ui| {
+                // the row's own air is the gap above: ambient spacing would
+                // count twice (once in `left` and `pane`, once between them)
+                // and grow the window with its content, frame after frame
+                ui.spacing_mut().item_spacing.x = 0.0;
                 ui.allocate_ui_with_layout(Vec2::new(left, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     column_ui(ui, settings);
                 });
@@ -908,6 +916,9 @@ pub(super) fn split_body(
     let mut focus = None;
     let row = ui
         .horizontal_top(|ui| {
+            // as in the single script's row below: the air between the panes
+            // is the explicit gap, never ambient spacing on top of it
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.allocate_ui_with_layout(Vec2::new(total, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 let (left_w, right_w) = split_widths(total, *ratio);
                 ui.horizontal_top(|ui| {

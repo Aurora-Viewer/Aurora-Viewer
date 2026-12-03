@@ -3835,6 +3835,46 @@ fn the_documentation_pane_reads_a_name_beside_the_source() {
     );
 }
 
+/// An open documentation pane must not grow its window frame after frame:
+/// the pane takes its room from the source, and the row above the footer
+/// keeps the footer's room out of it, so the window settles instead of
+/// pushing the pane off the screen.
+#[test]
+fn the_documentation_pane_keeps_its_window_settled() {
+    let ctx = egui::Context::default();
+    let mut editors = Editors::default();
+    let target = ScriptTarget {
+        object: Uuid::nil(),
+        item: Uuid::from_u128(20),
+    };
+    let source = "default\n{\n    state_entry()\n    {\n        llSay(0, \"hi\");\n    }\n}\n";
+    let load = editors.open(target, "Doc".into(), true, true, 0).unwrap();
+    editors.loaded(load, target, Ok(source.into()));
+    settle(&ctx, &mut editors);
+    let key = Editors::window_key(&editors.documents[0]);
+    editors.docs_open.insert(key, true);
+    editors.docs.entry(key).or_default().visit("llSay", Lang::Lsl);
+    let mut settings = settings::ScriptSettings {
+        help_follows_cursor: false,
+        ..Default::default()
+    };
+    let id = Editors::window_of(&editors.documents[0]);
+    let mut sizes = Vec::new();
+    for _ in 0..6 {
+        // `frame_settings` clears the output's textures itself, so dropping
+        // the frame here is what the other headless tests do
+        let _ = frame_settings(&ctx, &mut editors, &mut settings, vec![]);
+        sizes.push(crate::ui::widgets::floater_size(&ctx, &id).expect("the script window is drawn"));
+    }
+    for size in &sizes {
+        assert!(size.x <= 1600.0 && size.y <= 1000.0, "the window fits its screen: {size:?}");
+        assert!(
+            (size.x - sizes[0].x).abs() < 0.5 && (size.y - sizes[0].y).abs() < 0.5,
+            "the window settles instead of growing: {sizes:?}"
+        );
+    }
+}
+
 /// F2 and Shift+F2 walk the reader's bookmarks, wrapping at either end.
 #[test]
 fn the_bookmarks_walk_in_both_directions() {
