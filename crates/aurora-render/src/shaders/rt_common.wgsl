@@ -35,6 +35,7 @@ const FLAG_ALPHA_BLEND: u32 = 4u;
 const FLAG_PBR: u32 = 8u;
 const FLAG_PLANAR: u32 = 32u;
 const FLAG_TERRAIN: u32 = 64u;
+const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
@@ -47,6 +48,10 @@ const RECORD_UV_ST: u32 = 6u;
 const RECORD_PARAMS: u32 = 7u;
 const RECORD_TEX: u32 = 8u;
 const RECORD_FLAGS: u32 = 9u;
+// (`spec_uv`, `legacy` and `spec_color`)
+const RECORD_SPEC_UV: u32 = 11u;
+const RECORD_LEGACY: u32 = 12u;
+const RECORD_SPEC_COLOR: u32 = 13u;
 const RECORD_ANIM: u32 = 14u;
 const RECORD_ANIM_XF: u32 = 15u;
 // u32 words of an arena vertex and of a skin vertex (types.rs)
@@ -316,6 +321,45 @@ fn pbr_uv(uv: vec2<f32>, so: vec4<f32>, rot: f32) -> vec2<f32> {
     let sn = sin(rot);
     let v = vec2<f32>(uv.x, 1.0 - uv.y) * so.xy;
     return vec2<f32>(c * v.x + sn * v.y, -sn * v.x + c * v.y) + so.zw;
+}
+
+// A PBR face's packed map at `uv`, as object.wgsl `eval_material_base`
+// reads it: x its red (the occlusion), y and z its green and blue times the
+// material's factors (the roughness and the metal). A material that keeps
+// its roughness and its metal in the map has factors of 1: by them alone it
+// is a rough metal whatever the map says. A face without the map reads the
+// white texture. The terrain's record keeps its layers where a face keeps
+// its maps: its factors alone.
+fn pbr_packed(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
+    let factors = record_vecf(record, RECORD_PARAMS);
+    var map = vec3<f32>(1.0);
+    if ((record_vec(record, RECORD_FLAGS).x & FLAG_TERRAIN) == 0u) {
+        let at = pbr_uv(uv, record_vecf(record, RECORD_SPEC_UV), record_vecf(record, RECORD_LEGACY).y);
+        map = sample_tex_level(record_vec(record, RECORD_TEX).z, at, lod).rgb;
+    }
+    return vec3<f32>(map.r, clamp(factors.z * map.g, 0.03, 1.0), clamp(factors.y * map.b, 0.0, 1.0));
+}
+
+// What a legacy material mirrors, by its factors without its maps
+// (object.wgsl `legacy_light`'s glossy environment and its environment,
+// applyGlossEnv and applyLegacyEnv): xyz the share of what it mirrors that
+// it sends back, w what its environment leaves of its own lit colour `lit`,
+// which it dims as it covers it. `grazing`: 1 less the cosine between its
+// normal and where it is seen from. A face with neither mirrors nothing, as
+// it is drawn.
+fn legacy_mirror(record: u32, grazing: f32, lit: vec3<f32>) -> vec4<f32> {
+    let legacy = record_vecf(record, RECORD_LEGACY);
+    let env = clamp(legacy.w, 0.0, 1.0);
+    var mirror = vec3<f32>(0.0);
+    if (legacy.z > 0.0) {
+        let f = clamp(grazing, 0.3, 1.0);
+        mirror = record_vecf(record, RECORD_SPEC_COLOR).rgb * (0.25 * f * f * legacy.z) * (vec3<f32>(1.0) - lit);
+    }
+    if (env > 0.0) {
+        let f = min(grazing * grazing + env, 1.0);
+        mirror = mirror * (1.0 - env) + vec3<f32>(env * env * f * 0.5);
+    }
+    return vec4<f32>(mirror, 1.0 - env);
 }
 
 // The diffuse map's coordinates (object.wgsl `diffuse_uv`: the texture

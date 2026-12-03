@@ -16,9 +16,11 @@
 // showed each one as a block of its own light (#993, as GTAO's). The rays
 // start off the triangle's. A hit the view sees takes last frame's lit colour from the
 // scene copy (so the local lights and the light already bounced come back
-// too); one it does not see is shaded here (gi_hit.wgsl `gi_hit_radiance`:
-// the sun, the sky, or the traced probes' light where they cover the hit
-// (gi.rs; the light bounced more than once), and the point lights, a ray to the sun and one to a
+// too); one it does not see is shaded here (gi_hit.wgsl `gi_hit_radiance`,
+// by the sky's lighting model as the view's pixels are: the sun, the sky's
+// ambient by what the traced probes see of the sky, the probes' bounced
+// light at the indirect light's strength (gi.rs; the light bounced more
+// than once), what a mirroring face mirrors, and the point lights, a ray to the sun and one to a
 // lamp drawn among them where the view traces their shadows; measured in a
 // room its lamps light, such hits gave half the light of the same seen on
 // screen before the lamps were counted, and 85 % with them, the rest being
@@ -795,7 +797,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 let shadows = diag() != DIAG_NO_HIT_SHADOWS;
                 let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
                 let reach = select(0.0, params.mode.x, shadows);
-                one = gi_hit_radiance(params.lit, s, hit, dir * t, 2.0 + log2(1.0 + t), 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+                one = gi_hit_radiance(params.lit, s, hit, dir * t, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
             }
             facing = s.normal;
         }
