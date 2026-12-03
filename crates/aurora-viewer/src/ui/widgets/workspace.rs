@@ -426,11 +426,20 @@ pub fn form_row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce
 }
 
 pub fn section_header(ui: &mut egui::Ui, p: &Palette, icon: &str, title: &str) {
+    section_header_row(ui, p, icon, title, |_| ());
+    ui.add_space(4.0);
+}
+
+/// The row of a section header with the section's own controls against its
+/// right edge, laid from the right: the first one added is the last one read.
+/// Without the space `section_header` leaves under it.
+pub fn section_header_row<R>(ui: &mut egui::Ui, p: &Palette, icon: &str, title: &str, trailing: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         glyph(ui, icon, p.violet_light, 17.0);
         ui.label(RichText::new(title).font(super::control_font(ui, 13.0)).strong().color(p.ink));
-    });
-    ui.add_space(4.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), trailing).inner
+    })
+    .inner
 }
 
 /// What [`collapsing`] returns: its header row, and the value of the body
