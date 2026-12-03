@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   llcharacter/llmultigesture.cpp, llcharacter/llmultigesture.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Active gestures and nonblocking playback, port of LLGestureMgr
 //! (Firestorm indra/newview/llgesturemgr.cpp, originally LGPL 2.1).
 
@@ -144,6 +157,18 @@ impl Manager {
             })
             .collect();
         self.choose(&matching)
+    }
+
+    /// The keys the active gestures play from, none while gestures are off:
+    /// the item, its key and mask, and its trigger. For the toolbar's
+    /// shortcut window, which names the gesture a shortcut takes a key from.
+    pub fn keys(&self) -> impl Iterator<Item = (Uuid, u8, u32, &str)> {
+        self.active
+            .iter()
+            .filter(|_| self.enabled)
+            .filter_map(|id| Some((*id, &self.entries.get(id)?.definition)))
+            .filter(|(_, definition)| definition.key != KEY_NONE)
+            .map(|(id, definition)| (id, definition.key, definition.mask, definition.trigger.as_str()))
     }
 
     /// LLViewerInput::handleKey: a key held down repeats, and its repeats

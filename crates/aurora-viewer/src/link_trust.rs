@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llurlentry.cpp, newview/llviewermenu.cpp, newview/llweb.cpp,
+//   newview/llweb.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! How far a web link of a chat or profile text can be trusted: a green
 //! check for well-known sites, a red cross for links that hide or fake their
 //! destination, an amber triangle for the rest. Judged locally on the URL

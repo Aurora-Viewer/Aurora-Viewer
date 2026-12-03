@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llglsandbox.cpp, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/lltoolselectrect.cpp, newview/lltoolselectrect.h,
+//   llmath/llvolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selection regressions for LLToolSelect::handleObjectSelection.
 
 use super::*;
@@ -125,9 +140,10 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
     tool.cam = geom::Cam::new(eye, position, projection * view, 1.0, 800.0, 800.0, 1.0);
     world.agent.position = eye;
     settings.snap = false;
+    settings.show_detailed_selection = true;
     tool.click_select(&mut world, &settings, Some(idx), false);
-    let before = tool.outlined(&world, &settings);
-    assert!(before.iter().any(|p| p.0 == idx));
+    let before = tool.prepare_highlights(&world, &settings, false).wire;
+    assert!(before.contains_key(&idx));
     let handle = position + Vec3::Z * tool.cam.meters_for_pixels(position, 50.0) * 0.9;
     let cursor = tool.cam.project_px(handle).unwrap();
     assert!(tool.mouse_down(&mut world, &mut settings, None, None, None, cursor, Mods::default()));
@@ -140,9 +156,64 @@ fn transparent_selection_keeps_its_outline_during_a_real_move_drag() {
         Mods::default(),
     );
     assert!(tool.manip.dragging(), "The regression must exercise an active manipulation");
-    assert_eq!(tool.outlined(&world, &settings), before);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire, before);
     settings.show_highlight = false;
-    assert!(tool.outlined(&world, &settings).is_empty());
+    assert!(tool.prepare_highlights(&world, &settings, false).wire.is_empty());
+}
+
+#[test]
+fn selected_mesh_or_contour_follows_the_preference_for_every_prim() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let root = object(&world, 99610);
+    let child = object(&world, 99611);
+    let other = object(&world, 99614);
+    tool.click_select(&mut world, &settings, Some(child), false);
+    tool.click_select(&mut world, &settings, Some(other), true);
+    let all = HashMap::from([(root, true), (child, false), (other, true)]);
+    for occlude in [false, true] {
+        settings.occlude_selection = occlude;
+        settings.show_detailed_selection = true;
+        let detailed = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(detailed.through_walls, !occlude);
+        assert_eq!(detailed.wire, all);
+        assert!(detailed.contours.is_empty());
+        settings.show_detailed_selection = false;
+        let light = tool.prepare_highlights(&world, &settings, false);
+        assert_eq!(light.through_walls, !occlude);
+        assert_eq!(light.contours, all);
+        assert!(light.wire.is_empty());
+    }
+    tool.wireframe_supported = false;
+    settings.show_detailed_selection = true;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
+    tool.wireframe_supported = true;
+    settings.show_detailed_selection = false;
+    tool.set_edit_linked(&mut world, &mut settings, true);
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).contours, all);
+    tool.click_select(&mut world, &settings, Some(child), false);
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
+    assert!(tool.prepare_highlights(&world, &settings, true).contours.is_empty());
+    let key = world.objects.get(root).unwrap().key;
+    world.land.highlight.insert((key.region, key.local_id));
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours,
+        HashMap::from([(child, false)])
+    );
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true)])
+    );
+    settings.show_highlight = false;
+    settings.occlude_selection = false;
+    assert!(!tool.prepare_highlights(&world, &settings, false).through_walls);
+    assert!(tool.prepare_highlights(&world, &settings, false).contours.is_empty());
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).wire,
+        HashMap::from([(root, true), (child, false)])
+    );
 }
 
 #[test]
@@ -591,8 +662,11 @@ fn face_highlights_replace_whole_object_outlines_only_in_face_mode() {
     tool.face_click(&mut world, Some(idx), Some(1), false);
     tool.face_click(&mut world, Some(idx), Some(3), true);
     assert_eq!(tool.face_selection(&world, &settings)[&idx], (1 << 1) | (1 << 3));
-    assert!(tool.wire_selection(&world, &settings).is_empty());
-    assert!(tool.silhouette_selection(&world, &settings).is_empty());
+    for detailed in [false, true] {
+        settings.show_detailed_selection = detailed;
+        let highlights = tool.prepare_highlights(&world, &settings, false);
+        assert!(highlights.wire.is_empty() && highlights.contours.is_empty());
+    }
     settings.show_highlight = false;
     assert!(tool.face_selection(&world, &settings).is_empty());
     // the face-select pattern is not gated by Show highlight
@@ -757,6 +831,50 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     arrive_created(&mut world, 99954, full);
     tool.pick_up_created(&mut world, &settings);
     assert_eq!(sent_defaults(&tool), (0, 0));
+}
+
+#[test]
+fn a_created_prim_takes_the_object_next_owner_rights_only_while_the_region_lacks_them() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    use aurora_net::build::BuildCmd;
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, settings) = fixture();
+    let next_owner = |tool: &BuildTool| {
+        tool.out
+            .iter()
+            .filter_map(|c| match c {
+                NetCommand::Build(BuildCmd::SetNewObjectNextOwner {
+                    modify, copy, transfer, ..
+                }) => Some((*modify, *copy, *transfer)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The region has them (posted this session, Second Life): nothing sent.
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99960, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert!(next_owner(&tool).is_empty());
+    // Not posted yet, or OpenSim: the Legacy defaults, no copy keeps transfer.
+    tool.out.clear();
+    tool.default_object_perms = Some(crate::creation_permissions::Defaults::default().objects);
+    tool.expect_created(&world);
+    tool.expect_new_defaults(None);
+    arrive_created(&mut world, 99961, full);
+    tool.pick_up_created(&mut world, &settings);
+    assert_eq!(next_owner(&tool), [(false, false, true)]);
+    // It goes before the flags, as applyDefaultBuildPreferences sends them.
+    let order: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|c| match c {
+            NetCommand::Build(BuildCmd::SetNewObjectNextOwner { .. }) => Some(0),
+            NetCommand::Build(BuildCmd::SetFlags { .. }) => Some(1),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, [0, 1]);
 }
 
 #[test]
@@ -1232,19 +1350,26 @@ fn group_owned_objects_leave_only_the_rectangle_and_the_menu_round_trips() {
     // Build › Options reads and writes the same switches
     let mut options = MenuOptions::of(&settings);
     assert!(!options.group_owned && options.highlight && !options.probe_volumes);
+    assert!(!options.hidden_selection && settings.occlude_selection);
+    options.hidden_selection = true;
     options.locked_only = true;
     options.light_radius = true;
     options.probe_volumes = true;
     options.apply(&mut settings);
     assert!(settings.select_locked_only && settings.show_light_radius && settings.show_probe_volumes);
+    assert!(!settings.occlude_selection);
     assert_eq!(MenuOptions::of(&settings), options);
     // saved, except the probe volumes (Persist=0)
     let restored: BuildSettings = serde_json::from_value(serde_json::to_value(&settings).unwrap()).unwrap();
     assert!(restored.select_locked_only && restored.show_light_radius && !restored.select_group_owned);
+    assert!(!restored.occlude_selection && MenuOptions::of(&restored).hidden_selection);
+    options.hidden_selection = false;
+    options.apply(&mut settings);
+    assert!(settings.occlude_selection);
     assert!(!restored.show_probe_volumes);
     let old: BuildSettings = serde_json::from_str("{}").unwrap();
     assert!(!old.select_locked_only && !old.select_copyable_only && old.select_group_owned);
-    assert!(!old.show_hidden_selection && !old.show_light_radius);
+    assert!(old.occlude_selection && !old.show_light_radius);
 }
 
 #[test]
@@ -1280,11 +1405,13 @@ fn selection_filters_persist_and_use_the_current_settings_defaults() {
         existing
     );
     assert_eq!(
-        Layout::default().in_panel(Panel::Settings)[..5],
+        Layout::default().in_panel(Panel::Settings)[..7],
         [
             Item::OwnedOnly,
             Item::MovableOnly,
             Item::Surrounding,
+            Item::ShowDetailedSelection,
+            Item::OccludeSelection,
             Item::LandGroup,
             Item::FollowEdit
         ]
@@ -2288,24 +2415,27 @@ fn animated_mesh_checkbox_takes_a_whole_linkset_like_the_legacy_panel() {
     // A whole two-prim linkset: one root, its two prims.
     tool.click_select(&mut world, &settings, Some(child), false);
     assert_eq!(tool.sel_prims(&world).len(), 2);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, true)));
     // A lone mesh prim.
     tool.click_select(&mut world, &settings, Some(lone), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((lone, 0, true)));
     // Two linksets.
     tool.click_select(&mut world, &settings, Some(root), true);
-    assert!(!tool.animated_mesh_editable(&world));
-    // Edit linked: the root prim alone, then the child prim alone.
+    assert_eq!(tool.animated_mesh_root(&world), None);
+    // A plain prim root is eligible and owns the flags in either selection.
+    let root_object = world.objects.get_mut(root).unwrap();
+    root_object.volume.sculpt = None;
+    root_object.extra.extended_mesh_flags = Some(1);
     settings.edit_linked = true;
     tool.click_select(&mut world, &settings, Some(root), false);
-    assert!(tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 1, true)));
 
     // No modify right on the linkset.
-    let (mut world, mut tool, settings, [_, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
+    let (mut world, mut tool, settings, [root, child, _]) = mesh_linkset_fixture(OBJECT_MOVE);
     tool.click_select(&mut world, &settings, Some(child), false);
-    assert!(!tool.animated_mesh_editable(&world));
+    assert_eq!(tool.animated_mesh_root(&world), Some((root, 0, false)));
 }
 
 #[test]
@@ -2406,6 +2536,60 @@ fn rlva_rectangles_follow_fartouch_and_select_nothing_under_interact() {
 }
 
 #[test]
+fn large_selections_keep_face_counts_and_follow_mesh_arrival_and_shape_changes() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let prim = cycle_update(99614);
+    let mesh = uuid::Uuid::from_u128(52);
+    let objects = (0..1030)
+        .map(|n| {
+            let mut object = prim.clone();
+            object.local_id = 980_000 + n;
+            object.full_id = uuid::Uuid::from_u128(u128::from(object.local_id));
+            object.parent_id = 0;
+            if n == 0 {
+                object.volume.sculpt = Some(aurora_prim::params::SculptParams {
+                    texture: mesh,
+                    sculpt_type: aurora_prim::params::LL_SCULPT_TYPE_MESH,
+                });
+            }
+            object
+        })
+        .collect();
+    world.apply(NetEvent::ObjectUpdates { handle, objects });
+    tool.selection = (980_000..981_030).map(|local_id| ObjKey { region: handle, local_id }).collect();
+    settings.show_detailed_selection = true;
+    assert_eq!(tool.prepare_highlights(&world, &settings, false).wire.len(), tool.selection.len());
+    settings.show_detailed_selection = false;
+    assert_eq!(
+        tool.prepare_highlights(&world, &settings, false).contours.len(),
+        tool.selection.len()
+    );
+    let first = world.objects.index_of(&tool.selection[0]).unwrap();
+    let second = world.objects.index_of(&tool.selection[1]).unwrap();
+
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert_eq!(tool.face_counts.len(), 1029);
+    assert!(!tool.face_count_known(&world, first));
+    assert_eq!(tool.num_faces(&world, second), 6);
+    for count in [2, 4, 4] {
+        tool.refresh_selection_face_counts(&world, |id| (*id == mesh).then_some(count));
+        assert_eq!(tool.num_faces(&world, first), count);
+        assert_eq!(tool.face_counts.len(), 1030);
+    }
+    tool.refresh_selection_face_counts(&world, |_| None);
+    assert!(!tool.face_count_known(&world, first), "a rejected LOD revokes its previous count");
+    assert_eq!(tool.num_faces(&world, first), 8);
+
+    world.objects.get_mut(second).unwrap().volume.profile.hollow = 0.5;
+    tool.selection.truncate(2);
+    tool.refresh_selection_face_counts(&world, |_| Some(4));
+    assert_eq!(tool.num_faces(&world, second), 7);
+    assert_eq!(tool.face_counts.len(), 2);
+    assert_eq!(tool.face_count_shapes.len(), 2);
+}
+
+#[test]
 fn a_prim_is_counted_again_when_a_hollow_gives_it_a_seventh_face() {
     let (mut world, mut tool, mut settings) = fixture();
     let idx = object(&world, 99614);
@@ -2425,4 +2609,125 @@ fn a_prim_is_counted_again_when_a_hollow_gives_it_a_seventh_face() {
     assert!(tool.face_count_known(&world, idx));
     tool.forget_face_count(&world.objects.get(idx).unwrap().full_id);
     assert!(!tool.face_count_known(&world, idx));
+}
+
+/// The demo object `local_id` of the selection cycle, as the simulator
+/// sends it.
+pub(super) fn cycle_update(local_id: u32) -> aurora_net::objects::ObjectUpdate {
+    crate::demo::selection_cycle_events()
+        .into_iter()
+        .find_map(|event| match event {
+            NetEvent::ObjectUpdates { objects, .. } => objects.into_iter().find(|o| o.local_id == local_id),
+            _ => None,
+        })
+        .expect("demo object")
+}
+
+/// The object of `update` comes from the region east of its own under a
+/// new number, as after a border crossing; its new key.
+pub(super) fn cross_east(world: &mut World, mut update: aurora_net::objects::ObjectUpdate, new_local_id: u32) -> ObjKey {
+    let idx = world.objects.index_of_uuid(&update.full_id).expect("object");
+    let old = world.objects.get(idx).unwrap().key;
+    let there = old.region + (256u64 << 32);
+    update.local_id = new_local_id;
+    update.position.x -= 256.0;
+    world.apply(NetEvent::ObjectUpdates {
+        handle: there,
+        objects: vec![update],
+    });
+    let new = ObjKey {
+        region: there,
+        local_id: new_local_id,
+    };
+    assert_eq!(world.objects.index_of(&new), Some(idx), "the same object, rekeyed");
+    new
+}
+
+#[test]
+fn a_selected_object_stays_selected_when_it_crosses_into_another_region() {
+    // #4483: LLSelectMgr keeps the same LLViewerObject across the border
+    let (mut world, mut tool, settings) = fixture();
+    let idx = object(&world, 99614);
+    tool.click_select(&mut world, &settings, Some(idx), false);
+    let old = world.objects.get(idx).unwrap().key;
+    assert_eq!(tool.selection, [old]);
+    tool.faces.insert(old, vec![2]);
+    tool.grid_objects = vec![old];
+    tool.point_pick = Some((old, glam::DVec3::new(0.1, 0.2, 0.3)));
+    tool.physics.insert(old.local_id, aurora_net::build::PhysicsParams::default());
+    tool.physics_materials_known.insert(old.local_id);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+
+    let new = cross_east(&mut world, cycle_update(99614), 7614);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert_eq!(tool.selection, [new]);
+    assert_eq!(tool.faces.get(&new), Some(&vec![2]));
+    assert!(!tool.faces.contains_key(&old));
+    assert_eq!(tool.grid_objects, [new]);
+    assert_eq!(tool.point_pick.map(|(k, _)| k), Some(new));
+    assert!(tool.physics.contains_key(&new.local_id) && !tool.physics.contains_key(&old.local_id));
+    assert!(tool.physics_materials_known.contains(&new.local_id));
+    assert!(world.take_rekeyed().is_empty(), "taken by the build tool");
+}
+
+#[test]
+fn rekeys_are_followed_in_order_and_leave_other_keys_alone() {
+    let key = |region: u64, local_id: u32| ObjKey { region, local_id };
+    let pairs = [(key(1, 10), key(2, 50)), (key(2, 50), key(3, 7))];
+    assert_eq!(rekeyed(key(1, 10), &pairs), key(3, 7), "two crossings between two frames");
+    assert_eq!(rekeyed(key(1, 11), &pairs), key(1, 11));
+    let mut keys = [key(1, 10), key(2, 9)];
+    rekey_all(&mut keys, &pairs);
+    assert_eq!(keys, [key(3, 7), key(2, 9)]);
+    let mut faces = HashMap::from([(key(1, 10), vec![1u8]), (key(4, 4), vec![3])]);
+    rekey_map(&mut faces, &pairs);
+    assert_eq!(faces, HashMap::from([(key(3, 7), vec![1u8]), (key(4, 4), vec![3])]));
+    // the physics values (by local id) follow the whole chain: two crossings
+    // in one frame move 10's entry to 7, not to 50 nor nowhere
+    let selected = HashSet::from([key(3, 7)]);
+    assert_eq!(local_id_moves(&pairs, &selected), [(10, 7)]);
+    assert!(
+        local_id_moves(&pairs, &HashSet::from([key(2, 50)])).is_empty(),
+        "not the selected key any more"
+    );
+    // a crossing that keeps its local id moves nothing
+    assert!(local_id_moves(&[(key(1, 10), key(2, 10))], &HashSet::from([key(2, 10)])).is_empty());
+}
+
+#[test]
+fn a_grab_follows_its_object_into_the_next_region() {
+    // #4483: LLToolGrab reads the object's region and local ID each time
+    let (mut world, mut tool, _) = fixture();
+    let idx = object(&world, 99614);
+    let movable = 1 << 8; // FLAGS_OBJECT_MOVE
+    world.objects.get_mut(idx).unwrap().update_flags |= movable;
+    let old = world.objects.get(idx).unwrap().key;
+    let point = world.objects.get(idx).unwrap().position + world.region_offset(old.region).unwrap();
+    tool.grab_down(
+        &mut world,
+        idx,
+        point,
+        aurora_net::TouchSurface::default(),
+        (0.0, 0.0),
+        Mods::default(),
+    );
+    let mut update = cycle_update(99614);
+    update.update_flags |= movable;
+    let new = cross_east(&mut world, update, 7614);
+    let rekeys = world.take_rekeyed();
+    tool.follow_rekeyed(&world, &rekeys);
+    tool.out.clear();
+    tool.grab_hover(&world, (12.0, 0.0), Mods::default());
+    let Some(aurora_net::NetCommand::ObjectGrabUpdate { handle, position, .. }) = tool.out.last() else {
+        panic!("the drag goes on: {:?}", tool.out);
+    };
+    assert_eq!(*handle, new.region);
+    // the demo object stands at x = 138 of the region left: about 118 m
+    // west of the corner of the one it entered
+    assert!((-130.0..-100.0).contains(&position.x), "{position}");
+    tool.grab_up();
+    assert!(
+        matches!(tool.out.last(), Some(aurora_net::NetCommand::ObjectRelease { handle, local_id, .. })
+        if *handle == new.region && *local_id == new.local_id)
+    );
 }

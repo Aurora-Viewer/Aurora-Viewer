@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The lines of a conversation as a messenger shows them: bubbles on either
 //! side, grouped by sender, the day between days and the notices of the
 //! viewer in a pill of their own.
@@ -286,11 +301,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         // an object keeps the color of objects; a resident's text reads on
         // the bubble like any text of the interface
         (false, None) if object => super::super::colors::chat_color(line, world),
-        // a keyword's colour shows on any bubble (Preferences › Chat)
-        (false, None) => super::super::colors::keyword_color(line).unwrap_or(p.ink),
+        // a keyword's colour shows on any bubble (Preferences › Chat): the
+        // override below applies it
+        (false, None) => p.ink,
     };
 
-    let text_color = super::super::colors::contact_chat_color(line, world).unwrap_or(text_color);
+    // a contact set's colour, unless a keyword's wins (getChatColor applies
+    // it last); a history line keeps its tone over a keyword
+    let text_color = super::super::colors::keyword_or_contact_color_toned(line, world, tone.is_some()).unwrap_or(text_color);
 
     // top-aligned rows: a row aligned to its bottom would take the whole
     // height it is given; the picture is placed against the bubble after it

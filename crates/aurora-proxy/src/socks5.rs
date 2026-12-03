@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llproxy.cpp, llmessage/llproxy.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! SOCKS 5 client (RFC 1928, user name / password of RFC 1929), without I/O:
 //! the handshake is a small state machine fed with the exact bytes it asks
 //! for, so the async driver (UDP ASSOCIATE for the circuits, `udp.rs`) and the

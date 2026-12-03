@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The explorer's tiles: the gallery and combination views of the Legacy
 //! Viewer's single folder mode, port of LLInventoryGallery
 //! (indra/newview/llinventorygallery.cpp, originally LGPL 2.1). Each entry

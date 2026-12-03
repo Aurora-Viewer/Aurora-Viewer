@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llxml/llcontrol.cpp, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The settings by name, for the Debug Settings window (`ui/debug_settings.rs`):
 //! the role of LLControlGroup (indra/llxml/llcontrol.cpp, originally LGPL 2.1)
 //! for typed settings.
@@ -245,6 +260,7 @@ impl Settings {
         self.debug = current.debug;
         self.hover_height_account = current.hover_height_account;
         self.autoresponse_account = current.autoresponse_account.clone();
+        self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
         self.draw_stepping = current.draw_stepping;

@@ -92,11 +92,27 @@ pub(crate) fn start_group(ui: &mut Ui, p: &Palette) {
 }
 
 /// The same wording, icon and final position, adjacent to button appearance.
+/// The menu closes: customization opens in its window.
 pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
+    mark_footer(ui);
+    let clicked = menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
+    // where the demo's right-click scenario clicks it
+    let rect = ui.min_rect();
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            Id::unique("toolbar_context_customize_row"),
+            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 12.0), rect.max),
+        )
+    });
+    clicked
+}
+
+/// This popup ends with the interface's shared rows: it is a toolbar
+/// context, which a second stationary right click closes (`context_shown`).
+pub(crate) fn mark_footer(ui: &Ui) {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ui.ctx()
         .data_mut(|data| data.insert_temp(ui.layer_id().id.with("toolbar_context_footer"), frame));
-    menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
 }
 
 #[derive(Clone)]
@@ -186,6 +202,12 @@ pub(crate) fn dismiss_repeated_click(ctx: &Context) -> bool {
 }
 
 fn request(ui: &mut Ui, p: &Palette, command: Option<String>) {
+    // customizing already, "Customize interface" is gone (human request,
+    // 2026-11-29); locked, it stays: customizing pauses the lock (agreed
+    // with the maintainers, 2026-12-02)
+    if super::ToolbarUi::editing(ui.ctx()) {
+        return;
+    }
     start_group(ui, p);
     if item(ui, p) {
         ui.ctx().data_mut(|data| data.insert_temp(request_id(), Request { command }));

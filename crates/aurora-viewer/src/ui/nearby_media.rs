@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelnearbymedia.cpp, newview/llpanelnearbymedia.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The nearby media panel, under the top bar's media button: every media
 //! around with its tick, Start all / Stop all, a Show choice, and the
 //! controls of the selected one (play, pause, stop, volume, mute, zoom).

@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   newview/llchathistory.cpp, newview/llchathistory.h, llui/llconsole.cpp,
+//   llui/llconsole.h, newview/llfloaterpreference.cpp,
+//   newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_preferences_general.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat: nearby chat and conversations, the notifications
 //! of messages (Legacy Viewer: Chat › Notifications, Notifications), the
 //! keyword alerts (panel_preferences_chat.xml, "ChatKeywordAlerts"), the
@@ -276,6 +298,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
@@ -332,6 +371,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-chat-thumbnails-flash"),
                         tr!("ui-options-chat-thumbnails-flash-hint"),
                         &field!(chat_thumbnails_flash),
+                    );
+                });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
                     );
                 });
                 conversation_rows(cx);

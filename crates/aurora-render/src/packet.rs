@@ -68,6 +68,9 @@ pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
+    /// DLSS frame generation may run: the window is in front, or a timed
+    /// run (`MainThread::set_frame_generation_allowed`).
+    pub fg_allowed: bool,
 }
 
 /// The scene's data on the GPU for one frame: handles (reference counted)
@@ -197,6 +200,10 @@ pub(crate) struct FrameResult {
     /// The ray tracer that drew this frame (`RtShadows::made`), 0 without
     /// one: turned off, or still being made.
     pub rt: u32,
+    /// The texture table's slots whose texture writes could not be made
+    /// (no staging buffer for them, write_staging.rs): their textures are
+    /// to be sent again.
+    pub lost_textures: Vec<u32>,
     pub spent: Spent,
 }
 

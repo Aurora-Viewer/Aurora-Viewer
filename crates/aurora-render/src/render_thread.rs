@@ -350,7 +350,13 @@ impl Host {
         let for_thread = slot.clone();
         let leave = Leave::default();
         let for_leave = leave.clone();
+        // the renderer's cache, for every pipeline made on this thread and
+        // the workers it starts: a thread left behind in the driver (`drop`)
+        // that comes back after a recovery never takes the next renderer's
+        // cache, whose device has the same id (#5387)
+        let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
         let spawned = std::thread::Builder::new().name("aurora-render".into()).spawn(move || {
+            let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
             let (backend, keep) = for_thread.lock().take()?;
             let backend = run(backend, worker);
             if for_leave.thread_returns() {
@@ -435,6 +441,13 @@ impl Drop for Host {
                     // the window stays with it (its keep-alive); the thread
                     // drops the backend itself if the driver lets it go
                     log::error!("render thread still in the GPU after {LEAVE_WAIT:?}: left behind");
+                    // its DLSS may still submit once the call returns:
+                    // Streamline, started on a device that works, is not ended
+                    // under it by the next device, which opens without
+                    // DLSS (dlss.rs). If the thread returns at last, its
+                    // result (the backend) is dropped as it ends, and the
+                    // backend's drop shuts Streamline down there (dlss::closing)
+                    crate::dlss::left_behind();
                     return;
                 }
                 match t.join() {
