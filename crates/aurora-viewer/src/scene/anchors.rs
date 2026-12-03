@@ -667,12 +667,13 @@ impl Anchors {
     }
 }
 
-/// The palette slots still to seed once those within `palettes` matrices
+/// The slots of movers still to seed once those within `palettes` matrices
 /// were: a slot made in this frame is sized by the next `update_poses`.
 /// Forgotten, it kept what the GPU's buffer held there (after a relog, the
-/// snow of the avatar that had it before).
-fn keep_unseeded(fresh: &mut Vec<usize>, palettes: usize) {
-    fresh.retain(|slot| (slot + 1) * PALETTE_JOINTS > palettes);
+/// snow of the avatar that had it before). Not a `skeleton`'s: its snow
+/// entry is written when it is sized.
+fn keep_unseeded(fresh: &mut Vec<usize>, palettes: usize, skeleton: impl Fn(usize) -> bool) {
+    fresh.retain(|&slot| (slot + 1) * PALETTE_JOINTS > palettes && !skeleton(slot));
 }
 
 impl Scene {
@@ -898,7 +899,10 @@ impl Scene {
         }
         if !self.palette_fresh.is_empty() {
             renderer.seed_palette_slots(&self.palettes, &self.palette_fresh, PALETTE_JOINTS);
-            keep_unseeded(&mut self.palette_fresh, self.palettes.len());
+            let slots = &self.palette_slots;
+            keep_unseeded(&mut self.palette_fresh, self.palettes.len(), |slot| {
+                slots.values().any(|s| *s as usize == slot)
+            });
         }
         posed.clear();
         self.posed_slots = posed;
@@ -1488,14 +1492,15 @@ mod tests {
         assert_ne!(scene.palettes[entry][3][3], aurora_render::AVATAR_SNOW_MARK);
     }
 
-    /// A slot the palettes do not hold yet waits for its seed; it goes once
-    /// they do.
+    /// A slot of movers the palettes do not hold yet waits for its seed, and
+    /// goes once they do; a skeleton's does not wait.
     #[test]
-    fn a_slot_made_this_frame_is_seeded_once_it_is_sized() {
-        let mut fresh = vec![0, 2, 1];
-        keep_unseeded(&mut fresh, 2 * PALETTE_JOINTS);
+    fn a_mover_slot_made_this_frame_is_seeded_once_it_is_sized() {
+        let mut fresh = vec![0, 2, 1, 3];
+        let skeleton = |slot| slot == 3;
+        keep_unseeded(&mut fresh, 2 * PALETTE_JOINTS, skeleton);
         assert_eq!(fresh, [2]);
-        keep_unseeded(&mut fresh, 3 * PALETTE_JOINTS);
+        keep_unseeded(&mut fresh, 4 * PALETTE_JOINTS, skeleton);
         assert!(fresh.is_empty());
     }
 
