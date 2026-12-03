@@ -421,14 +421,16 @@ impl App {
                     .collect()
             }
         };
-        // A change of pose (or the way back to the AO on closing) is a
-        // crossfade: what was drawn stays a moment under the new pose while
-        // it eases in, then eases out itself. Dropped at once, an AO whose
+        // A change of pose is a crossfade. The studio poses sit above the
+        // AO (pose::PRIORITY) and ease in and out over 0.5 s: leaving a pose,
+        // it eases out over the AO, which comes back underneath at once.
+        // Towards a pose, what was drawn (the AO or another pose) stays under
+        // it until it has fully eased in: dropped at once, an AO whose
         // animations have no ease out let the skeleton's rest (a T pose)
-        // flash through before the new pose came in.
+        // flash through.
         let st = &mut self.shape_ui.studio;
         if st.pose_key != Some(key) {
-            if st.pose_key.is_some() {
+            if st.pose_key.is_some() && key.is_some() {
                 st.pose_from = Some((std::mem::take(&mut st.pose_target), now + POSE_HOLD));
             }
             st.pose_key = Some(key);
@@ -602,7 +604,7 @@ impl App {
                 full_height
             };
             s.zoom_max = (full_height * 1.1 / own_height).max(2.2);
-            s.zoom = s.zoom.clamp(0.45, s.zoom_max);
+            s.zoom = s.zoom.clamp(studio::ZOOM_MIN, s.zoom_max);
             let base_height = own_height * s.zoom;
             let point = match joint_mid {
                 Some(m) if full_height > own_height && s.zoom > 1.0 => {
@@ -770,7 +772,7 @@ impl App {
         if !(self.shape_ui.open && s.active) || steps == 0.0 {
             return false;
         }
-        s.zoom = (s.zoom * 0.9f32.powf(steps)).clamp(0.45, s.zoom_max);
+        s.zoom = (s.zoom * 0.9f32.powf(steps)).clamp(crate::shape_editor::studio::ZOOM_MIN, s.zoom_max);
         s.set_locked(true);
         true
     }
@@ -828,6 +830,11 @@ impl App {
             "pose-t" => s.pose = crate::shape_editor::pose::Pose::T,
             "pose-standard" => s.pose = crate::shape_editor::pose::Pose::Standard,
             "turn" => s.orbit_deg = 120.0,
+            // the Turn left button pressed twice: the avatar faces its left
+            "turn-left" => {
+                s.turn(45.0);
+                s.turn(45.0);
+            }
             // turned by hand on Body, locked, then Head picked: the camera
             // stays on the whole body, turned
             "locked" => {
@@ -853,6 +860,26 @@ impl App {
                     }
                     s.drafts.save(&saved, chrono::Utc::now().timestamp() - 3600);
                     s.draft_offer = Some(0);
+                }
+            }
+            // two drafts, one renamed, and the Drafts menu open: rename and
+            // delete on each row, the date greyed at its end
+            "drafts-menu" => {
+                if let Some(draft) = self.shape_ui.draft.as_ref() {
+                    let mut saved = crate::shape_editor::Draft {
+                        item: draft.item.clone(),
+                        original: draft.original.clone(),
+                        edited: draft.original.clone(),
+                        pending: None,
+                    };
+                    let unix_now = chrono::Utc::now().timestamp();
+                    if let Some(p) = crate::shape_editor::catalog::PARAMS.iter().find(|p| p.id == 2) {
+                        studio::set(&mut saved, p, 95);
+                    }
+                    s.drafts.save(&saved, unix_now - 86_400);
+                    s.drafts.save(&saved, unix_now - 3600);
+                    s.drafts.rename(0, "Beach look");
+                    s.demo_drafts_menu = true;
                 }
             }
             "drag" | "drag-old" => {
@@ -949,4 +976,4 @@ fn next_second(d: crate::shape_editor::studio::DemoDrag, now: f64, fallbacks: (u
 
 /// How long the pose drawn before a change stays under the new one while it
 /// eases in (the poses ease in and out over 0.5 s).
-const POSE_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+const POSE_HOLD: std::time::Duration = std::time::Duration::from_millis(600);

@@ -87,7 +87,11 @@ impl Local {
 /// The loop: 8 s, keyed every 0.25 s.
 const LOOP: f32 = 8.0;
 const STEP: f32 = 0.25;
-const PRIORITY: i32 = 4;
+/// Above the usual AO stand (priority 4, some 5): the AO stays under the
+/// pose while one eases into the other, so neither switch jumps. The pose
+/// holds the feet as authored (no foot placement from priority 5 on), as
+/// it stands on the studio's flat podium.
+const PRIORITY: i32 = 6;
 
 /// A rotation about one axis of the joint's frame (Second Life: x forward,
 /// y left, z up), in degrees (MCD Next's `axisRot`).
