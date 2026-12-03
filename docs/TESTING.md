@@ -463,8 +463,8 @@ the sharpness are greyed (the exposure too, under Light).
 FSR 3.1 (its mode from `AURORA_FSR_QUALITY`, see below). Without
 it, the demo keeps the setting saved in its profile: 6 (SMAA) for a new
 profile, 3 (MSAA 4x) for a profile created when that was the default. MSAA
-has its own multisampled depth, filled by its own prepass (terrain and
-opaque faces, see `AURORA_MSAA_PREPASS`); the other modes reuse the depth of
+has its own multisampled depth, filled by its own prepass (terrain, opaque
+and masked faces, see `AURORA_MSAA_PREPASS`); the other modes reuse the depth of
 the single-sample prepass in the scene pass, masked faces included. A change
 to the vertex shaders or to the passes is therefore checked with both,
 `AURORA_AA=3` and `AURORA_AA=6`: it is with the second that the terrain let
@@ -17333,7 +17333,7 @@ What the inventory must show with these scenarios:
 | `AURORA_NO_OCCLUSION=1` | Turns off GPU occlusion |
 | `AURORA_MSAA_PREPASS=0` or `alt` | MSAA without the prepass of its depth, or both alternately |
 | `AURORA_OPAQUE_DEPTH=write` | Without MSAA, the opaque faces of the scene pass write again the depth the prepass already holds (as before), instead of only testing it (A/B) |
-| `AURORA_MASK_DEPTH=write` or `test` | Without MSAA, the masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface (A/B) |
+| `AURORA_MASK_DEPTH=write` or `test` | The masked faces of the scene pass test the prepass depth with `GreaterEqual` and write it again (as before), or only test it, instead of passing only its surface; with MSAA, both keep alpha to coverage and leave them out of the MSAA prepass (A/B) |
 | `AURORA_SHADE_ONCE=0`, `1` or `alt` | The opaque and masked faces lit once a pixel by one full-screen pass: never, wherever the frame allows it, or both alternately, instead of by the scene's triangles (A/B) |
 | `AURORA_REFLECT_LATE_MASK=1` | The water and mirror reflections light their faces before the clip plane and the alpha mask, as before (A/B) |
 | `AURORA_REFL_GATE=0` or `alt` | The planar water reflection drawn in every frame, as before, even when no water shows; `alt`: one second in three |
@@ -21500,8 +21500,17 @@ What the inventory must show with these scenarios:
   write (the hidden layers are rejected, not the empty texels in front).
   Compare them on the same scene with `AURORA_PROFILE=1` and the
   `g_objects` time (`AURORA_DEMO_ALPHA_MASK_AB=marsh:400` at
-  `AURORA_DEMO_POS=70,128`). With MSAA the masked faces write depth in
-  every mode.
+  `AURORA_DEMO_POS=70,128`). With MSAA, by default, the masked faces
+  are written into the MSAA prepass by alpha to coverage, in a pass of their
+  own (`fs_depth_mask_a2c`, the scene's colour target bound and nothing
+  written to it), and the scene pass meets them with `Equal`, the same alpha
+  to coverage (`mask_coverage` in both) and no depth write: the samples are
+  the ones the card picked before, so the image is the same. In the frames
+  without that prepass (`AURORA_MSAA_PREPASS=0`, one second in three with
+  `alt`) and with `write` / `test`, they write their depth as before. To
+  compare the times, use two launches (with and without `=write`):
+  `AURORA_MSAA_PREPASS=alt` draws its `on` frames without the folded mask
+  pipelines (`AURORA_PIPELINE_FOLD`).
 - **`AURORA_REFLECT_LATE_MASK=1`**: `fs_reflect` (the water reflection, the
   mirror and the probe faces) tests the reflection's clip plane and a masked
   face's alpha before it lights the fragment, as `fs_mask` does in the main
@@ -21533,9 +21542,7 @@ What the inventory must show with these scenarios:
   default, a second prepass fills this depth just before (terrain and
   opaque faces, the very draws of the scene pass), and the scene pass no
   longer computes the colour of the hidden fragments. The alpha-masked
-  faces are not in it: with MSAA their edge comes from the
-  `alpha to coverage` of the scene pass, which a depth pass cannot
-  reproduce sample by sample.
+  faces are in it too, in a pass of their own (`AURORA_MASK_DEPTH`).
   - `0`: the scene pass starts from an empty depth, as before, to compare
     the image and the times (`g_objects`, `g_terrain_sky`, `g_depth_msaa`
     of `perf summary`).

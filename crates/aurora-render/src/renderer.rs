@@ -1853,6 +1853,14 @@ struct Pipelines {
     opaque_2s: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
     mask_2s: wgpu::RenderPipeline,
+    /// With MSAA, the masked faces of scene pass A met with an `Equal` test
+    /// on the samples the MSAA prepass wrote for them (`pre_msaa_mask`),
+    /// one-sided and two-sided; `mask` / `mask_2s` when that prepass is
+    /// not drawn. `None` without MSAA, with `AURORA_MASK_DEPTH=write|test`
+    /// or with `AURORA_MSAA_PREPASS=0`.
+    mask_msaa: Option<[wgpu::RenderPipeline; 2]>,
+    /// The folded sets' mask pipelines are of that kind (`mask_source`).
+    mask_fold_equal: bool,
     water: wgpu::RenderPipeline,
     water_unclipped: Option<wgpu::RenderPipeline>,
     /// The main view's water tested against the prepass's depth, to open
@@ -2045,6 +2053,9 @@ struct Pipelines {
     /// Depth prepass into the scene pass's own multisampled depth (MSAA
     /// only): ordinary / portal-clipped, each one-sided and two-sided.
     pre_msaa: Option<[[wgpu::RenderPipeline; 2]; 2]>,
+    /// The masked faces' samples in that prepass (`fs_depth_mask_a2c`),
+    /// one-sided and two-sided; with `mask_msaa` only.
+    pre_msaa_mask: Option<[wgpu::RenderPipeline; 2]>,
     refl_sky: wgpu::RenderPipeline,
     refl_terrain: wgpu::RenderPipeline,
     refl_terrain_pbr: wgpu::RenderPipeline,
@@ -2936,8 +2947,10 @@ impl MaskDepth {
     }
 
     /// The depth write and test of the `mask` and `mask 2s` pipelines with
-    /// `samples` per pixel: with MSAA their faces are not in the depth the
-    /// pass starts from (alpha to coverage), so they write it as before.
+    /// `samples` per pixel. With MSAA these are the frames without the MSAA
+    /// prepass (`AURORA_MSAA_PREPASS`) and the `write` / `test` modes: their
+    /// faces are not in the depth the pass starts from (alpha to coverage),
+    /// so they write it as before.
     fn state(self, samples: u32) -> (bool, wgpu::CompareFunction) {
         match self {
             _ if samples > 1 => (true, wgpu::CompareFunction::GreaterEqual),
@@ -2945,6 +2958,13 @@ impl MaskDepth {
             Self::Test => (false, wgpu::CompareFunction::GreaterEqual),
             Self::Equal => (false, wgpu::CompareFunction::Equal),
         }
+    }
+
+    /// Whether, with MSAA, the MSAA prepass writes the masked faces'
+    /// samples for the scene pass to meet with `Equal` (`mask msaa`);
+    /// `write` and `test` keep alpha to coverage, for A/B.
+    fn msaa_prepass(self) -> bool {
+        self == Self::Equal
     }
 }
 
@@ -3020,7 +3040,17 @@ mod mask_depth_tests {
     }
 
     #[test]
-    fn masked_faces_write_their_depth_with_msaa_in_every_mode() {
+    fn a_folded_set_is_drawn_only_for_the_mask_kind_it_holds() {
+        assert_eq!(mask_source(true, true), MaskSource::Set);
+        assert_eq!(mask_source(false, false), MaskSource::Set);
+        // a frame without the samples (`alt`) under a set of `Equal`
+        // pipelines, and the reverse
+        assert_eq!(mask_source(false, true), MaskSource::Generic);
+        assert_eq!(mask_source(true, false), MaskSource::Generic);
+    }
+
+    #[test]
+    fn the_fallback_mask_pipelines_write_their_depth_with_msaa() {
         for mode in [MaskDepth::Equal, MaskDepth::Test, MaskDepth::Write] {
             for samples in [2, 4, 8] {
                 assert_eq!(mode.state(samples), (true, GreaterEqual), "{mode:?} x{samples}");
@@ -3099,6 +3129,24 @@ fn thin_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 fn reflect_late_mask() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("AURORA_REFLECT_LATE_MASK").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// Where scene pass A takes its mask pipelines from in a frame: the set
+/// folded for the frame's switches when that set holds the frame's kind
+/// (`equal`: the masked faces' samples are in the MSAA prepass), the generic
+/// ones of that kind otherwise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MaskSource {
+    Set,
+    Generic,
+}
+
+fn mask_source(equal: bool, set_holds_equal: bool) -> MaskSource {
+    if equal == set_holds_equal {
+        MaskSource::Set
+    } else {
+        MaskSource::Generic
+    }
 }
 
 /// AURORA_MSAA_PREPASS: what the scene pass starts from with MSAA.
@@ -9464,35 +9512,47 @@ impl Backend {
         // Firestorm's deferred pass lights it once (#1696, #3442).
         // Written again, the depth turned that early test off (a shader that
         // can discard and writes depth is tested after it runs), and each
-        // layer was lit in turn. With MSAA the masked faces are not in that
-        // depth (alpha to coverage) and write it as before.
+        // layer was lit in turn. These `mask` pipelines keep that only
+        // without MSAA; with MSAA see `mask msaa` below.
         // AURORA_MASK_DEPTH=write|test restores the old states for A/B.
         let (mask_depth_write, mask_depth_compare) = mask_depth().state(samples);
-        let mask = fold_pipe(
-            pipeline_fold::Slot::Mask,
-            PipeDesc {
-                a2c: samples > 1,
-                depth_write: mask_depth_write,
-                depth_compare: mask_depth_compare,
-                gbuf,
-                albedo,
-                constants: &a2c,
-                ..base("mask", "vs_main", g("fs_mask", "fs_mask_g"))
-            },
-        );
-        let mask_2s = fold_pipe(
-            pipeline_fold::Slot::Mask2s,
-            PipeDesc {
-                a2c: samples > 1,
-                depth_write: mask_depth_write,
-                depth_compare: mask_depth_compare,
-                cull: None,
-                gbuf,
-                albedo,
-                constants: &a2c,
-                ..base("mask 2s", "vs_main", g("fs_mask", "fs_mask_g"))
-            },
-        );
+        // With MSAA, the MSAA prepass writes the masked faces' samples too,
+        // with alpha to coverage (fs_depth_mask_a2c). The scene pass then
+        // meets exactly those samples with `Equal`, keeping the same alpha
+        // to coverage: as without MSAA, a layer hidden behind a nearer blade
+        // and the empty texels in front of what shows through are rejected
+        // before the shader. Used only in the frames that draw those samples
+        // (`mask_source`).
+        let msaa_equal = samples > 1 && mask_depth().msaa_prepass() && msaa_prepass() != MsaaPrepass::Off;
+        // the sets folded for the frame's switches (pipeline_fold.rs) hold
+        // one kind of mask pipeline: the one the frames normally draw
+        let mask_fold_equal = msaa_equal && msaa_prepass() == MsaaPrepass::On;
+        let mask_equal = [("ALPHA_TO_COVERAGE", 1.0), ("MASK_EQUAL", 1.0)];
+        let mask_desc = |label: &'static str, cull: Option<wgpu::Face>, equal: bool| PipeDesc {
+            a2c: samples > 1,
+            depth_write: mask_depth_write && !equal,
+            depth_compare: if equal { wgpu::CompareFunction::Equal } else { mask_depth_compare },
+            cull,
+            gbuf,
+            albedo,
+            constants: if equal { &mask_equal } else { &a2c },
+            ..base(label, "vs_main", g("fs_mask", "fs_mask_g"))
+        };
+        let one_side = Some(wgpu::Face::Back);
+        let mask = pipe(mask_desc("mask", one_side, false));
+        let mask_2s = pipe(mask_desc("mask 2s", None, false));
+        for (slot, label, cull) in [
+            (pipeline_fold::Slot::Mask, "mask", one_side),
+            (pipeline_fold::Slot::Mask2s, "mask 2s", None),
+        ] {
+            fold.note(slot, &module, &scene_layout, mask_desc(label, cull, mask_fold_equal));
+        }
+        let mask_msaa = msaa_equal.then(|| {
+            [
+                pipe(mask_desc("mask msaa", one_side, true)),
+                pipe(mask_desc("mask msaa 2s", None, true)),
+            ]
+        });
         // pass B
         let hardware_water_depth = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
         log::info!(
@@ -10721,6 +10781,24 @@ impl Backend {
                 ],
             ]
         });
+        // the masked faces' samples in that prepass, for `mask_msaa`: alpha
+        // to coverage takes the fragment's alpha, so the scene's colour
+        // target is bound, with nothing written to it
+        let pre_msaa_mask = msaa_equal.then(|| {
+            let msaa = |label: &'static str, cull: Option<wgpu::Face>| {
+                pipe(PipeDesc {
+                    a2c: true,
+                    write_mask: wgpu::ColorWrites::empty(),
+                    cull,
+                    depth_compare: wgpu::CompareFunction::Greater,
+                    ..base(label, "vs_main", "fs_depth_mask_a2c")
+                })
+            };
+            [
+                msaa("prepass msaa mask", Some(wgpu::Face::Back)),
+                msaa("prepass msaa mask 2s", None),
+            ]
+        });
         // planar reflections (single sample; mirrored winding: no culling
         // here, fs_reflect keeps the side facing the mirrored camera)
         let refl = |label: &'static str, vs: &'static str, fs: &'static str, vb: Vb| {
@@ -11042,6 +11120,8 @@ impl Backend {
             opaque_2s: opaque_2s.resolve(&mut done),
             mask: mask.resolve(&mut done),
             mask_2s: mask_2s.resolve(&mut done),
+            mask_msaa: mask_msaa.resolve(&mut done),
+            mask_fold_equal,
             water: water.resolve(&mut done),
             water_unclipped: water_unclipped.resolve(&mut done),
             water_seen: water_seen.resolve(&mut done),
@@ -11133,6 +11213,7 @@ impl Backend {
             fsr_blend_normal: fsr_blend_normal.resolve(&mut done),
             rr_blend: rr_blend.resolve(&mut done),
             pre_msaa: pre_msaa.resolve(&mut done),
+            pre_msaa_mask: pre_msaa_mask.resolve(&mut done),
             refl_sky: refl_sky.resolve(&mut done),
             refl_terrain: refl_terrain.resolve(&mut done),
             refl_terrain_pbr: refl_terrain_pbr.resolve(&mut done),
@@ -21688,10 +21769,9 @@ impl Backend {
         // or not. Terrain and opaque faces only, exactly the draws of the
         // scene pass (same lists, so the depth of each sample is the one
         // the scene pass would have ended with and the image is the same).
-        // Alpha-masked faces stay out: their coverage comes from
-        // alpha-to-coverage in the scene pass, which a depth-only pass
-        // cannot reproduce sample for sample; they are drawn after the
-        // opaque faces and were already tested against them.
+        // Alpha-masked faces come after, with `mask_msaa`, in a pass of
+        // their own (below): their samples come from alpha to coverage. With
+        // `AURORA_MASK_DEPTH=write|test` they stay out.
         let msaa_pre = match (&self.pipelines.pre_msaa, &self.targets.depth_msaa) {
             (Some(variants), Some(depth)) if prepass_wanted => {
                 let pipes = &variants[usize::from(draw_lists.portal_clipping)];
@@ -21724,6 +21804,43 @@ impl Backend {
             }
             _ => false,
         };
+        // the masked faces' samples into that depth (main bins 2, 3, those
+        // drawn apart for their water or snow included), for the scene
+        // pass's `mask msaa`
+        if msaa_pre
+            && let Some(masks) = &self.pipelines.pre_msaa_mask
+            && let (Some(color), Some(depth)) = (&self.targets.color_msaa, &self.targets.depth_msaa)
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth prepass msaa mask"),
+                // (nothing is written: the scene pass clears it)
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: color,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            for (b, (pipe, r)) in [(&masks[0], rg.mask), (&masks[1], rg.mask_2s)].into_iter().enumerate() {
+                draw(&mut pass, pipe, r);
+                draw_main(&mut pass, pipe, b + 2);
+            }
+        }
         mark(&mut encoder, MARK_DEPTH_MSAA_END);
         // (the variant asked for: without MSAA the two are the same frame,
         // and their times tell how far apart two equal measures fall)
@@ -22164,9 +22281,19 @@ impl Backend {
             pass_mark(&mut pass, MARK_SKY_END);
             // (compiled for the frame's switches where that set is made)
             let p = &self.pipelines;
-            let [terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s] = match folded {
-                Some(s) => [&s.terrain, &s.terrain_pbr, &s.opaque, &s.opaque_2s, &s.mask, &s.mask_2s],
-                None => [&p.terrain, &p.terrain_pbr, &p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s],
+            let [terrain, terrain_pbr, opaque, opaque_2s] = match folded {
+                Some(s) => [&s.terrain, &s.terrain_pbr, &s.opaque, &s.opaque_2s],
+                None => [&p.terrain, &p.terrain_pbr, &p.opaque, &p.opaque_2s],
+            };
+            // with MSAA, the masked faces meet the samples the MSAA prepass
+            // wrote for them, in the frames that drew them
+            let equal = msaa_pre && p.mask_msaa.is_some();
+            let source = mask_source(equal, p.mask_fold_equal);
+            let met = p.mask_msaa.as_ref().filter(|_| equal);
+            let generic_masks = met.map_or([&p.mask, &p.mask_2s], |[one, two]| [one, two]);
+            let [mask, mask_2s] = match (source, folded) {
+                (MaskSource::Set, Some(s)) => [&s.mask, &s.mask_2s],
+                _ => generic_masks,
             };
             draw(&mut pass, terrain, rg.terrain);
             draw(&mut pass, terrain_pbr, rg.terrain_pbr);
@@ -22197,8 +22324,13 @@ impl Backend {
             // their own set is made: the others never wait for it
             if weather_apart {
                 bind_mesh(&mut pass, &self.groups.a);
-                let generic = [&p.opaque, &p.opaque_2s, &p.mask, &p.mask_2s];
-                let pipes = folded_weather.as_ref().map_or(generic, |s| s.solid.each_ref());
+                let set = folded_weather.as_ref().map(|s| s.solid.each_ref());
+                let [opaque, opaque_2s] = set.map_or([&p.opaque, &p.opaque_2s], |s| [s[0], s[1]]);
+                let [mask, mask_2s] = match (source, set) {
+                    (MaskSource::Set, Some(s)) => [s[2], s[3]],
+                    _ => generic_masks,
+                };
+                let pipes = [opaque, opaque_2s, mask, mask_2s];
                 for (b, pipe) in pipes.into_iter().enumerate() {
                     draw_bin(&mut pass, Some(pipe), BIN_WEATHER + b, BIN_WEATHER + b);
                 }
