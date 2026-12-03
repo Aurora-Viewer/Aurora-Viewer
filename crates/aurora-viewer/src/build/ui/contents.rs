@@ -70,7 +70,11 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         return;
     };
     tool.request_contents(world, idx, false);
+    // New Script and Reset Scripts ask to own the object or be in its
+    // group (LLPanelContents::getState); deleting an item inside asks only
+    // the object's modify right (LLTaskInvFVBridge::isItemRemovable, #3701)
     let editable = tool.contents_editable(world, idx);
+    let removable = tool.contents_removable(world, idx);
     let single = tool.roots(world).len() == 1 || tool.sel_prims(world).len() == 1;
     // LLPanelContents::getState: the Lua choice only where the object's region runs SLua
     let lua_region = world
@@ -236,7 +240,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 }
                 ui.indent("task_contents_items", |ui| {
                     for item in list {
-                        item_row(ui, p, tool, world, idx, object_id, item, editable);
+                        item_row(ui, p, tool, world, idx, object_id, item, removable);
                     }
                 });
             });
@@ -313,11 +317,11 @@ fn item_row(
     idx: usize,
     object_id: uuid::Uuid,
     item: &TaskItem,
-    editable: bool,
+    removable: bool,
 ) {
     // the seat held by RLVa takes nothing in and lets nothing out, but its
     // items keep their names and their scripts their switch
-    let items_editable = editable || tool.contents_items_editable(world, idx);
+    let items_editable = removable || tool.contents_items_editable(world, idx);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         widgets::inventory_spacing(ui);
@@ -417,7 +421,7 @@ fn item_row(
             ) {
                 contents_selection::begin_rename(tool, world, object_id, item.item_id);
             }
-            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+            if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                 contents_selection::delete_selected(tool, world);
             }
             // a no-copy item leaves the object: the row says so

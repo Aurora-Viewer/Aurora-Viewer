@@ -93,8 +93,12 @@ fn now_unix() -> i64 {
         .unwrap_or(0)
 }
 
-/// Per-item rename permission. The caller also checks the object's
-/// editing rights and RLVa restrictions.
+/// Per-item rename permission: LLTaskInvFVBridge::isItemRenameable
+/// (llpanelobjectinventory.cpp), the item's Modify through
+/// LLAgent::allowOperation with the object-manipulation power
+/// (`actions::task_operation_mask`), a friend's grant included. The caller
+/// also checks the object's modify right and RLVa's locked attachment
+/// (`contents_items_editable`), which Firestorm leaves to the server.
 pub(crate) fn item_renameable(world: &World, item: &TaskItem) -> bool {
     if item.is_folder {
         return false;
@@ -102,8 +106,15 @@ pub(crate) fn item_renameable(world: &World, item: &TaskItem) -> bool {
     if world.god_level > 0 {
         return true;
     }
-    let member = !item.group_id.is_nil() && world.groups.is_member(&item.group_id);
-    crate::world::inventory::actions::task_script_mask(item, world.agent_id, member) & perm::MODIFY != 0
+    let group = world.groups.group(&item.group_id).filter(|_| !item.group_id.is_nil());
+    crate::world::inventory::actions::task_operation_mask(
+        item,
+        world.agent_id,
+        group.is_some(),
+        group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
+        world.social.grants_modify(item.owner_id),
+    ) & perm::MODIFY
+        != 0
 }
 
 impl BuildTool {
@@ -226,13 +237,38 @@ impl BuildTool {
     /// (LLTaskInvFVBridge::isItemRenameable and renameItem,
     /// llpanelobjectinventory.cpp; LLLiveLSLEditor's Running box,
     /// llpreviewscript.cpp, and handle_selected_script_action,
-    /// llviewermenu.cpp, test isLockedAttachment alone).
+    /// llviewermenu.cpp, test isLockedAttachment alone). The object's modify
+    /// right is enough: a friend's object they let us modify counts (#3701).
     pub fn contents_items_editable(&self, world: &World, idx: usize) -> bool {
-        !world.rlva_locked_attachment(idx) && self.contents_modifiable(world, idx)
+        !world.rlva_locked_attachment(idx) && self.contents_changeable(world, idx)
     }
 
-    /// The same without RLVa's locks: the properties of an item inside are
-    /// changed whatever holds the object (LLSidepanelItemInfo has no lock
+    /// An item already inside may be deleted: LLTaskInvFVBridge::isItemRemovable
+    /// (RLVa's locked attachment and restraining seat, then `permModify() ||
+    /// permYouOwner()`) and removeItem, which removes only with `permModify()`
+    /// (llpanelobjectinventory.cpp). The owner of an object they may not
+    /// modify gets the entry greyed out rather than Firestorm's
+    /// "CantModifyContentInNoModTask" after the click. Owning the object or
+    /// being in its group is not asked, unlike New Script and Reset Scripts
+    /// (`contents_editable`): a friend's object they let us modify counts
+    /// (#3701).
+    pub fn contents_removable(&self, world: &World, idx: usize) -> bool {
+        !world.rlva_contents_locked(idx) && self.contents_changeable(world, idx)
+    }
+
+    /// The object's modify right alone (LLViewerObject::permModify), any
+    /// object for a god: what changing an item already inside asks of the
+    /// object, without RLVa's locks.
+    pub fn contents_changeable(&self, world: &World, idx: usize) -> bool {
+        if world.god_level > 0 {
+            return world.objects.get(idx).is_some();
+        }
+        self.can_modify(world, idx)
+    }
+
+    /// `contents_editable` without RLVa's locks (the object's modify right,
+    /// and owning it or being in its group): the properties of an item
+    /// inside are changed whatever holds the object (LLSidepanelItemInfo has no lock
     /// test, llsidepaneliteminfo.cpp).
     pub fn contents_modifiable(&self, world: &World, idx: usize) -> bool {
         if world.god_level > 0 {
@@ -645,17 +681,124 @@ mod tests {
         item.group_mask = 0;
         assert!(!item_renameable(&world, &item));
 
-        // Group-owned contents use owner rights for a member.
+        // Group-owned contents use owner rights only for a member with the
+        // object-manipulation power (allowOperation with GP_OBJECT_MANIPULATE).
         item.group_owned = true;
+        item.owner_id = Uuid::nil();
+        assert!(!item_renameable(&world, &item));
+        world.groups.groups[0].powers = GP_OBJECT_MANIPULATE;
         assert!(item_renameable(&world, &item));
         world.groups.groups.clear();
         assert!(!item_renameable(&world, &item));
+
+        // A friend who lets us modify their objects lends us their rights
+        // (LLAgent::isGrantedProxy), on their own items only.
+        world.social.friends.retain(|f| f.id != other);
+        item.group_owned = false;
+        item.owner_id = other;
+        assert!(!item_renameable(&world, &item));
+        world.social.friends.push(crate::world::social::Friend {
+            id: other,
+            online: true,
+            rights_given: 0,
+            rights_has: crate::world::social::rights::MODIFY_OBJECTS,
+        });
+        assert!(item_renameable(&world, &item));
+        item.owner_mask = perm::COPY | perm::TRANSFER;
+        assert!(!item_renameable(&world, &item), "no modify stays no modify");
+        world.social.friends.last_mut().unwrap().rights_has = crate::world::social::rights::MAP_LOCATION;
+        item.owner_mask = perm::MODIFY;
+        assert!(!item_renameable(&world, &item), "only the modify right counts");
 
         // God-level access overrides the item mask, but not folders.
         world.god_level = 1;
         assert!(item_renameable(&world, &item));
         item.is_folder = true;
         assert!(!item_renameable(&world, &item));
+    }
+
+    #[test]
+    fn deleting_and_renaming_inside_ask_only_the_objects_modify_right() {
+        use crate::ui::context::flags::{OBJECT_ANY_OWNER, OBJECT_MODIFY, OBJECT_YOU_OWNER};
+        let (mut world, mut tool, idx) = fixture(false);
+        world.god_level = 0;
+        let object = world.objects.get(idx).unwrap().full_id;
+        let root = crate::build::root_of(&world, idx);
+        let me = world.agent_id;
+        let other = Uuid::from_u128(0xF00D);
+        let group = Uuid::from_u128(0x6A);
+        world.groups.groups.push(aurora_net::GroupMembership {
+            id: group,
+            name: "Contents test".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        });
+        // (case, owner, group, object flags, new script / reset, delete, rename / run)
+        let cases = [
+            (
+                "own, modify",
+                me,
+                Uuid::nil(),
+                OBJECT_ANY_OWNER | OBJECT_YOU_OWNER | OBJECT_MODIFY,
+                true,
+                true,
+                true,
+            ),
+            (
+                "own, no modify",
+                me,
+                Uuid::nil(),
+                OBJECT_ANY_OWNER | OBJECT_YOU_OWNER,
+                false,
+                false,
+                false,
+            ),
+            (
+                "our group's, modify",
+                other,
+                group,
+                OBJECT_ANY_OWNER | OBJECT_MODIFY,
+                true,
+                true,
+                true,
+            ),
+            (
+                "someone else's, modify granted",
+                other,
+                Uuid::nil(),
+                OBJECT_ANY_OWNER | OBJECT_MODIFY,
+                false,
+                true,
+                true,
+            ),
+            (
+                "someone else's, no modify",
+                other,
+                Uuid::nil(),
+                OBJECT_ANY_OWNER,
+                false,
+                false,
+                false,
+            ),
+        ];
+        for (case, owner, group_id, flags, editable, removable, items) in cases {
+            world.objects.get_mut(root).unwrap().update_flags = flags;
+            tool.props.insert(
+                object,
+                aurora_net::build::ObjectProps {
+                    object_id: object,
+                    owner_id: owner,
+                    group_id,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(tool.contents_editable(&world, idx), editable, "{case}: new script");
+            assert_eq!(tool.contents_removable(&world, idx), removable, "{case}: delete");
+            assert_eq!(tool.contents_items_editable(&world, idx), items, "{case}: rename");
+        }
     }
 
     #[test]
