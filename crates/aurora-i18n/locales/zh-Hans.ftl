@@ -2010,7 +2010,6 @@ keybinds-numpad-2 = +（小键盘）
 keybinds-numpad-3 = -（小键盘）
 ui-land-dialogs-select = - 请选择 -
 cli-fps-limit-requires-a-value-between-1-and-500 = --fps-limit 需要一个 1 到 500 之间的值
-cli-login-requires-three-values = --login 需要名字、姓氏和密码
 cli-unknown-grid = --grid 的服务器未知：{ $grid }（agni、aditi、已保存的服务器名或登录 URI）
 keybinds-numpad-4 = .（小键盘）
 keybinds-numpad-5 = /（小键盘）
@@ -3498,8 +3497,6 @@ common-debug = 调试
 world-mod-requesting-teleport = 正在请求瞬间传送…
 common-request-teleport = 请求瞬间传送
 ui-contacts-ask-to-teleport-you = { "请求 " }{ $value0 }{ " 瞬间传送您？" }
-ui-contacts-message-hint = 消息（可选）
-ui-contacts-enter-to-confirm = 按 Enter 确认
 ui-contacts-offer-teleport-to = { "向 " }{ $value0 }{ " 发送瞬间传送邀请，附带以下消息？" }
 ui-contacts-offer-teleport-to-residents = { $count ->
     [one] 向 { $count } 位居民发送瞬间传送邀请，附带以下消息？
@@ -6951,7 +6948,6 @@ ui-options-mouse = 鼠标
 keybinds-mouse-back = 鼠标后退键
 keybinds-mouse-forward = 鼠标前进键
 keybinds-mouse = { "鼠标 " }{ $value0 }
-ui-options-below-the-name-in-name-tags-beside-it-in = 名牌中显示在名字下方，聊天中显示在名字旁边
 ui-options-below-the-name-from-green-to-red-based-on = 名字下方，按复杂度上限从绿到红（同传统查看器）
 ui-options-below-the-name-from-green-to-red-based-on-2 = 名字下方，按复杂度上限从绿到红（同传统查看器）；自己为灰色
 common-subdivide = 分割
@@ -9021,8 +9017,6 @@ common-scale = 缩放
 demo-scale-scale-alpha-mask = 缩放（SCALE），透明遮罩
 ui-environment-hdr-scale = HDR 缩放
 ui-land-media-automatic-scaling = 自动缩放
-ui-options-interface-scale = 界面缩放
-ui-options-interface-scale-help = 拖动可实时调整界面大小。中间为默认大小（100%）。您也可以输入百分比并按 Enter。
 ui-environment-personal-lighting = 个人光照
 common-personal-lighting = 个人光照…
 ui-options-listen = 试听
@@ -9288,7 +9282,6 @@ hud-move-locked = 锁定快速移动
 hud-local-scale-reset = 重置为 100%
 hud-local-scale-forget = 清除已保存的大小
 hud-local-scale-help = 按住 HUD 键：左键拖动可移动，滚轮可调整大小，Shift 进行更精细的步进。大小按名称和创造者保存在此电脑上，仅对应此账号。编辑 HUD 时，不按此键的滚轮会缩放所有 HUD 的视图。
-cli-help = { "Aurora Viewer\u000A\u000A用法：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last> <password>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   为窗口命名（\"Aurora Viewer <version> - <text>\"）并命名其日志\u000A                   文件（aurora-<text>.log，演示模式下为 aurora-demo-<text>.log）\u000A  --fps-limit <fps>  将本进程限制在 1..500 FPS，不保存偏好设置\u000A  --language <code>  覆盖本进程的界面语言（" }{ $languages }{ "）\u000A  --grid <name>    以 agni、aditi、已保存的服务器名或登录 URI 启动（亦可用 --loginuri <uri>）\u000A  --login <first> <last> <password>  立即以此账号登录\u000A  <slurl>, --url <slurl>  以此地点启动；其后的参数不再读取。若已有查看器在运行，则由它接收\u000A  --vr             世界显示后进入 VR（需已连接头显）\u000A  -V, --version   显示编译的查看器版本后退出\u000A  --uninstall      移除 Aurora 在其文件夹之外登记的内容（链接处理程序、\u000A                   凭据存储、Blender 插件），列出这些内容与剩余的文件夹，然后退出\u000A  -h, --help       显示此帮助\u000A\u000A测试开关为环境变量（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000A参见 README.md。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>广场影院</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>影院</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隔壁地块</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隔壁</h1></body></html>" }
@@ -14675,7 +14668,6 @@ about-commit = 构建提交
 about-build = 构建配置
 about-language = 语言
 about-window-size = 窗口大小
-about-ui-scale = 界面缩放
 about-rlva = RestrainedLove API
 about-off = 关闭
 about-os = 操作系统版本
