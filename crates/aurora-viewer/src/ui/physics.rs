@@ -96,6 +96,14 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             footer.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     let size = Vec2::new((ui.available_width() - 16.0) / 3.0, 30.0);
+                    // Cancel apart on the left, the two saves together with
+                    // Save, the window's primary action, on the right
+                    if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true)
+                        .clicked()
+                    {
+                        revert = true;
+                        close = true;
+                    }
                     if widgets::action_button_if(
                         ui,
                         p,
@@ -108,12 +116,6 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                     .clicked()
                     {
                         st.copy_name = Some(draft.item.name.clone());
-                    }
-                    if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true)
-                        .clicked()
-                    {
-                        revert = true;
-                        close = true;
                     }
                     if widgets::action_button_if(
                         ui,
