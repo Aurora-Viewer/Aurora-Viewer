@@ -5094,6 +5094,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_CLOUDS=fair\|broken\|stratocumulus\|overcast` | Volumetric clouds (Preferences › Aurora › Clouds on) under a fixed sky of that cloud type |
 | `AURORA_DEMO_CLOUDS_PITCH=<degrees>` | Camera pitch of `AURORA_DEMO_CLOUDS` (default 12; 2 shows the clouds at the horizon) |
 | `AURORA_DEMO_HORIZON=<eye height m>[:flat\|:<radius km>]` | Planet curvature on (the Earth's radius, or the one given; `flat` off) and a level view over the void sea from that height |
+| `AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]` | Far terrain over a made-up coast of some thousands of regions (hills, mountains, islands, regions never seen), seen from that height |
 | `AURORA_DEMO_NIGHT_SKY=real\|legacy[:<azimuth>,<elevation>]` | The night sky's stars at midnight, the camera looking at the sky |
 | `AURORA_DEMO_NIGHT_SKY_PLACE=<latitude>[,<gain>[,<milky way>]]` | Where the real sky is seen from, its stars' brightness and the Milky Way's |
 | `AURORA_DEMO_NIGHT_SKY_CLOCK=<longitude>[,<YYYY-MM-DDTHH:MM>]` | The real sky's hour from the clock at this longitude, at a fixed UTC moment if given |
@@ -5731,6 +5732,27 @@ both open states and the selection count. Capture at frame 620.
   300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
   has no seam or step where the region's cells meet the far slabs, and
   nothing in the region moves. Capture from `AURORA_CAPTURE_FRAMES=800`.
+- **`AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]`**: far terrain on
+  for this launch (in memory) over a made-up coast around the demo region
+  (`demo_far_terrain.rs`): some 11,000 regions answer the world map's
+  requests; three quarters have been seen before (their heights are known),
+  the others, in blocks of 5 x 5, only have their map. The camera stands
+  over the lagoon at that height above the water. Options, in any order:
+  `flat` (no curvature) or `<km>r` (the planet's radius; the Earth's
+  otherwise), `<degrees>d` the heading (clockwise from north, 300), `<degrees>p`
+  how far down it looks (2), `<m>w` the draw distance, `<m/s>v` the camera
+  flies that way, `slow` the pictures come a few a second, a number alone
+  the distance in km (16). `AURORA_FAR_TERRAIN=0` with it is the "before".
+  What to look at: `300:flat` and `300`, no hole nor step between the
+  patches, distant land melting into the haze, with the curvature sinking
+  under the horizon (`100:1000r`); `60:flat:90d:14p:64w`, the real land
+  giving way to the far one in a dither, with no gap, about 96 m away;
+  `5:flat:290d:0p`, the shore from sea level; `120:flat:6p:60v`, the land
+  refining as the camera comes. With `AURORA_PROFILE=1`, `perf summary`
+  prints `g_far=` (GPU time of its draws), `far_patches=`, `far_tris=` (in
+  view) and `far_vram_mb=`, and the log a `far terrain:` line every 10 s.
+  Capture from `AURORA_CAPTURE_FRAMES=1000` (the map answers one block
+  every half second; `AURORA_DEMO_UI_FEATURE=off` hides the interface).
 - **`AURORA_DEMO_CLOUDS=fair|broken|stratocumulus|overcast`**: turns on
   Preferences › Aurora › Clouds › Volumetric for this launch (in memory,
   `AURORA_CLOUDS=legacy` keeps the Legacy Viewer's flat layer under the
@@ -14787,6 +14809,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MOTION_BLUR=<0-100>` | Motion blur at that strength (%) for this launch, whatever the setting says (`0`: none) |
 | `AURORA_AUTO_EXPOSURE=0`, `1` or `alt` | Automatic exposure of non-classic skies off, on or one second in two |
 | `AURORA_SPECULAR_AA=0`, `1` or `alt` | Specular anti-aliasing off, on or one second in two for this launch |
+| `AURORA_FAR_TERRAIN=<km>` or `0` | Far terrain on at that distance (2 to 16), or off, for this launch, whatever the setting says (the setting stays as it is) |
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |
