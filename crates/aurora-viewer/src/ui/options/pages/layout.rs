@@ -325,6 +325,31 @@ fn title_bars(cx: &mut Cx) {
                 false
             },
         );
+        // on: every change from a title bar is every window's, the kinds'
+        // own choices below wait
+        let sync = Custom {
+            path: "title_buttons",
+            modified: |s: &Settings, d: &Settings| s.title_buttons.sync != d.title_buttons.sync,
+            reset: |s: &mut Settings, d: &Settings| {
+                s.title_buttons.apply(Edit::Sync {
+                    on: d.title_buttons.sync,
+                    from: None,
+                })
+            },
+        };
+        cx.row(
+            tr!("ui-title-buttons-sync"),
+            tr!("ui-options-title-bars-sync-hint"),
+            &sync,
+            |ui, s| {
+                let mut on = s.title_buttons.sync;
+                let changed = super::super::toggle(ui, &p, &mut on);
+                if changed {
+                    s.title_buttons.apply(Edit::Sync { on, from: None });
+                }
+                changed
+            },
+        );
         let seen = tb::seen();
         // every window: the standard buttons, then the windows' own buttons
         // seen this run or already chosen, each once
@@ -367,8 +392,11 @@ fn title_bars(cx: &mut Cx) {
         }
         // the kinds of window with a choice of their own
         let kinds: Vec<String> = cx.s.title_buttons.windows.keys().cloned().collect();
+        let synced = cx.s.title_buttons.sync;
         if kinds.is_empty() {
             cx.note(tr!("ui-options-title-bars-none"));
+        } else if synced {
+            cx.note(tr!("ui-options-title-bars-synced"));
         }
         let label_of = |kind: &str, key: &str| -> String {
             seen.get(kind)
@@ -417,19 +445,23 @@ fn title_bars(cx: &mut Cx) {
             };
             cx.row(&name, tr!("ui-options-title-bars-window-hint"), &track, |ui, s| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
-                let button = action_button(
-                    ui,
-                    &p,
-                    "arrow-back-up",
-                    tr!("ui-title-buttons-like-every-window"),
-                    ActionKind::Flat,
-                    egui::Vec2::new(0.0, 26.0),
-                );
-                if button.clicked() {
-                    s.title_buttons.apply(Edit::ForgetWindow { kind: k3.clone() });
-                }
-                button.clicked()
+                // (synced: kept, waiting; dimmed)
+                ui.add_enabled_ui(!synced, |ui| {
+                    ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
+                    let button = action_button(
+                        ui,
+                        &p,
+                        "arrow-back-up",
+                        tr!("ui-title-buttons-like-every-window"),
+                        ActionKind::Flat,
+                        egui::Vec2::new(0.0, 26.0),
+                    );
+                    if button.clicked() {
+                        s.title_buttons.apply(Edit::ForgetWindow { kind: k3.clone() });
+                    }
+                    button.clicked()
+                })
+                .inner
             });
         }
         cx.row(
@@ -439,7 +471,7 @@ fn title_bars(cx: &mut Cx) {
             &Nothing,
             |ui, s| {
                 use crate::ui::widgets::{ActionKind, action_button};
-                let all_shown = s.title_buttons == tb::TitleButtons::default();
+                let all_shown = s.title_buttons.all_shown();
                 let button = ui.add_enabled_ui(!all_shown, |ui| {
                     action_button(
                         ui,

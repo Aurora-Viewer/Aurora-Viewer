@@ -262,3 +262,48 @@ fn the_menu_shows_or_hides_a_button_for_its_kind() {
         }]
     );
 }
+
+#[test]
+fn synced_the_menu_changes_every_window_and_turns_sync_off() {
+    tb::publish(&TitleButtons {
+        sync: true,
+        ..TitleButtons::default()
+    });
+    let _ = tb::take_edits();
+    let mut h = Harness::new();
+    h.click("Fixture title", egui::PointerButton::Secondary);
+    h.hover(aurora_i18n::tr!("ui-title-buttons-menu"));
+    h.click("Export the fixture", egui::PointerButton::Primary);
+    assert_eq!(
+        tb::take_edits(),
+        [Edit::All {
+            key: "export".into(),
+            shown: false,
+        }],
+        "synced: every window's change"
+    );
+    h.click("Fixture title", egui::PointerButton::Secondary);
+    h.hover(aurora_i18n::tr!("ui-title-buttons-menu"));
+    h.click(aurora_i18n::tr!("ui-title-buttons-sync"), egui::PointerButton::Primary);
+    let edits = tb::take_edits();
+    assert!(
+        matches!(edits.as_slice(), [Edit::Sync { on: false, from: Some((kind, _)) }] if kind == KIND),
+        "{edits:?}"
+    );
+}
+
+#[test]
+fn sync_turned_on_from_the_menu_sends_its_window() {
+    tb::publish(&TitleButtons::default());
+    let _ = tb::take_edits();
+    let mut h = Harness::new();
+    h.click("Fixture title", egui::PointerButton::Secondary);
+    h.hover(aurora_i18n::tr!("ui-title-buttons-menu"));
+    h.click(aurora_i18n::tr!("ui-title-buttons-sync"), egui::PointerButton::Primary);
+    let edits = tb::take_edits();
+    assert!(
+        matches!(edits.as_slice(), [Edit::Sync { on: true, from: Some((kind, keys)) }]
+            if kind == KIND && keys.iter().any(|k| k == "export")),
+        "{edits:?}"
+    );
+}

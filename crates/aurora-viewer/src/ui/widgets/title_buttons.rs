@@ -98,7 +98,8 @@ pub const KNOWN: &[Known] = &[
 
 /// The two layers of choices, saved with the settings
 /// (`Settings::title_buttons`): `true` shows a button, `false` hides it, a
-/// key missing from both shows it.
+/// key missing from both shows it. While `sync` is on, only the first
+/// counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TitleButtons {
@@ -106,14 +107,27 @@ pub struct TitleButtons {
     pub all: BTreeMap<String, bool>,
     /// One kind of window (`window_kind`), over `all`: kind → key → shown.
     pub windows: BTreeMap<String, BTreeMap<String, bool>>,
+    /// "Sync to every window": every change made from a title bar is every
+    /// window's, and the kinds' own choices wait (kept, not drawn) until
+    /// it is turned off.
+    pub sync: bool,
 }
 
 impl TitleButtons {
     /// Whether the window `id` shows the button `key`.
     pub fn shown(&self, id: &str, key: &str) -> bool {
+        if self.sync {
+            return self.shown_all(key);
+        }
         self.window_choice(window_kind(id), key)
             .or_else(|| self.all.get(key).copied())
             .unwrap_or(true)
+    }
+
+    /// Whether no button is hidden anywhere and no kind chose its own
+    /// (the sync switch aside: a way of choosing, not a choice).
+    pub fn all_shown(&self) -> bool {
+        self.all.is_empty() && self.windows.is_empty()
     }
 
     /// Whether every window shows `key`, where no window chose otherwise.
@@ -147,24 +161,35 @@ impl TitleButtons {
                     self.all.insert(key, false);
                 }
             }
-            Edit::SameEverywhere { kind, mut keys } => {
-                // its choices for buttons it does not show now too (the
-                // inventory's "widen" while it is wide)
-                for key in self.windows.get(&kind).into_iter().flat_map(|w| w.keys()) {
-                    if !keys.contains(key) {
-                        keys.push(key.clone());
+            Edit::Sync { on, from } => {
+                // turned on from a title bar: that window's buttons, as it
+                // shows them, become every window's
+                if on
+                    && !self.sync
+                    && let Some((kind, mut keys)) = from
+                {
+                    // its choices for buttons it does not show now too
+                    // (the inventory's "widen" while it is wide)
+                    for key in self.windows.get(&kind).into_iter().flat_map(|w| w.keys()) {
+                        if !keys.contains(key) {
+                            keys.push(key.clone());
+                        }
                     }
+                    for key in keys {
+                        let shown = self.window_choice(&kind, &key).unwrap_or_else(|| self.shown_all(&key));
+                        self.apply(Edit::All { key, shown });
+                    }
+                    self.windows.remove(&kind);
                 }
-                for key in keys {
-                    let shown = self.window_choice(&kind, &key).unwrap_or_else(|| self.shown_all(&key));
-                    self.apply(Edit::All { key, shown });
-                }
-                self.windows.remove(&kind);
+                self.sync = on;
             }
             Edit::ForgetWindow { kind } => {
                 self.windows.remove(&kind);
             }
-            Edit::ForgetAll => *self = Self::default(),
+            Edit::ForgetAll => {
+                self.all.clear();
+                self.windows.clear();
+            }
         }
     }
 
@@ -185,11 +210,13 @@ pub enum Edit {
     Window { kind: String, key: String, shown: bool },
     /// Every window shows or hides `key`.
     All { key: String, shown: bool },
-    /// This kind of window's choices for `keys` become every window's.
-    SameEverywhere { kind: String, keys: Vec<String> },
+    /// "Sync to every window" on or off; turned on from a title bar
+    /// (`from`: its kind and the keys of its buttons), that window's
+    /// choices become every window's first.
+    Sync { on: bool, from: Option<(String, Vec<String>)> },
     /// This kind of window follows every window's choices again.
     ForgetWindow { kind: String },
-    /// Every button shown everywhere again.
+    /// Every button shown everywhere again (the sync switch stays).
     ForgetAll,
 }
 
@@ -230,6 +257,7 @@ pub fn window_kind(id: &str) -> &str {
 static CURRENT: RwLock<TitleButtons> = RwLock::new(TitleButtons {
     all: BTreeMap::new(),
     windows: BTreeMap::new(),
+    sync: false,
 });
 
 // (each test thread its own: the tests run side by side)
@@ -363,8 +391,9 @@ pub fn seen() -> BTreeMap<String, Seen> {
 }
 
 /// `AURORA_TITLE_BUTTONS=help:0,reset:0,inventory/compact:0` (demo mode):
-/// `key:0|1` for every window, `kind/key:0|1` for one kind of window, over
-/// the saved choices for this run only, never saved.
+/// `key:0|1` for every window, `kind/key:0|1` for one kind of window,
+/// `sync:0|1` for the sync switch, over the saved choices for this run
+/// only, never saved.
 pub fn demo_override(base: &TitleButtons) -> TitleButtons {
     std::env::var("AURORA_TITLE_BUTTONS").map_or_else(|_| base.clone(), |raw| parse_override(&raw, base))
 }
@@ -380,6 +409,10 @@ fn parse_override(raw: &str, base: &TitleButtons) -> TitleButtons {
             "1" => true,
             _ => continue,
         };
+        if target.trim() == "sync" {
+            out.sync = shown;
+            continue;
+        }
         match target.split_once('/') {
             Some((kind, key)) => out.apply(Edit::Window {
                 kind: kind.trim().to_owned(),
@@ -506,21 +539,31 @@ pub(super) fn menu(ui: &mut egui::Ui, p: &crate::theme::Palette, w: &MenuWindow)
             for (key, icon, label) in &buttons {
                 let shown = choices.shown(w.id, key);
                 if menu::check(ui, p, icon, label, shown, true) {
-                    ask(Edit::Window {
-                        kind: kind.clone(),
-                        key: key.clone(),
-                        shown: !shown,
+                    // synced: the change is every window's
+                    ask(if choices.sync {
+                        Edit::All {
+                            key: key.clone(),
+                            shown: !shown,
+                        }
+                    } else {
+                        Edit::Window {
+                            kind: kind.clone(),
+                            key: key.clone(),
+                            shown: !shown,
+                        }
                     });
                 }
             }
             menu::separator(ui, p);
-            if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-title-buttons-same-everywhere")) {
-                ask(Edit::SameEverywhere {
-                    kind: kind.clone(),
-                    keys: buttons.into_iter().map(|(key, _, _)| key).collect(),
+            let mut sync = choices.sync;
+            if menu::toggle(ui, p, "versions-filled", aurora_i18n::tr!("ui-title-buttons-sync"), &mut sync) {
+                ask(Edit::Sync {
+                    on: sync,
+                    from: Some((kind.clone(), buttons.into_iter().map(|(key, _, _)| key).collect())),
                 });
             }
-            let own = choices.windows.contains_key(&kind);
+            // (synced, its own choices wait: nothing to go back from)
+            let own = !choices.sync && choices.windows.contains_key(&kind);
             if menu::item_if(ui, p, "arrow-back-up", aurora_i18n::tr!("ui-title-buttons-like-every-window"), own) {
                 ask(Edit::ForgetWindow { kind });
             }
@@ -651,29 +694,69 @@ mod tests {
     }
 
     #[test]
-    fn same_everywhere_and_forget() {
+    fn sync_from_a_window_makes_its_buttons_every_windows() {
         let mut c = TitleButtons::default();
         c.apply(all(HELP, false));
         c.apply(win("inventory", "compact", false));
         // a choice for a button the inventory does not show now
         c.apply(win("inventory", "widen", false));
         c.apply(win("perf", HELP, true));
-        // (perf's "shown" stays a choice of its own)
-        assert_eq!(c.window_choice("perf", HELP), Some(true));
-        c.apply(Edit::SameEverywhere {
-            kind: "inventory".into(),
-            keys: vec![HELP.into(), "compact".into(), RESET.into()],
+        c.apply(Edit::Sync {
+            on: true,
+            from: Some(("inventory".into(), vec![HELP.into(), "compact".into(), RESET.into()])),
         });
-        assert!(!c.shown("destinations", "compact"), "inventory's choice is everyone's");
+        assert!(c.sync);
+        assert!(!c.shown("destinations", "compact"), "the inventory's choice is everyone's");
         assert!(
             !c.shown("destinations", "widen"),
             "its choices for buttons it does not show now too"
         );
         assert!(c.shown("destinations", RESET));
-        assert!(c.window_choice("inventory", HELP).is_none());
+        assert!(c.window_choice("inventory", HELP).is_none(), "its own layer is every window's now");
+        assert!(!c.shown("perf", HELP), "synced: perf's own choice waits");
+        assert_eq!(c.window_choice("perf", HELP), Some(true), "kept, not lost");
+        // turned on again from another window: nothing copied twice
+        let before = c.clone();
+        c.apply(Edit::Sync {
+            on: true,
+            from: Some(("perf".into(), vec![HELP.into()])),
+        });
+        assert_eq!(c, before);
+    }
+
+    #[test]
+    fn synced_changes_reach_every_window_and_sync_off_brings_the_kinds_back() {
+        let mut c = TitleButtons::default();
+        c.apply(win("perf", RESET, false));
+        c.apply(win("inventory", HELP, false));
+        c.apply(Edit::Sync { on: true, from: None });
+        assert!(c.shown("perf", RESET) && c.shown("inventory", HELP), "the kinds' choices wait");
+        // what the menu asks while synced
+        c.apply(all(RESET, false));
+        for id in ["perf", "inventory", "profile_6a0b8c2e-1d2f-4a8b-9c3d-0e1f2a3b4c5d"] {
+            assert!(!c.shown(id, RESET), "{id}");
+        }
+        c.apply(all(RESET, true));
+        assert!(c.shown("perf", RESET), "shown again everywhere, perf included");
+        c.apply(Edit::Sync { on: false, from: None });
+        assert!(!c.sync);
+        assert!(!c.shown("perf", RESET) && !c.shown("inventory", HELP), "their own choices again");
+        assert!(c.shown("destinations", RESET));
+    }
+
+    #[test]
+    fn forgetting_keeps_the_sync_switch() {
+        let mut c = TitleButtons::default();
+        c.apply(all(HELP, false));
+        c.apply(win("perf", RESET, false));
         c.apply(Edit::ForgetWindow { kind: "perf".into() });
-        assert!(!c.shown("perf", HELP));
+        assert!(c.shown("perf", RESET));
+        c.apply(Edit::Sync { on: true, from: None });
+        assert!(!c.all_shown());
         c.apply(Edit::ForgetAll);
+        assert!(c.all_shown() && c.sync, "every button shown, still synced");
+        assert!(c.shown("perf", HELP));
+        c.apply(Edit::Sync { on: false, from: None });
         assert_eq!(c, TitleButtons::default());
     }
 
@@ -695,5 +778,7 @@ mod tests {
         assert!(!c.shown("inventory", "compact"));
         assert!(c.shown("perf", "compact"));
         assert!(c.shown("perf", RESET));
+        assert!(!c.sync);
+        assert!(parse_override("sync:1", &TitleButtons::default()).sync);
     }
 }

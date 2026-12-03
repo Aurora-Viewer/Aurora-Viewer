@@ -9360,9 +9360,10 @@ failure. Grid validation and any paid upload are performed by the human.
   its number or uuid parts: `profile`, `script_editor`). The keys:
   `collapse` (an open window's), `expand` (a collapsed bar's), `outside`, `inside`, `help`, `reset`, and the windows' own
   (`compact`, `widen`, `full-view`, `export`, `pause`, `undo`, `redo`,
-  `settings`, `detach`, `attach`…). What to look for: the buttons gone from
-  the bars, the close cross always there, and every action still in the
-  title bar's right-click menu.
+  `settings`, `detach`, `attach`…). `sync:1` turns on "Sync to every
+  window", which draws every window with the every-window choices alone.
+  What to look for: the buttons gone from the bars, the close cross always
+  there, and every action still in the title bar's right-click menu.
 - **`AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>`**: the
   interface colors for this run, any of the three, as Preferences ›
   Appearance › Skin › Interface colors does, without touching the saved
