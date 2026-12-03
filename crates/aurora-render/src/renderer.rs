@@ -3480,10 +3480,11 @@ fn soft_wanted(s: &RenderSettings) -> bool {
 /// The optional paths of common.wgsl the scene's pipelines are compiled
 /// with ([`common_shader_for`]). A path a frame never takes still costs the
 /// object shaders registers when it is compiled in: on an integrated GPU,
-/// where they already spill, about a sixth of the frame (the soft shadows'
-/// and the ray tracer's paths, measured on 2026-12-03, TASKS.md "Integrated
-/// GPUs"). A change of either builds the pipelines again on their worker,
-/// as a change of MSAA samples does.
+/// where they already spill, folding the ray tracer's and the sun shadows'
+/// paths at Medium took the frame from 28.9 to 34.8 fps (Intel Arrow Lake,
+/// 2026-12-03, TASKS.md "Integrated GPUs"). A change of any path builds the
+/// pipelines again on their worker, as a change of MSAA samples does: the
+/// frames keep the set of before until the new one is ready.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ShaderPaths {
     /// The soft shadows' mask and the projectors' filter (`SOFT_PATH`,
