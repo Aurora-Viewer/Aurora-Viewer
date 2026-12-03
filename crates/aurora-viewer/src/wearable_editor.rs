@@ -2,15 +2,12 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
 //   llappearance/llwearable.cpp, llappearance/llwearable.h,
-//   llinventory/llinventory.cpp, newview/llagentwearables.cpp,
-//   newview/lllocalbitmaps.cpp, newview/llpaneleditwearable.cpp,
-//   newview/llpaneleditwearable.h, newview/lltexturectrl.cpp,
-//   newview/lltexturectrl.h, newview/llviewerwearable.cpp,
-//   newview/llviewerwearable.h, newview/llwearablelist.cpp
+//   newview/llagentwearables.cpp, newview/lllocalbitmaps.cpp,
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/llviewerwearable.cpp, newview/llviewerwearable.h,
+//   newview/llwearablelist.cpp
 //     Copyright (C) 2010-2011, Linden Research, Inc.
-//     originally LGPL 2.1 only
-//   newview/llinventorybridge.cpp
-//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/panel_edit_wearable.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -139,59 +136,8 @@ pub fn accepts_texture(world: &World, draft: &Draft, slot: u32, texture: Uuid) -
     draft.pending.is_none() && draft.can_modify(world) && slots(draft.edited.kind).contains(&slot) && texture_allowed(world, draft, texture)
 }
 
-/// The bytes an inventory item's name keeps: DB_INV_ITEM_NAME_STR_LEN
-/// (LLInventoryObject::correctInventoryName), the `max_length_bytes` of the
-/// editor's name field (panel_edit_wearable.xml).
-pub const NAME_BYTES: usize = 63;
-
-/// Whether the name field may rename the edited item. Firestorm's editor
-/// asks for the modify right (LLPermissions::allowModifyBy, read here by
-/// `Draft::can_modify`); Aurora also asks for the inventory's own Rename
-/// rule (`actions::renameable`, after LLItemBridge::isItemRenameable,
-/// indra/newview/llinventorybridge.cpp), so the editor is no side route
-/// around it. Stricter than Firestorm: a Library item, or one still in
-/// Received Items, keeps its name whatever its rights.
-pub fn can_rename(world: &World, draft: &Draft) -> bool {
-    draft.can_modify(world) && crate::world::inventory::actions::renameable(&world.inventory, draft.item.id)
-}
-
-/// The item's name now: the inventory's, which a rename there changes
-/// while the editor is open; the loaded item's when it is gone.
-pub fn current_name<'a>(world: &'a World, draft: &'a Draft) -> &'a str {
-    world
-        .inventory
-        .items
-        .get(&draft.item.id)
-        .map_or(&draft.item.name, |item| &item.name)
-}
-
-/// The name Save gives the item, from what the name field holds.
-/// LLAgentWearables::saveWearable renames when the new name is not empty
-/// and not the current one (`name_changed`), and the item update corrects
-/// it (LLInventoryObject::correctInventoryName, indra/llinventory/
-/// llinventory.cpp): trimmed, within [`NAME_BYTES`] bytes. `Ok(None)` keeps
-/// the name. A character the inventory's Rename refuses (Aurora's rule for
-/// inventory names, `Policy::PrintableNoPipe`, where Firestorm's field takes
-/// any ASCII and turns `|` into a space) is refused; one the name already
-/// had may stay.
-pub fn new_name(current: &str, typed: &str) -> Result<Option<String>, String> {
-    crate::text_validation::require_edit(crate::text_validation::Policy::PrintableNoPipe, current, typed)?;
-    if typed.trim().is_empty() {
-        return Ok(None);
-    }
-    let mut name = crate::world::inventory::actions::clean_name(typed)?;
-    name.truncate(name.floor_char_boundary(NAME_BYTES));
-    let name = name.trim_end();
-    Ok((name != current).then(|| name.to_owned()))
-}
-
-/// Changes Save would keep (LLPanelEditWearable::isDirty): the draft's
-/// values, or a name field (`typed`) that would rename the item. Only this
-/// editor has a name field: the shape and physics editors keep
-/// `Draft::dirty`.
-pub fn unsaved(world: &World, draft: &Draft, typed: Option<&str>) -> bool {
-    draft.dirty() || typed.is_some_and(|typed| !matches!(new_name(current_name(world, draft), typed), Ok(None)))
-}
+// The item's name, shared with the shape editor.
+pub use crate::shape_editor::{can_rename, current_name, new_name, unsaved};
 
 pub fn has_local_textures(world: &World, draft: &Draft) -> bool {
     draft
@@ -257,9 +203,11 @@ pub struct State {
     pub draft: Option<Draft>,
     pub loading: Option<(Uuid, Uuid)>,
     pub message: String,
-    /// What the name field holds once typed in (LLPanelEditWearable's
-    /// `description` editor); `None` shows the item's own name.
+    /// The name typed in the title (LLPanelEditWearable's `description`
+    /// editor); `None` shows the item's own name.
     pub name: Option<String>,
+    /// The title's field, while it is open.
+    pub name_edit: crate::ui::widgets::TitleEdit,
     pub copy_name: Option<String>,
     pub close_confirmation: bool,
     pub close_after_save: bool,
@@ -286,7 +234,7 @@ struct TextureSnapshot {
 }
 
 impl State {
-    /// The rename Save would send: what the name field holds, through
+    /// The rename Save would send: the name typed in the title, through
     /// [`new_name`]; `Ok(None)` when it holds the item's name (or nothing).
     pub fn renamed(&self, world: &World) -> Result<Option<String>, String> {
         match (&self.draft, &self.name) {
@@ -295,7 +243,7 @@ impl State {
         }
     }
 
-    /// [`unsaved`] for this editor's draft and name field.
+    /// [`unsaved`] for this editor's draft and typed name.
     pub fn unsaved(&self, world: &World) -> bool {
         self.draft.as_ref().is_some_and(|draft| unsaved(world, draft, self.name.as_deref()))
     }
@@ -374,6 +322,7 @@ impl State {
                     pending: None,
                 });
                 self.name = None;
+                self.name_edit.end();
                 self.camera_pending = true;
                 self.changed(world);
             }
@@ -428,6 +377,7 @@ impl State {
         self.close_confirmation = false;
         self.close_after_save = false;
         self.name = None;
+        self.name_edit.end();
         self.copy_name = None;
         self.picker.open = false;
         self.picker_slot = None;
@@ -709,8 +659,9 @@ impl State {
                 draft.original = draft.edited.clone();
                 self.preview.cache(item.id, item.asset_id, draft.edited.clone());
                 world.inventory.add_items(vec![item]);
-                // the field shows the name the grid read back
+                // the title shows the name the grid read back
                 self.name = None;
+                self.name_edit.end();
                 self.copy_name = None;
                 self.message = aurora_i18n::tr!("wearable-saved").into();
                 if old != new || self.close_after_save {

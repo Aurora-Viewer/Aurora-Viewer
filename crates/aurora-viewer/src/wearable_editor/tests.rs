@@ -568,14 +568,17 @@ fn the_new_name_follows_the_inventory_name_rules() {
         Ok(Some("Café 2".into())),
         "a character the name had stays"
     );
-    assert_eq!(new_name("Old", &"x".repeat(70)), Ok(Some("x".repeat(NAME_BYTES))));
+    assert_eq!(
+        new_name("Old", &"x".repeat(70)),
+        Ok(Some("x".repeat(crate::shape_editor::NAME_BYTES)))
+    );
     let long = format!("{} y", "x".repeat(62));
     assert_eq!(new_name("Old", &long), Ok(Some("x".repeat(62))), "no space left at the cut");
     let current = "名前";
     let typed = format!("{current}{}", "a".repeat(60));
     let name = new_name(current, &typed).expect("valid").expect("renamed");
     assert!(
-        name.len() <= NAME_BYTES && name.starts_with(current),
+        name.len() <= crate::shape_editor::NAME_BYTES && name.starts_with(current),
         "{name}: {} bytes",
         name.len()
     );
