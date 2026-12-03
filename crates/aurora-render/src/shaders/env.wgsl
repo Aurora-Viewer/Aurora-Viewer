@@ -4949,7 +4949,15 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // (every vertex judges it now: the corners of one over a drop take the
     // low one's place)
     var low = vec3<f32>(xy, c.x);
-    let whole = snow_mesh_triangle_whole(origin, cell_ij, first, s, half, me, last, SNOW_FILL_STEP * snow_edge_near(origin + vec2<f32>(cell_ij), s, half, me, last) * select(0.0, 1.0, snow_map_fine()) + 0.001, ground, &low);
+    // open ground, level or gently sloped as far as any edge is looked for:
+    // none of the tests for one (most vertices, and most of the cost)
+    let d_open = abs(gv * s - me);
+    let grow_open = select(smoothstep(SNOW_MESH_MORPH_FROM, SNOW_MESH_MORPH_TO, max(d_open.x, d_open.y) / half), 0.0, last);
+    let open = c.y > 0.06 && c.x > frame.params.y + 0.5 && snow_open_ground(xy, c.x, ground, max(0.36, 2.9 * s * (1.0 + grow_open)));
+    var whole = 2.0;
+    if (!open) {
+        whole = snow_mesh_triangle_whole(origin, cell_ij, first, s, half, me, last, SNOW_FILL_STEP * snow_edge_near(origin + vec2<f32>(cell_ij), s, half, me, last) * select(0.0, 1.0, snow_map_fine()) + 0.001, ground, &low);
+    }
     if (c.x < -1e8) {
         out.world = vec3<f32>(xy, cam.z);
         out.clip = world_clip(out.world);
@@ -4987,7 +4995,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     let away = array<f32, 5>(0.03, 0.06, 0.15, 0.3, span);
     // where the edge is taken to be, found at each of those
     let edge_at = array<f32, 5>(0.0, 0.045, 0.105, 0.225, 0.5 * span);
-    for (var axis = 0; axis < 2; axis++) {
+    for (var axis = 0; axis < select(2, 0, open); axis++) {
         for (var r = 0; r < 5; r++) {
             let a = snow_mesh_top(xy + dirs[axis * 2] * away[r], fade);
             let b = snow_mesh_top(xy + dirs[axis * 2 + 1] * away[r], fade);
@@ -5034,7 +5042,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // outline at nothing stood as a pyramid: a pile's 50 cm over a cell of
     // 30 cm)
     let around = array<vec2<f32>, 6>(vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0));
-    for (var ring = 1; ring <= 2; ring++) {
+    for (var ring = 1; ring <= select(2, 0, open); ring++) {
         let far = f32(ring) * span;
         let sh = snow_shoulder(f32(ring - 1) * span, shoulder);
         for (var k = 0; k < 6; k++) {
@@ -5349,6 +5357,31 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
         one = one && abs(h[k].x - h[0].x + dot(first_ground.xy, dm) / max(first_ground.z, 0.3)) < 0.12 + 0.3 * length(dm);
     }
     return select(1.0, 2.0, one);
+}
+
+// Whether the ground round `xy` (its surface `z`, facing `ground`) is open
+// within `reach` m: every texel of the shelter map there (a finer or coarser
+// comb of 9 by 9) near its plane.
+fn snow_open_ground(xy: vec2<f32>, z: f32, ground: vec3<f32>, reach: f32) -> bool {
+    if (ground.z < 0.82) { return false; }
+    let st = rain_shelter_texel(xy, frame.camera_pos.z);
+    let sx = rain_shelter_texel(xy + vec2<f32>(0.25, 0.0), frame.camera_pos.z);
+    let sy = rain_shelter_texel(xy + vec2<f32>(0.0, 0.25), frame.camera_pos.z);
+    if (min(st.z, min(sx.z, sy.z)) < 0.5) { return false; }
+    let m = vec2<f32>(0.25 / (sx.x - st.x), 0.25 / (sy.y - st.y));
+    let sp = st.xy - vec2<f32>(0.5);
+    let c = vec2<i32>(floor(sp + vec2<f32>(0.5)));
+    let stride = max(i32(ceil(reach / (4.0 * abs(m.x)))), 1);
+    let g = ground.xy / ground.z;
+    for (var j = -4; j <= 4; j++) {
+        for (var i = -4; i <= 4; i++) {
+            let o = vec2<i32>(i, j) * stride;
+            let dm = (vec2<f32>(c + o) - sp) * m;
+            let h = rain_shelter_height_at(c + o);
+            if (abs(h - z + dot(g, dm)) > 0.04 + 0.12 * length(dm)) { return false; }
+        }
+    }
+    return true;
 }
 
 // The highest step snow fills (m).
