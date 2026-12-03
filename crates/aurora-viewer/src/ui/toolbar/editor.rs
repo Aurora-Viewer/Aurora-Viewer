@@ -171,7 +171,8 @@ impl ToolbarUi {
         let screen = ctx.content_rect();
         let w = width(screen);
         let islands = self.islands;
-        super::blocks::show(ctx, p, settings);
+        // what is drawn over the bars, at their scale (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || super::blocks::show(ctx, p, settings));
         let dragged = Self::carried(ctx);
         // an inventory item on its way to a bar (`items`): the bars draw
         // where it lands, and the inventory's own drag follows the pointer
@@ -562,8 +563,10 @@ impl ToolbarUi {
         self.show_menu_row_context(ctx, p, settings);
         super::block_window::show(ctx, p, self, settings, layout);
         self.show_shortcut_editor(ctx, p, settings, layout);
-        super::surface_drop::show(ctx, p, self, settings, layout);
-        super::drop_preview::show(ctx, p, self, settings, layout);
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::show(ctx, p, self, settings, layout);
+            super::drop_preview::show(ctx, p, self, settings, layout);
+        });
         if from_inventory && super::drop_preview::taking(ctx) {
             super::items::claim(ctx);
         }

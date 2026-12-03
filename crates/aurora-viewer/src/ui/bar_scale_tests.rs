@@ -297,3 +297,25 @@ fn a_popup_opened_from_the_bars_grows_from_its_corner() {
     let body = ctx.global_style().text_styles[&egui::TextStyle::Body].size;
     assert_eq!(font_size(&text), body * 2.0);
 }
+
+/// What the bars paint on the root's layer (a Legacy bar's slot) leaves it
+/// unscaled: the world's labels and the HUD are drawn there.
+#[test]
+fn the_root_layer_is_never_scaled() {
+    let ctx = Context::default();
+    set_ratio(&ctx, 2.0);
+    for _ in 0..2 {
+        let _ = test_output(ctx.run_ui(input(Vec::new()), |ui| {
+            let ctx = ui.ctx().clone();
+            scope(&ctx, || {
+                ui.label("Thumbnails");
+            });
+            end_frame(&ctx);
+        }));
+    }
+    assert_eq!(ui_layer(&ctx), None);
+}
+
+fn ui_layer(ctx: &Context) -> Option<TSTransform> {
+    ctx.layer_transform_to_global(LayerId::background())
+}

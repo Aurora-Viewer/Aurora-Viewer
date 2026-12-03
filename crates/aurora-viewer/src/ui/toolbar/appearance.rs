@@ -113,7 +113,7 @@ impl Editor {
             self.picker_open = false;
             return;
         }
-        let screen = crate::ui::bar_scale::screen(ctx).shrink(8.0);
+        let screen = ctx.content_rect().shrink(8.0);
         let size = Vec2::new(360.0_f32.min(screen.width()), 400.0_f32.min(screen.height()));
         let x = if owner.right() + 8.0 + size.x <= screen.right() {
             owner.right() + 8.0
@@ -124,10 +124,7 @@ impl Editor {
             x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())),
             owner.top().clamp(screen.top(), (screen.bottom() - size.y).max(screen.top())),
         );
-        let picker = Id::unique(("toolbar_icon_side_picker", &button.command));
-        crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, picker));
-        egui::Area::new(picker)
-            .constrain_to(crate::ui::bar_scale::screen(ctx))
+        egui::Area::new(Id::unique(("toolbar_icon_side_picker", &button.command)))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .constrain(false)
@@ -265,10 +262,13 @@ pub(super) struct MenuRowContext {
 impl ToolbarUi {
     pub fn prepare(&self, ctx: &egui::Context, settings: &ToolbarSettings) {
         publish(ctx, settings);
-        super::surface_drop::prepare(ctx);
-        super::drop_preview::prepare(ctx, settings);
-        super::blocks::prepare(ctx);
-        crate::ui::bars::location_popup::prepare(ctx, self.open);
+        // the bars' drops, in the bars' points (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::prepare(ctx);
+            super::drop_preview::prepare(ctx, settings);
+            super::blocks::prepare(ctx);
+            crate::ui::bars::location_popup::prepare(ctx, self.open);
+        });
         let editing = self.open;
         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_interface_editing"), editing));
         let islands = self.islands;
@@ -321,7 +321,13 @@ impl ToolbarUi {
         if response.secondary_clicked() {
             self.menu_row_context = Some(MenuRowContext {
                 button: button.clone(),
-                pos: response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()),
+                // on the screen: the menu it is made in may be at the bars' scale
+                pos: crate::ui::bar_scale::layer_rect_on_screen(
+                    &response.ctx,
+                    response.layer_id,
+                    egui::Rect::from_pos(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom())),
+                )
+                .min,
                 frame: response.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
             });
         } else if response.hovered()

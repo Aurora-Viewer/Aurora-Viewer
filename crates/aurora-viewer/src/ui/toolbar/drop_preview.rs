@@ -140,6 +140,9 @@ pub(super) fn prepare(ctx: &egui::Context, settings: &ToolbarSettings) {
 }
 
 pub(super) fn protect(ctx: &egui::Context, rect: Rect, layer: LayerId) {
+    // in the bars' points, as the pointer it is compared with (`free_at`),
+    // from `layer`'s own (a menu's are scaled from its corner)
+    let rect = crate::ui::bar_scale::to_local(ctx, crate::ui::bar_scale::layer_rect_on_screen(ctx, layer, rect));
     ctx.data_mut(|data| {
         data.get_temp_mut_or_default::<Vec<(Rect, LayerId)>>(Id::unique("toolbar_protected_drops"))
             .push((rect, layer))

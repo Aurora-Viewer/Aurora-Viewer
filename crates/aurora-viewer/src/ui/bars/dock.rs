@@ -326,7 +326,7 @@ pub fn bottom(
 
     // the conversations' thumbnails between the chat island and the dock
     // (#1134), drawn after the bars (none here: at the top right)
-    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true);
+    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true, None);
 
     // Autohidden (#1009), the island shows while the chat is used, without
     // its button when any toolbar holds Conversations (#2993); out of use it

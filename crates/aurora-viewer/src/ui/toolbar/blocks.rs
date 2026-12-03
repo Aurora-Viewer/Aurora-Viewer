@@ -447,7 +447,10 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, settings: &ToolbarSettings)
         if !pointer.is_some_and(|pos| near.contains(pos)) {
             continue;
         }
-        egui::Area::new(Id::unique(("toolbar_block_grip_area", target.bar, &first.command)))
+        let grip_area = Id::unique(("toolbar_block_grip_area", target.bar, &first.command));
+        // placed from the bar's rects: at the bars' scale (`bar_scale`)
+        crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, grip_area));
+        egui::Area::new(grip_area)
             .constrain_to(crate::ui::bar_scale::screen(ctx))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)

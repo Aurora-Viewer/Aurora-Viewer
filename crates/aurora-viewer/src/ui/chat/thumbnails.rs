@@ -196,14 +196,15 @@ impl Thumbnails {
         overflow_width(room, size, pad, plain)
     }
 
-    /// The bottom bar left them `rect` (`bar_width` wide).
-    pub fn reserve(&mut self, rect: Rect, size: f32, island: bool) {
+    /// The bottom bar left them `rect` (`bar_width` wide), on `layer` (the
+    /// bar's, at its own scale: `bar_scale`) or in an island of their own.
+    pub fn reserve(&mut self, rect: Rect, size: f32, island: bool, layer: Option<egui::LayerId>) {
         if rect.width() > 0.0 {
             self.slot = Some(Slot {
                 rect,
                 size,
                 island,
-                layer: None,
+                layer,
                 clip: None,
                 vertical: false,
             });
@@ -257,8 +258,9 @@ fn top_id() -> egui::Id {
 }
 
 /// The top bars left the thumbnails `rect` this frame: an island of the
-/// top row, or room in the Legacy Viewer's navigation bar.
-pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool) {
+/// top row, or room in the Legacy Viewer's navigation bar, on `layer` (the
+/// bar's, at its own scale: `bar_scale`).
+pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool, layer: Option<egui::LayerId>) {
     // (the frame read outside: the context is locked within `data_mut`)
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
@@ -270,7 +272,7 @@ pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool) {
                     rect,
                     size,
                     island,
-                    layer: None,
+                    layer,
                     clip: None,
                     vertical: false,
                 },
@@ -767,7 +769,8 @@ fn scroll_arrow(ui: &mut egui::Ui, p: &Palette, rect: Rect, icon: &str, enabled:
     }
     // LLChicletPanel::onLeftScrollHeldDown / onRightScrollHeldDown
     let now = ui.input(|i| i.time);
-    let pointer_here = ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| rect.contains(at));
+    // (in the row's own points: a bar's, at its own scale)
+    let pointer_here = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id()).is_some_and(|at| rect.contains(at));
     let primary_down = ui.input(|i| i.pointer.button_down(egui::PointerButton::Primary));
     let tracked = ui.data(|d| d.get_temp::<(f64, u32)>(hold_id));
     let holding = primary_down && pointer_here && (resp.is_pointer_button_down_on() || tracked.is_some());
@@ -811,7 +814,7 @@ fn more(ui: &mut egui::Ui, p: &Palette, world: &World, items: &[(Uuid, usize)], 
     }
     let resp = resp.on_hover_text(aurora_i18n::tr!("ui-chat-thumbnails-more", n = rest.len() as i64));
     let mut picked = None;
-    let below = rect.center().y < ui.ctx().content_rect().center().y;
+    let below = rect.center().y < crate::ui::bar_scale::screen(ui.ctx()).center().y;
     let opens = if below {
         egui::RectAlign::BOTTOM_END
     } else {

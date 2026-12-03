@@ -326,7 +326,7 @@ pub fn top(
     );
     if thumbs_w > 0.0 {
         let thumbs = row(screen, right - thumbs_w, right);
-        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true);
+        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true, None);
         right = thumbs.left() - MARGIN;
     }
     let left = screen.left() + MARGIN;
@@ -361,7 +361,10 @@ pub fn top(
 
     // each island is an area of its own: the pointer over it is over the
     // interface (`Context::is_pointer_over_egui`), between them over the world
-    notif.column = Some(Rect::from_min_max(sys_rect.min, bell_rect.max));
+    notif.column = Some(crate::ui::bar_scale::to_screen(
+        ui.ctx(),
+        Rect::from_min_max(sys_rect.min, bell_rect.max),
+    ));
     let bell_slot = Rect::from_center_size(bell_rect.center(), Vec2::splat(SLOT));
     area(&ctx, p, "bell", bell_rect, |ui| {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bell_slot));
@@ -371,8 +374,15 @@ pub fn top(
             crate::ui::notifications::bell(&mut child, p, icons, bell.unread, notif.open, bell.dnd, true)
         };
         let rect = resp.rect;
-        notif.anchor = Some(Pos2::new(rect.left(), bell_rect.bottom()));
-        notif.bell = Some(Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())));
+        // (on the screen: the notification centre is at the windows' scale)
+        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(
+            child.ctx(),
+            Pos2::new(rect.left(), bell_rect.bottom()),
+        ));
+        notif.bell = Some(crate::ui::bar_scale::to_screen(
+            child.ctx(),
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())),
+        ));
         if resp.clicked() {
             notif.open = !notif.open;
         }

@@ -298,7 +298,9 @@ fn finish(ctx: &Context, ratio: f32, before: &HashMap<LayerId, usize>) {
     for (layer, start, end) in grown {
         let rect = ctx.memory(|m| m.area_rect(layer.id));
         let transform = with_state(ctx, |s| {
-            let window = s.windows.contains(&layer) || s.windows_before.contains(&layer);
+            // the root's layer (the world's labels, the HUD) and the windows
+            // are never the bars', whatever the bars paint on them
+            let window = layer == LayerId::background() || s.windows.contains(&layer) || s.windows_before.contains(&layer);
             let local = s.local.contains(&layer) || (!window && matches!(layer.order, Order::Background | Order::Middle));
             if local {
                 s.local.insert(layer);
@@ -386,7 +388,7 @@ fn sharpen(ctx: &Context, layer: LayerId, start: usize, end: usize, ratio: f32) 
                 .enumerate()
                 .skip(start)
                 .take(end - start)
-                .filter(|(_, clipped)| has_text(&clipped.shape))
+                .filter(|(_, clipped)| needs_scale(&clipped.shape))
                 .map(|(i, clipped)| (i, clipped.shape.clone()))
                 .collect()
         })
@@ -411,10 +413,12 @@ fn sharpen(ctx: &Context, layer: LayerId, start: usize, end: usize, ratio: f32) 
     });
 }
 
-fn has_text(shape: &Shape) -> bool {
+/// Text, laid out again, or a glass region, whose radius the layer's scale
+/// does not reach (it rides in a paint callback).
+fn needs_scale(shape: &Shape) -> bool {
     match shape {
-        Shape::Text(_) => true,
-        Shape::Vec(shapes) => shapes.iter().any(has_text),
+        Shape::Text(_) | Shape::Callback(_) => true,
+        Shape::Vec(shapes) => shapes.iter().any(needs_scale),
         _ => false,
     }
 }
@@ -423,6 +427,9 @@ fn has_text(shape: &Shape) -> bool {
 /// much around its position.
 fn sharpen_shape(shape: &mut Shape, ratio: f32, layout: &mut impl FnMut(LayoutJob) -> Arc<Galley>) {
     match shape {
+        // a selection is painted into the galley (`paint_text_selection`):
+        // laid out again, it would be lost, so that one stays as egui drew it
+        Shape::Text(text) if painted_over(&text.galley) => {}
         Shape::Text(text) => {
             let galley = layout(scaled_job(&text.galley.job, ratio));
             let pos = text.pos;
@@ -431,8 +438,17 @@ fn sharpen_shape(shape: &mut Shape, ratio: f32, layout: &mut impl FnMut(LayoutJo
             text.transform(TSTransform::new(pos.to_vec2() * (1.0 - 1.0 / ratio), 1.0 / ratio));
         }
         Shape::Vec(shapes) => shapes.iter_mut().for_each(|s| sharpen_shape(s, ratio, layout)),
+        Shape::Callback(_) => {
+            aurora_render::scale_glass_radius(shape, ratio);
+        }
         _ => {}
     }
+}
+
+/// Whether something was painted into `galley` after its layout (a text
+/// selection adds a rect to the meshes of its rows).
+fn painted_over(galley: &Galley) -> bool {
+    galley.rows.iter().map(|row| row.visuals.mesh.vertices.len()).sum::<usize>() != galley.num_vertices
 }
 
 /// `job` at `ratio` times its size: its fonts, spacing, strokes and width.

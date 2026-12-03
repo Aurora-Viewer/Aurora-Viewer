@@ -696,15 +696,22 @@ pub fn show(
                 } else {
                     crate::ui::notifications::bell(&mut bell_ui, p, icons, bell.unread, notif.open, bell.dnd, true)
                 };
-                notif.anchor = Some(egui::pos2(response.rect.left(), slot.rect.bottom()));
-                notif.bell = Some(response.rect);
+                // (on the screen: the notification centre is at the windows' scale)
+                notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(
+                    child.ctx(),
+                    egui::pos2(response.rect.left(), slot.rect.bottom()),
+                ));
+                notif.bell = Some(crate::ui::bar_scale::to_screen(child.ctx(), response.rect));
                 let screen = crate::ui::bar_scale::screen(child.ctx());
                 let inset = islands::MARGIN.min(screen.width().max(0.0) * 0.5);
                 let width = crate::ui::notification_center::WIDTH.min((screen.width() - inset * 2.0).max(0.0));
                 let right = slot.rect.right().clamp(screen.left() + inset + width, screen.right() - inset);
-                notif.column = Some(Rect::from_min_max(
-                    egui::pos2(right - width, screen.top() + islands::MARGIN),
-                    egui::pos2(right, screen.top() + islands::MARGIN + islands::HEIGHT),
+                notif.column = Some(crate::ui::bar_scale::to_screen(
+                    child.ctx(),
+                    Rect::from_min_max(
+                        egui::pos2(right - width, screen.top() + islands::MARGIN),
+                        egui::pos2(right, screen.top() + islands::MARGIN + islands::HEIGHT),
+                    ),
                 ));
                 if response.clicked() {
                     notif.open = !notif.open;
