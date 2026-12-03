@@ -16,7 +16,10 @@ impl App {
             WindowEvent::HoveredFile(_) => {}
             WindowEvent::HoveredFileCancelled => self.imports.drop_cancelled(),
             WindowEvent::DroppedFile(path) if in_world => self.imports.drop_file(path.clone()),
-            WindowEvent::DroppedFile(_) => self.imports.drop_cancelled(),
+            WindowEvent::DroppedFile(_) => {
+                log::info!("dropped files ignored outside the world");
+                self.imports.drop_cancelled();
+            }
             _ => return false,
         }
         self.egui_ctx.request_repaint();
