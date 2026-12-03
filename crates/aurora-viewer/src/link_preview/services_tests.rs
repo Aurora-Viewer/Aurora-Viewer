@@ -153,7 +153,7 @@ fn each_service_s_page_links_are_recognized() {
         "https://prnt.sc/",
         "https://www.reddit.com/r/AuroraDemo/",
         "https://www.reddit.com/r/AuroraDemo/comments/DEMO01/",
-        "https://www.reddit.com/r/AuroraDemo/s/AbCdEf1234",
+        "https://www.reddit.com/r/AuroraDemo/s/AbCd%2FEf1234",
         // look-alikes and other sites
         "https://gyazo.com.evil.example/0a1b2c3d4e5f60718293a4b5c6d7e8f9",
         "https://notimgur.com/DemoAb1",

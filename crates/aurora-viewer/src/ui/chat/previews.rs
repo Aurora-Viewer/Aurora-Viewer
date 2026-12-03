@@ -154,6 +154,29 @@ struct Cached {
     used: u64,
 }
 
+#[test]
+fn refreshing_a_failed_preview_uses_the_normal_queue_once() {
+    let mut previews = Previews::default();
+    let url = "https://www.reddit.com/comments/demo123/";
+    let target = Target::Page(lp::Service::Reddit);
+    previews.cache.insert(
+        url.to_owned(),
+        Cached {
+            entry: Entry::Failed(Failure::Unavailable),
+            used: 1,
+        },
+    );
+    let ctx = egui::Context::default();
+    previews.refresh(url, &ctx);
+    assert!(!previews.cache.contains_key(url));
+    previews.request(url, &target, true, 2);
+    previews.refresh(url, &ctx);
+    previews.request(url, &target, true, 2);
+    assert!(matches!(previews.cache[url].entry, Entry::Queued));
+    assert!(matches!(previews.queue.front(), Some((link, Target::Page(lp::Service::Reddit), true)) if link == url));
+    assert_eq!(previews.queue.len(), 1);
+}
+
 /// A video playing, in its card or in the player window.
 struct Playing {
     key: u64,
@@ -555,6 +578,23 @@ impl Previews {
             },
         );
         self.queue.push_back((url.to_owned(), target.clone(), trusted_only));
+    }
+
+    fn can_refresh(&self, url: &str) -> bool {
+        self.playing.as_ref().is_none_or(|playing| playing.link != url)
+            && self.cache.get(url).is_some_and(|cached| {
+                matches!(
+                    cached.entry,
+                    Entry::Post(..) | Entry::Video { .. } | Entry::Failed(Failure::Unavailable)
+                )
+            })
+    }
+
+    fn refresh(&mut self, url: &str, ctx: &egui::Context) {
+        if self.can_refresh(url) {
+            self.cache.remove(url);
+            ctx.request_repaint();
+        }
     }
 
     fn start(&mut self, url: String, target: Target, trusted_only: bool) {
@@ -1059,6 +1099,16 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
             let size = *size;
             too_large(ui, p, url, size, width);
             return;
+        }
+        (Entry::Failed(Failure::Unavailable), Target::Page(_)) => {
+            let row = ui.horizontal(|ui| {
+                ui.label(RichText::new(aurora_i18n::tr!("ui-chat-preview-unavailable")).color(p.muted));
+                ui.small_button(aurora_i18n::tr!("ui-chat-preview-retry")).clicked()
+            });
+            if row.inner {
+                pv.refresh(url, ui.ctx());
+            }
+            row.response
         }
         // not a picture, unavailable: the link stays a link
         _ => return,
@@ -1892,6 +1942,9 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
         }
         if crate::ui::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
             ui.ctx().copy_text(url.to_owned());
+        }
+        if pv.can_refresh(url) && crate::ui::menu::item(ui, p, "refresh", aurora_i18n::tr!("ui-chat-preview-retry")) {
+            pv.refresh(url, ui.ctx());
         }
         if let Some(url) = &direct {
             let status = ui.ctx().data(|data| data.get_temp::<bool>(status_id));

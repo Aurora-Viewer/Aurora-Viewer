@@ -233,7 +233,8 @@ pub(super) fn recognize(url: &str) -> Option<(Service, Step)> {
     let host = bare_host(&parsed)?;
     let segs = segments(&parsed);
     if let Some(url) = publisher_short_link(parsed.clone()) {
-        return Some((Service::Site, Step::PublisherLink(url)));
+        let service = if host == "reddit.com" { Service::Reddit } else { Service::Site };
+        return Some((service, Step::PublisherLink(url)));
     }
     let with = |base: &str, pairs: &[(&str, &str)]| Url::parse_with_params(base, pairs).ok().map(String::from);
     match host.as_str() {
@@ -374,7 +375,6 @@ fn publisher_shares_use_public_pages_and_publisher_images() {
         "https://www.ardmediathek.de/video/Y3JpZDovL3RhZ2Vzc2NoYXUuZGUvN2Y0NzZkMDgtNzlhNC00Njk5LWExY2QtYmZhNGEwN2I1ODgxLVNFTkRVTkdTVklERU8",
         "https://tver.jp/episodes/ep12345",
         "https://www.nicovideo.jp/watch/sm9",
-        "https://tv.naver.com/v/12345678",
         "https://chzzk.naver.com/video/12345",
         "https://vod.sooplive.co.kr/player/12345",
         "https://vod.sooplive.com/player/12345",
@@ -429,26 +429,31 @@ pub(super) fn adult_clip(page: &str, html: &str) -> Option<FoundClip> {
     if !matches!(domain.as_str(), "redgifs.com" | "pornhub.com" | "xvideos.com") {
         return None;
     }
-    let player = metadata_url(html, &["og:video:secure_url", "og:video", "twitter:player"])?;
-    let player_url = page_url.join(&player).ok()?;
-    if bare_host(&player_url)? != domain {
-        return None;
-    }
-    let player_path = segments(&player_url);
-    let player_id = player_path.get(1)?;
     let page_path = segments(&page_url);
-    let same_item = match domain.as_str() {
-        "redgifs.com" => page_path.get(1) == Some(player_id),
-        "pornhub.com" => page_url.query_pairs().any(|(key, value)| key == "viewkey" && value == *player_id),
-        _ => page_path
-            .first()
-            .and_then(|part| part.strip_prefix("video"))
-            .is_some_and(|id| id.starts_with('.') || id == *player_id),
-    };
-    let clip = super::Clip::of(player_url.as_str())?;
-    if !same_item || !clip.hosted() || !clip.requires_player_click() {
-        return None;
-    }
+    let clip = head_meta(html).find_map(|(key, value)| {
+        if !matches!(
+            key.to_ascii_lowercase().as_str(),
+            "og:video:secure_url" | "og:video" | "twitter:player"
+        ) {
+            return None;
+        }
+        let player = page_url.join(&unescape(value)).ok()?;
+        if bare_host(&player)? != domain {
+            return None;
+        }
+        let player_path = segments(&player);
+        let id = *player_path.get(1)?;
+        let same_item = match domain.as_str() {
+            "redgifs.com" => page_path.get(1) == Some(&id),
+            "pornhub.com" => page_url.query_pairs().any(|(key, value)| key == "viewkey" && value == id),
+            _ => page_path
+                .first()
+                .and_then(|part| part.strip_prefix("video"))
+                .is_some_and(|part| part == id || (part.starts_with('.') && published_post_matches(&page_url, html))),
+        };
+        let clip = super::Clip::of(player.as_str())?;
+        (same_item && clip.hosted() && clip.requires_player_click()).then_some(clip)
+    })?;
     Some(FoundClip {
         clip,
         title: metadata(html, &["og:title", "twitter:title"]).unwrap_or_default(),
@@ -460,6 +465,14 @@ pub(super) fn adult_clip(page: &str, html: &str) -> Option<FoundClip> {
     })
 }
 
+/// A canonical Open Graph URL ties public metadata to the requested post.
+pub(super) fn published_post_matches(page: &Url, html: &str) -> bool {
+    metadata_url(html, &["og:url"])
+        .and_then(|url| page.join(&url).ok())
+        .filter(|url| publisher_page(url).is_some())
+        .is_some_and(|url| bare_host(&url) == bare_host(page) && segments(&url) == segments(page))
+}
+
 #[test]
 fn an_adult_card_only_accepts_a_player_from_the_same_publisher() {
     let page = "https://www.redgifs.com/watch/example";
@@ -469,6 +482,17 @@ fn an_adult_card_only_accepts_a_player_from_the_same_publisher() {
     assert!(adult_clip(page, &html.replace("www.redgifs.com", "www.xvideos.com")).is_none());
     assert!(adult_clip(page, &html.replace("/ifr/example", "/ifr/other")).is_none());
     assert!(adult_clip("https://onlyfans.com/123/example", html).is_none());
+    let combined = format!(
+        r#"<meta property="og:video:secure_url" content="https://media.redgifs.com/example.mp4">
+        <meta name="twitter:player" content="https://www.redgifs.com/ifr/example">{html}"#
+    );
+    assert!(adult_clip(page, &combined).unwrap().clip.requires_player_click());
+
+    let page = "https://www.xvideos.com/video.example/title";
+    let html = r#"<meta property="og:url" content="https://www.xvideos.com/video.example/title">
+        <meta name="twitter:player" content="https://www.xvideos.com/embedframe/123456">"#;
+    assert!(adult_clip(page, html).is_some());
+    assert!(adult_clip(page, &html.replace("video.example", "video.someother")).is_none());
 }
 
 #[test]
@@ -541,11 +565,20 @@ fn publisher_short_link(mut url: Url) -> Option<String> {
     }
     let parts = segments(&url);
     let token = match (url.host_str()?, parts.as_slice()) {
-        ("v.douyin.com" | "v.kuaishou.com", [token]) | ("xhslink.com", ["a" | "o" | "m", token]) => *token,
+        ("v.douyin.com" | "v.kuaishou.com", [token]) | ("xhslink.com" | "xhslink.cn", ["a" | "o" | "m", token]) => *token,
+        ("tv.naver.com", ["v" | "embed", id]) if (4..=24).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_digit()) => *id,
+        ("reddit.com" | "www.reddit.com" | "m.reddit.com", ["r", community, "s", token])
+            if (1..=32).contains(&community.len()) && community.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') =>
+        {
+            *token
+        }
         _ => return None,
     };
     if !alnum(token, 4, 48) {
         return None;
+    }
+    if bare_host(&url).as_deref() == Some("reddit.com") {
+        url.set_host(Some("www.reddit.com")).ok()?;
     }
     url.set_query(None);
     url.set_fragment(None);
@@ -575,8 +608,117 @@ pub(super) fn publisher_short_destination(source: &Url, destination: Url) -> Opt
             }
             publisher_page(&Url::parse(&format!("https://www.kuaishou.com/short-video/{id}")).ok()?)
         }
-        "xhslink.com" if host == "xiaohongshu.com" => publisher_page(&destination),
+        "xhslink.com" | "xhslink.cn" if host == "xiaohongshu.com" => publisher_page(&destination),
+        "www.reddit.com" if host == "reddit.com" => {
+            let (service, step) = recognize(destination.as_str())?;
+            matches!(step, Step::Feed { .. }).then_some((service, step))
+        }
+        "tv.naver.com" => {
+            let (page, _) = naver_tv_urls(&destination)?;
+            Some((Service::Site, Step::Publisher(page)))
+        }
         _ => None,
+    }
+}
+
+/// Naver TV links migrate to Naver Clip using the publisher's media identifier.
+pub(super) fn naver_tv_urls(url: &Url) -> Option<(String, String)> {
+    if url.host_str()? != "m.naver.com"
+        || url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || !matches!(segments(url).as_slice(), ["shorts"] | ["shorts", "oembed"])
+    {
+        return None;
+    }
+    let parameter = |key| url.query_pairs().find(|(name, _)| name == key).map(|(_, value)| value);
+    let id = parameter("seedMediaId")?;
+    if parameter("serviceType")?.as_ref() != "NTV" || !(24..=80).contains(&id.len()) || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let query = format!("seedMediaId={id}&serviceType=NTV&recType=AIRS");
+    Some((
+        format!("https://m.naver.com/shorts/?{query}"),
+        format!("https://m.naver.com/shorts/oembed/?{query}"),
+    ))
+}
+
+pub(super) fn naver_tv_clip(page: &str, html: &str) -> Option<FoundClip> {
+    let (_, player) = naver_tv_urls(&Url::parse(page).ok()?)?;
+    Some(FoundClip {
+        clip: super::Clip::of(&player)?,
+        title: metadata(html, &["og:title", "twitter:title"])?,
+        channel: "NAVER Clip".into(),
+        posters: publisher_poster(page, html).into_iter().collect(),
+        size: None,
+    })
+}
+
+#[test]
+fn old_naver_watch_and_embed_links_use_the_verified_clip_redirect() {
+    let id = "99E2A3CE908D5B88833D5F5E959944754CC6";
+    let published = format!("https://m.naver.com/shorts/oembed/?seedMediaId={id}&serviceType=NTV&recType=AIRS");
+    let canonical = published.replace("/shorts/oembed/", "/shorts/");
+    for link in ["https://tv.naver.com/v/36118442", "https://tv.naver.com/embed/36118442"] {
+        let Some((Service::Site, Step::PublisherLink(source))) = recognize(link) else {
+            panic!("expected a legacy Naver link")
+        };
+        let source = Url::parse(&source).unwrap();
+        let resolve = |url: &str| publisher_short_destination(&source, Url::parse(url).unwrap());
+        assert_eq!(resolve(&published), Some((Service::Site, Step::Publisher(canonical.clone()))));
+        assert!(resolve(&published.replace("m.naver.com", "m.naver.com.example.org")).is_none());
+        assert!(resolve(&published.replace("serviceType=NTV", "serviceType=OTHER")).is_none());
+    }
+    let html =
+        r#"<meta property="og:title" content="Bee populations"><meta property="og:image" content="https://phinf.pstatic.net/image.jpg">"#;
+    let media = naver_tv_clip(&canonical, html).unwrap();
+    assert_eq!(media.title, "Bee populations");
+    assert_eq!(media.clip.player(), published);
+    assert_eq!(media.posters, ["https://phinf.pstatic.net/image.jpg"]);
+}
+
+#[test]
+fn reddit_share_links_follow_only_a_reddit_post_redirect() {
+    let url = "https://m.reddit.com/r/funny/s/aQxOZ3duDQ?utm_source=example#share";
+    let (service, step) = recognize(url).unwrap();
+    assert_eq!(service, Service::Reddit);
+    let Step::PublisherLink(source) = step else {
+        panic!("expected a share link")
+    };
+    assert_eq!(source, "https://www.reddit.com/r/funny/s/aQxOZ3duDQ");
+    let source = Url::parse(&source).unwrap();
+    let resolve = |url| publisher_short_destination(&source, Url::parse(url).unwrap());
+    assert!(matches!(
+        resolve("https://www.reddit.com/r/funny/comments/1bkzckw/so_my_boss_thought_this_was_a_good_idea/?share_id=example"),
+        Some((Service::Reddit, Step::Feed { page, .. }))
+            if page == "https://www.reddit.com/r/funny/comments/1bkzckw/so_my_boss_thought_this_was_a_good_idea/"
+    ));
+    for url in [
+        "https://www.reddit.com.evil.example/r/funny/comments/demo01/example/",
+        "https://www.reddit.com/r/funny/s/aQxOZ3duDQ",
+        "https://www.reddit.com/login/",
+        "https://www.reddit.com/media?url=https%3A%2F%2Fi.redd.it%2Fdemo.webp",
+        "http://www.reddit.com/r/funny/comments/demo01/example/",
+    ] {
+        assert!(resolve(url).is_none(), "{url}");
+    }
+}
+
+#[test]
+fn rednote_recognizes_both_share_domains() {
+    let expected = "https://www.xiaohongshu.com/explore/6506c745000000001303700d";
+    for host in ["xhslink.com", "xhslink.cn"] {
+        let (service, step) = recognize(&format!("https://{host}/a/VkoHs2pUtClcb?tracking=example")).unwrap();
+        assert_eq!(service, Service::Site);
+        let Step::PublisherLink(source) = step else {
+            panic!("expected a share link")
+        };
+        assert_eq!(source, format!("https://{host}/a/VkoHs2pUtClcb"));
+        assert!(matches!(
+            publisher_short_destination(&Url::parse(&source).unwrap(), Url::parse(expected).unwrap()),
+            Some((Service::Site, Step::Publisher(page))) if page == expected
+        ));
     }
 }
 
@@ -657,6 +799,9 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
     if host == "clip.naver.com" {
         return Some((Service::Site, Step::Publisher(naver_clip_page(url)?)));
     }
+    if host == "naver.com" {
+        return Some((Service::Site, Step::Publisher(naver_tv_urls(url)?.0)));
+    }
     let parts = segments(url);
     let slug = |id: &str| (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'='));
     let digits = |id: &str| (1..=24).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit());
@@ -695,7 +840,7 @@ fn publisher_page(url: &Url) -> Option<(Service, Step)> {
         ("nicovideo.jp" | "sp.nicovideo.jp", ["watch", id]) | ("nico.ms", [id]) => {
             ["sm", "so", "nm"].iter().any(|prefix| id.strip_prefix(prefix).is_some_and(digits))
         }
-        ("tv.naver.com", ["v", id]) | ("chzzk.naver.com", ["video", id]) => digits(id),
+        ("chzzk.naver.com", ["video", id]) => digits(id),
         ("vod.sooplive.co.kr" | "vod.sooplive.com", ["player", id]) => digits(id),
         ("douyin.com", ["video", id]) | ("iesdouyin.com", ["share", "video", id]) => digits(id),
         ("kuaishou.com", ["short-video", id]) => slug(id),
@@ -852,7 +997,7 @@ pub(super) fn publisher_image_url(page: &str, value: &str) -> Option<String> {
         "ardmediathek.de" => &["ardmediathek.de"],
         "tver.jp" => &["tver.jp", "tver-static.com"],
         "nicovideo.jp" => &["nimg.jp", "nicovideo.jp"],
-        "tv.naver.com" | "chzzk.naver.com" | "clip.naver.com" => &["pstatic.net"],
+        "tv.naver.com" | "chzzk.naver.com" | "clip.naver.com" | "naver.com" => &["pstatic.net"],
         "vod.sooplive.co.kr" | "vod.sooplive.com" => &["sooplive.co.kr", "sooplive.com", "afreecatv.com"],
         "douyin.com" => &["douyinpic.com", "pstatp.com"],
         "kuaishou.com" => &["kwaicdn.com", "gifshow.com"],

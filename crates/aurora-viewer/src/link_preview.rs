@@ -1256,7 +1256,9 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
     if let Step::PublisherLink(url) = &step {
         match resolve_publisher_link(url, trusted_only).await {
             Some(resolved) => (service, step) = resolved,
-            None if host(url).as_deref() == Some("xhslink.com") => return Ok(rednote_link_card()),
+            None if matches!(host(url).as_deref(), Some("xhslink.com" | "xhslink.cn")) => {
+                return Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-rednote-post")));
+            }
             None => return Err(Failure::Unavailable),
         }
     }
@@ -1310,7 +1312,7 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                 });
                 let Some(found) = found else {
                     return if rednote {
-                        Ok(rednote_link_card())
+                        Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-rednote-post")))
                     } else {
                         Err(Failure::Unavailable)
                     };
@@ -1347,8 +1349,17 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                 };
                 return Ok(Content::Post(post, picture));
             }
-            let html = text_head(client, &page, "text/html", "</head>").await.0?;
+            let answer = text_head(client, &page, "text/html", "</head>").await.0;
+            if owner.as_deref() == Some("onlyfans.com")
+                && !answer
+                    .as_ref()
+                    .is_ok_and(|html| reqwest::Url::parse(&page).is_ok_and(|url| services::published_post_matches(&url, html)))
+            {
+                return Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-onlyfans-post")));
+            }
+            let html = answer?;
             if let Some(found) = services::arte_clip(&page, &html)
+                .or_else(|| services::naver_tv_clip(&page, &html))
                 .or_else(|| services::soop_clip(&page, &html))
                 .or_else(|| services::snapchat_clip(&page, &html))
                 .or_else(|| services::adult_clip(&page, &html))
@@ -1381,9 +1392,11 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
             })
         }
         Step::Feed { feed, page, share_image } => {
-            if let Some(preview) = reddit_embed_preview(client, &page).await {
-                return Ok(preview);
-            }
+            let embed_card = match reddit_embed_preview(client, &page).await {
+                Some(Content::Post(post, None)) => Some(post),
+                Some(preview) => return Ok(preview),
+                None => None,
+            };
             let now = std::time::Instant::now();
             let paused = REDDIT_PAUSE.lock().ok().and_then(|p| *p).is_some_and(|until| now < until);
             if !paused {
@@ -1422,6 +1435,9 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                     ));
                 }
             }
+            if let Some(post) = embed_card {
+                return Ok(Content::Post(post, reddit_post_picture(client, &page, &share_image, None).await));
+            }
             None
         }
     };
@@ -1443,10 +1459,10 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
     })
 }
 
-fn rednote_link_card() -> Content {
+fn publisher_link_card(title: &str) -> Content {
     Content::Post(
         PostInfo {
-            title: aurora_i18n::tr!("ui-chat-preview-rednote-post").to_owned(),
+            title: title.to_owned(),
             channel: String::new(),
             summary: String::new(),
         },
@@ -1539,7 +1555,7 @@ async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Co
             }));
         }
     }
-    picture.map(|picture| Content::Post(entry.post, Some(picture)))
+    Some(Content::Post(entry.post, picture))
 }
 
 async fn reddit_post_picture(client: &reqwest::Client, page: &str, share_image: &str, feed: Option<&str>) -> Option<(Picture, String)> {

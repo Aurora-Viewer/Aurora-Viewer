@@ -415,6 +415,7 @@ impl Hosted {
 
 fn regional_player(url: &Url, host: &str, parts: &[&str]) -> Option<(String, String)> {
     match (host, parts) {
+        ("m.naver.com", ["shorts", "oembed"]) => super::services::naver_tv_urls(url),
         ("vod.sooplive.com" | "vod.sooplive.co.kr", ["player", id, "embed"]) if digits(id, 1, 24) => Some((
             format!("https://{host}/player/{id}"),
             format!("https://{host}/player/{id}/embed?autoPlay=true&showChat=false&mutePlay=false"),
