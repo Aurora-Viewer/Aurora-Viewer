@@ -469,7 +469,8 @@ impl App {
                     ("hip_padding", 40.0),
                 ],
                 "muscles" => &[
-                    ("muscle_definition", 90.0),
+                    ("torso_muscles", 90.0),
+                    ("leg_muscles", 90.0),
                     ("upper_arm_bulk", 60.0),
                     ("forearm_bulk", 40.0),
                     ("thigh_bulk", 50.0),
@@ -508,7 +509,7 @@ impl App {
             }
             match mode.as_str() {
                 "asymmetric" => {
-                    // the Arms category, where the sides show apart
+                    // the Torso category, where the arms' sides show apart
                     session.store.symmetry = false;
                     let now = self.egui_ctx.input(|i| i.time);
                     if let Some(index) = self
@@ -516,7 +517,7 @@ impl App {
                         .studio
                         .catalogue
                         .iter()
-                        .position(|c| c.cat == crate::shape_editor::studio::Cat::Arms)
+                        .position(|c| c.cat == crate::shape_editor::studio::Cat::Torso)
                     {
                         self.shape_ui.studio.pick(index, now);
                     }

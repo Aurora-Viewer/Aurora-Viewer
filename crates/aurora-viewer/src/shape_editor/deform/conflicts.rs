@@ -86,7 +86,12 @@ pub fn worn_meshes(world: &crate::world::World, items: &[Uuid]) -> Vec<Uuid> {
 /// the Advanced values that come closest to it. Only read: it helps tune
 /// the sliders against body deformers people wear, nothing is kept.
 pub fn describe(rig: &Rig, base: &Base, skin: &SkinInfo) -> Option<String> {
-    let overrides = super::mesh::overrides_of(rig, skin);
+    // the pelvis is left out: a deformer never moves it, and meshes carry
+    // their own placement there
+    let overrides: Vec<_> = super::mesh::overrides_of(rig, skin)
+        .into_iter()
+        .filter(|(j, _)| *j != rig.pelvis)
+        .collect();
     if overrides.is_empty() {
         return None;
     }

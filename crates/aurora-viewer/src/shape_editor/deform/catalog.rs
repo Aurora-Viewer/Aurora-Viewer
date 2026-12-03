@@ -143,6 +143,29 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-spine-length-tip"
     ),
     slider!(
+        "body_fullness",
+        Body,
+        Fitted,
+        Thick,
+        false,
+        [
+            e("BELLY", X, 0.048),
+            e("LEFT_HANDLE", Out, 0.04),
+            e("RIGHT_HANDLE", Out, 0.04),
+            e("BUTT", X, -0.04),
+            e("LEFT_PEC", X, 0.0192),
+            e("RIGHT_PEC", X, 0.0192),
+            e("UPPER_BACK", X, -0.0192),
+            e("LOWER_BACK", X, -0.024),
+            e("L_UPPER_LEG", Out, 0.024),
+            e("R_UPPER_LEG", Out, 0.024),
+            e("L_UPPER_ARM", X, 0.0128),
+            e("R_UPPER_ARM", X, 0.0128)
+        ],
+        "shape-deform-body-fullness",
+        "shape-deform-body-fullness-tip"
+    ),
+    slider!(
         "tail_length",
         Body,
         Creature,
@@ -195,20 +218,6 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-skull-height-tip"
     ),
     slider!(
-        "forehead_height",
-        Head,
-        Main,
-        Brow,
-        false,
-        [
-            e("mFaceForeheadLeft", Z, 0.015),
-            e("mFaceForeheadRight", Z, 0.015),
-            e("mFaceForeheadCenter", Z, 0.015)
-        ],
-        "shape-deform-forehead-height",
-        "shape-deform-forehead-height-tip"
-    ),
-    slider!(
         "face_length",
         Head,
         Main,
@@ -229,14 +238,56 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-face-forward-tip"
     ),
     slider!(
-        "cheek_width",
+        "forehead_height",
+        Head,
+        Main,
+        Brow,
+        false,
+        [
+            e("mFaceForeheadLeft", Z, 0.015),
+            e("mFaceForeheadRight", Z, 0.015),
+            e("mFaceForeheadCenter", Z, 0.015)
+        ],
+        "shape-deform-forehead-height",
+        "shape-deform-forehead-height-tip"
+    ),
+    slider!(
+        "forehead_slope",
+        Head,
+        Main,
+        Brow,
+        false,
+        [
+            e("mFaceForeheadCenter", X, 0.012),
+            e("mFaceForeheadLeft", X, 0.008),
+            e("mFaceForeheadRight", X, 0.008)
+        ],
+        "shape-deform-forehead-slope",
+        "shape-deform-forehead-slope-tip"
+    ),
+    slider!(
+        "temple_width",
+        Head,
+        Main,
+        Brow,
+        true,
+        [e("mFaceForeheadLeft", Out, 0.01)],
+        "shape-deform-temple-width",
+        "shape-deform-temple-width-tip"
+    ),
+    slider!(
+        "face_width",
         Head,
         Main,
         Cheeks,
         true,
-        [e("mFaceCheekUpperLeft", Out, 0.012)],
-        "shape-deform-cheek-width",
-        "shape-deform-cheek-width-tip"
+        [
+            e("mFaceCheekLowerLeft", Out, 0.008),
+            e("mFaceCheekUpperLeft", Out, 0.008),
+            e("mFaceForeheadLeft", Out, 0.006)
+        ],
+        "shape-deform-face-width",
+        "shape-deform-face-width-tip"
     ),
     slider!(
         "cheek_height",
@@ -248,7 +299,37 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-cheek-height",
         "shape-deform-cheek-height-tip"
     ),
+    slider!(
+        "cheek_fullness",
+        Head,
+        Main,
+        Cheeks,
+        true,
+        [e("mFaceCheekUpperLeft", X, 0.01), e("mFaceCheekLowerLeft", X, 0.006)],
+        "shape-deform-cheek-fullness",
+        "shape-deform-cheek-fullness-tip"
+    ),
+    slider!(
+        "cheek_width",
+        Head,
+        Main,
+        Cheeks,
+        true,
+        [e("mFaceCheekUpperLeft", Out, 0.012)],
+        "shape-deform-cheek-width",
+        "shape-deform-cheek-width-tip"
+    ),
     // ---------------------------------------------------------------- Eyes
+    slider!(
+        "eye_opening",
+        Eyes,
+        Main,
+        Eyes,
+        true,
+        [e("mFaceEyeLidUpperLeft", Z, 0.005), e("mFaceEyeLidLowerLeft", Z, -0.005)],
+        "shape-deform-eye-opening",
+        "shape-deform-eye-opening-tip"
+    ),
     slider!(
         "eye_spacing",
         Eyes,
@@ -266,20 +347,14 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-eye-spacing-tip"
     ),
     slider!(
-        "eye_height",
+        "eye_tilt",
         Eyes,
         Main,
         Eyes,
         true,
-        [
-            e("mEyeLeft", Z, 0.012),
-            e("mFaceEyeAltLeft", Z, 0.012),
-            e("mFaceEyeLidUpperLeft", Z, 0.012),
-            e("mFaceEyeLidLowerLeft", Z, 0.012),
-            e("mFaceEyecornerInnerLeft", Z, 0.012)
-        ],
-        "shape-deform-eye-height",
-        "shape-deform-eye-height-tip"
+        [e("mFaceEyecornerInnerLeft", Z, -0.006)],
+        "shape-deform-eye-tilt",
+        "shape-deform-eye-tilt-tip"
     ),
     slider!(
         "eye_depth",
@@ -296,6 +371,22 @@ pub static SLIDERS: &[Slider] = &[
         ],
         "shape-deform-eye-depth",
         "shape-deform-eye-depth-tip"
+    ),
+    slider!(
+        "eye_height",
+        Eyes,
+        Main,
+        Eyes,
+        true,
+        [
+            e("mEyeLeft", Z, 0.012),
+            e("mFaceEyeAltLeft", Z, 0.012),
+            e("mFaceEyeLidUpperLeft", Z, 0.012),
+            e("mFaceEyeLidLowerLeft", Z, 0.012),
+            e("mFaceEyecornerInnerLeft", Z, 0.012)
+        ],
+        "shape-deform-eye-height",
+        "shape-deform-eye-height-tip"
     ),
     slider!(
         "brow_height",
@@ -325,7 +416,41 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-brow-spacing",
         "shape-deform-brow-spacing-tip"
     ),
+    slider!(
+        "brow_depth",
+        Eyes,
+        Main,
+        Brow,
+        true,
+        [
+            e("mFaceEyebrowOuterLeft", X, 0.008),
+            e("mFaceEyebrowCenterLeft", X, 0.008),
+            e("mFaceEyebrowInnerLeft", X, 0.008)
+        ],
+        "shape-deform-brow-depth",
+        "shape-deform-brow-depth-tip"
+    ),
     // ---------------------------------------------------------------- Ears
+    slider!(
+        "ear_length",
+        Ears,
+        Main,
+        Ears,
+        true,
+        [e("mFaceEar2Left", Along, 0.8)],
+        "shape-deform-ear-length",
+        "shape-deform-ear-length-tip"
+    ),
+    slider!(
+        "ear_protrusion",
+        Ears,
+        Main,
+        Ears,
+        true,
+        [e("mFaceEar2Left", Out, 0.015)],
+        "shape-deform-ear-protrusion",
+        "shape-deform-ear-protrusion-tip"
+    ),
     slider!(
         "ear_height",
         Ears,
@@ -346,16 +471,6 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-ear-spacing",
         "shape-deform-ear-spacing-tip"
     ),
-    slider!(
-        "ear_length",
-        Ears,
-        Main,
-        Ears,
-        true,
-        [e("mFaceEar2Left", Along, 0.8)],
-        "shape-deform-ear-length",
-        "shape-deform-ear-length-tip"
-    ),
     // ---------------------------------------------------------------- Nose
     slider!(
         "nose_projection",
@@ -374,6 +489,36 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-nose-projection-tip"
     ),
     slider!(
+        "nostril_width",
+        Nose,
+        Main,
+        Nose,
+        false,
+        [e("mFaceNoseLeft", Out, 0.008), e("mFaceNoseRight", Out, 0.008)],
+        "shape-deform-nostril-width",
+        "shape-deform-nostril-width-tip"
+    ),
+    slider!(
+        "nose_bridge",
+        Nose,
+        Main,
+        Nose,
+        false,
+        [e("mFaceNoseBridge", X, 0.01)],
+        "shape-deform-nose-bridge",
+        "shape-deform-nose-bridge-tip"
+    ),
+    slider!(
+        "nose_tip_height",
+        Nose,
+        Main,
+        Nose,
+        false,
+        [e("mFaceNoseCenter", Z, 0.01)],
+        "shape-deform-nose-tip-height",
+        "shape-deform-nose-tip-height-tip"
+    ),
+    slider!(
         "nose_height",
         Nose,
         Main,
@@ -388,17 +533,47 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-nose-height",
         "shape-deform-nose-height-tip"
     ),
-    slider!(
-        "nostril_width",
-        Nose,
-        Main,
-        Nose,
-        false,
-        [e("mFaceNoseLeft", Out, 0.008), e("mFaceNoseRight", Out, 0.008)],
-        "shape-deform-nostril-width",
-        "shape-deform-nostril-width-tip"
-    ),
     // ---------------------------------------------------------------- Mouth
+    slider!(
+        "mouth_width",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [e("mFaceLipCornerLeft", Out, 0.01), e("mFaceLipCornerRight", Out, 0.01)],
+        "shape-deform-mouth-width",
+        "shape-deform-mouth-width-tip"
+    ),
+    slider!(
+        "upper_lip_fullness",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [
+            e("mFaceLipUpperCenter", X, 0.008),
+            e("mFaceLipUpperCenter", Z, 0.004),
+            e("mFaceLipUpperLeft", X, 0.006),
+            e("mFaceLipUpperRight", X, 0.006)
+        ],
+        "shape-deform-upper-lip-fullness",
+        "shape-deform-upper-lip-fullness-tip"
+    ),
+    slider!(
+        "lower_lip_fullness",
+        Mouth,
+        Main,
+        Mouth,
+        false,
+        [
+            e("mFaceLipLowerCenter", X, 0.008),
+            e("mFaceLipLowerCenter", Z, -0.004),
+            e("mFaceLipLowerLeft", X, 0.006),
+            e("mFaceLipLowerRight", X, 0.006)
+        ],
+        "shape-deform-lower-lip-fullness",
+        "shape-deform-lower-lip-fullness-tip"
+    ),
     slider!(
         "mouth_height",
         Mouth,
@@ -417,14 +592,14 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-mouth-height-tip"
     ),
     slider!(
-        "mouth_width",
+        "mouth_corners",
         Mouth,
         Main,
         Mouth,
         false,
-        [e("mFaceLipCornerLeft", Out, 0.01), e("mFaceLipCornerRight", Out, 0.01)],
-        "shape-deform-mouth-width",
-        "shape-deform-mouth-width-tip"
+        [e("mFaceLipCornerLeft", Z, 0.008), e("mFaceLipCornerRight", Z, 0.008)],
+        "shape-deform-mouth-corners",
+        "shape-deform-mouth-corners-tip"
     ),
     slider!(
         "mouth_depth",
@@ -455,6 +630,16 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-chin-projection-tip"
     ),
     slider!(
+        "jaw_width",
+        Chin,
+        Main,
+        Jaw,
+        true,
+        [e("mFaceCheekLowerLeft", Out, 0.012)],
+        "shape-deform-jaw-width",
+        "shape-deform-jaw-width-tip"
+    ),
+    slider!(
         "chin_height",
         Chin,
         Main,
@@ -463,6 +648,16 @@ pub static SLIDERS: &[Slider] = &[
         [e("mFaceChin", Z, 0.015)],
         "shape-deform-chin-height",
         "shape-deform-chin-height-tip"
+    ),
+    slider!(
+        "jaw_angle",
+        Chin,
+        Main,
+        Jaw,
+        true,
+        [e("mFaceCheekLowerLeft", Z, 0.012)],
+        "shape-deform-jaw-angle",
+        "shape-deform-jaw-angle-tip"
     ),
     slider!(
         "jaw_forward",
@@ -474,20 +669,10 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-jaw-forward",
         "shape-deform-jaw-forward-tip"
     ),
-    slider!(
-        "jaw_width",
-        Chin,
-        Main,
-        Jaw,
-        true,
-        [e("mFaceCheekLowerLeft", Out, 0.012)],
-        "shape-deform-jaw-width",
-        "shape-deform-jaw-width-tip"
-    ),
-    // ---------------------------------------------------------------- Neck
+    // ---------------------------------------------------------------- Torso
     slider!(
         "neck_length",
-        Neck,
+        Torso,
         Main,
         Neck,
         false,
@@ -497,7 +682,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "neck_base_height",
-        Neck,
+        Torso,
         Main,
         Neck,
         false,
@@ -507,7 +692,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "neck_forward",
-        Neck,
+        Torso,
         Main,
         Neck,
         false,
@@ -517,7 +702,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "head_forward",
-        Neck,
+        Torso,
         Main,
         Head,
         false,
@@ -525,7 +710,6 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-head-forward",
         "shape-deform-head-forward-tip"
     ),
-    // ---------------------------------------------------------------- Torso
     slider!(
         "shoulder_width",
         Torso,
@@ -567,6 +751,76 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-chest-height-tip"
     ),
     slider!(
+        "arm_length",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mElbowLeft", Along, 0.35), e("mWristLeft", Along, 0.35)],
+        "shape-deform-arm-length",
+        "shape-deform-arm-length-tip"
+    ),
+    slider!(
+        "upper_arm_length",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mElbowLeft", Along, 0.35)],
+        "shape-deform-upper-arm-length",
+        "shape-deform-upper-arm-length-tip"
+    ),
+    slider!(
+        "forearm_length",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mWristLeft", Along, 0.35)],
+        "shape-deform-forearm-length",
+        "shape-deform-forearm-length-tip"
+    ),
+    slider!(
+        "arm_spacing",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mShoulderLeft", Out, 0.04)],
+        "shape-deform-arm-spacing",
+        "shape-deform-arm-spacing-tip"
+    ),
+    slider!(
+        "elbow_forward",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mElbowLeft", X, 0.04)],
+        "shape-deform-elbow-forward",
+        "shape-deform-elbow-forward-tip"
+    ),
+    slider!(
+        "elbow_height",
+        Torso,
+        Main,
+        Arms,
+        true,
+        [e("mElbowLeft", Z, 0.04)],
+        "shape-deform-elbow-height",
+        "shape-deform-elbow-height-tip"
+    ),
+    slider!(
+        "wrist_forward",
+        Torso,
+        Main,
+        Hands,
+        true,
+        [e("mWristLeft", X, 0.04)],
+        "shape-deform-wrist-forward",
+        "shape-deform-wrist-forward-tip"
+    ),
+    slider!(
         "lower_spine_length",
         Torso,
         Main,
@@ -587,139 +841,8 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-upper-spine-length-tip"
     ),
     slider!(
-        "ribcage_depth",
-        Torso,
-        Fitted,
-        Chest,
-        false,
-        [e("CHEST", X, 0.04), e("UPPER_BACK", X, -0.02)],
-        "shape-deform-ribcage-depth",
-        "shape-deform-ribcage-depth-tip"
-    ),
-    slider!(
-        "chest_width",
-        Torso,
-        Fitted,
-        Chest,
-        true,
-        [e("LEFT_PEC", Out, 0.03)],
-        "shape-deform-chest-width",
-        "shape-deform-chest-width-tip"
-    ),
-    slider!(
-        "bust_height",
-        Torso,
-        Fitted,
-        Chest,
-        true,
-        [e("LEFT_PEC", Z, 0.03)],
-        "shape-deform-bust-height",
-        "shape-deform-bust-height-tip"
-    ),
-    slider!(
-        "waist_width",
-        Torso,
-        Fitted,
-        Belly,
-        true,
-        [e("LEFT_HANDLE", Out, 0.04)],
-        "shape-deform-waist-width",
-        "shape-deform-waist-width-tip"
-    ),
-    slider!(
-        "waist_height",
-        Torso,
-        Fitted,
-        Belly,
-        false,
-        [e("LEFT_HANDLE", Z, 0.04), e("RIGHT_HANDLE", Z, 0.04), e("BELLY", Z, 0.04)],
-        "shape-deform-waist-height",
-        "shape-deform-waist-height-tip"
-    ),
-    slider!(
-        "belly_position",
-        Torso,
-        Fitted,
-        Belly,
-        false,
-        [e("BELLY", X, 0.04)],
-        "shape-deform-belly-position",
-        "shape-deform-belly-position-tip"
-    ),
-    // ---------------------------------------------------------------- Arms
-    slider!(
-        "arm_length",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mElbowLeft", Along, 0.35), e("mWristLeft", Along, 0.35)],
-        "shape-deform-arm-length",
-        "shape-deform-arm-length-tip"
-    ),
-    slider!(
-        "upper_arm_length",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mElbowLeft", Along, 0.35)],
-        "shape-deform-upper-arm-length",
-        "shape-deform-upper-arm-length-tip"
-    ),
-    slider!(
-        "forearm_length",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mWristLeft", Along, 0.35)],
-        "shape-deform-forearm-length",
-        "shape-deform-forearm-length-tip"
-    ),
-    slider!(
-        "arm_spacing",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mShoulderLeft", Out, 0.04)],
-        "shape-deform-arm-spacing",
-        "shape-deform-arm-spacing-tip"
-    ),
-    slider!(
-        "elbow_forward",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mElbowLeft", X, 0.04)],
-        "shape-deform-elbow-forward",
-        "shape-deform-elbow-forward-tip"
-    ),
-    slider!(
-        "elbow_height",
-        Arms,
-        Main,
-        Arms,
-        true,
-        [e("mElbowLeft", Z, 0.04)],
-        "shape-deform-elbow-height",
-        "shape-deform-elbow-height-tip"
-    ),
-    slider!(
-        "wrist_forward",
-        Arms,
-        Main,
-        Hands,
-        true,
-        [e("mWristLeft", X, 0.04)],
-        "shape-deform-wrist-forward",
-        "shape-deform-wrist-forward-tip"
-    ),
-    slider!(
         "hand_size",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -745,7 +868,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "palm_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -760,7 +883,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "finger_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -779,7 +902,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "finger_spread",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -793,7 +916,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "thumb_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -803,7 +926,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "thumb_position",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -813,7 +936,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "index_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -823,7 +946,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "middle_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -833,7 +956,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "ring_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -843,7 +966,7 @@ pub static SLIDERS: &[Slider] = &[
     ),
     slider!(
         "pinky_length",
-        Arms,
+        Torso,
         Hands,
         Hands,
         true,
@@ -851,66 +974,159 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-pinky-length",
         "shape-deform-pinky-length-tip"
     ),
-    // ---------------------------------------------------------------- Hips
     slider!(
-        "hip_width",
-        Hips,
-        Main,
-        Hips,
-        true,
-        [e("mHipLeft", Out, 0.05)],
-        "shape-deform-hip-width",
-        "shape-deform-hip-width-tip"
-    ),
-    slider!(
-        "hip_height",
-        Hips,
-        Main,
-        Hips,
-        true,
-        [e("mHipLeft", Z, 0.05)],
-        "shape-deform-hip-height",
-        "shape-deform-hip-height-tip"
-    ),
-    slider!(
-        "hip_forward",
-        Hips,
-        Main,
-        Hips,
-        true,
-        [e("mHipLeft", X, 0.04)],
-        "shape-deform-hip-forward",
-        "shape-deform-hip-forward-tip"
-    ),
-    slider!(
-        "butt_position",
-        Hips,
+        "torso_muscles",
+        Torso,
         Fitted,
-        Butt,
+        Chest,
         false,
-        [e("BUTT", X, -0.04)],
-        "shape-deform-butt-position",
-        "shape-deform-butt-position-tip"
+        [
+            e("LEFT_PEC", X, 0.036),
+            e("RIGHT_PEC", X, 0.036),
+            e("UPPER_BACK", X, -0.027),
+            e("BELLY", X, -0.018),
+            e("L_UPPER_ARM", X, 0.027),
+            e("R_UPPER_ARM", X, 0.027),
+            e("L_LOWER_ARM", X, 0.018),
+            e("R_LOWER_ARM", X, 0.018)
+        ],
+        "shape-deform-torso-muscles",
+        "shape-deform-torso-muscles-tip"
     ),
     slider!(
-        "butt_height",
-        Hips,
+        "neck_bulk",
+        Torso,
         Fitted,
-        Butt,
+        Neck,
         false,
-        [e("BUTT", Z, 0.04)],
-        "shape-deform-butt-height",
-        "shape-deform-butt-height-tip"
+        [e("NECK", X, 0.018)],
+        "shape-deform-neck-bulk",
+        "shape-deform-neck-bulk-tip"
     ),
     slider!(
-        "pelvis_depth",
-        Hips,
+        "chest_width",
+        Torso,
         Fitted,
-        Hips,
+        Chest,
+        true,
+        [e("LEFT_PEC", Out, 0.03)],
+        "shape-deform-chest-width",
+        "shape-deform-chest-width-tip"
+    ),
+    slider!(
+        "bust_size",
+        Torso,
+        Fitted,
+        Chest,
+        true,
+        [e("LEFT_PEC", X, 0.049), e("LEFT_PEC", Out, 0.0112), e("LEFT_PEC", Z, -0.0084)],
+        "shape-deform-bust-size",
+        "shape-deform-bust-size-tip"
+    ),
+    slider!(
+        "bust_height",
+        Torso,
+        Fitted,
+        Chest,
+        true,
+        [e("LEFT_PEC", Z, 0.03)],
+        "shape-deform-bust-height",
+        "shape-deform-bust-height-tip"
+    ),
+    slider!(
+        "ribcage_depth",
+        Torso,
+        Fitted,
+        Chest,
         false,
-        [e("PELVIS", X, -0.03)],
-        "shape-deform-pelvis-depth",
-        "shape-deform-pelvis-depth-tip"
+        [e("CHEST", X, 0.04), e("UPPER_BACK", X, -0.02)],
+        "shape-deform-ribcage-depth",
+        "shape-deform-ribcage-depth-tip"
+    ),
+    slider!(
+        "upper_arm_bulk",
+        Torso,
+        Fitted,
+        Arms,
+        true,
+        [e("L_UPPER_ARM", X, 0.03), e("L_UPPER_ARM", Z, 0.015)],
+        "shape-deform-upper-arm-bulk",
+        "shape-deform-upper-arm-bulk-tip"
+    ),
+    slider!(
+        "forearm_bulk",
+        Torso,
+        Fitted,
+        Arms,
+        true,
+        [e("L_LOWER_ARM", X, 0.0225), e("L_LOWER_ARM", Z, 0.012)],
+        "shape-deform-forearm-bulk",
+        "shape-deform-forearm-bulk-tip"
+    ),
+    slider!(
+        "upper_back_curve",
+        Torso,
+        Fitted,
+        Chest,
+        false,
+        [e("UPPER_BACK", X, -0.039)],
+        "shape-deform-upper-back-curve",
+        "shape-deform-upper-back-curve-tip"
+    ),
+    slider!(
+        "lower_back_curve",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [e("LOWER_BACK", X, 0.0325)],
+        "shape-deform-lower-back-curve",
+        "shape-deform-lower-back-curve-tip"
+    ),
+    slider!(
+        "waist_width",
+        Torso,
+        Fitted,
+        Belly,
+        true,
+        [e("LEFT_HANDLE", Out, 0.04)],
+        "shape-deform-waist-width",
+        "shape-deform-waist-width-tip"
+    ),
+    slider!(
+        "waist_height",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [e("LEFT_HANDLE", Z, 0.04), e("RIGHT_HANDLE", Z, 0.04), e("BELLY", Z, 0.04)],
+        "shape-deform-waist-height",
+        "shape-deform-waist-height-tip"
+    ),
+    slider!(
+        "belly_size",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [
+            e("BELLY", X, 0.078),
+            e("BELLY", Z, -0.013),
+            e("LEFT_HANDLE", Out, 0.0156),
+            e("RIGHT_HANDLE", Out, 0.0156)
+        ],
+        "shape-deform-belly-size",
+        "shape-deform-belly-size-tip"
+    ),
+    slider!(
+        "belly_position",
+        Torso,
+        Fitted,
+        Belly,
+        false,
+        [e("BELLY", X, 0.04)],
+        "shape-deform-belly-position",
+        "shape-deform-belly-position-tip"
     ),
     // ---------------------------------------------------------------- Legs
     slider!(
@@ -942,6 +1158,36 @@ pub static SLIDERS: &[Slider] = &[
         [e("mAnkleLeft", Along, 0.35)],
         "shape-deform-shin-length",
         "shape-deform-shin-length-tip"
+    ),
+    slider!(
+        "hip_width",
+        Legs,
+        Main,
+        Hips,
+        true,
+        [e("mHipLeft", Out, 0.05)],
+        "shape-deform-hip-width",
+        "shape-deform-hip-width-tip"
+    ),
+    slider!(
+        "hip_height",
+        Legs,
+        Main,
+        Hips,
+        true,
+        [e("mHipLeft", Z, 0.05)],
+        "shape-deform-hip-height",
+        "shape-deform-hip-height-tip"
+    ),
+    slider!(
+        "hip_forward",
+        Legs,
+        Main,
+        Hips,
+        true,
+        [e("mHipLeft", X, 0.04)],
+        "shape-deform-hip-forward",
+        "shape-deform-hip-forward-tip"
     ),
     slider!(
         "knee_forward",
@@ -1014,135 +1260,19 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-ankle-height-tip"
     ),
     slider!(
-        "body_fullness",
-        Body,
+        "leg_muscles",
+        Legs,
         Fitted,
-        Thick,
+        Legs,
         false,
         [
-            e("BELLY", X, 0.048),
-            e("LEFT_HANDLE", Out, 0.04),
-            e("RIGHT_HANDLE", Out, 0.04),
-            e("BUTT", X, -0.04),
-            e("LEFT_PEC", X, 0.0192),
-            e("RIGHT_PEC", X, 0.0192),
-            e("UPPER_BACK", X, -0.0192),
-            e("LOWER_BACK", X, -0.024),
-            e("L_UPPER_LEG", Out, 0.024),
-            e("R_UPPER_LEG", Out, 0.024),
-            e("L_UPPER_ARM", X, 0.0128),
-            e("R_UPPER_ARM", X, 0.0128)
-        ],
-        "shape-deform-body-fullness",
-        "shape-deform-body-fullness-tip"
-    ),
-    slider!(
-        "muscle_definition",
-        Body,
-        Fitted,
-        Thick,
-        false,
-        [
-            e("LEFT_PEC", X, 0.036),
-            e("RIGHT_PEC", X, 0.036),
-            e("UPPER_BACK", X, -0.027),
-            e("BELLY", X, -0.018),
-            e("L_UPPER_ARM", X, 0.027),
-            e("R_UPPER_ARM", X, 0.027),
-            e("L_LOWER_ARM", X, 0.018),
-            e("R_LOWER_ARM", X, 0.018),
             e("L_UPPER_LEG", X, 0.027),
             e("R_UPPER_LEG", X, 0.027),
             e("L_LOWER_LEG", X, -0.027),
             e("R_LOWER_LEG", X, -0.027)
         ],
-        "shape-deform-muscle-definition",
-        "shape-deform-muscle-definition-tip"
-    ),
-    slider!(
-        "belly_size",
-        Torso,
-        Fitted,
-        Belly,
-        false,
-        [
-            e("BELLY", X, 0.078),
-            e("BELLY", Z, -0.013),
-            e("LEFT_HANDLE", Out, 0.0156),
-            e("RIGHT_HANDLE", Out, 0.0156)
-        ],
-        "shape-deform-belly-size",
-        "shape-deform-belly-size-tip"
-    ),
-    slider!(
-        "bust_size",
-        Torso,
-        Fitted,
-        Chest,
-        true,
-        [e("LEFT_PEC", X, 0.049), e("LEFT_PEC", Out, 0.0112), e("LEFT_PEC", Z, -0.0084)],
-        "shape-deform-bust-size",
-        "shape-deform-bust-size-tip"
-    ),
-    slider!(
-        "upper_back_curve",
-        Torso,
-        Fitted,
-        Chest,
-        false,
-        [e("UPPER_BACK", X, -0.039)],
-        "shape-deform-upper-back-curve",
-        "shape-deform-upper-back-curve-tip"
-    ),
-    slider!(
-        "lower_back_curve",
-        Torso,
-        Fitted,
-        Belly,
-        false,
-        [e("LOWER_BACK", X, 0.0325)],
-        "shape-deform-lower-back-curve",
-        "shape-deform-lower-back-curve-tip"
-    ),
-    slider!(
-        "upper_arm_bulk",
-        Arms,
-        Fitted,
-        Arms,
-        true,
-        [e("L_UPPER_ARM", X, 0.03), e("L_UPPER_ARM", Z, 0.015)],
-        "shape-deform-upper-arm-bulk",
-        "shape-deform-upper-arm-bulk-tip"
-    ),
-    slider!(
-        "forearm_bulk",
-        Arms,
-        Fitted,
-        Arms,
-        true,
-        [e("L_LOWER_ARM", X, 0.0225), e("L_LOWER_ARM", Z, 0.012)],
-        "shape-deform-forearm-bulk",
-        "shape-deform-forearm-bulk-tip"
-    ),
-    slider!(
-        "butt_size",
-        Hips,
-        Fitted,
-        Butt,
-        false,
-        [e("BUTT", X, -0.0585), e("BUTT", Z, -0.013)],
-        "shape-deform-butt-size",
-        "shape-deform-butt-size-tip"
-    ),
-    slider!(
-        "hip_padding",
-        Hips,
-        Fitted,
-        Hips,
-        true,
-        [e("L_UPPER_LEG", Out, 0.035)],
-        "shape-deform-hip-padding",
-        "shape-deform-hip-padding-tip"
+        "shape-deform-leg-muscles",
+        "shape-deform-leg-muscles-tip"
     ),
     slider!(
         "thigh_bulk",
@@ -1165,176 +1295,54 @@ pub static SLIDERS: &[Slider] = &[
         "shape-deform-calf-bulk-tip"
     ),
     slider!(
-        "neck_bulk",
-        Neck,
+        "butt_size",
+        Legs,
         Fitted,
-        Neck,
+        Butt,
         false,
-        [e("NECK", X, 0.018)],
-        "shape-deform-neck-bulk",
-        "shape-deform-neck-bulk-tip"
+        [e("BUTT", X, -0.0585), e("BUTT", Z, -0.013)],
+        "shape-deform-butt-size",
+        "shape-deform-butt-size-tip"
     ),
     slider!(
-        "face_width",
-        Head,
-        Main,
-        Cheeks,
-        true,
-        [
-            e("mFaceCheekLowerLeft", Out, 0.008),
-            e("mFaceCheekUpperLeft", Out, 0.008),
-            e("mFaceForeheadLeft", Out, 0.006)
-        ],
-        "shape-deform-face-width",
-        "shape-deform-face-width-tip"
-    ),
-    slider!(
-        "cheek_fullness",
-        Head,
-        Main,
-        Cheeks,
-        true,
-        [e("mFaceCheekUpperLeft", X, 0.01), e("mFaceCheekLowerLeft", X, 0.006)],
-        "shape-deform-cheek-fullness",
-        "shape-deform-cheek-fullness-tip"
-    ),
-    slider!(
-        "temple_width",
-        Head,
-        Main,
-        Brow,
-        true,
-        [e("mFaceForeheadLeft", Out, 0.01)],
-        "shape-deform-temple-width",
-        "shape-deform-temple-width-tip"
-    ),
-    slider!(
-        "forehead_slope",
-        Head,
-        Main,
-        Brow,
+        "butt_position",
+        Legs,
+        Fitted,
+        Butt,
         false,
-        [
-            e("mFaceForeheadCenter", X, 0.012),
-            e("mFaceForeheadLeft", X, 0.008),
-            e("mFaceForeheadRight", X, 0.008)
-        ],
-        "shape-deform-forehead-slope",
-        "shape-deform-forehead-slope-tip"
+        [e("BUTT", X, -0.04)],
+        "shape-deform-butt-position",
+        "shape-deform-butt-position-tip"
     ),
     slider!(
-        "eye_opening",
-        Eyes,
-        Main,
-        Eyes,
-        true,
-        [e("mFaceEyeLidUpperLeft", Z, 0.005), e("mFaceEyeLidLowerLeft", Z, -0.005)],
-        "shape-deform-eye-opening",
-        "shape-deform-eye-opening-tip"
-    ),
-    slider!(
-        "eye_tilt",
-        Eyes,
-        Main,
-        Eyes,
-        true,
-        [e("mFaceEyecornerInnerLeft", Z, -0.006)],
-        "shape-deform-eye-tilt",
-        "shape-deform-eye-tilt-tip"
-    ),
-    slider!(
-        "brow_depth",
-        Eyes,
-        Main,
-        Brow,
-        true,
-        [
-            e("mFaceEyebrowOuterLeft", X, 0.008),
-            e("mFaceEyebrowCenterLeft", X, 0.008),
-            e("mFaceEyebrowInnerLeft", X, 0.008)
-        ],
-        "shape-deform-brow-depth",
-        "shape-deform-brow-depth-tip"
-    ),
-    slider!(
-        "nose_bridge",
-        Nose,
-        Main,
-        Nose,
+        "butt_height",
+        Legs,
+        Fitted,
+        Butt,
         false,
-        [e("mFaceNoseBridge", X, 0.01)],
-        "shape-deform-nose-bridge",
-        "shape-deform-nose-bridge-tip"
+        [e("BUTT", Z, 0.04)],
+        "shape-deform-butt-height",
+        "shape-deform-butt-height-tip"
     ),
     slider!(
-        "nose_tip_height",
-        Nose,
-        Main,
-        Nose,
+        "pelvis_depth",
+        Legs,
+        Fitted,
+        Hips,
         false,
-        [e("mFaceNoseCenter", Z, 0.01)],
-        "shape-deform-nose-tip-height",
-        "shape-deform-nose-tip-height-tip"
+        [e("PELVIS", X, -0.03)],
+        "shape-deform-pelvis-depth",
+        "shape-deform-pelvis-depth-tip"
     ),
     slider!(
-        "upper_lip_fullness",
-        Mouth,
-        Main,
-        Mouth,
-        false,
-        [
-            e("mFaceLipUpperCenter", X, 0.008),
-            e("mFaceLipUpperCenter", Z, 0.004),
-            e("mFaceLipUpperLeft", X, 0.006),
-            e("mFaceLipUpperRight", X, 0.006)
-        ],
-        "shape-deform-upper-lip-fullness",
-        "shape-deform-upper-lip-fullness-tip"
-    ),
-    slider!(
-        "lower_lip_fullness",
-        Mouth,
-        Main,
-        Mouth,
-        false,
-        [
-            e("mFaceLipLowerCenter", X, 0.008),
-            e("mFaceLipLowerCenter", Z, -0.004),
-            e("mFaceLipLowerLeft", X, 0.006),
-            e("mFaceLipLowerRight", X, 0.006)
-        ],
-        "shape-deform-lower-lip-fullness",
-        "shape-deform-lower-lip-fullness-tip"
-    ),
-    slider!(
-        "mouth_corners",
-        Mouth,
-        Main,
-        Mouth,
-        false,
-        [e("mFaceLipCornerLeft", Z, 0.008), e("mFaceLipCornerRight", Z, 0.008)],
-        "shape-deform-mouth-corners",
-        "shape-deform-mouth-corners-tip"
-    ),
-    slider!(
-        "jaw_angle",
-        Chin,
-        Main,
-        Jaw,
+        "hip_padding",
+        Legs,
+        Fitted,
+        Hips,
         true,
-        [e("mFaceCheekLowerLeft", Z, 0.012)],
-        "shape-deform-jaw-angle",
-        "shape-deform-jaw-angle-tip"
-    ),
-    slider!(
-        "ear_protrusion",
-        Ears,
-        Main,
-        Ears,
-        true,
-        [e("mFaceEar2Left", Out, 0.015)],
-        "shape-deform-ear-protrusion",
-        "shape-deform-ear-protrusion-tip"
+        [e("L_UPPER_LEG", Out, 0.035)],
+        "shape-deform-hip-padding",
+        "shape-deform-hip-padding-tip"
     ),
 ];
 

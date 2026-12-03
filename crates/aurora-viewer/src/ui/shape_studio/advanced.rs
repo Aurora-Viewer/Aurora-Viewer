@@ -25,7 +25,7 @@ pub fn tabs(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat) -> bool {
     let mut selected = usize::from(st.deform.advanced_tab);
     let options = [
         (aurora_i18n::tr!("shape-deform-tab-standard"), true),
-        (aurora_i18n::tr!("shape-deform-tab-advanced"), true),
+        (aurora_i18n::tr!("shape-deform-tab-advanced-beta"), true),
     ];
     if widgets::segmented(ui, p, &mut selected, &options) {
         if selected == 1 && !st.deform.unlocked() {
@@ -72,10 +72,16 @@ fn list_inner(ui: &mut egui::Ui, p: &Palette, st: &mut State, cat: Cat, modify: 
             st.deform.enabled = on;
             changed = true;
         }
+        tag(
+            ui,
+            p,
+            aurora_i18n::tr!("shape-deform-beta"),
+            Some(aurora_i18n::tr!("shape-deform-beta-tip")),
+        );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.scope(|ui| widgets::glyph(ui, "info-circle-filled", p.muted, 16.0))
                 .response
-                .on_hover_text(aurora_i18n::tr!("shape-deform-info"));
+                .on_hover_text(aurora_i18n::tr!("shape-deform-info-fitted"));
             if widgets::icon_toggle(
                 ui,
                 p,
@@ -323,7 +329,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut State) {
             ui.horizontal(|ui| {
                 widgets::glyph(ui, "sparkles-filled", p.violet_light, 20.0);
                 ui.label(
-                    RichText::new(aurora_i18n::tr!("shape-deform-unlock-title"))
+                    RichText::new(aurora_i18n::tr!("shape-deform-unlock-title-beta"))
                         .strong()
                         .size(17.0)
                         .color(p.ink),
