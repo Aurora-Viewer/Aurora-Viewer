@@ -5212,7 +5212,14 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     }
     let edge = range > apart || lone || bent > 0.06 + 0.2 * range;
     let side = select(apart, min(apart, 0.5 * range), range > 0.15);
-    if (!edge && layer == 1u) { return out; }
+    // and in under an upper surface, the lower one's snow, sloping down to
+    // what it lies on: a wall hides it, under a roof it is the snow's end (a
+    // sheet cut off at a cell's edge hung in the air there)
+    var under = !edge && layer == 1u;
+    for (var k = 0u; k < 3u; k++) {
+        under = under && b[k].w < 0.5 && b[k].z > 0.0 && b[k].y > -1e8 && b[k].x - b[k].y > SNOW_FILL_STEP;
+    }
+    if (!edge && layer == 1u && !under) { return out; }
     if (lone && layer == 0u && range <= apart && bent < 0.06 + 0.2 * range) { return out; }
     let high = edge && layer == 1u;
     // my surface's height (carried on where it has ended) and whether I
@@ -5224,6 +5231,10 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         mine_on = own_z > -1e8 && abs(own_z - ref_z) <= side;
         // (the upper surface carried on past its edge, where the map knows it)
         if (!mine_on) { z = select(ref_z, b[mine].x, high && b[mine].x > -1e8 && abs(b[mine].x - ref_z) < 0.2); }
+    }
+    if (under) {
+        z = b[mine].y;
+        mine_on = false;
     }
     // how far in from the edge of the upper surface, and the step there
     var inset = b[mine].z;
@@ -5260,7 +5271,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     var keep = 1.0;
     var fill = 0.0;
     // (nothing known under the edge: a drop)
-    let open = snow_step_open(select(select(hi_ref - lo_ref, 1e3, lone), rise, mine_on), SNOW_FILL_STEP);
+    let open = snow_step_open(select(select(hi_ref - lo_ref, 1e3, lone || under), rise, mine_on), SNOW_FILL_STEP);
     if (mine_on && on_hi) {
         keep = mix(1.0, snow_shoulder(inset, clamp(1.6 * deep, 0.08, SNOW_BASE_NEAR * 0.95)).x, open);
         if (inset >= SNOW_BASE_NEAR * 0.95) { keep = 1.0; }
@@ -5270,7 +5281,12 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
         // (past it, on down: the edge is where it meets its surface)
         keep = mix(1.0, max(min(inset, 0.0) / max(deep, 0.05), -0.6), open);
     } else {
-        fill = (hi_ref - lo_ref) * (1.0 - open);
+        fill = select(hi_ref - lo_ref, 0.0, under) * (1.0 - open);
+        if (under || open > 0.5) {
+            // (nothing by 26 cm in, and into the ground past it)
+            let gone = select(1.0, clamp(inset / 0.26, 0.0, 1.2), b[mine].w < 0.5);
+            keep = 1.0 - gone * gone * (2.0 - gone) - 0.4 * max(gone - 0.9, 0.0);
+        }
     }
     var billow = 0.0;
     var billow_slope = vec2<f32>(0.0);
@@ -5326,7 +5342,7 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32, @builtin(instance_index) lay
     out.world = vec3<f32>(xy, top + lift - dip);
     out.clip = world_clip(out.world);
     // 1 plain, 3 the lower surface's at an edge, 4 the upper's
-    out.valid = select(1.0, select(3.0, 4.0, high), edge);
+    out.valid = select(1.0, select(3.0, 4.0, high), edge || under);
     return out;
 }
 

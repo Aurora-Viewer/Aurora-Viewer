@@ -107,11 +107,11 @@ fn joint_volume(a: Mat4, b: Mat4) -> Option<Mat4> {
     };
     let r = thin(a).min(thin(b)).clamp(0.03, 0.12);
     let turn = glam::Quat::from_rotation_arc(Vec3::X, d / len);
-    Some(Mat4::from_scale_rotation_translation(
-        Vec3::new((len * 0.5).max(r), r, r),
-        turn,
-        (pa + pb) * 0.5,
-    ))
+    let m = Mat4::from_scale_rotation_translation(Vec3::new((len * 0.5).max(r), r, r), turn, (pa + pb) * 0.5);
+    // (a standing leg's ankle and knee press nothing their foot does not:
+    // pressed at every step, they pushed the footprints out of `MAX_PRINTS`
+    // more than twice as soon)
+    (!upright(m)).then_some(m)
 }
 
 /// Under this above the ground (m), a part presses as hard as it can.
@@ -585,7 +585,19 @@ impl SnowTrails {
 /// it presses, width over length), pressing up to `press`.
 fn body_print(m: Mat4, ground: f32, press: f32, held: bool, fallen: f32) -> Option<[f32; 8]> {
     let down = if held { BODY_DOWN_HELD } else { BODY_DOWN };
-    oval_print(m, ground, down, BODY_SUNK, press, 0.5, fallen)
+    // (a standing leg is sunk in nothing its foot has not pressed)
+    let sunk = if upright(m) { 0.0 } else { BODY_SUNK };
+    oval_print(m, ground, down, sunk, press, 0.5, fallen)
+}
+
+/// Whether a volume stands rather than lies: its longest axis steeper than
+/// about 45 degrees.
+fn upright(m: Mat4) -> bool {
+    let axes = Mat3::from_mat4(m);
+    [axes.x_axis, axes.y_axis, axes.z_axis]
+        .into_iter()
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+        .is_some_and(|a| a.z.abs() > 0.7 * a.length())
 }
 
 /// The same for a prim that moves (`m`: its half size, rotation and
@@ -668,6 +680,34 @@ mod tests {
         let seat = Mat4::from_scale_rotation_translation(Vec3::splat(0.15), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 0.17));
         let s = body_print(seat, 0.0, 0.6, false, 0.0).expect("a seat presses");
         assert!((s[7] - 1.0).abs() < 1e-4 && (s[3] - 0.15).abs() < 1e-4, "{s:?}");
+    }
+
+    /// The prints a standing leg (its shin and its ankle's joint) leaves over
+    /// `metres` of a walk, its foot swinging 12 cm up at 60 frames a second.
+    fn walked(metres: f32) -> usize {
+        let (mut shin_trail, mut ankle_trail) = (PartTrail::default(), PartTrail::default());
+        let mut out = Vec::new();
+        let frames = (metres / 3.0 * 60.0) as usize;
+        for f in 0..frames {
+            let x = f as f32 * 3.0 / 60.0;
+            let lift = 0.12 * (f as f32 * 0.2).sin().max(0.0);
+            let shin = Mat4::from_scale_rotation_translation(Vec3::new(0.06, 0.06, 0.2), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.32 + lift));
+            let foot = Mat4::from_scale_rotation_translation(Vec3::new(0.13, 0.05, 0.04), glam::Quat::IDENTITY, Vec3::new(x + 0.05, 0.0, 0.04 + lift));
+            if let Some(p) = body_print(shin, 0.0, 0.45, false, 0.0) {
+                shin_trail.add(p, print_spacing(&p), &mut out);
+            }
+            if let Some(p) = joint_volume(shin, foot).and_then(|m| body_print(m, 0.0, JOINT_PRESS, false, 0.0)) {
+                ankle_trail.add(p, print_spacing(&p), &mut out);
+            }
+        }
+        out.len()
+    }
+
+    #[test]
+    fn a_walking_leg_leaves_the_footprints_their_room() {
+        let n = walked(30.0);
+        // (as many as its shin alone pressed before the joints: 987)
+        assert!(n < 1000, "{n}");
     }
 
     #[test]
