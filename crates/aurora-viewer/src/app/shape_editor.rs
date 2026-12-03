@@ -584,11 +584,9 @@ impl App {
                 None => joint_mid,
                 Some(j) => joint(j).map(|w| w + glam::Vec3::Z * frame.up),
             };
-            let height = self
-                .shape_ui
-                .draft
-                .as_ref()
-                .map_or(1.8, |d| ui::shape_studio::stature(&self.world, &d.edited.params));
+            let height = self.shape_ui.draft.as_ref().map_or(1.8, |d| {
+                ui::shape_studio::stature_cached(&mut self.shape_ui.studio.stature, &self.world, &d.edited.params)
+            });
             let turned = self.customize_turns();
             let s = &mut self.shape_ui.studio;
             let Some(point) = point else {

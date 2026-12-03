@@ -10,6 +10,8 @@ use super::Draft;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 /// How many drafts are kept (the oldest goes first).
@@ -32,6 +34,12 @@ pub struct SavedDraft {
 pub struct Drafts {
     path: Option<PathBuf>,
     pub list: Vec<SavedDraft>,
+    /// The number of the last write asked for: a write that is no longer
+    /// the last when its turn comes is skipped, its successor holds newer
+    /// content.
+    last_write: Arc<AtomicU64>,
+    /// The writes take turns, so the file never ends up with an older list.
+    io: Arc<Mutex<()>>,
 }
 
 /// The draft's name: the shape's name and the local time.
@@ -57,7 +65,11 @@ impl Drafts {
                 }
             })
             .unwrap_or_default();
-        Drafts { path, list }
+        Drafts {
+            path,
+            list,
+            ..Default::default()
+        }
     }
 
     /// The edited shape of `draft` as a new draft (newest first).
@@ -94,14 +106,24 @@ impl Drafts {
         let Ok(text) = serde_json::to_vec_pretty(&self.list) else {
             return;
         };
+        let ticket = self.last_write.fetch_add(1, Ordering::Relaxed) + 1;
+        let last_write = self.last_write.clone();
+        let io = self.io.clone();
         std::thread::spawn(move || {
+            let _turn = io.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if last_write.load(Ordering::Relaxed) != ticket {
+                return;
+            }
             if let Some(dir) = path.parent()
                 && let Err(e) = std::fs::create_dir_all(dir)
             {
                 log::warn!("shape drafts: {e}");
                 return;
             }
-            if let Err(e) = std::fs::write(&path, text) {
+            // written beside the file then renamed over it: a crash never
+            // leaves half a list
+            let temporary = path.with_extension("json.tmp");
+            if let Err(e) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &path)) {
                 log::warn!("shape drafts: not saved ({e})");
             }
         });
