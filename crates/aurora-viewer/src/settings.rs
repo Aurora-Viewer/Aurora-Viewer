@@ -1743,7 +1743,7 @@ pub struct Settings {
     /// a preview of the chosen outfit (`ui/appearance/showcase.rs`).
     pub classic_outfit_gallery: bool,
     /// The shape editor as the Legacy Viewer's window (nine tabs of sliders)
-    /// instead of Aurora's Shape Studio: twelve categories with pictograms,
+    /// instead of Aurora's Shape Studio: the same nine categories with pictograms,
     /// undo and compare, a live camera framing each part
     /// (`ui/shape_studio`). Both edit the same draft under the same rights.
     pub classic_shape_editor: bool,

@@ -3181,7 +3181,7 @@ export of the Appearance window's gear menu (`world::appearance_xml`).
 head, torso or legs), using the existing camera transition.
 The editor has two styles (`Settings::classic_shape_editor`, Preferences ›
 Aurora): the Legacy window above, and the Shape Studio (the default), ported
-from MCD Next. `shape_editor/studio.rs` holds its logic: twelve categories with
+from MCD Next. `shape_editor/studio.rs` holds its logic: Firestorm's nine categories with
 region pictograms (`studio::catalogue`, "System only" from
 `ShapeParams::moves_skeleton`), slider values 0..100, the search, the edit
 `History` (undo / redo, revert, reset category, hold to compare: `State::changed`

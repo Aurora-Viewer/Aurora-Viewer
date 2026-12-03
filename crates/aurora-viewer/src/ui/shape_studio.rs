@@ -752,7 +752,7 @@ fn header_card(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut State, mo
     changed
 }
 
-/// MCD `BodyShape`'s rail: the twelve categories, each with its pictogram
+/// MCD `BodyShape`'s rail: the nine categories, each with its pictogram
 /// and a badge counting its changes.
 fn rail(ui: &mut egui::Ui, p: &Palette, st: &mut State, now: f64, height: f32) {
     let Some(draft) = st.draft.as_ref() else {
@@ -944,10 +944,7 @@ fn camera_label(target: CamTarget) -> &'static str {
         CamTarget::Nose => aurora_i18n::tr!("shape-group-nose"),
         CamTarget::Mouth => aurora_i18n::tr!("shape-group-mouth"),
         CamTarget::Chin => aurora_i18n::tr!("shape-group-chin"),
-        CamTarget::Neck => aurora_i18n::tr!("shape-studio-cat-neck"),
-        CamTarget::Torso => aurora_i18n::tr!("shape-group-torso"),
-        CamTarget::Arms => aurora_i18n::tr!("shape-studio-cat-arms"),
-        CamTarget::Hips => aurora_i18n::tr!("shape-studio-cat-hips"),
+        CamTarget::Torso => aurora_i18n::tr!("shape-studio-cat-chest"),
         CamTarget::Legs => aurora_i18n::tr!("shape-group-legs"),
     }
 }
