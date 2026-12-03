@@ -1317,10 +1317,6 @@ import-price-unavailable = Tarif indisponible ; connectez-vous avant l’import.
 import-insufficient-balance = Le solde ne permet pas cet import.
 import-upload-payment-title = Import
 import-upload-payment = L’import a coûté { $cost } L$.
-import-quick-textures = { $count ->
-    [one] Importer 1 texture pour { $cost } L$ ?
-   *[other] Importer { $count } textures pour { $cost } L$ ?
-}
 import-quick-materials = { $count ->
     [one] Importer 1 matériau pour { $cost } L$ ?
    *[other] Importer { $count } matériaux pour { $cost } L$ ?
@@ -1329,17 +1325,18 @@ import-quick-sounds = { $count ->
     [one] Importer 1 son pour { $cost } L$ ?
    *[other] Importer { $count } sons pour { $cost } L$ ?
 }
-import-quick-textures-size = { $count ->
-    [one] Cette texture peut être importée en 2048 × 2048. Choisissez sa taille :
-   *[other] Certaines de ces { $count } textures peuvent être importées en 2048 × 2048. Choisissez leur taille :
-}
 import-quick-materials-size = { $count ->
     [one] Ce matériau a des images qui peuvent être importées en 2048 × 2048. Choisissez leur taille :
    *[other] Ces { $count } matériaux ont des images qui peuvent être importées en 2048 × 2048. Choisissez leur taille :
 }
 import-quick-size-choice = { $size } px · { $cost } L$
-import-quick-free-full-size = Envoyer les images gratuites en 2048 × 2048 sans demander
-import-quick-free-full-size-help = « Importer des textures » et « Importer des matériaux » ne demandent alors 1024 ou 2048 que si l’envoi coûte des L$.
+import-quick-preview-position = Image { $index } sur { $count }
+import-quick-preview-upload = { $count ->
+    [one] Importer ({ $cost } L$)
+   *[other] Importer { $count } images ({ $cost } L$)
+}
+import-quick-free-2048 = Envoyer les images gratuites en 2048 × 2048
+import-quick-free-2048-help = Quand l’envoi est gratuit, « Importer des textures » ouvre son aperçu en 2048 × 2048 et « Importer des matériaux » les envoie en 2048 × 2048 sans demander.
 import-invalid-request = Vérifiez le nom, le dossier et les paramètres du fichier.
 import-service-unavailable = Cette région ne propose pas le service d’import nécessaire.
 import-rejected = Le serveur a refusé l’import. Le brouillon est conservé.

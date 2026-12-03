@@ -888,7 +888,11 @@ impl Imports {
     /// The demo server's upload prices. `texture-free` plays an account whose
     /// benefits make every upload free (L$0).
     pub fn demo_prices(&self) -> Prices {
-        let (price, large) = if self.demo_mode == "texture-free" { (0, 0) } else { (10, 40) };
+        let (price, large) = if matches!(self.demo_mode.as_str(), "texture-free" | "quick-texture-free") {
+            (0, 0)
+        } else {
+            (10, 40)
+        };
         Prices {
             texture: Some(price),
             large_texture: Some(large),
