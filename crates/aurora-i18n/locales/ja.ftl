@@ -1303,13 +1303,13 @@ import-quick-sounds = { $count ->
    *[other] サウンド{ $count }件をL$ { $cost }でインポートしますか？
 }
 import-quick-textures-size = { $count ->
-   *[other] 2048 × 2048でインポートできるテクスチャがあります（{ $count }件）。サイズを選んでください：
+   *[other] ２０４８×２０４８でインポートできるテクスチャがあります（{ $count }件）。サイズを選んでください：
 }
 import-quick-materials-size = { $count ->
-   *[other] 2048 × 2048でインポートできる画像を含むマテリアルがあります（{ $count }件）。サイズを選んでください：
+   *[other] ２０４８×２０４８でインポートできる画像を含むマテリアルがあります（{ $count }件）。サイズを選んでください：
 }
 import-quick-size-choice = { $size } px · L$ { $cost }
-import-quick-free-full-size = 無料の画像は確認せずに2048 × 2048で送信
+import-quick-free-full-size = 無料の画像は確認せずに２０４８×２０４８で送信
 import-quick-free-full-size-help = 「テクスチャをインポート」と「マテリアルをインポート」で1024か2048かを尋ねるのは、L$がかかる場合だけになります。
 import-invalid-request = ファイル名、フォルダ、設定を確認してください。
 import-service-unavailable = このリージョンは必要なアップロードサービスを提供していません。
@@ -1701,7 +1701,7 @@ ao-target = 追加先：{ $name }
 ao-state-root = メインの状態
 ao-cycle = サイクル
 ao-set-name = ＡＯセット名
-ao-remove-confirm = このＡＯエントリを削除しますか？元のアニメーションは保持されます。削除したフォルダはゴミ箱に移動します。
+ao-remove-confirm = このＡＯエントリを削除しますか？元のアニメーションは保持されます。削除したフォルダはごみ箱に移動します。
 ao-choose = インベントリから選択
 ao-picker-help = 読み込まれたアイテムから選択するか、下でそのフォルダを開きます。
 ao-browse = フォルダを読み込む
@@ -1712,7 +1712,7 @@ ao-name-or-loading = この名前はすでに存在するか、ＡＯフォル�
 ao-too-large = このＡＯセットは大きすぎます。
 ao-not-animation = インベントリ内の利用可能なアニメーションを選択してください。
 ao-not-found = このＡＯエントリはもう利用できません。セットを再読み込みしてください。
-ao-no-trash = ゴミ箱フォルダはまだ利用できません。
+ao-no-trash = ごみ箱フォルダはまだ利用できません。
 ao-invalid-note = このノートカードには認識できるアニメーションが含まれていません。記載されたアニメーションと同じフォルダに入れてください。
 ao-fetch-failed = アニメーションフォルダを読み込めませんでした。ＡＯを再読み込みして再試行してください。
 ao-protected = このインベントリフォルダは変更から保護されています。
@@ -5617,7 +5617,7 @@ ui-inventory-dialogs-no-transfer = 譲渡不可
 inventory-give-protected = このアイテムは保護されたインベントリフォルダ内にあります。
 inventory-give-take-off-first = 渡すには、先にこのアイテムを外してください。
 inventory-give-transfer-required = このアイテムを渡すには譲渡権限が必要です。
-inventory-give-trash = 渡すには、先にこのアイテムをゴミ箱から戻してください。
+inventory-give-trash = 渡すには、先にこのアイテムをごみ箱から戻してください。
 inventory-give-use-original = リンク先のアイテムやフォルダを渡してください。
 ui-inventory-dialogs-left-out = 除外
 ui-inventory-dialogs-no-copy-one-resident = コピー不可のアイテムは一度に１人の住人にしか渡せません。
@@ -6251,7 +6251,7 @@ ui-notifications-open-link = リンクを開く
 build-ui-general-open-profile = プロフィールを表示
 ui-contacts-open-conversation-window = 会話ウィンドウを開く
 ui-contacts-open-private-conversation-window = プライベートな会話ウィンドウを開く
-demo-override-4-4-tint = 上書き：4 × 4、色合い
+demo-override-4-4-tint = 上書き：４×４、色合い
 demo-override-alpha-zero-opaque = 不透明、アルファ0で上書き：描画される
 demo-override-alpha-zero-mask = マスク、アルファ0で上書き：切り抜かれる
 demo-override-alpha-zero-blend = ブレンド、アルファ0で上書き：非表示
@@ -6734,7 +6734,7 @@ ui-options-shadow-intensity = 影の濃さ
 ui-options-shadow-intensity-help = 太陽の影の暗さです。１は通常の濃さで、小さくすると影に入る光が増えます
 ui-options-when-i-am-away = 一時退席中：
 ui-options-when-the-window-is-not-in-the-foreground-the = ウィンドウが前面にないとき、ビューアは速度を落としてシステムリソースを解放します。デフォルトで有効
-ui-options-glow-amount-instead-of-the-image-red-glow-10 = 画像の代わりにグローの量（赤 = グロー × １０、緑 = × ２）
+ui-options-glow-amount-instead-of-the-image-red-glow-10 = 画像の代わりにグローの量（赤＝グロー×１０、緑＝×２）
 world-mod-someone = 誰か
 demo-has-anyone-seen-the-new-eep-sky = 新しいＥＥＰの空、誰か見た？
 demo-conference-invitation = 誰か広場の見学に行かない？
@@ -6912,7 +6912,7 @@ ui-inventory-dialogs-replace-links-to-with = 「{ $value0 }」へのリンクを
 ui-inventory-dialogs-replace-links-drop = インベントリウィンドウからアイテムをここにドラッグするか、下から選択してください。
 ui-inventory-dialogs-replace-links-filter = アイテム名でフィルタ…
 ui-inventory-dialogs-replace-links-none = フィルタ条件に一致するこの種類のアイテムはありません。
-ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ゴミ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
+ui-inventory-dialogs-replace-links-refused = このアイテムはこれらのリンクを置き換えることはできません。ごみ箱とライブラリ以外の、同じ種類のアイテムを選択してください。
 ui-inventory-dialogs-replace-links-found = { $count ->
     [one] { $number }件のリンクの置き換え
    *[other] { $number }件のリンクの置き換え
@@ -7860,7 +7860,7 @@ ui-options-all-settings-graphics-interface-fonts-chat-sound-and-voice = すべ�
 app-all-settings-have-been-reset = すべての設定をリセットしました。
 app-section-settings-reset = { $section }の設定をリセットしました。
 ui-options-all-interface-sounds-clicks-windows-conversations-l-teleportation-menus = すべてのインターフェースのサウンド：クリック、ウィンドウ、会話、L$、テレポート、メニュー、警告…（個別の設定は下）
-ui-inventory-dialogs-all-items-in-trash-will-be-permanently-deleted = ゴミ箱のすべてのアイテムが完全に削除されます。
+ui-inventory-dialogs-all-items-in-trash-will-be-permanently-deleted = ごみ箱のすべてのアイテムが完全に削除されます。
 ui-context-detach-all = すべて取り外す
 ui-notifications-clear-all = すべてクリア
 ui-bars-ignore-all-and-exit-automatically = すべて無視して自動的に終了
@@ -8182,7 +8182,7 @@ world-appearance-a-worn-object-is-still-loading = 着用中のオブジェクト
 world-appearance-a-worn-object-is-not-yet-loaded-in-inventory = 着用中のオブジェクトがインベントリにまだ読み込まれていません。
 ui-land-general-a-group-officer-can-deed-this-land-to-the = グループのオフィサーはこの土地をグループに譲渡し、グループの土地割り当てで賄うことができます。
 ui-land-general-a-pass-grants-temporary-access-to-this-land = 入場許可でこの土地に一時的にアクセスできます。
-world-inventory-actions-a-protected-worn-trashed-or-already-listed-item-cannot = 保護されているアイテム、着用中のアイテム、ゴミ箱内のアイテム、出品済みのアイテムは送信できません。
+world-inventory-actions-a-protected-worn-trashed-or-already-listed-item-cannot = 保護されているアイテム、着用中のアイテム、ごみ箱内のアイテム、出品済みのアイテムは送信できません。
 ui-options-more-distant-targets-are-limited-to-this-distance-from = これより遠い注視先は頭からこの距離に制限されます：遠くで何を見ているかを他の人に知られません
 session-a-creation-or-copy-was-not-confirmed-reload-the = 作成またはコピーが確認されませんでした。再試行する前にフォルダを再読み込みしてください。
 app-inventory-thumbnail-an-edit-is-already-in-progress-or-the-item = すでに編集中か、アイテムが保護されています。
@@ -8218,7 +8218,7 @@ world-appearance-jacket = ジャケット
 world-appearance-leather-jacket = レザージャケット
 world-appearance-leather-jacket-2 = レザージャケット
 ui-object-actions-via-object = 以下のオブジェクトを介して支払う：
-common-empty-trash = ゴミ箱を空に
+common-empty-trash = ごみ箱を空に
 ui-options-clear-cache = キャッシュクリア
 ui-options-cache-folder = 場所
 ui-options-cache-folder-help = キャッシュのフォルダです。新しいフォルダは次回の起動時に適用され、そのとき古いフォルダのキャッシュは削除され、必要に応じて再ダウンロードされます。
@@ -9480,7 +9480,7 @@ ui-options-mb-of-video-memory-detected = { $value0 }{ "㎆のビデオメモリ�
 ui-perf-active-queued = { $value0 }{ "件処理中・" }{ $value1 }{ "件待機中" }
 ui-environment-skies-waters-day-cycles = { "空" }{ $value0 }{ "・水面" }{ $value1 }{ "・デイサイクル" }{ $value2 }
 ui-land-access-entries-imported = { $value0 }{ "件のエントリをインポートしました。" }
-build-mod-object-s-sent-to-trash = { $value0 }{ "個のオブジェクトをゴミ箱に送りました" }
+build-mod-object-s-sent-to-trash = { $value0 }{ "個のオブジェクトをごみ箱に送りました" }
 ui-inventory-objects-loaded = { $value0 }{ "個のアイテムを読み込みました" }
 inventory-delete-shortcut = 選択したものを削除（Delete）
 build-mod-objects-linked = { $value0 }{ "個のオブジェクトをリンクしました" }
@@ -11920,7 +11920,7 @@ ui-context-do-not-show-again = 今後表示しない
 ui-options-confirm-teleports = テレポートを確認
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = ランドマーク、履歴のエントリ、テレポートリンクにテレポートする前に確認します
 ui-options-confirm-inventory-delete = インベントリの削除を確認
-ui-options-confirm-inventory-delete-help = ゴミ箱へ移す前に確認します。ゴミ箱からの完全削除は常に確認します。
+ui-options-confirm-inventory-delete-help = ごみ箱へ移す前に確認します。ごみ箱からの完全削除は常に確認します。
 ui-options-warn-hypergrid-suitcase = 置いていかれる着用アイテムを警告
 ui-options-warn-hypergrid-suitcase-help = ハイパーグリッドでテレポートする前に、My Suitcaseに入っていない着用アイテムを示します。移動先のグリッドはそれらを読み込めません
 ui-hypergrid-suitcase-title = 着用中のものの一部はここに残ります
@@ -14595,7 +14595,7 @@ ao-category-water = 泳ぐ
 # Experimental received inventory filing.
 received-filing-title = 受け取ったアイテム
 received-filing-enabled = 新しく届いたものを送信者ごとに整理
-received-filing-help = 新しいアイテムとフォルダを #Aurora/Received items/<レガシー名> に整理し、種類ごとの通常の保存先より優先します。スクリプトからの配送はオブジェクトの所有者を使います。オフライン中の配送はログイン後に整理されます。空になった送信者のフォルダはゴミ箱に移動します。既存のアイテムはそのままです。
+received-filing-help = 新しいアイテムとフォルダを #Aurora/Received items/<レガシー名> に整理し、種類ごとの通常の保存先より優先します。スクリプトからの配送はオブジェクトの所有者を使います。オフライン中の配送はログイン後に整理されます。空になった送信者のフォルダはごみ箱に移動します。既存のアイテムはそのままです。
 received-delivery-notify = マーケットプレイスの配送を通知
 received-delivery-notify-help = 受け取ったアイテムに届いたマーケットプレイスの購入品や贈り物ごとに通知を表示し、通知の履歴に残します。
 received-delivery-title = マーケットプレイスの配送
@@ -15659,9 +15659,9 @@ ui-appearance-folders-new = 新しいフォルダ…
 ui-appearance-folders-rename = フォルダ名を変更…
 ui-appearance-folders-delete = フォルダを削除
 ui-appearance-folders-delete-confirm = { $count ->
-    [0] フォルダ「{ $name }」をゴミ箱に移動してもよろしいですか？
-    [one] フォルダ「{ $name }」とそのアウトフィットをゴミ箱に移動してもよろしいですか？
-   *[other] フォルダ「{ $name }」とその{ $count }件のアウトフィットをゴミ箱に移動してもよろしいですか？
+    [0] フォルダ「{ $name }」をごみ箱に移動してもよろしいですか？
+    [one] フォルダ「{ $name }」とそのアウトフィットをごみ箱に移動してもよろしいですか？
+   *[other] フォルダ「{ $name }」とその{ $count }件のアウトフィットをごみ箱に移動してもよろしいですか？
     }
 ui-appearance-folders-holds-current = このフォルダには着用中のアウトフィットが入っています。
 ui-appearance-folders-cannot-move = 移動できるのは、アウトフィットとフォルダだけを含み、その数が２５５以下で、４階層以内のフォルダのみです。
