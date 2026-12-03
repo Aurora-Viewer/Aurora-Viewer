@@ -2112,6 +2112,8 @@ impl App {
         ui::fonts::fallback::start();
         // the regional 12 / 24 hours and time zone of the bars' clock, read once
         ui::bars::clock::read_system_clock();
+        // the grid's clock, refined from the event queues' replies (#4233)
+        aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
         if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
             && std::env::var("AURORA_DEMO_INVENTORY")
@@ -4057,6 +4059,8 @@ impl App {
         // login screen selects next time
         self.settings.last_login = Some(self.settings.login_key());
         self.settings.save();
+        // the grid's clock of an earlier session no longer counts (#4233)
+        ui::bars::clock::begin_login();
         self.net.send(NetCommand::Login(Box::new(req)));
     }
 
