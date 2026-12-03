@@ -281,6 +281,109 @@ fn rule(v: vec4<f32>) -> f32 {
     assert!(reflecting, "the shadow dims what a PBR face turned away reflects");
 }
 
+/// The shortcuts make no value that is not a finite number. They add no sum,
+/// no division and no power: a normal, a sun direction, a shadow or a colour
+/// that is not a number, or infinite, only reaches their comparisons, and
+/// what they put in place of a lookup is a constant. Injected here in a
+/// plain face under both skies: where the whole lighting gave a finite
+/// colour the shortcuts give the same, and where they differ it is the whole
+/// lighting that was not finite (zero times a shadow that is not a number).
+#[test]
+fn the_shortcuts_make_no_value_that_is_not_finite_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = surroundings(&common)
+        + &shader_function(&common, "ll_classic_sun_ambient", &[])
+        + &shader_function(&common, "ll_local_diffuse", &[])
+        + &shader_function(&common, "shade_pbr", &[])
+        + &shader_function(&object, "not_finite", &[])
+        + "
+fn bad(c: vec3<f32>) -> bool {
+    return not_finite(c.x) || not_finite(c.y) || not_finite(c.z);
+}
+// v: the normal's angle from the sun, the shadow read, the case (1 a sky
+// with a probe ambiance, 2 no sun direction, LIGHT_SKIP_OFF as the frame
+// holds it for the whole lighting), the grey
+fn rule(v: vec4<f32>) -> f32 {
+    let which = u32(v.z);
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    let n = normal_at(v.x);
+    if ((which & 2u) != 0u) {
+        frame.sun_dir = vec4<f32>(0.0);
+    }
+    frame.sun_color = vec4<f32>(2.0, 1.8, 1.5, 1.0);
+    frame.ground_color = vec4<f32>(0.1, 0.09, 0.08, 1.0);
+    frame.sky_horizon = vec4<f32>(0.5, 0.6, 0.7, 1.0);
+    frame.sky_zenith = vec4<f32>(0.2, 0.3, 0.6, 1.0);
+    frame.soft = vec4<f32>(0.0, 0.5, 0.0, 0.0);
+    sun_glass = vec3<f32>(0.9, 0.8, 0.7);
+    let base = vec3<f32>(v.w, v.w * 0.5, v.w * 0.25);
+    // (shade_material: `black`, and the shadow it hands on, max(shadow, unlit))
+    let black = all(base == vec3<f32>(0.0));
+    var before: vec3<f32>;
+    var after = vec3<f32>(0.0);
+    if ((which & 1u) == 0u) {
+        let a = LLAtmos(vec3<f32>(1.2, 1.1, 0.9), vec3<f32>(0.3, 0.35, 0.5), vec3<f32>(0.01), vec3<f32>(0.9));
+        var shadow = 1.0;
+        if (!(black || dot(n, frame.sun_dir.xyz) <= 0.0)) {
+            shadow = v.y;
+        }
+        before = ll_classic_sun_ambient(base, n, max(v.y, 0.0), vec2<f32>(0.0), a)
+            + ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
+        if (!black) {
+            after = ll_classic_sun_ambient(base, n, max(shadow, 0.0), vec2<f32>(0.0), a)
+                + ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
+        }
+    } else {
+        let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+        var shadow = 1.0;
+        if (!(black || dot(n, normalize(frame.sun_dir.xyz)) <= 0.0)) {
+            shadow = v.y;
+        }
+        // (the switch read from the input, both times: one copy of
+        // shade_pbr, not one compiled for each state)
+        frame.light_mode = vec4<u32>(0u, 0u, 0u, which & LIGHT_SKIP_OFF);
+        before = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), max(v.y, 0.0), vec2<f32>(0.0), true);
+        frame.light_mode = vec4<u32>(0u, 0u, 0u, which & (LIGHT_SKIP_OFF << 1u));
+        after = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), max(shadow, 0.0), vec2<f32>(0.0), true);
+    }
+    var out = 0u;
+    if (bad(before)) { out |= 1u; }
+    if (bad(after)) { out |= 2u; }
+    if (same(before, after)) { out |= 4u; }
+    if (not_finite(v.x) || not_finite(v.y) || not_finite(v.w)) { out |= 8u; }
+    return f32(out);
+}";
+    const LIGHT_SKIP_OFF: f32 = 2048.0;
+    assert!(common.contains("const LIGHT_SKIP_OFF: u32 = 0x800u;"), "the switch the cases carry");
+    let mut cases = Vec::new();
+    for angle in [0.0, 1.2, 2.0, f32::NAN] {
+        for shadow in [0.37, f32::NAN, f32::INFINITY] {
+            for case in [0.0, 1.0, 2.0, 3.0] {
+                for grey in [0.0, 0.5, f32::NAN, f32::INFINITY] {
+                    cases.push([angle, shadow, case + LIGHT_SKIP_OFF, grey]);
+                }
+            }
+        }
+    }
+    let Some(results) = evaluate(&source, &cases) else {
+        return;
+    };
+    for (case, result) in cases.iter().zip(&results) {
+        let result = *result as u32;
+        let injected = !(case[0].is_finite() && case[1].is_finite() && case[3].is_finite());
+        assert_eq!(
+            result & 8 != 0,
+            injected,
+            "what is injected reaches the shader and is seen there: {case:?}"
+        );
+        if result & 1 == 0 {
+            assert_eq!(result & 2, 0, "the shortcuts make no value that is not finite: {case:?}");
+            assert_ne!(result & 4, 0, "nor change a finite one: {case:?}");
+        }
+    }
+}
+
 /// What makes a face `plain` in `shade_material`: without highlights nor
 /// environment, the legacy lighting returns before it reads the shadow, the
 /// lights or the probes, and the local highlights before the lights.
