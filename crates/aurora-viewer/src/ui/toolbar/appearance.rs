@@ -113,7 +113,7 @@ impl Editor {
             self.picker_open = false;
             return;
         }
-        let screen = ctx.content_rect().shrink(8.0);
+        let screen = crate::ui::bar_scale::screen(ctx).shrink(8.0);
         let size = Vec2::new(360.0_f32.min(screen.width()), 400.0_f32.min(screen.height()));
         let x = if owner.right() + 8.0 + size.x <= screen.right() {
             owner.right() + 8.0
@@ -124,7 +124,9 @@ impl Editor {
             x.clamp(screen.left(), (screen.right() - size.x).max(screen.left())),
             owner.top().clamp(screen.top(), (screen.bottom() - size.y).max(screen.top())),
         );
-        egui::Area::new(Id::unique(("toolbar_icon_side_picker", &button.command)))
+        let picker = Id::unique(("toolbar_icon_side_picker", &button.command));
+        crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, picker));
+        egui::Area::new(picker)
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .constrain(false)

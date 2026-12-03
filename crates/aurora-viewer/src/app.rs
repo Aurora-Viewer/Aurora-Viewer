@@ -1774,14 +1774,34 @@ fn script_editor_keeps(logical: &winit::keyboard::Key, shift: bool, alt: bool) -
         if c.eq_ignore_ascii_case("k") || (["s", "g", "o"].iter().any(|l| c.eq_ignore_ascii_case(l)) && !shift && !alt))
 }
 
-/// The interface scale, or AURORA_UI_SCALE for this launch (brought into
-/// the range of the Preferences, 0.75–2).
-fn ui_scale(settings: &Settings) -> f32 {
-    std::env::var("AURORA_UI_SCALE")
+/// A scale given for this launch by `var`, brought into the range of the
+/// Preferences (0.75–2).
+fn scale_var(var: &str) -> Option<f32> {
+    std::env::var(var)
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|s| s.is_finite())
-        .map_or(settings.ui_scale, |s| s.clamp(0.75, 2.0))
+        .map(|s| s.clamp(0.75, 2.0))
+}
+
+/// The windows' scale, egui's zoom, or AURORA_UI_SCALE for this launch.
+fn ui_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_UI_SCALE").unwrap_or(settings.ui_scale)
+}
+
+/// The bars' scale, or AURORA_BAR_SCALE for this launch; AURORA_UI_SCALE
+/// alone scales the bars with the windows, as it did before the two.
+fn bar_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_BAR_SCALE")
+        .or_else(|| scale_var("AURORA_UI_SCALE"))
+        .unwrap_or(settings.bar_scale)
+}
+
+/// egui's zoom at the windows' scale, and the bars' ratio to it.
+fn apply_ui_scale(ctx: &egui::Context, settings: &Settings) {
+    let windows = ui_scale(settings);
+    ctx.set_zoom_factor(windows);
+    ui::bar_scale::set_ratio(ctx, bar_scale(settings) / windows);
 }
 
 /// The text size, or AURORA_TEXT_SIZE for this launch (brought into the
@@ -2209,7 +2229,7 @@ impl App {
         crate::crash::update(&skin.theme, &settings);
         let palette = skin.theme.palette();
         let cursors = crate::cursors::Cursors::with_preferences(&palette, &settings.pointer);
-        egui_ctx.set_zoom_factor(ui_scale(&settings));
+        apply_ui_scale(&egui_ctx, &settings);
         // last view of the previous session for the loading screen
         let mut backdrop = ui::backdrop::Backdrop::default();
         if settings.loading_backdrop && std::env::var_os("AURORA_CAPTURE").is_none() {
@@ -11974,7 +11994,7 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -14277,7 +14297,8 @@ impl App {
             raw.events.retain(|event| !matches!(event, egui::Event::WindowFocused(false)));
             if self.frame_count == 600 {
                 self.settings.ui_scale = 1.0;
-                self.egui_ctx.set_zoom_factor(1.0);
+                self.settings.bar_scale = 1.0;
+                apply_ui_scale(&self.egui_ctx, &self.settings);
             }
             let key = match self.frame_count {
                 620 => Some(egui::Key::Plus),
@@ -14628,9 +14649,11 @@ impl App {
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.
             actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
+            // the layers the bars no longer draw at their scale lose it
+            ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
-            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale);
+            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale, &mut self.settings.bar_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
                 inventory_drop = self.inventory_drag_input(ui.ctx(), &gfx.renderer);
@@ -14962,7 +14985,7 @@ impl App {
         if actions.ui_scale_changed {
             // Zoom changes no render/network setting or crash record field.
             // In particular, never fsync the crash snapshot during a drag.
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
@@ -15009,7 +15032,7 @@ impl App {
             if !self.world.eep.parcel_held() {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
@@ -20812,32 +20835,38 @@ impl App {
                 // the inventory items that are buttons, and the one on its way
                 toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
-                ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
-                ui::bars::chrome::prepare_chat(
-                    &ctx,
-                    &self.chat_ui,
-                    if classic_bars {
-                        self.settings.chat_bar_width
-                    } else {
-                        self.settings.chat_island_width
-                    },
-                );
-                if chrome.top && !toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::top_bars(
-                        ui,
-                        &p,
-                        icons,
-                        layout,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
+                // the bars at their own scale (`ui::bar_scale`): laid out in
+                // their own points, what they leave given back on the screen
+                ui::bar_scale::scope(&ctx, || {
+                    ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
+                    ui::bars::chrome::prepare_chat(
+                        &ctx,
+                        &self.chat_ui,
+                        if classic_bars {
+                            self.settings.chat_bar_width
+                        } else {
+                            self.settings.chat_island_width
+                        },
                     );
+                });
+                if chrome.top && !toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top"), |ui| {
+                        ui::bars::top_bars(
+                            ui,
+                            &p,
+                            icons,
+                            layout,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     a.bar = bar;
                     a.audio = Some(audio_action);
                 }
@@ -20883,32 +20912,35 @@ impl App {
                     // hidden: the chat lines go down to the screen's bottom
                     (None, BarAction::None, screen_rect.bottom() - ui::bars::islands::MARGIN, false)
                 } else {
-                    ui::bars::bottom_bar(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        if demo_bars.read { 0 } else { self.world.conversations_badge() },
-                        self.world.social.latest_unread(),
-                        self.world.agent.flying,
-                        self.world.agent.is_sitting(),
-                        self.camera.mouselook(),
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                        &mut mic,
-                        ao_active,
-                        !classic_bars,
-                        Some(&mut self.emoji),
-                        &favorites,
-                    )
+                    ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_bottom"), |ui| {
+                        let (chat, bar, bottom_top, width_set) = ui::bars::bottom_bar(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            if demo_bars.read { 0 } else { self.world.conversations_badge() },
+                            self.world.social.latest_unread(),
+                            self.world.agent.flying,
+                            self.world.agent.is_sitting(),
+                            self.camera.mouselook(),
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                            &mut mic,
+                            ao_active,
+                            !classic_bars,
+                            Some(&mut self.emoji),
+                            &favorites,
+                        );
+                        (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
+                    })
                 };
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
@@ -20953,18 +20985,20 @@ impl App {
                     floating: false,
                 };
                 if chrome.top {
-                    let top_action = ui::bars::top::show(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut mic,
-                        &side_row,
-                        classic_bars,
-                    );
+                    let top_action = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top_toolbar"), |ui| {
+                        ui::bars::top::show(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut mic,
+                            &side_row,
+                            classic_bars,
+                        )
+                    });
                     if !matches!(top_action, BarAction::None) {
                         a.bar = top_action;
                     }
@@ -20980,57 +21014,64 @@ impl App {
                         _ => {}
                     }
                 }
-                let (room, side_action) = ui::bars::side::bars(
-                    ui,
-                    &p,
-                    icons,
-                    bar_layout,
-                    &mut self.toolbar_ui,
-                    toolbar_settings,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    area,
-                    !classic_bars,
-                    shown_sides,
-                );
-                area = room;
-                if toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::chrome::show(
+                let (room, side_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_sides"), |ui| {
+                    let (room, action) = ui::bars::side::bars(
                         ui,
                         &p,
                         icons,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
+                        bar_layout,
                         &mut self.toolbar_ui,
                         toolbar_settings,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        ui::bar_scale::to_local(ui.ctx(), area),
+                        !classic_bars,
+                        shown_sides,
                     );
+                    (ui::bar_scale::to_screen(ui.ctx(), room), action)
+                });
+                area = room;
+                if toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chrome"), |ui| {
+                        ui::bars::chrome::show(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     if !matches!(bar, BarAction::None) {
                         a.bar = bar;
                     }
                     if !matches!(audio_action, ui::audio::AudioAction::None) {
                         a.audio = Some(audio_action);
                     }
-                    let (out, resized) = ui::bars::chrome::show_chat(
-                        ui,
-                        &p,
-                        icons,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        Some(&mut self.emoji),
-                        &side_row,
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                    );
+                    let (out, resized) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chat"), |ui| {
+                        ui::bars::chrome::show_chat(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            Some(&mut self.emoji),
+                            &side_row,
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                        )
+                    });
                     if out.is_some() {
                         chat = out;
                     }
@@ -21040,16 +21081,18 @@ impl App {
                     }
                 }
                 // the floating blocks, the quick import bar's included
-                let floating_action = ui::toolbar::floating::show(
-                    &ctx,
-                    &p,
-                    icons,
-                    &mut self.toolbar_ui,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    &mut self.imports.launcher_open,
-                );
+                let floating_action = ui::bar_scale::scope(&ctx, || {
+                    ui::toolbar::floating::show(
+                        &ctx,
+                        &p,
+                        icons,
+                        &mut self.toolbar_ui,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        &mut self.imports.launcher_open,
+                    )
+                });
                 if !matches!(floating_action, BarAction::None) {
                     a.bar = floating_action;
                 }
@@ -21070,7 +21113,7 @@ impl App {
                         demo: self.demo,
                     },
                 );
-                if let Some(action) = ui::bars::location_popup::show(ui, &p, &mut self.panels, &status) {
+                if let Some(action) = ui::bar_scale::scope(&ctx, || ui::bars::location_popup::show(ui, &p, &mut self.panels, &status)) {
                     a.bar = action;
                 }
                 // a bar's button or menu entry opens its window this very frame
@@ -21082,7 +21125,7 @@ impl App {
                     area = room;
                 }
                 ui::layout::set_work_area(ui.ctx(), area);
-                let menu_action = ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status);
+                let menu_action = ui::bar_scale::scope(&ctx, || ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status));
                 if !matches!(menu_action, BarAction::None) {
                     a.bar = menu_action;
                 }

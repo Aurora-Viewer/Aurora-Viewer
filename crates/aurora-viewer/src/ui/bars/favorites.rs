@@ -326,9 +326,9 @@ pub fn drop_rank(rects: &[Rect], at: f32, vertical: bool) -> usize {
 /// The drop marker before the rank `rank` of `rects`.
 fn paint_drop(ui: &egui::Ui, p: &Palette, rects: &[Rect], rank: usize, vertical: bool) {
     let Some(first) = rects.first() else { return };
-    let painter = ui
-        .ctx()
-        .layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("bars_favorites_drop")));
+    let layer = egui::LayerId::new(egui::Order::Tooltip, Id::unique("bars_favorites_drop"));
+    crate::ui::bar_scale::mark_local(ui.ctx(), layer);
+    let painter = ui.ctx().layer_painter(layer);
     if vertical {
         let y = rects
             .get(rank)
@@ -353,7 +353,7 @@ fn paint_drop(ui: &egui::Ui, p: &Palette, rects: &[Rect], rank: usize, vertical:
 /// once dropped.
 fn drop_on(ui: &egui::Ui, p: &Palette, zone: Rect, rects: &[(usize, Rect)], vertical: bool) -> Option<FavAction> {
     let dragged = egui::DragAndDrop::payload::<Dragged>(ui.ctx())?.favorite?;
-    let pointer = ui.ctx().pointer_interact_pos()?;
+    let pointer = crate::ui::bar_scale::pointer(ui.ctx())?;
     if !ui.rect_contains_pointer(zone) {
         return None;
     }
@@ -604,7 +604,8 @@ pub fn row(ctx: &egui::Context, p: &Palette, icons: &Icons, view: &View, under: 
     let mut out = None;
     let editing = crate::ui::toolbar::ToolbarUi::intercepting(ctx);
     // A moved navigation block keeps its favourites inside the viewport.
-    let (anchor, above, _) = crate::ui::widgets::popup_vertical(ctx.content_rect(), under, ROW_HEIGHT, super::islands::MARGIN);
+    let (anchor, above, _) =
+        crate::ui::widgets::popup_vertical(crate::ui::bar_scale::screen(ctx), under, ROW_HEIGHT, super::islands::MARGIN);
     let top = if above { anchor - ROW_HEIGHT } else { anchor };
     let bounds = row_bounds(under, view.folded);
     let rect = bounds.translate(Vec2::new(0.0, top - bounds.top()));

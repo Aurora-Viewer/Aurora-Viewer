@@ -4157,7 +4157,7 @@ pub(crate) fn toolbar_row(
         } else {
             Vec2::new(islands::PAD, 0.0)
         };
-        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(ui.ctx().content_rect()));
+        painter.set_clip_rect(ui.clip_rect().expand2(padding).intersect(crate::ui::bar_scale::screen(ui.ctx())));
         let slot = painter.add(egui::Shape::Noop);
         // (the chat island hung under the top bar's row has a clip of its own)
         let hung = painter.add(egui::Shape::Noop);

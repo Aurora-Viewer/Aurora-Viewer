@@ -640,6 +640,10 @@ fn emoji_picker(
     let mut close = false;
     let mut escape = false;
     let mut starred = false;
+    crate::ui::bar_scale::mark_local(
+        ui.ctx(),
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
+    );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
         .fade_in(false)
         .order(egui::Order::Foreground)

@@ -436,13 +436,13 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, settings: &ToolbarSettings)
     if !ToolbarUi::editing(ctx) || ToolbarUi::dragging(ctx) {
         return;
     }
-    let pointer = ctx.pointer_hover_pos();
+    let pointer = ctx.pointer_hover_pos().map(|pos| crate::ui::bar_scale::local_pos(ctx, pos));
     let targets = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     for target in targets {
         let Some(first) = target.members.iter().find(|button| !structure::is_divider(&button.command)) else {
             continue;
         };
-        let rect = control_bounds(target.bar, target.rect, ctx.content_rect());
+        let rect = control_bounds(target.bar, target.rect, crate::ui::bar_scale::screen(ctx));
         let near = target.rect.union(rect).expand(NEAR);
         if !pointer.is_some_and(|pos| near.contains(pos)) {
             continue;
