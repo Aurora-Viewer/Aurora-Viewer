@@ -326,7 +326,7 @@ pub fn bottom(
 
     // the conversations' thumbnails between the chat island and the dock
     // (#1134), drawn after the bars (none here: at the top right)
-    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true);
+    chat.thumbnails.reserve(geo.thumbs, thumb(geo.button), true, None);
 
     // Autohidden (#1009), the island shows while the chat is used, without
     // its button when any toolbar holds Conversations (#2993); out of use it
@@ -640,7 +640,12 @@ fn emoji_picker(
     let mut close = false;
     let mut escape = false;
     let mut starred = false;
+    crate::ui::bar_scale::mark_local(
+        ui.ctx(),
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
+    );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(match bar {

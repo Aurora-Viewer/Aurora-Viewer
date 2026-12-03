@@ -325,7 +325,9 @@ fn over_buttons(ctx: &egui::Context, settings: &ToolbarSettings) -> bool {
     };
     buttons(settings)
         .filter_map(|button| ctx.read_response(crate::ui::bars::tool_button_id(&button.command)))
-        .any(|response| response.rect.is_positive() && response.rect.expand(NEAR).contains(pos))
+        // (a button of the bars at their own scale, on the screen)
+        .map(|response| crate::ui::bar_scale::layer_rect_on_screen(ctx, response.layer_id, response.rect))
+        .any(|rect| rect.is_positive() && rect.expand(NEAR).contains(pos))
 }
 
 /// The inventory item the bars would take now, as a button's drag: none

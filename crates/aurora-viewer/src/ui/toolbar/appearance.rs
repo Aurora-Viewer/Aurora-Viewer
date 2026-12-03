@@ -262,10 +262,13 @@ pub(super) struct MenuRowContext {
 impl ToolbarUi {
     pub fn prepare(&self, ctx: &egui::Context, settings: &ToolbarSettings) {
         publish(ctx, settings);
-        super::surface_drop::prepare(ctx);
-        super::drop_preview::prepare(ctx, settings);
-        super::blocks::prepare(ctx);
-        crate::ui::bars::location_popup::prepare(ctx, self.open);
+        // the bars' drops, in the bars' points (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::prepare(ctx);
+            super::drop_preview::prepare(ctx, settings);
+            super::blocks::prepare(ctx);
+            crate::ui::bars::location_popup::prepare(ctx, self.open);
+        });
         let editing = self.open;
         // The Interfaces block closes as the editor opens, its "Customize
         // interface" clicked or not, and as it closes (human request,
@@ -330,7 +333,13 @@ impl ToolbarUi {
         if response.secondary_clicked() {
             self.menu_row_context = Some(MenuRowContext {
                 button: button.clone(),
-                pos: response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()),
+                // on the screen: the menu it is made in may be at the bars' scale
+                pos: crate::ui::bar_scale::layer_rect_on_screen(
+                    &response.ctx,
+                    response.layer_id,
+                    egui::Rect::from_pos(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom())),
+                )
+                .min,
                 frame: response.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
             });
         } else if response.hovered()

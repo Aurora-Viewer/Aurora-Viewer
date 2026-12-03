@@ -264,6 +264,7 @@ const BEFORE: &[&str] = &[
     "language_is_public",
     "update_mode",
     "ui_scale",
+    "bar_scale",
     "pointer.size",
     "pointer.look",
     "pointer.touch_size",
@@ -1042,7 +1043,7 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
             })
             .collect();
         frames.run(events, |ui| {
-            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale));
+            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale, &mut s.bar_scale));
         });
         frames.ctx.set_zoom_factor(s.ui_scale);
         let mut texts = Vec::new();
@@ -1069,6 +1070,8 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
         let saved = serde_json::to_string(&s).expect("serialize settings");
         let restored: Settings = serde_json::from_str(&saved).expect("reload settings");
         assert_eq!(restored.ui_scale, expected);
+        // the keys move the bars' scale by the same step
+        assert_eq!((s.bar_scale, restored.bar_scale), (expected, expected));
     }
 }
 
@@ -1988,7 +1991,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     }
     let shows = |key: &str| texts.iter().any(|t| t.source == key);
     for key in [
-        tr!("ui-options-interface-scale"),
+        tr!("ui-options-window-scale"),
+        tr!("ui-options-bar-scale"),
         tr!("ui-options-text-size"),
         tr!("ui-options-bundled-fonts"),
         tr!("ui-options-high-contrast"),
@@ -2041,6 +2045,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
 #[test]
 fn a_borrowed_row_edits_the_setting_of_its_page() {
     let mut frames = Frames::new();
+    // the whole page, its two scales included, without the window's scroll area
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.flash_unread_conversations = !s.flash_unread_conversations;
     s.audio.perceptual_volume = !s.audio.perceptual_volume;
