@@ -449,10 +449,12 @@ impl App {
         self.world.inventory.request(folder);
         // callbackMoveInventory: the new folder selected in the active
         // inventory panel, its tab and filters kept (#5646);
-        // getActiveInventoryPanel opens the inventory (auto_open) unless
-        // RLVa forbids it
-        self.inventory_ui.show_copied_folder(&self.world.inventory, folder);
-        if !self.world.rlva.has("showinv") {
+        // getActiveInventoryPanel takes the window in front, or opens the
+        // inventory (auto_open) unless RLVa forbids it
+        let main = self
+            .inventory_ui
+            .show_copied_folder_in_front(&self.egui_ctx, &self.world.inventory, folder);
+        if main && !self.world.rlva.has("showinv") {
             ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
         }
         self.contents_copies

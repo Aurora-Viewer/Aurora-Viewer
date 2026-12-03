@@ -889,6 +889,12 @@ pub struct InventoryUi {
     pub selected: Option<Uuid>,
     rename: Option<InlineRename>,
     reveal: Option<Uuid>,
+    /// A selection waiting for its row to be drawn (`show_copied_folder`),
+    /// with the selection it replaces: LLFolderView::setSelectionByID keeps
+    /// it (mSelectThisID) until the item passes the filter, and a hidden
+    /// row never becomes what Delete acts on. The user's own selection
+    /// since then cancels it.
+    pending_select: Option<(Uuid, Option<Uuid>)>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1383,14 +1389,90 @@ impl InventoryUi {
     /// as LLFloaterOpenObject::callbackMoveInventory
     /// (indra/newview/llfloateropenobject.cpp) selects it in the active
     /// inventory panel (setSelection, TAKE_FOCUS_NO). The folder is still
-    /// empty: Recent Items shows it, selected, once its items arrive.
+    /// empty, and the filter may leave it out: the selection waits until its
+    /// row is drawn (`take_visible`), so Recent Items shows it selected once
+    /// its items arrive, and what the filter hides is never selected.
     pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
-        self.select_here(inv, id);
+        self.pending_select = Some((id, self.selected));
+        self.reveal_item(inv, id);
+    }
+
+    /// "Copy to inventory"'s folder selected in the inventory window in
+    /// front (`show_copied_folder`), as LLInventoryPanel::
+    /// getActiveInventoryPanel (indra/newview/llinventorypanel.cpp) picks
+    /// the topmost visible inventory floater, a minimized one expanded.
+    /// The windows that list the whole inventory count (this one, the
+    /// additional and torn-off ones); Firestorm's folder windows are left
+    /// out, the new folder being outside their tree. True when the main
+    /// window is the one: shown in front, or none is shown (auto_open opens
+    /// it).
+    pub fn show_copied_folder_in_front(&mut self, ctx: &egui::Context, inv: &Inventory, id: Uuid) -> bool {
+        match self.front_inventory(ctx) {
+            Some(index) => {
+                let w = &mut self.windows[index];
+                w.state.show_copied_folder(inv, id);
+                let window = floater_id(w.id);
+                if super::widgets::floater_minimized(ctx, &window) {
+                    super::widgets::expand_floater(ctx, &window);
+                }
+                false
+            }
+            None => {
+                self.show_copied_folder(inv, id);
+                true
+            }
+        }
+    }
+
+    /// The additional or torn-off window drawn in front of the other
+    /// inventory windows last frame, the main one included; None when the
+    /// main window is in front or no window is shown.
+    fn front_inventory(&self, ctx: &egui::Context) -> Option<usize> {
+        let main = egui::Id::unique("inventory");
+        let others: Vec<(egui::Id, usize)> = self
+            .windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.open && (w.additional || w.state.torn_off))
+            .map(|(i, w)| (egui::Id::unique(floater_id(w.id).as_str()), i))
+            .collect();
+        ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|layer| m.areas().is_visible(layer))
+                .filter_map(|layer| {
+                    if layer.id == main {
+                        Some(None)
+                    } else {
+                        others.iter().find(|(id, _)| *id == layer.id).map(|(_, i)| Some(*i))
+                    }
+                })
+                .last()
+                .flatten()
+        })
+    }
+
+    /// Once a frame, before the rows are drawn again: the rows drawn last
+    /// frame are forgotten, after a waiting selection whose row was among
+    /// them is made (`show_copied_folder`).
+    fn take_visible(&mut self) {
+        if let Some((id, before)) = self.pending_select {
+            if self.selected != before {
+                self.pending_select = None;
+            } else if self.visible.contains(&id) {
+                self.pending_select = None;
+                self.keyboard_selection = false;
+                self.selected = Some(id);
+                self.selection.clear();
+                self.selection.insert(id);
+            }
+        }
+        self.visible.clear();
     }
 
     /// `id` selected and revealed on the tab and filters in use, where
     /// `show_original` moves to the All tab and clears them.
     fn select_here(&mut self, inv: &Inventory, id: Uuid) {
+        self.pending_select = None;
         self.keyboard_selection = false;
         self.selected = Some(id);
         self.selection.clear();
@@ -1551,6 +1633,7 @@ impl InventoryUi {
     }
 
     fn show_original_in(&mut self, inv: &Inventory, id: Uuid, tab: usize) {
+        self.pending_select = None;
         self.switch_filter_tab(tab);
         self.keyboard_selection = false;
         // first: leaving advanced mode puts the quick-search text back
@@ -3532,7 +3615,7 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
-    st.visible.clear();
+    st.take_visible();
     fetch_whole_inventory(inv, st);
     // Copied folders load their whole tree for the paste; once loaded, they
     // are not walked again every frame until the inventory changes.
@@ -3794,7 +3877,7 @@ pub fn show(
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
         if !w.hosted() {
-            w.state.visible.clear();
+            w.state.take_visible();
         }
         w.state.clipboard.clone_from(&st.clipboard);
         w.state.cut = st.cut;
@@ -4081,102 +4164,202 @@ mod tests {
             parent: inv.root,
             ..Default::default()
         }]);
+        let other = Uuid::from_u128(9);
         for tab in [RECENT_TAB, 0] {
             let mut st = InventoryUi::default();
             st.switch_filter_tab(tab);
             st.search = "hat".into();
             st.filters.types = 1 << 6;
             let filters = st.filters.clone();
-            st.selection.insert(Uuid::from_u128(9));
+            st.selected = Some(other);
+            st.selection.insert(other);
             st.show_copied_folder(&inv, folder);
             // LLFloaterOpenObject::callbackMoveInventory: no tab change, no
             // search or filter cleared
             assert_eq!(st.tab, tab);
             assert_eq!(st.search, "hat");
             assert_eq!(st.filters, filters);
-            assert_eq!(st.selected, Some(folder));
-            assert_eq!(st.selection, HashSet::from([folder]));
             assert_eq!(st.reveal, Some(folder));
             assert!(st.reveal_path.contains(&inv.root));
+            // selected once its row is drawn, not before
+            assert_eq!(st.selection, HashSet::from([other]));
+            st.take_visible();
+            assert_eq!(st.selected, Some(other));
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(folder));
+            assert_eq!(st.selection, HashSet::from([folder]));
         }
+        // the user's own choice meanwhile wins
+        let mut st = InventoryUi::default();
+        st.show_copied_folder(&inv, folder);
+        st.selected = Some(other);
+        st.selection = HashSet::from([other]);
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selection, HashSet::from([other]));
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(other), "the waiting selection was dropped");
+    }
+
+    /// getActiveInventoryPanel: the inventory window in front gets the
+    /// copied folder, the main one when no other is shown above it.
+    #[test]
+    fn a_copied_folder_goes_to_the_inventory_window_in_front() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folder = Uuid::from_u128(3);
+        let window = Uuid::from_u128(40);
+        let mut st = InventoryUi::default();
+        st.windows.push(InventoryWindow {
+            id: window,
+            root: Uuid::nil(),
+            additional: true,
+            state: Box::default(),
+            open: true,
+        });
+        let ctx = egui::Context::default();
+        let draw = |main: bool, additional: bool| {
+            headless_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                if main {
+                    egui::Area::new(egui::Id::unique("inventory")).show(ui.ctx(), |ui| ui.label("main"));
+                }
+                if additional {
+                    egui::Area::new(egui::Id::unique(floater_id(window).as_str())).show(ui.ctx(), |ui| ui.label("additional"));
+                }
+            }));
+        };
+        // none shown: the main window, to be opened
+        draw(false, false);
+        assert!(st.show_copied_folder_in_front(&ctx, &inv, folder));
+        assert!(st.pending_select.is_some_and(|(id, _)| id == folder));
+        // the additional window alone, on Recent Items, with the main one closed
+        let mut st2 = InventoryUi {
+            windows: std::mem::take(&mut st.windows),
+            ..Default::default()
+        };
+        st2.windows[0].state.switch_filter_tab(RECENT_TAB);
+        draw(false, true);
+        draw(false, true);
+        assert!(!st2.show_copied_folder_in_front(&ctx, &inv, folder));
+        assert!(st2.pending_select.is_none(), "the main window is left alone");
+        let shown = &st2.windows[0].state;
+        assert_eq!(shown.tab, RECENT_TAB);
+        assert!(shown.pending_select.is_some_and(|(id, _)| id == folder));
+        // both shown: the one in front
+        draw(true, true);
+        draw(true, true);
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
+        draw(true, true);
+        let mut st3 = InventoryUi {
+            windows: std::mem::take(&mut st2.windows),
+            ..Default::default()
+        };
+        *st3.windows[0].state = InventoryUi::default();
+        assert!(st3.show_copied_folder_in_front(&ctx, &inv, folder));
+        assert!(st3.windows[0].state.pending_select.is_none());
+        // a closed window does not count
+        st3.windows[0].open = false;
+        assert!(st3.front_inventory(&ctx).is_none());
     }
 
     /// #5646: the folder is empty when "Copy to inventory" selects it, so
-    /// Recent Items does not list it yet; it shows, still selected, once
-    /// its items arrive.
+    /// Recent Items does not list it yet; it shows, selected, once its
+    /// items arrive. Under a search that leaves it out, it never replaces
+    /// the selection, which Delete would act on.
     #[test]
-    fn a_copied_folder_stays_selected_on_recent_until_its_items_arrive() {
-        let ctx = egui::Context::default();
-        let mut inv = view_inventory(false);
-        let root = inv.root;
-        let folder = Uuid::from_u128(7_000_001);
-        inv.created_folders(vec![aurora_net::inventory::InvFolder {
-            id: folder,
-            parent: root,
-            name: "Copied object".into(),
-            ..Default::default()
-        }]);
-        let agent = Uuid::from_u128(2);
-        let facts = Facts {
-            agent,
-            ..Default::default()
-        };
-        let mut prefs = InventoryPreferences::default();
-        let mut st = InventoryUi::default();
-        set_tab(&mut st, &prefs, RECENT_TAB);
-        let palette = crate::theme::Theme::default().palette();
-        let icons = Icons::default();
-        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
-            let (search, filters) = (st.search.clone(), st.filters.clone());
-            st.view
-                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
-            headless_output(ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
-                    ..Default::default()
-                },
-                |ui| {
-                    list(
-                        ui,
-                        &palette,
-                        &icons,
-                        inv,
-                        st,
-                        &mut prefs,
-                        &facts,
-                        &mut vec![],
-                        360.0,
-                        root,
-                        true,
-                        true,
-                    );
-                },
-            ));
-        };
-        st.show_copied_folder(&inv, folder);
-        frame(&mut inv, &mut st);
-        assert_eq!(st.tab, RECENT_TAB);
-        assert!(!st.visible.contains(&folder), "an empty folder is not recent");
-        assert_eq!(st.selected, Some(folder));
-        assert_eq!(st.reveal, Some(folder));
-        // the moved items arrive
-        inv.add_items(vec![aurora_net::inventory::InvItem {
-            id: Uuid::from_u128(7_000_002),
-            parent: folder,
-            name: "Copied notecard".into(),
-            asset_type: 7,
-            inv_type: 7,
-            owner: agent,
-            created_at: view::now(),
-            ..Default::default()
-        }]);
-        inv.generation += 1;
-        frame(&mut inv, &mut st);
-        frame(&mut inv, &mut st);
-        assert_eq!(st.tab, RECENT_TAB);
-        assert_eq!(st.selected, Some(folder));
-        assert!(st.visible.contains(&folder), "the folder shows on Recent Items");
-        assert_eq!(st.reveal, None, "scrolled to once drawn");
+    fn a_copied_folder_is_selected_on_recent_once_its_items_arrive_and_shown() {
+        for search in ["", "hat"] {
+            let ctx = egui::Context::default();
+            let mut inv = view_inventory(false);
+            let root = inv.root;
+            let folder = Uuid::from_u128(7_000_001);
+            inv.created_folders(vec![aurora_net::inventory::InvFolder {
+                id: folder,
+                parent: root,
+                name: "Copied object".into(),
+                ..Default::default()
+            }]);
+            let agent = Uuid::from_u128(2);
+            let facts = Facts {
+                agent,
+                ..Default::default()
+            };
+            let mut prefs = InventoryPreferences::default();
+            let mut st = InventoryUi::default();
+            set_tab(&mut st, &prefs, RECENT_TAB);
+            st.search = search.into();
+            let before = Uuid::from_u128(7_000_009);
+            st.selected = Some(before);
+            st.selection = HashSet::from([before]);
+            let palette = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            // the window's frame: last frame's rows, then the list
+            let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+                st.take_visible();
+                let (search, filters) = (st.search.clone(), st.filters.clone());
+                st.view
+                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        list(
+                            ui,
+                            &palette,
+                            &icons,
+                            inv,
+                            st,
+                            &mut prefs,
+                            &facts,
+                            &mut vec![],
+                            360.0,
+                            root,
+                            true,
+                            true,
+                        );
+                    },
+                ));
+            };
+            st.show_copied_folder(&inv, folder);
+            frame(&mut inv, &mut st);
+            frame(&mut inv, &mut st);
+            assert_eq!(st.tab, RECENT_TAB);
+            assert!(!st.visible.contains(&folder), "an empty folder is not recent");
+            assert_eq!(st.selection, HashSet::from([before]), "nothing hidden is selected");
+            // the moved items arrive
+            inv.add_items(vec![aurora_net::inventory::InvItem {
+                id: Uuid::from_u128(7_000_002),
+                parent: folder,
+                name: "Copied notecard".into(),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: view::now(),
+                ..Default::default()
+            }]);
+            inv.generation += 1;
+            for _ in 0..3 {
+                frame(&mut inv, &mut st);
+            }
+            assert_eq!(st.tab, RECENT_TAB);
+            assert_eq!(st.search, search);
+            if search.is_empty() {
+                assert!(st.visible.contains(&folder), "the folder shows on Recent Items");
+                assert_eq!(st.selected, Some(folder));
+                assert_eq!(st.selection, HashSet::from([folder]));
+                assert_eq!(st.reveal, None, "scrolled to once drawn");
+            } else {
+                assert!(!st.visible.contains(&folder), "the search leaves the folder out");
+                assert_eq!(st.selected, Some(before));
+                assert_eq!(st.selection, HashSet::from([before]), "Delete still acts on the user's selection");
+            }
+        }
     }
 
     #[test]
