@@ -216,7 +216,7 @@ pub fn show(
                 let save = widgets::action_button_if(
                     ui,
                     p,
-                    "device-floppy",
+                    "device-floppy-filled",
                     aurora_i18n::tr!("common-save"),
                     ActionKind::Primary,
                     size,
