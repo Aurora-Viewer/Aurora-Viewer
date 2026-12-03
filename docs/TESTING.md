@@ -7509,6 +7509,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
+| `AURORA_DEMO_ADVANCED_DEFORM=unlock\|sliders\|asymmetric\|before\|conflict\|off\|save\|saved\|upload-fails\|mesh-body\|fitted\|pregnant\|skinny\|tall\|small\|muscles\|face` | With `AURORA_DEMO_SHAPE_STUDIO`: the Shape Studio's Advanced Deformation tab |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12581,12 +12582,13 @@ the fee dialog (the demo's server asks L$ 10); `saved` also answers it: the
 three folders are made, the deformer is "uploaded" (its mesh held in memory),
 worn as a rigged attachment and the shape saved; `upload-fails` has the upload
 refused (the status line says so, nothing is worn, Save can be pressed again).
-`mesh-body`, `fitted`, `muscles` and `face` wear a stand-in for a Fitted Mesh
+`mesh-body`, `fitted`, `pregnant`, `skinny`, `tall`, `small`, `muscles` and `face` wear a stand-in for a Fitted Mesh
 body with a Bento head (tinted blue: the system head, upper and lower body as
 one rigged mesh showing the bakes, weighted partly to the collision volumes and
 the face bones), since the system avatar follows neither; `mesh-body` sets no
 value (the reference), `fitted` a fuller body (fullness, belly, bust, bottom,
-hips), `muscles` a muscular one, `face` the Bento face sliders. Compare them
+hips), `pregnant` the largest belly, `skinny` the slimmest body, `tall` and
+`small` the extended height at +100 and -100, `muscles` a muscular one, `face` the Bento face sliders. Compare them
 with `AURORA_DEMO_SHAPE_STUDIO=turn` (side view) or `head`. What to check: the tabs, the sliders and their reset / value field / tooltip,
 the L / R rows with symmetry off, the Fitted Mesh tags, the avatar following at
 once, the dialogs in the Studio's look. The log says

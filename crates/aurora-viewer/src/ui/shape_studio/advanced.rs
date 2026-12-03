@@ -199,7 +199,7 @@ fn row(ui: &mut egui::Ui, p: &Palette, st: &mut State, slider: &catalog::Slider,
                         if let Some(mark) = mark {
                             tag(ui, p, mark, None);
                         }
-                        if slider.section == catalog::Section::Fitted {
+                        if slider.fitted() {
                             tag(
                                 ui,
                                 p,

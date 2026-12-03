@@ -6,6 +6,7 @@
 //! face bones. Without it the demo's system avatar, which follows neither,
 //! cannot show what the Fitted Mesh and face sliders do.
 
+use super::catalog::is_collision_volume;
 use crate::{scene::avatar::AvatarLibrary, shape_editor::demo::MeshAsset, world::World};
 use aurora_assets::import_mesh::{self as codec, encode};
 use glam::{Mat4, Vec3};
@@ -19,10 +20,6 @@ const FITTED_SHARE: f32 = 0.75;
 /// The share the face bones take on the head, and their reach (m).
 const FACE_SHARE: f32 = 0.9;
 const FACE_REACH: f32 = 0.015;
-
-fn is_collision_volume(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_uppercase())
-}
 
 /// A vertex's influences, the four strongest, summing to one.
 fn top_four(mut influences: Vec<(usize, f32)>) -> ([u16; 4], [f32; 4]) {

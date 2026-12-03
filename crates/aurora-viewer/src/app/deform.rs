@@ -468,6 +468,15 @@ impl App {
                     ("butt_size", 60.0),
                     ("hip_padding", 40.0),
                 ],
+                "pregnant" => &[("belly_size", 100.0), ("belly_position", 40.0), ("bust_size", 40.0)],
+                "skinny" => &[
+                    ("body_fullness", -100.0),
+                    ("waist_width", -60.0),
+                    ("hip_padding", -50.0),
+                    ("butt_size", -40.0),
+                ],
+                "tall" => &[("body_height", 100.0)],
+                "small" => &[("body_height", -100.0)],
                 "muscles" => &[
                     ("torso_muscles", 90.0),
                     ("leg_muscles", 90.0),
@@ -499,7 +508,10 @@ impl App {
             for (id, value) in body {
                 session.values.set(id, 0, *value, true);
             }
-            if matches!(mode.as_str(), "mesh-body" | "fitted" | "muscles" | "face") {
+            if matches!(
+                mode.as_str(),
+                "mesh-body" | "fitted" | "pregnant" | "skinny" | "tall" | "small" | "muscles" | "face"
+            ) {
                 let (tx, rx) = std::sync::mpsc::channel();
                 session.demo_body = Some(rx);
                 let library = self.world.avatar_lib.clone();

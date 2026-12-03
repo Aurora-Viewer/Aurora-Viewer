@@ -128,13 +128,13 @@ fn arm_and_leg_length_stretch_along_the_bone() {
     for name in ["mElbowLeft", "mWristRight"] {
         let j = joint(&rig, name);
         let p = position(&r, j).expect(name);
-        assert!((p.length() / rig.local_pos[j].length() - 1.35).abs() < 1e-4, "{name}");
+        assert!((p.length() / rig.local_pos[j].length() - 1.5).abs() < 1e-4, "{name}");
         assert!(p.normalize().dot(rig.local_pos[j].normalize()) > 0.9999, "same direction");
     }
     for name in ["mKneeLeft", "mAnkleRight"] {
         let j = joint(&rig, name);
         let p = position(&r, j).expect(name);
-        assert!((p.length() / rig.local_pos[j].length() - 0.65).abs() < 1e-4, "{name}");
+        assert!((p.length() / rig.local_pos[j].length() - 0.5).abs() < 1e-4, "{name}");
     }
 }
 
@@ -161,7 +161,7 @@ fn sliders_on_one_joint_add_up_and_children_are_not_moved_twice() {
     let r = resolve(&rig, &values(&[("arm_length", 20.0), ("upper_arm_length", 20.0)]));
     let elbow = joint(&rig, "mElbowLeft");
     let p = position(&r, elbow).expect("elbow");
-    assert!((p.length() / rig.local_pos[elbow].length() - 1.14).abs() < 1e-4);
+    assert!((p.length() / rig.local_pos[elbow].length() - 1.2).abs() < 1e-4);
     // the hand follows the moved elbow through the hierarchy, unlisted
     assert!(position(&r, joint(&rig, "mHandIndex1Left")).is_none());
     let mut local = rig.local_pos.clone();
@@ -234,7 +234,7 @@ fn an_override_at_the_file_position_is_pushed_past_the_viewers_threshold() {
     shaped[collar].y -= 0.01;
     let mirrored = joint(&rig, "mCollarRight");
     shaped[mirrored].y += 0.01;
-    let v = values(&[("shoulder_width", 100.0 / 6.0)]);
+    let v = values(&[("shoulder_width", 100.0 / 8.4)]);
     let r = engine::resolve(
         &rig,
         &Base {
@@ -831,15 +831,21 @@ fn undo_and_redo_step_through_whole_edits() {
 #[test]
 fn fitted_sliders_move_only_collision_volumes_and_fullness_goes_both_ways() {
     let rig = rig();
-    for slider in catalog::SLIDERS.iter().filter(|s| s.section == catalog::Section::Fitted) {
-        for effect in slider.effects {
-            assert!(
-                !effect.joint.starts_with('m'),
-                "{}: {} is a bone, not a collision volume",
-                slider.id,
-                effect.joint
-            );
-        }
+    // The Fitted Mesh tag is all or nothing: a slider that mixed bones and
+    // collision volumes would half work on a non-Fitted body.
+    for slider in catalog::SLIDERS {
+        let volumes = slider.effects.iter().filter(|e| catalog::is_collision_volume(e.joint)).count();
+        assert!(volumes == 0 || slider.fitted(), "{} mixes bones and collision volumes", slider.id);
+    }
+    for id in [
+        "body_fullness",
+        "belly_size",
+        "bust_size",
+        "butt_size",
+        "torso_muscles",
+        "leg_muscles",
+    ] {
+        assert!(catalog::find(id).expect(id).fitted(), "{id}");
     }
     let belly = joint(&rig, "BELLY");
     let handles = [joint(&rig, "LEFT_HANDLE"), joint(&rig, "RIGHT_HANDLE")];
@@ -866,7 +872,7 @@ fn a_foreign_deformer_is_described_for_the_log() {
     let skin = mesh::read_skin(&mesh::local_asset(&other).expect("a")).expect("s");
     let line = conflicts::describe(&rig, &base, &skin).expect("a line");
     assert!(line.starts_with("3 joints moved"), "{line}");
-    assert!(line.contains("BELLY (+46.8"), "{line}");
+    assert!(line.contains("BELLY (+74.9"), "{line}");
     assert!(line.contains("closest Advanced values: belly_"), "{line}");
     let empty = resolve(&rig, &values(&[("shoulder_width", 40.0)]));
     let empty = mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &empty).expect("m")).expect("a")).expect("s");
