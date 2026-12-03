@@ -1471,18 +1471,26 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
     }
 
-    /// The variants compiled while the soft shadows are off (`SOFT_PATH`
-    /// false in common.wgsl) are valid too.
+    /// The variants compiled without an optional path (`SOFT_PATH` or
+    /// `TRACE_PATH` false in common.wgsl: the soft shadows or the ray tracing
+    /// off) are valid too, each alone and both together.
     #[test]
-    fn scene_and_ssr_shaders_without_the_soft_path_are_valid() {
-        let common = crate::renderer::common_shader_for(false);
-        validate(&format!(
-            "{}\n{}\n{}",
-            common,
-            include_str!("shaders/object.wgsl"),
-            include_str!("shaders/env.wgsl")
-        ));
-        validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+    fn scene_and_ssr_shaders_without_the_optional_paths_are_valid() {
+        use crate::renderer::ShaderPaths;
+        for paths in [
+            ShaderPaths { soft: false, traced: true },
+            ShaderPaths { soft: true, traced: false },
+            ShaderPaths::NONE,
+        ] {
+            let common = crate::renderer::common_shader_for(paths);
+            validate(&format!(
+                "{}\n{}\n{}",
+                common,
+                include_str!("shaders/object.wgsl"),
+                include_str!("shaders/env.wgsl")
+            ));
+            validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
+        }
     }
 
     #[test]
