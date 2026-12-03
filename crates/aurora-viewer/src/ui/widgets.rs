@@ -70,6 +70,8 @@ pub(crate) mod scroll_offset;
 #[cfg(test)]
 pub(crate) mod steady_tests;
 mod text_field;
+mod title_edit;
+pub use title_edit::{TitleEdit, editable_title, editable_title_width};
 mod tracks;
 mod unread;
 mod volume;

@@ -4406,6 +4406,12 @@ is carried as a lifted card, the others slide out of its way, a drop waits
 where it was let go until the caller's new order shows, and a gap can open
 for something dropped from elsewhere (Favorite Wearables; the contact sets'
 priority list and the conversation list can move onto it later).
+`ui/widgets/title_edit.rs` is the title a click turns into a one-line
+field (`editable_title`): a pencil and a hover pill while it can be edited,
+the text selected when the field opens, Enter or a click elsewhere keeping
+what was typed and Escape giving that edit up; the caller keeps the text and
+the open field (`TitleEdit`). The shape and layer editors' item name uses it
+(`ui/shape.rs::editable_name_row`).
 `ui/widgets/unread.rs` is the one unread counter (islands, dock, Firestorm's
 bars, Conversations list): dark red, its digits' ink centred to the pixel.
 `ui/widgets/volume.rs` is the one volume slider (Preferences › Sound, the
