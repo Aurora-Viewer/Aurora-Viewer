@@ -300,34 +300,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
             CtxAction::SaveToObjectContents,
         );
         ui.separator();
-        // Tools.SelectedScriptAction (EditableSelected)
-        for (icon, label, action) in [
-            ("refresh", aurora_i18n::tr!("ui-context-reset-scripts"), QueueKind::Reset),
-            ("player-play-filled", aurora_i18n::tr!("ui-context-run-scripts"), QueueKind::Run),
-            ("player-stop-filled", aurora_i18n::tr!("ui-context-stop-scripts"), QueueKind::Stop),
-            ("trash-filled", aurora_i18n::tr!("ui-context-remove-scripts"), QueueKind::Delete),
-        ] {
-            ui.item_if(icon, label, o.scripts, CtxAction::Scripts { id, action });
-        }
-        // Tools.SelectedScriptAction "compile …" (menu_viewer.xml, Build ›
-        // Scripts): the four targets, enabled as EditableSelectedMono,
-        // EditableSelected and EditableSelectedLua
-        ui.submenu(
-            "file-code-filled",
-            aurora_i18n::tr!("ui-context-recompile-scripts"),
-            o.scripts,
-            |ui| {
-                for (label, target, enabled) in [
-                    (aurora_i18n::tr!("ui-context-recompile-mono"), CompileTarget::Mono, o.mono),
-                    (aurora_i18n::tr!("ui-context-recompile-lsl2"), CompileTarget::Lsl2, o.scripts),
-                    (aurora_i18n::tr!("ui-context-recompile-lsl-luau"), CompileTarget::LslLuau, o.lua),
-                    (aurora_i18n::tr!("ui-context-recompile-lua"), CompileTarget::Luau, o.lua),
-                ] {
-                    let action = QueueKind::Compile(target);
-                    ui.item_if("file-code-filled", label, enabled, CtxAction::Scripts { id, action });
-                }
-            },
-        );
+        script_entries(ui, o, id);
     });
     // Not on the Legacy Viewer's object menu: its closest model is the
     // attachment's "Show original" (handle_object_show_original,
@@ -548,6 +521,40 @@ fn take_multiple_submenu(ui: &mut Builder, o: &super::ObjectFacts, id: Uuid) {
     });
 }
 
+/// Tools.SelectedScriptAction on the object's selection: reset, run, stop
+/// and remove, then Recompile scripts with its four targets. The object
+/// menu shows them in place; the attachment menu in its Scripts submenu.
+fn script_entries(ui: &mut Builder, o: &super::ObjectFacts, id: Uuid) {
+    // Tools.SelectedScriptAction (EditableSelected)
+    for (icon, label, action) in [
+        ("refresh", aurora_i18n::tr!("ui-context-reset-scripts"), QueueKind::Reset),
+        ("player-play-filled", aurora_i18n::tr!("ui-context-run-scripts"), QueueKind::Run),
+        ("player-stop-filled", aurora_i18n::tr!("ui-context-stop-scripts"), QueueKind::Stop),
+        ("trash-filled", aurora_i18n::tr!("ui-context-remove-scripts"), QueueKind::Delete),
+    ] {
+        ui.item_if(icon, label, o.scripts, CtxAction::Scripts { id, action });
+    }
+    // Tools.SelectedScriptAction "compile …" (menu_viewer.xml, Build ›
+    // Scripts): the four targets, enabled as EditableSelectedMono,
+    // EditableSelected and EditableSelectedLua
+    ui.submenu(
+        "file-code-filled",
+        aurora_i18n::tr!("ui-context-recompile-scripts"),
+        o.scripts,
+        |ui| {
+            for (label, target, enabled) in [
+                (aurora_i18n::tr!("ui-context-recompile-mono"), CompileTarget::Mono, o.mono),
+                (aurora_i18n::tr!("ui-context-recompile-lsl2"), CompileTarget::Lsl2, o.scripts),
+                (aurora_i18n::tr!("ui-context-recompile-lsl-luau"), CompileTarget::LslLuau, o.lua),
+                (aurora_i18n::tr!("ui-context-recompile-lua"), CompileTarget::Luau, o.lua),
+            ] {
+                let action = QueueKind::Compile(target);
+                ui.item_if("file-code-filled", label, enabled, CtxAction::Scripts { id, action });
+            }
+        },
+    );
+}
+
 /// menu_attachment_self.xml
 fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
     if let Some(scale) = f.object.local_hud_scale {
@@ -671,6 +678,17 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
         aurora_i18n::tr!("ui-context-object-information"),
         !f.object.id.is_nil(),
         CtxAction::ObjectInfo(f.object.id),
+    );
+    // Not in menu_attachment_self.xml: Firestorm runs these on a worn object
+    // from Build › Scripts once it is selected for editing (menu_viewer.xml,
+    // Tools.SelectedScriptAction). Offered here with the same enable rules
+    // (EditableSelected, …Mono, …Lua, worked out for the attachment), in one
+    // submenu to keep the menu short.
+    ui.submenu(
+        "file-code-filled",
+        aurora_i18n::tr!("common-scripts"),
+        f.object.scripts && !f.object.id.is_nil(),
+        |ui| script_entries(ui, &f.object, f.object.id),
     );
     ui.submenu("alert-triangle-filled", aurora_i18n::tr!("ui-context-disturbance"), true, |ui| {
         // Object.EnableDerender of menu_attachment_self.xml: never while
@@ -1976,6 +1994,8 @@ mod tests {
             "ui-context-inspect-2",
             "ui-context-script-information",
             "ui-context-object-information",
+            // ours: the script actions of Build › Scripts
+            "common-scripts>",
             "ui-context-disturbance>",
             "ui-context-show-textures",
             "ui-context-refresh-textures",
@@ -2094,6 +2114,32 @@ mod tests {
         assert!(collada.enabled && matches!(collada.kind, Kind::Action(CtxAction::SaveAs(id, Format::Collada)) if id == ID));
         let obj = row(menu(), "ui-context-save-obj");
         assert!(obj.enabled && matches!(obj.kind, Kind::Action(CtxAction::SaveAs(id, Format::Obj)) if id == ID));
+    }
+
+    #[test]
+    fn our_attachment_offers_the_script_actions_in_a_submenu() {
+        // Firestorm reaches them from Build › Scripts with the worn object
+        // selected; the same facts enable them here
+        let key = ObjKey { region: 1, local_id: 42 };
+        let menu = |f: &Facts| world_menu(&Target::Attachment { key }, f, Vec3::ZERO);
+        let mut f = Facts::default();
+        f.object.id = ID;
+        // no prim we may modify (or RLVa keeps it): the submenu is greyed
+        assert!(!row(menu(&f), "common-scripts").enabled);
+        f.object.scripts = true;
+        assert!(row(menu(&f), "common-scripts").enabled);
+        let reset = row(menu(&f), "ui-context-reset-scripts");
+        assert!(reset.enabled);
+        assert!(matches!(reset.kind, Kind::Action(CtxAction::Scripts { id, action: QueueKind::Reset }) if id == ID));
+        // Mono only with UpdateScriptTask, as on a rezzed object
+        assert!(!row(menu(&f), "ui-context-recompile-mono").enabled);
+        f.object.mono = true;
+        let mono = row(menu(&f), "ui-context-recompile-mono");
+        assert!(mono.enabled);
+        assert!(matches!(
+            mono.kind,
+            Kind::Action(CtxAction::Scripts { id, action: QueueKind::Compile(CompileTarget::Mono) }) if id == ID
+        ));
     }
 
     #[test]
