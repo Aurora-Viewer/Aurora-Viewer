@@ -3238,10 +3238,16 @@ pub(super) fn status_bar(
                             change = Some(BarChange::FontSize(zoom));
                         }
                         drag.on_hover_text(aurora_i18n::tr!("script-bar-zoom"));
-                        bar_separator(ui, p);
                         // whether it runs, before the engine from the right, so
-                        // that it reads after it and after its caret; its room
-                        // stays whether the state is known or not
+                        // that it reads after it and after its caret. An object
+                        // script whose state is not known yet keeps the room,
+                        // so that nothing moves when it comes; a script of the
+                        // inventory never runs anywhere, so it keeps neither
+                        // the room nor the separator where it would stand
+                        let object = !e.target.object.is_nil();
+                        if object {
+                            bar_separator(ui, p);
+                        }
                         let state = match e.running {
                             Some(true) => Some(aurora_i18n::tr!("script-state-running")),
                             Some(false) => Some(aurora_i18n::tr!("script-state-stopped")),
@@ -3258,18 +3264,20 @@ pub(super) fn status_bar(
                                 None => None,
                             }
                         };
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(BAR_STATE_SLOT, row),
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                if let Some(state) = state {
-                                    ui.add(egui::Label::new(words(state.to_string())).truncate());
-                                }
-                                if let Some(light) = light {
-                                    crate::ui::widgets::status_dot(ui, light);
-                                }
-                            },
-                        );
+                        if object {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(BAR_STATE_SLOT, row),
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if let Some(state) = state {
+                                        ui.add(egui::Label::new(words(state.to_string())).truncate());
+                                    }
+                                    if let Some(light) = light {
+                                        crate::ui::widgets::status_dot(ui, light);
+                                    }
+                                },
+                            );
+                        }
                         bar_separator(ui, p);
                         // the engine is chosen here, where it is named: a dropdown
                         // that reads as its word on the bar, its caret on the name.
