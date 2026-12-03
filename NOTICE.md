@@ -22,12 +22,15 @@ trademark of Linden Research, Inc.
 Many parts of this program are Rust ports of the Second Life viewer
 (Copyright © Linden Research, Inc.) and of the Firestorm viewer
 (Copyright © The Phoenix Firestorm Project, Inc.), both distributed under the
-GNU Lesser General Public License, version 2.1 only. Each ported file says
-which original sources it follows ("originally LGPL 2.1"). The exceptions,
-files under another licence, are named with their licence in the Licence
-column of "Authors of the ported code" below, and each has its own section
-with its notice (the pose stand, the desktop notifications, the stream title
-display, the chat bar's command line and the contact set windows).
+GNU Lesser General Public License, version 2.1 only. Each ported file opens
+with the copyright notices and licences of the original sources it ports or
+follows. The exceptions, code under another licence, are named with their
+licence in the Licence column of "Authors of the ported code" below, and
+their notices are kept in sections of their own further down (the pose
+stand, the desktop notifications, the stream title display, the chat bar's
+command line and the LSL preprocessor, the contact set windows, the currency
+symbol of OpenSim grids, and the third-party code that some of the sources
+carry).
 
 These ports are modified versions of that code: the Aurora Viewer
 contributors translated it from C++ to Rust and changed it, from October 2026
@@ -46,7 +49,8 @@ The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
 the Second Life viewer sources (originally LGPL 2.1).
 The `character/bake/` subdirectory contains the same sources' TGA skin,
-clothing and visibility masks, used by the local wearable preview.
+clothing and visibility masks, used by the local wearable preview (see
+"Second Life viewer artwork" below for these images and the avatar meshes).
 The Maya plug-in's ZIP bundles the same `avatar_skeleton.xml`, as does the
 Blender extension, which retains its
 provenance in `blender/aurora_live/SKELETON-NOTICE.txt`.
@@ -55,7 +59,8 @@ The terrain alpha ramp (`crates/aurora-render/src/terrain_alpha_ramp.r8`) is the
 decoded 256-square linear grayscale image from Firestorm's
 `indra/newview/skins/default/textures/alpha_gradient_2d.j2c` (source revision
 `003e22b6`), Copyright Linden Research, Inc., originally LGPL 2.1 and distributed
-here under GPL-3.0-or-later as described above. Rows are retained top-down.
+here under GPL-3.0-or-later as described above, or as "Second Life viewer
+artwork" below says. Rows are retained top-down.
 
 The RLVa command parser, restriction rules, inventory conventions and camera
 behaviors in `crates/aurora-viewer/src/world/rlva/` and `world/rlva.rs` follow
@@ -65,13 +70,63 @@ Firestorm's `indra/newview/rlv*.cpp` and `rlv*.h`, and
 `crates/aurora-net/src/outfits.rs` follows its `sync_inventory_folder`
 (`indra/newview/llviewerinventory.cpp`) and `RlvPredIsEqualOrLinkedItem`
 (`rlvcommon.cpp`): Copyright © 2009-2020 Kitty Barnett, originally LGPL 2.1, distributed here under
-GPL-3.0-or-later as described above.
+GPL-3.0-or-later as described above. Other files apply the same restrictions
+where they act (menus, windows, chat, inventory); each names the RLVa files
+it follows, with their notices, at its top.
+
+## Second Life viewer artwork
+
+A few files taken from the Second Life viewer sources are images, meshes and
+animations rather than source code:
+
+- the avatar meshes (`*.llm`) of `crates/aurora-viewer/assets/character/` and
+  the TGA skin, clothing and visibility masks of its `bake/` folder, unchanged;
+- the four walk and run animations of
+  `crates/aurora-viewer/assets/animations/locomotion/`, unchanged;
+- the terrain alpha ramp `crates/aurora-render/src/terrain_alpha_ramp.r8`:
+  the image `alpha_gradient_2d.j2c` decoded to raw 8-bit rows, top-down;
+- the parcel permission and pathfinding icons `assets/icons/Parcel_*_Light.png`
+  and `assets/icons/Pathfinding_*.png`, changed from the viewer's
+  `skins/default/textures/icons/` images of the same names (recoloured, the
+  badge in their corner removed).
+
+They carry no notice of their own. The sources hold two: the LGPL 2.1 for the
+source code (`LICENSE`, `doc/LICENSE-source.txt`), under which this file
+credits them, and the one below for the viewer's artwork
+(`doc/LICENSE-logos.txt`). Where it is this second notice that governs one of
+these files, that file is distributed here under the Creative Commons licence
+the notice names, not under the GPL, and the notice is reproduced as it asks:
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Second Life(TM) Viewer Artwork.  Copyright (C) 2008 Linden Research, Inc.
+
+Linden Research, Inc. ("Linden Lab") licenses the Second Life viewer
+artwork and other works in the files distributed with this Notice under
+the Creative Commons Attribution-Share Alike 3.0 License, available at
+http://creativecommons.org/licenses/by-sa/3.0/legalcode.  For the license
+summary, see http://creativecommons.org/licenses/by-sa/3.0/.
+
+Notwithstanding the foregoing, all of Linden Lab's trademarks, including
+but not limited to the Second Life brand name and Second Life Eye-in-Hand
+logo, are subject to our trademark policy at
+http://secondlife.com/corporate/brand/trademark/.
+
+If you distribute any copies or adaptations of the Second Life viewer
+artwork or any other works in these files, you must include this Notice
+and clearly identify any changes made to the original works.  Include
+this Notice and information where copyright notices are usually included,
+for example, after your own copyright notice acknowledging your use of
+the Second Life viewer artwork, in a text file distributed with your
+program, in your application's About window, or on a credits page for
+your work.
 
 ## Authors of the ported code
 
 The Second Life viewer and Firestorm sources hold code written by other
 viewer projects and by individual residents, who keep the copyright on it.
-The ported parts of Aurora Viewer that follow their files are listed below,
+The ported parts of Aurora Viewer that follow their files are listed below
+(the main files: every ported file names at its top each source it follows),
 with the authors named in those files' notices. Their code is originally
 LGPL 2.1 (version 2.1 only) unless the Licence column says otherwise: LGPL
 2.1 "or later", or another licence, whose notice is kept in a section of its
@@ -105,6 +160,11 @@ above.
 | Desktop notifications, `newview/growlmanager.cpp` — Copyright © 2010 Katharine Berry; `growlnotifierwin.cpp` — Copyright © 2009 Greg Hendrickson (LordGregGreg Back); `desktopnotifierlinux.cpp` — Copyright © 2010 Discrete Dreamscape | `aurora-viewer/src/system_notify.rs`, `app/attention.rs`, `world/attention.rs` | BSD-3-Clause, retained alongside this GPL-3.0-or-later adaptation (section "Desktop notifications" below) |
 | Search, `newview/fsfloatersearch.cpp` — Copyright © 2012 Cinder Roxley | `aurora-net/src/search.rs`; `aurora-viewer/src/ui/search.rs`, `ui/search/details.rs`, `world/search.rs` | Originally LGPL 2.1 |
 | Avatar search menu, `newview/fsavatarsearchmenu.cpp` — Copyright © 2014 Ansariel Hiller | `aurora-viewer/src/ui/context.rs` | Originally LGPL 2.1 |
+| Avatar menus and lists, `newview/fscontactsfriendsmenu.cpp`, `fsnamelistavatarmenu.cpp`, `fsradarmenu.cpp`, `fsscrolllistctrl.cpp`, `llui/fsregistrarutils.cpp` — Copyright © 2013-2015 Ansariel Hiller | `aurora-viewer/src/ui/context.rs`, `ui/context/multi.rs`, `ui/area_search/selection.rs` | Originally LGPL 2.1 |
+| Chat input, `newview/fsnearbychatcontrol.cpp` — Copyright © 2012 Zi Ree | `aurora-viewer/src/keybinds.rs`, `settings.rs`, `ui/bars/chat_bar.rs`, `ui/bars/dock.rs`, `ui/chat.rs`, `ui/chat/input.rs`, `ui/chat/shortcuts.rs`, `ui/chat/suggest.rs` | Originally LGPL 2.1 |
+| Viewer data and object import, `newview/fsdata.cpp` — Copyright © 2011-2013 Techwolf Lupindo, portions © 2011 Wolfspirit Magic, © 2012 Ansariel Hiller; `fsfloaterimport.cpp` — Copyright © 2012-2013 Techwolf Lupindo | `aurora-viewer/src/app/about.rs`, `build/mod.rs` | Originally LGPL 2.1 |
+| Autoreplace settings window, `newview/llfloaterautoreplacesettings.h` — Copyright © 2011 LordGregGreg Back | `aurora-viewer/src/autoreplace.rs`, `autoreplace/tests.rs`, `ui/options/pages/spelling.rs` | Originally LGPL 2.1 or later |
+| Joint rotation manipulator, `newview/fsmaniprotatejoint.cpp`, `fsmaniprotatejoint.h` — Copyright © 2025 Beq Janus | `aurora-viewer/src/ik_edit/gizmo.rs` | Originally LGPL 2.1 |
 | Object export, `newview/daeexport.cpp` — Copyright © 2013 Latif Khalifa, with Cinder Biscuits; `fsexportperms.cpp` — Copyright © 2013 Cinder Biscuits | `aurora-viewer/src/build/export/`, `build/ui/export.rs`, `app/object_export.rs`, `world/inventory/actions.rs` | Originally LGPL 2.1 or later |
 | Contact sets, `newview/lggcontactsets.cpp` — Copyright © 2011 Greg Hendrickson (LordGregGreg Back); `fspanelcontactsets.cpp`, `fsfloatercontactsetconfiguration.cpp`, `fsfloateraddtocontactset.cpp` — Copyright © 2013 Cinder Roxley | `aurora-viewer/src/world/contact_sets.rs`, `world/contact_sets/`, `ui/contacts.rs`, `ui/contacts/`, `ui/people/sets.rs`, `ui/people/sets/`, `ui/context.rs`, `ui/context/entries.rs`, `ui/colors.rs` | `lggcontactsets.cpp`: originally LGPL 2.1 or later; Cinder Roxley's three files: Boost Software License 1.0, retained alongside this GPL-3.0-or-later adaptation (section "Contact set windows" below) |
 | Poser, `newview/fsfloaterposer.cpp`, `fsposeranimator.cpp`, `fsjointpose.h` — Copyright © 2024 Angeldark Raymaker | `aurora-viewer/src/ik_edit/poser.rs`, `ik_edit/poser/`, `scene/avatar_studio.rs` | Originally LGPL 2.1 |
@@ -120,9 +180,18 @@ above.
 | Calculator, `llmath/llcalc.cpp`, `llcalcparser.h` — Copyright © 2008 Aimee Walton | `aurora-viewer/src/cmdline/calc.rs` | Originally LGPL 2.1 |
 | Search and replace, `newview/llfloatersearchreplace.cpp` — Copyright © 2010-2013 Kitty Barnett | `aurora-viewer/src/ui/scripts/dialogs.rs`, `ui/inventory/find.rs` | Originally LGPL 2.1 |
 | Script recovery, `newview/llfloaterscriptrecover.cpp` — Copyright © 2011-2012 Kitty Barnett | `aurora-net/src/session/asset_imports.rs`; `aurora-viewer/src/app/script_recovery.rs`, `ui/scripts/recovery.rs` | Originally LGPL 2.1 |
-| RLVa visual effects, `newview/rlveffects.cpp`, `app_settings/shaders/class1/deferred/rlvF.glsl` — Copyright © 2018-2021 Kitty Barnett | `aurora-render/src/rlva.rs`, `rlva/overlay.rs`, `shaders/rlva.wgsl`; `aurora-viewer/src/world/rlva/effects.rs` | Originally LGPL 2.1 |
+| RLVa visual effects, `newview/rlveffects.cpp`, `llvisualeffect.cpp`, `app_settings/shaders/class1/deferred/rlvF.glsl` — Copyright © 2018-2021 Kitty Barnett | `aurora-render/src/rlva.rs`, `rlva/overlay.rs`, `shaders/rlva.wgsl`; `aurora-viewer/src/world/rlva/effects.rs` | Originally LGPL 2.1 |
 | Minimap world map overlay (Catznip, `[SL:KB] - Patch: World-MinimapOverlay`): the region's map tiles, `LLViewerRegion::getWorldMapTiles` in `newview/llviewerregion.cpp` and the tile overlay of `LLNetMap` in `newview/llnetmap.cpp` — by Kitty Barnett | `aurora-viewer/src/ui/map_tiles.rs`, `ui/minimap.rs` | Originally LGPL 2.1 |
 | Pose stand, `newview/fsfloaterposestand.cpp`, `fsfloaterposestand.h`, `fspose.cpp`, `fspose.h` — by Cinder Roxley | `aurora-viewer/src/pose_stand.rs`, `ui/pose_stand.rs`, `app/pose_stand.rs` | Beer-Ware Licence (Revision 42) |
+| Area search menu and block list menu, `newview/fsareasearchmenu.cpp`, `fsblocklistmenu.cpp` — Copyright © 2014 Ansariel Hiller; radar window and console helpers, `newview/fsfloaterradar.cpp`, `fsconsoleutils.cpp` — Copyright © 2013 Ansariel Hiller | `aurora-viewer/src/ui/area_search.rs`, `ui/area_search/tests.rs`, `ui/people.rs`, `ui/people/blocked.rs`, `app.rs` | Originally LGPL 2.1 |
+| Group chat blocks and snoozes, `newview/exogroupmutelist.cpp`, `exogroupmutelist.h` — Copyright © 2012 Katharine Berry | `aurora-viewer/src/world/groups.rs`, `world/mutes.rs`, `ui/context.rs`, `ui/group_profile/home.rs` | Originally LGPL 2.1 |
+| Progressive draw distance, the `FS:Ansariel` changes of `newview/llagent.cpp`, `llstartup.cpp` and `llviewerdisplay.cpp`, originally based on SpeedRez by Henri Beauchamp | `aurora-viewer/src/settings/draw_stepping.rs` | Originally LGPL 2.1 |
+| LSL bridge script, `newview/fs_resources/EBEDD1D2-A320-43f5-88CF-DD47BBCA5DFB.lsltxt` — by Tozh Taurog, Arrehn Oberlander and Tonya Souther | `aurora-viewer/src/world/bridge/bridge.lsl`, `world/bridge/query.lsl`; `aurora-net/src/bridge/query.rs` | Originally LGPL 2.1 |
+| Selection and give beams, `newview/lggbeammaps.cpp`, `lggbeammaps.h` — Copyright © 2011 LordGregGreg Back | `aurora-viewer/src/world/beams.rs`, `demo_beams.rs` | WTFPL, version 2 (its notice asks for nothing to be kept) |
+| Currency symbol of OpenSim grids, `llcommon/tea.cpp`, `tea.h` — Copyright © 2012 arminweatherwax | `aurora-i18n/src/lib.rs`; `aurora-viewer/src/app/buy_currency.rs` | Boost Software License 1.0, retained alongside this GPL-3.0-or-later adaptation (section "Currency symbol" below) |
+| Irradiance filtering, `newview/app_settings/shaders/class2/interface/irradianceGenF.glsl`, derived there from the Khronos glTF Sample Viewer's `ibl_filtering.frag` (The Khronos Group), with the Hammersley points by Holger Dammertz | `aurora-render/src/shaders/probe_filter.wgsl` | Originally LGPL 2.1; the Sample Viewer's code Apache-2.0 (section "Apache License 2.0 code" below), the Hammersley points CC BY 3.0 (section "Hammersley points" below) |
+| Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
+| ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
 
 ## Ideas from other viewers
 
@@ -149,11 +218,13 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | Tycho-2 Catalogue — Høg E. et al. 2000 (A&A 355, L27; https://archive.eso.org/ASTROM/TYC-2/data/, CDS I/259); the naked-eye stars and a map of the fainter ones, made by `scripts/generate-star-catalog.py`, with V and B-V for its 50 brightest or colourless stars from the Hipparcos Catalogue (ESA 1997, ESA SP-1200) (built into the executable; origin and changes in [README.md](assets/stars/README.md)) | `assets/stars/stars.bin`, `assets/stars/milky_way.bin` | BSD-2-Clause, agreed by its lead author in 2015 ([LICENSE-TYCHO2.md](assets/stars/LICENSE-TYCHO2.md)) |
 | Cloud noise textures (128^3 base, 32^3 detail, 2D curl), made by `crates/aurora-render/examples/generate_cloud_noise.rs`, a CPU port of the noise generators of `clouds.wgsl` that follows the octaves and weights of sebh/TileableVolumeNoise (Copyright (c) 2017 Sébastien Hillaire, MIT; https://github.com/sebh/TileableVolumeNoise) (built into the executable) | `assets/clouds/cloud_noise.bin` | Generated by Aurora Viewer code: GPL-3.0-or-later; the recipe's MIT notice: section "Tileable volume noise by Sébastien Hillaire" below |
 | Aurora wolf logo and silhouette | `assets/branding/` | Part of Aurora Viewer, GPL-3.0-or-later |
-| Four modern native walk/run animations, Copyright Linden Research, Inc., unmodified from Firestorm's `indra/newview/app_settings/static_assets/` at revision `f9401764e4e98aa3800749044a152cb4dcf75437` (provenance in the directory's README) | `crates/aurora-viewer/assets/animations/locomotion/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| Four modern native walk/run animations, Copyright Linden Research, Inc., unmodified from Firestorm's `indra/newview/app_settings/static_assets/` at revision `f9401764e4e98aa3800749044a152cb4dcf75437` (provenance in the directory's README) | `crates/aurora-viewer/assets/animations/locomotion/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above, or as "Second Life viewer artwork" above says |
 | Photo filters of the Second Life viewer `indra/newview/app_settings/filters` (the 30 XML files unchanged, from Firestorm's sources at commit `8ffe7065`), made by Linden Lab | `crates/aurora-render/src/looks/legacy/` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | Photo LUTs by Czar Fenris (20 looks made in Adobe Premiere Pro and DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/czar-fenris.bin` | Shared with the viewer and its users by their creator, Czar Fenris, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by Nanner Pudding (45 looks made in DaVinci Resolve), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/nanner-pudding.bin` | Shared with the viewer and its users by their creator, Nanner Pudding, who remains their author (agreed on 2026-11-10) |
 | Photo LUTs by JuicyBomb (30 looks in three sets: Heritage, Muse, Retro), packed by `scripts/generate-photo-luts.py` (built into the executable; origin and changes in [README.md](assets/photo-luts/README.md)) | `assets/photo-luts/juicybomb.bin` | Shared with the viewer and its users by their creator, JuicyBomb, who remains their author (full permission to include, use and distribute them as part of the viewer, granted on 2026-11-20) |
+| Hand presets of the Firestorm poser, `indra/newview/app_settings/poses/hand_presets/` (Tight_Grip, Flat, Relaxed, Okay and Pointing; the joint rotations rewritten as one JSON file; built into the executable) | `crates/aurora-viewer/src/ik_edit/poser/presets.json` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
+| Swimming and diving clips (six QAvimator BVH files) contributed by the project's maintainer, and a cannonball clip made by `scripts/author-water-cannonball.py` (built into the executable; [README.md](crates/aurora-viewer/assets/animations/swimming/README.md)) | `crates/aurora-viewer/assets/animations/swimming/` | Part of Aurora Viewer, GPL-3.0-or-later |
 | LSL keyword names, signatures and help from Firestorm `indra/newview/app_settings/keywords_lsl_default.xml` | `crates/aurora-viewer/assets/lsl/keywords.json`, `reference.json` | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
 | SLua keyword names, signatures and help — Copyright (c) 2025 Linden Research, Inc. (secondlife/lsl-definitions, release `v0.6.12`, `generated/lua_keywords_pretty.xml` with the whitespace between tags removed; built into the executable) | `crates/aurora-viewer/assets/slua/keywords_lua_default.xml` | MIT ([LICENSE-lsl-definitions.txt](crates/aurora-viewer/assets/slua/LICENSE-lsl-definitions.txt)) |
 | Windlight presets of Firestorm `indra/newview/app_settings/windlight` (`days`, `skies`, `water`; XML files unchanged, commit `c33bfee2`), made by Linden Lab and by Second Life residents for the Phoenix / Firestorm viewers (their names and tags are in the preset names); the files carry no notice of their own and are distributed in the Firestorm sources under its LGPL 2.1 (`LICENSE`, `doc/LICENSE-source.txt`) | `crates/aurora-viewer/assets/windlight/windlight.zip` (built into the executable) | Originally LGPL 2.1, distributed here under GPL-3.0-or-later as described above |
@@ -164,6 +235,7 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | Screen space shadows of Bend Studio (`bend_sss_gpu.h`, `bend_sss_cpu.h`, as shipped in Days Gone) — Copyright © 2023 Sony Interactive Entertainment, ported to WGSL and Rust | `crates/aurora-render/src/shaders/contact_shadows.wgsl`, `crates/aurora-render/src/contact_shadows.rs` | Apache-2.0, notice retained at the top of `contact_shadows.wgsl` |
 | Ground-truth ambient occlusion of Intel's XeGTAO (`XeGTAO.hlsli`, `vaGTAO.hlsl`, GameTechDev/XeGTAO), with its bent normals — Copyright © 2016-2021 Intel Corporation, ported to WGSL | `crates/aurora-render/src/shaders/gtao.wgsl`, `crates/aurora-render/src/gtao.rs` | MIT, notice retained at the top of `gtao.wgsl` |
 | AMD FidelityFX Super Resolution 3.1, the upscaler (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/fsr3upscaler/` and the RCAS of `gpu/fsr1/ffx_fsr1.h`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/shaders/fsr/`, `crates/aurora-render/src/fsr.rs` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
+| AMD FidelityFX Frame Interpolation 1.1.3 and Optical Flow 1.1.2 (FidelityFX SDK 1.1.4, `sdk/include/FidelityFX/gpu/frameinterpolation/`, `gpu/opticalflow/`, `sdk/src/components/frameinterpolation/` and `opticalflow/`) — Copyright © 2024 Advanced Micro Devices, Inc., ported to WGSL and Rust | `crates/aurora-render/src/frame_gen.rs`, `crates/aurora-render/src/shaders/frame_gen.wgsl`, `crates/aurora-render/src/shaders/frame_gen_flow.wgsl` | MIT ([LICENSE-FidelityFX.txt](crates/aurora-render/src/shaders/fsr/LICENSE-FidelityFX.txt)), retained alongside this GPL-3.0-or-later adaptation |
 | Spherical caps' intersection and cone specular occlusion of Google's Filament (`sphericalCapsIntersection`, `specularAO_Cones`, google/filament) — Copyright © 2018 The Android Open Source Project, rewritten in WGSL | `crates/aurora-render/src/shaders/common.wgsl` (`spherical_caps_intersection`, `cone_specular_occlusion`) | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation |
 | "Ambiance Heavy Rain Loop" by DWOBoyle (https://freesound.org/people/DWOBoyle/sounds/136971/); changed: levelled, converted to 48 kHz stereo Ogg Vorbis (built into the executable; the changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-heavy.ogg` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 | "Light Rain" by Jeffreys2 (https://freesound.org/people/Jeffreys2/sounds/137022/) and "Rain Indoor Cabin (loop)" by PhilllChabbb (https://freesound.org/people/PhilllChabbb/sounds/232731/), cut, levelled and looped (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-light.ogg`, `assets/rain/rain-roof.ogg` | CC0 1.0 |
@@ -760,7 +832,11 @@ The chat bar's commands (`crates/aurora-viewer/src/cmdline/`,
 `app/chat_commands.rs`) are a port of Firestorm's
 `newview/chatbar_as_cmdline.cpp`, which is not LGPL: Modular Systems released
 it under the 3-clause BSD licence. Its notice is kept here and at the top of
-`cmdline/mod.rs`:
+`cmdline/mod.rs`. The LSL preprocessor
+(`crates/aurora-viewer/src/ui/scripts/preprocessor/`), a port of
+`newview/fslslpreproc.cpp`, is under the same notice, word for word, also
+kept in
+[PREPROCESSOR-LICENSE.txt](crates/aurora-viewer/assets/lsl/PREPROCESSOR-LICENSE.txt):
 
 Copyright (c) 2010
 
@@ -839,3 +915,128 @@ lookup textures. The full notice is in
 Copyright (C) 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando
 Navarro and Diego Gutierrez. MIT License (its authors state that the notice
 need not be included in binary distributions; it is kept here all the same).
+
+## Currency symbol by arminweatherwax
+
+The symbol an OpenSim grid or region names in place of "L$"
+(`crates/aurora-i18n/src/lib.rs`, followed by
+`crates/aurora-viewer/src/app/buy_currency.rs`) follows Firestorm's
+`llcommon/tea.cpp` and `tea.h`, which are not LGPL: their author released
+them under the Boost Software License, Version 1.0. Its notice is kept here
+and at the top of `crates/aurora-i18n/src/lib.rs`:
+
+Copyright (C) 2012 arminweatherwax
+
+Boost Software License - Version 1.0 - August 17th, 2003
+
+Permission is hereby granted, free of charge, to any person or organization
+obtaining a copy of the software and accompanying documentation covered by
+this license (the "Software") to use, reproduce, display, distribute,
+execute, and transmit the Software, and to prepare derivative works of the
+Software, and to permit third-parties to whom the Software is furnished to
+do so, all subject to the following:
+
+The copyright notices in the Software and this entire statement, including
+the above license grant, this restriction and the following disclaimer,
+must be included in all copies of the Software, in whole or in part, and
+all derivative works of the Software, unless such copies or derivative
+works are solely in the form of machine-executable object code generated by
+a source language processor.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE AND NON-INFRINGEMENT. IN NO EVENT
+SHALL THE COPYRIGHT HOLDERS OR ANYONE DISTRIBUTING THE SOFTWARE BE LIABLE
+FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
+ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+## Apache License 2.0 code
+
+The parts below are under the Apache License, Version 2.0
+(<http://www.apache.org/licenses/LICENSE-2.0>; its text is also in
+[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)). All of them are
+changed: rewritten in WGSL and Rust.
+
+- Screen space shadows of Bend Studio: Copyright 2023 Sony Interactive
+  Entertainment.
+- Spherical caps' intersection and cone specular occlusion of Filament:
+  Copyright (C) 2018 The Android Open Source Project.
+- Irradiance filtering of the Khronos glTF Sample Viewer, and the Khronos
+  PBR Neutral tone mapper: by The Khronos Group and their contributors.
+- The OpenXR set-up (`crates/aurora-render/src/xr_device.rs`), which follows
+  `examples/vulkan.rs` of the openxrs crate, by Benjamin Saunders and its
+  contributors (MIT OR Apache-2.0, used here under Apache-2.0).
+
+## MIT notices
+
+The code and data below are under the MIT License. Their copyright notices
+are these, each with the permission notice that follows the list:
+
+- XeGTAO: Copyright (C) 2016-2021, Intel Corporation
+- AMD FidelityFX Super Resolution 3.1: Copyright (C) 2024 Advanced Micro
+  Devices, Inc.
+- BakingLab (the ACES fit): Copyright (c) 2016 MJP
+- Tabler Icons: Copyright (c) 2020-2026 Paweł Kuna
+- SLua keyword definitions (secondlife/lsl-definitions): Copyright (c) 2025
+  Linden Research, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+## Tycho-2 Catalogue
+
+The star table and the Milky Way map (`assets/stars/`) are made from the
+Tycho-2 Catalogue under the BSD 2-Clause License
+([LICENSE-TYCHO2.md](assets/stars/LICENSE-TYCHO2.md)):
+
+Copyright 2000 Høg E., Fabricius C., Makarov V.V., Urban S., Corbin T.,
+Wycoff G., Bastian U., Schwekendiek P., Wicenec A.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+## Hammersley points
+
+The Hammersley points of
+`crates/aurora-render/src/shaders/probe_filter.wgsl` follow, through
+Firestorm's `irradianceGenF.glsl` and `radianceGenF.glsl`, "Hammersley Points
+on the Hemisphere" by Holger Dammertz
+(<http://holger.dammertz.org/stuff/notes_HammersleyOnHemisphere.html>),
+Creative Commons Attribution 3.0
+(<https://creativecommons.org/licenses/by/3.0/>). Changed: translated to
+WGSL, with an adapted interface.

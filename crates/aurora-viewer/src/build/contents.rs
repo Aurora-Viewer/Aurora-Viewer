@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llfloateropenobject.cpp,
+//   newview/llfloateropenobject.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, llinventory/llpermissionsflags.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewscript.cpp,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerassettype.cpp, newview/llviewerassettype.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/roles_constants.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object inventories for the Contents tab (LLPanelContents,
 //! LLPanelObjectInventory, LLViewerObject::requestInventory / saveScript /
 //! removeInventory / updateInventory / moveInventory, LLToolDragAndDrop::
@@ -10,7 +33,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// GP_OBJECT_MANIPULATE (llroles.h).
+/// GP_OBJECT_MANIPULATE (roles_constants.h).
 const GP_OBJECT_MANIPULATE: u64 = 1 << 38;
 /// AT_LSL_TEXT / IT_LSL.
 pub const AT_LSL_TEXT: i8 = 10;

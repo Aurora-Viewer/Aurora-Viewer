@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook
+//     originally LGPL 2.1 only
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   viewer_components/login/lllogin.cpp, viewer_components/login/lllogin.h,
+//   newview/lllogininstance.cpp, newview/lllogininstance.h,
+//   newview/llmachineid.cpp, newview/llmachineid.h, llcommon/llsys.cpp,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! XML-RPC login (`login_to_simulator`), modelled on
 //! `newview/lllogininstance.cpp`.
 
@@ -610,11 +636,9 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             return Err(LoginError::Unencrypted(server));
         }
         let body = xmlrpc::build_call(&method, &build_params(req, &uri));
-        let resp = http
-            .post(&uri)
-            .header("Content-Type", "text/xml")
-            .body(body)
-            .send()
+        // (timed: the login server's reply tells the grid's clock too)
+        let req = http.post(&uri).header("Content-Type", "text/xml").body(body);
+        let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
             .await
             .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
         let status = resp.status();

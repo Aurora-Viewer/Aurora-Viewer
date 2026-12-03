@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lltoolbar.cpp, llui/lltoolbar.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! User-owned collapsible toolbar groups, anchored to their toolbar button.
 //! Contents reuse the native renderer and guards. Custom drawers are one level deep.
 //!
@@ -1161,8 +1172,7 @@ pub fn show(
                 let target = ui.interact(zone, Id::unique(("drawer_drop", &button.command)), egui::Sense::hover());
                 super::drop_preview::protect(ctx, zone, ui.layer_id());
                 if !settings.locked
-                    && target.dnd_hover_payload::<Drag>().is_some()
-                    && let Some(drag) = target.dnd_release_payload::<Drag>()
+                    && let Some(drag) = ToolbarUi::released_on(&target)
                 {
                     ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));
                     let rank = ctx.pointer_interact_pos().map_or(drawer.buttons.len(), |pos| {

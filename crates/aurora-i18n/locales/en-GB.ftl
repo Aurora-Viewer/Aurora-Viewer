@@ -111,6 +111,8 @@ bug-github-expired = The authorisation code expired. Please connect again.
 
 bug-github-unauthorized = The GitHub authorisation expired or was revoked. Please connect again.
 
+ui-options-fsr-fg-help = AMD FidelityFX frame interpolation: up to twice as many frames on screen (with vertical synchronisation, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
+
 ui-options-favorites-access = Favourites access
 
 ui-options-favorites-access-help = Where the islands show your favourites: a button of the place island and its menu, a row under the islands, or a button of the dock and its grid.
@@ -150,6 +152,18 @@ ui-place-details-add-to-favorites-bar = Add to favourites bar
 ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchronises frames with the monitor refresh rate (no tearing, slightly higher latency). Disabled by default
 
 ui-options-blend-order-help = Standard sorts the transparent surfaces object by object, as the Legacy Viewer does: surfaces that cross or sit inside one another can show in the wrong order. Exact composes them in their true order at each pixel, whatever the object, for more GPU time and video memory. Its levels set how faint a layer must be to be mixed with its neighbours instead of placed one by one: Full places every layer, Fast costs the least. Stochastic estimates that order from 8 random samples per pixel averaged over the frames: close to Exact when still, with a faint grain and a softer image in motion; the only one of the two that also works with MSAA. Standard is used in place of Exact with MSAA
+
+ui-options-dlss-update-licence = sl-ngx was not updated: NVIDIA's DLSS licence changed since it was installed. Run { $script } to read it and update.
+
+ui-options-dlss-not-installed = NVIDIA's DLSS files are not installed yet. Install NVIDIA DLSS below downloads them from NVIDIA once you accept NVIDIA's licence, and DLSS starts after a restart. They go in { $folder }.
+
+ui-options-dlss-install-help = Downloads DLSS from NVIDIA and sets it up, after you accept NVIDIA's licence.
+
+ui-options-dlss-install-fetching = Getting NVIDIA's licence…
+
+ui-options-dlss-install-intro-windows = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 58 MB) and sets it up. Please read and accept NVIDIA's licence first:
+
+ui-options-dlss-install-intro-linux = DLSS is made by NVIDIA and is not part of Aurora. The viewer downloads it from NVIDIA (about 118 MB) and builds its library with g++. Please read and accept NVIDIA's licence first:
 
 ui-options-colored-sky-ambient = Coloured sky ambient
 
@@ -218,6 +232,8 @@ common-behavior = Behaviour
 app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
+
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its picture. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
 
 ui-options-flash-conversations-button-hint = When a message arrives with the Conversations window closed, its button flashes softly in violet, then stays tinted until the window is opened. Minimised, the window's bar flashes instead, then stays tinted while messages wait unread.
 
@@ -293,6 +309,8 @@ ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add i
 common-favorites = Favourites
 
 ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still refuses to cancel those, and RLVa restrictions can still hide the button
+
+ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
 
 ui-options-high-contrast-help = For poor vision: white text on opaque black surfaces, one light accent and a visible border around buttons, fields and windows, instead of the skin's colours. Every text reaches at least 7:1 against its background.
 

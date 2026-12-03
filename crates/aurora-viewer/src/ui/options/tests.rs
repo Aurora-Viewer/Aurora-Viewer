@@ -264,8 +264,13 @@ const BEFORE: &[&str] = &[
     "language_is_public",
     "update_mode",
     "ui_scale",
+    "pointer.size",
+    "pointer.look",
+    "pointer.touch_size",
+    "pointer.touch_look",
     "use_pie_menu",
     "snap_windows",
+    "window_display_recovery",
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
@@ -1815,6 +1820,8 @@ fn the_demo_opens_the_page_asked() {
     assert_eq!((st.page, st.tab), (Page::Chat, 2));
     demo(&mut st, "0:tonemap");
     assert_eq!(st.page, Page::Graphics);
+    assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
+    demo(&mut st, "graphics/4:reflex");
     assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
     demo(&mut st, "graphics:search=ombre");
     assert_eq!(st.query, "ombre");

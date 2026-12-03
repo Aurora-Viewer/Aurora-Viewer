@@ -6,7 +6,7 @@
 //! not, and takes the buttons dropped on it.
 
 use super::drawers::{self, IMPORT_BAR};
-use super::{Bar, Drag, Edit, ToolbarUi, structure};
+use super::{Bar, Edit, ToolbarUi, structure};
 use crate::theme::Palette;
 use crate::ui::{Panels, bars, icons::Icons, menu, widgets};
 use egui::{Id, Vec2};
@@ -264,8 +264,7 @@ pub fn show(
                     let target = ui.interact(zone, Id::unique(("floating_drop", id)), egui::Sense::hover());
                     super::drop_preview::protect(ctx, zone, ui.layer_id());
                     if !settings.locked
-                        && target.dnd_hover_payload::<Drag>().is_some()
-                        && let Some(drag) = target.dnd_release_payload::<Drag>()
+                        && let Some(drag) = ToolbarUi::released_on(&target)
                     {
                         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));
                         let rank = ctx.pointer_interact_pos().map_or(drawer.buttons.len(), |pos| {

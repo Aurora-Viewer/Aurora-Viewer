@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lltoolbar.cpp, llui/lltoolbar.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Stable button-face destinations, before toolbar gap/reorder destinations.
 //! Human-requested extension to LLToolBar::handleDragAndDrop (indra/llui/lltoolbar.cpp).
 
@@ -154,7 +165,7 @@ fn ready(ctx: &egui::Context, target: Option<&Target>, drag: Option<&Drag>) -> b
 }
 
 pub(super) fn prepare(ctx: &egui::Context) {
-    let drag = egui::DragAndDrop::payload::<Drag>(ctx);
+    let drag = ToolbarUi::carried(ctx);
     let previous = ctx.data(|data| data.get_temp::<Vec<Target>>(targets_id())).unwrap_or_default();
     let preferred = if let Some(drag) = &drag {
         let idle = ctx.data(|data| data.get_temp::<Vec<Target>>(idle_id())).unwrap_or_default();
@@ -220,7 +231,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, toolbar: &mut ToolbarUi, se
     }
     // Keep our typed cargo on the release frame even if an unrelated egui drop
     // target consumed it before checking its type (DragAndDrop::take_payload).
-    let drag = egui::DragAndDrop::payload::<Drag>(ctx).or_else(|| {
+    let drag = ToolbarUi::carried(ctx).or_else(|| {
         ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             .then(|| ctx.data(|data| data.get_temp::<Option<Arc<Drag>>>(drag_id())).flatten())
             .flatten()

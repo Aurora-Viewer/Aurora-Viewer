@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbuyland.cpp, newview/llfloaterbuyland.h,
+//   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the Buy Land window: which selection it follows
 //! (About Land's or the land tool's, LLViewerParcelMgr's selection in
 //! Firestorm), opening it (LLFloaterBuyLand::buyLand), the website's

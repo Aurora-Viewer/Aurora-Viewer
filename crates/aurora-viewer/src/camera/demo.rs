@@ -50,6 +50,10 @@
 //! - `fly`: flying forward from frame 300 (camera lag)
 //! - `sit`: sit on a turning seat with a sit camera at frame 300, stand up
 //!   at 700 (demo::sit_events)
+//! - `sit-side`: the same seat turned a quarter turn, so the avatar comes
+//!   at it from its side, without a sit camera, the simulator asking for the
+//!   autopilot walk as on the grid: the rear view goes behind the avatar as
+//!   it sits, not behind where it faced before
 //! - `sit-ml` / `sit-ml-reclined`: the same seat, upright or tilted, delayed
 //!   400 frames past the loading fade; first person with mouse look on both axes.
 //! - `right-click,x,y` / `right-jitter,x,y`: right click with small motion / repeated
@@ -386,6 +390,7 @@ pub fn steps(spec: &str, frame: u64) -> Vec<Step> {
             _ => {}
         },
         mode @ ("sit"
+        | "sit-side"
         | "scripted-sit"
         | "sit-ml"
         | "sit-ml-reclined"
@@ -453,7 +458,39 @@ pub fn sit_events(spec: &str, frame: u64) -> Vec<aurora_net::NetEvent> {
             }
         }
     }
+    if spec == "sit-side" {
+        side_sit(&mut events);
+    }
     events
+}
+
+/// `sit-side`: the seat a quarter turn to the left and no sit camera; the
+/// simulator's answer asks for the autopilot walk and gives the seat's
+/// facing (SitRotation), as the grid answers a sit.
+fn side_sit(events: &mut [aurora_net::NetEvent]) {
+    let quarter = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    for event in events {
+        match event {
+            aurora_net::NetEvent::SitResponse {
+                camera_eye,
+                camera_at,
+                auto_pilot,
+                sit_rotation,
+                ..
+            } => {
+                *camera_eye = glam::Vec3::ZERO;
+                *camera_at = glam::Vec3::ZERO;
+                *auto_pilot = true;
+                *sit_rotation = quarter;
+            }
+            aurora_net::NetEvent::ObjectUpdates { objects, .. } => {
+                for object in objects.iter_mut().filter(|o| o.local_id == 950) {
+                    object.rotation = quarter * object.rotation;
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 pub fn sit_follow_events(frame: u64, handle: aurora_net::RegionHandle, subject: glam::Vec3) -> Vec<aurora_net::NetEvent> {

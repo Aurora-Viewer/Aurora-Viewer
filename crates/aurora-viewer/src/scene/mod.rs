@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
+//   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
+//   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
+//   llprimitive/llprimitive.h, llprimitive/material_codes.h,
+//   llrender/llglstates.h,
+//   newview/app_settings/shaders/class3/deferred/materialF.glsl,
+//   newview/llagent.cpp, newview/llagent.h, newview/lldrawable.cpp,
+//   newview/lldrawable.h, newview/lldrawpool.h, newview/lldrawpoolalpha.cpp,
+//   newview/lldrawpoolalpha.h, newview/lldrawpoolavatar.cpp,
+//   newview/lldrawpoolavatar.h, newview/lldrawpooltree.cpp,
+//   newview/lldrawpooltree.h, newview/llface.cpp, newview/llface.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llspatialpartition.cpp, newview/llviewercamera.cpp,
+//   newview/llviewercamera.h, newview/llviewerdisplay.cpp,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerobjectlist.cpp,
+//   newview/llviewerobjectlist.h, newview/llviewertexture.cpp,
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
+//   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
+//   newview/llworld.h, newview/pipeline.cpp
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! GPU scene synchronisation: geometry cache, per-face draw records,
 //! texture/mesh/material streaming, culling and draw-list building.
 
@@ -105,7 +144,7 @@ use crate::world::terrain::{self, CHUNK_CELLS, Composition};
 use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
 use aurora_render::gpu_cull::{CullFace, CullObject, FACE_FIRST, GpuCullView, NO_OBJECT, avatar_state, object_flags};
-use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, Renderer, ShadowCaster, flags};
+use aurora_render::{DrawCmd, DrawLists, DrawRecord, MeshAlloc, OutlinePrims, Renderer, ShadowCaster, flags};
 use avatar::AvatarLibrary;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use jobs::{AlphaKind, JobResult, Jobs};
@@ -532,6 +571,46 @@ impl ObjGpu {
             self.posed_sphere.unwrap_or((self.center, 2.5))
         } else {
             self.wide.unwrap_or((self.center, self.radius))
+        }
+    }
+
+    fn collect_outline(
+        &self,
+        root: bool,
+        occlude: bool,
+        solid: &mut Vec<DrawCmd>,
+        prims: &mut OutlinePrims,
+        draws: impl Iterator<Item = DrawCmd>,
+    ) {
+        if !occlude
+            || self.faces.iter().any(|f| {
+                matches!(f.pass, Pass::Blend | Pass::Hidden) || (matches!(f.pass, Pass::Mask | Pass::MaskTwoSided) && f.te_alpha < 0.004)
+            })
+        {
+            // Posed or shader-deformed geometry can extend beyond its CPU
+            // culling sphere. Let such a prim have its own viewport.
+            let bounds = if self.rigged
+                || self.is_avatar
+                || self.anchor.is_some()
+                || matches!(
+                    self.geom,
+                    Some(GeomKey::Flexible { .. } | GeomKey::Tree { .. } | GeomKey::Grass { .. })
+                ) {
+                [0.0; 4]
+            } else {
+                // A rezzed, previously skinned mesh may undo a bind transform
+                // that shears the model. sqrt(3) times the longest column is
+                // an upper bound on the stretch of any such transform.
+                let radius = if matches!(self.geom, Some(GeomKey::Mesh { .. })) {
+                    self.radius * 3.0_f32.sqrt()
+                } else {
+                    self.radius
+                };
+                self.center.extend(radius).to_array()
+            };
+            prims.push(root, bounds, draws);
+        } else {
+            solid.extend(draws);
         }
     }
 
@@ -1070,16 +1149,18 @@ pub struct Scene {
     /// When the objects a move of their own holds out of the rain's shelter
     /// map come back into it (shelter_hold.rs).
     shelter_holds: shelter_hold::Holds,
-    /// Build tools: selected mesh / sculpted objects drawn as wireframes
-    /// (object index -> root color).
+    /// Detailed Build selection: draw each prim's mesh as a wireframe
+    /// (object index -> root colour).
     pub selection_wire: HashMap<usize, bool>,
+    /// Apply world or HUD scene depth to Build's object highlights.
+    selection_occlusion: bool,
+    /// Outlined prims, including invisible faces (object index -> root color).
+    pub selection_contours: HashMap<usize, bool>,
     /// Four cached levels held only for the mesh currently being inspected.
     inspected_mesh: Option<Uuid>,
     /// Temporary build-tool overrides, never saved or sent to the simulator.
     mesh_lod_overrides: HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: HashMap<crate::world::objects::ObjKey, mesh_inspection::LodReset>,
-    /// Selected prims whose deformed silhouette is prepared with their mesh.
-    pub selection_silhouettes: HashSet<usize>,
     /// Selected texture-entry bits for each prim; all 45 TE slots must fit.
     pub selection_faces: HashMap<usize, u64>,
     /// The faces of `selection_faces` picked in the build tool's Select face
@@ -1708,23 +1789,35 @@ impl Scene {
         }
     }
 
-    /// Invisible selected meshes need records for their wireframe, including
-    /// while dragging. They retain Pass::Hidden in all ordinary world passes.
-    pub fn set_wire_selection(&mut self, world: &mut World, selected: HashMap<usize, bool>) {
-        if self.selection_wire == selected {
+    /// Either object highlight needs records even for fully transparent faces.
+    /// Switching styles reuses those records, still hidden in ordinary passes.
+    pub fn set_object_selection(&mut self, world: &mut World, wire: HashMap<usize, bool>, contours: HashMap<usize, bool>, occlude: bool) {
+        self.selection_occlusion = occlude;
+        if self.selection_wire == wire && self.selection_contours == contours {
             return;
         }
-        for &idx in self.selection_wire.keys().chain(selected.keys()) {
-            let changed = self.selection_wire.contains_key(&idx) != selected.contains_key(&idx);
-            if changed
+        let removed = self
+            .selection_wire
+            .keys()
+            .chain(self.selection_contours.keys())
+            .filter(|&idx| !wire.contains_key(idx) && !contours.contains_key(idx));
+        let added = wire
+            .keys()
+            .chain(contours.keys())
+            .filter(|&idx| !self.selection_wire.contains_key(idx) && !self.selection_contours.contains_key(idx));
+        for &idx in removed.chain(added) {
+            if world
+                .objects
+                .get(idx)
+                .is_some_and(|o| (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(o, face)))
                 && let Some(object) = world.objects.get_mut(idx)
-                && (0..aurora_prim::te::MAX_TES).any(|face| te_invisible(object, face))
             {
                 object.material_dirty = true;
                 object.render.needs_records = true;
             }
         }
-        self.selection_wire = selected;
+        self.selection_wire = wire;
+        self.selection_contours = contours;
     }
 
     /// Invisible selected faces get temporary records for their overlay only.
@@ -1908,10 +2001,11 @@ impl Scene {
             mirror_objects: Default::default(),
             shelter_holds: Default::default(),
             selection_wire: Default::default(),
+            selection_occlusion: false,
+            selection_contours: Default::default(),
             inspected_mesh: None,
             mesh_lod_overrides: HashMap::new(),
             mesh_lod_resets: HashMap::new(),
-            selection_silhouettes: Default::default(),
             selection_faces: Default::default(),
             pattern_faces: Default::default(),
             face_pattern: Default::default(),
@@ -2588,6 +2682,20 @@ impl Scene {
         renderer.cull.objects.set(i, CullObject::NONE);
     }
 
+    /// Slots whose texels the renderer could not stage (app/lost_textures.rs):
+    /// the streamer's textures and the scene's own are sent again. Returns
+    /// the slots none of them holds; the streamer's and the snow detail's
+    /// sent again that video memory refused a layer for go to `refused`.
+    pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
+        let mut left = self.textures.send_again(slots, renderer, refused);
+        // (each of these holds two slots, lost together or not)
+        self.banlines.texture_lost(&mut left, renderer);
+        self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.spinning_cat.texture_lost(&mut left, renderer);
+        left.retain(|&slot| !self.land_overlays.texture_lost(slot));
+        left
+    }
+
     /// Release everything (logout / teleport cleanup).
     pub fn clear(&mut self, renderer: &mut Renderer) {
         self.remote_soles = Default::default();
@@ -2631,6 +2739,7 @@ impl Scene {
         self.sets.clear();
         self.anchors.clear();
         self.hud_roots.clear();
+        self.selection_contours.clear();
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.palette_slots.clear();
@@ -2658,6 +2767,9 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
+        // the snow's own textures, made again on the new renderer (`clear`
+        // keeps them: a logout or a teleport keeps the renderer)
+        self.snow_detail.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -4402,6 +4514,7 @@ impl Scene {
         };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
+        let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains_key(&idx);
         // a Linden plant: its species texture, alpha-tested at 0.5, whatever
         // its texture entry says
         let plant = plants::plant_face(o);
@@ -4423,7 +4536,7 @@ impl Scene {
                 && self.debug_alpha.is_none()
                 && !self.pass_view
                 && !self.beacon_highlights.contains(&idx)
-                && !self.selection_wire.contains_key(&idx)
+                && !selected_object
                 && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
             {
                 // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
@@ -4433,6 +4546,7 @@ impl Scene {
             let mut rec = te_record_base(model, &tf);
             // the OIT tie-break: the object's id and this face
             rec.identity[0] = aurora_render::oit_tie(*o.full_id.as_bytes(), fi as u32);
+            rec.identity[1] = idx as u32 + 1;
             // Linden plants cut at 0.5, not the 0.33 of other faces without a
             // material (LLDrawPoolTree, setMinimumAlpha(0.5))
             if plant.is_some() {
@@ -4793,7 +4907,7 @@ impl Scene {
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
                 return false;
             };
@@ -4837,7 +4951,7 @@ impl Scene {
     }
 
     fn wearer_avatar(world: &World, mut idx: usize) -> Option<(Uuid, usize)> {
-        for _ in 0..16 {
+        for _ in 0..sync_sets::MAX_DEPTH {
             let o = world.objects.get(idx)?;
             if o.is_avatar() {
                 return Some((o.full_id, idx));
@@ -5213,6 +5327,7 @@ impl Scene {
     pub fn build_lists(&mut self, renderer: &mut Renderer, view: &CullView, shadows: bool) {
         let t0 = Instant::now();
         self.lists.clear();
+        self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
         self.last_cull = Some(*view);
         let gpu_mode = renderer.gpu_culling();
@@ -5457,6 +5572,7 @@ impl Scene {
                         || bits & list_index::SPECIAL != 0
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5477,6 +5593,7 @@ impl Scene {
                         || g.special
                         || debug
                         || selection.contains_key(&i)
+                        || self.selection_contours.contains_key(&i)
                         || self.has_picks(i)
                         || self.photo_marks.contains(&i)
                         || self.give_marks.1.contains(&i)
@@ -5512,6 +5629,7 @@ impl Scene {
         let selection_wire = &self.selection_wire;
         let selection_faces = &self.selection_faces;
         let pattern_faces = &self.pattern_faces;
+        let selection_contours = &self.selection_contours;
         let photo_marks = &self.photo_marks;
         let poser_part = self.poser_part;
         let fit_clip = self.fit_clip.as_ref();
@@ -5542,6 +5660,9 @@ impl Scene {
             debug_red: Vec<DrawCmd>,
             select_root: Vec<DrawCmd>,
             select_child: Vec<DrawCmd>,
+            select_outline_root: Vec<DrawCmd>,
+            select_outline_child: Vec<DrawCmd>,
+            select_outline_prims: OutlinePrims,
             select_faces: Vec<DrawCmd>,
             select_pattern: Vec<DrawCmd>,
             part_faces: Vec<DrawCmd>,
@@ -5573,6 +5694,9 @@ impl Scene {
             debug_red: Vec::new(),
             select_root: Vec::new(),
             select_child: Vec::new(),
+            select_outline_root: Vec::new(),
+            select_outline_child: Vec::new(),
+            select_outline_prims: OutlinePrims::default(),
             select_faces: Vec::new(),
             select_pattern: Vec::new(),
             part_faces: Vec::new(),
@@ -5705,9 +5829,27 @@ impl Scene {
             let face_height = face_place
                 .filter(|_| under_water_plane.is_some())
                 .map(|(model, geom)| (blend_order::FaceHeight::new(model), geom));
+            let face_in_view =
+                |f: &FaceDraw| in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+            if in_view && let Some(&root) = selection_contours.get(&idx) {
+                let solid = if root {
+                    &mut l.select_outline_root
+                } else {
+                    &mut l.select_outline_child
+                };
+                g.collect_outline(
+                    root,
+                    self.selection_occlusion,
+                    solid,
+                    &mut l.select_outline_prims,
+                    g.faces.iter().filter(|f| face_in_view(f)).map(|f| f.cmd.with_bounds(sc, sr)),
+                );
+            }
+            let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
+            let wire = selection_wire.get(&idx);
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
-                let in_view = in_view && !(own_first_person == Some(true) && (g.first_person_hidden || f.first_person_hidden));
+                let in_view = face_in_view(f);
                 let cmd = f.cmd.with_bounds(sc, sr);
                 let pass = f.pass;
                 // blended faces glow in their sorted place; hidden faces do not glow
@@ -5743,14 +5885,12 @@ impl Scene {
                     }
                 }
                 if in_view {
-                    match selection_wire.get(&idx) {
+                    match wire {
                         Some(true) => l.select_root.push(cmd),
                         Some(false) => l.select_child.push(cmd),
                         None => {}
                     }
-                    if face_pattern::has_face(selection_faces, idx, f.te_index)
-                        || ((photo_marks.contains(&idx) || give_marks.contains(&idx)) && pass != Pass::Hidden)
-                    {
+                    if (visible_contour && pass != Pass::Hidden) || face_pattern::has_face(selection_faces, idx, f.te_index) {
                         l.select_faces.push(cmd);
                     }
                     if face_pattern::has_face(pattern_faces, idx, f.te_index) {
@@ -5907,6 +6047,9 @@ impl Scene {
             a.debug_yellow.append(&mut b.debug_yellow);
             a.select_root.append(&mut b.select_root);
             a.select_child.append(&mut b.select_child);
+            a.select_outline_root.append(&mut b.select_outline_root);
+            a.select_outline_child.append(&mut b.select_outline_child);
+            a.select_outline_prims.append(&mut b.select_outline_prims);
             a.select_faces.append(&mut b.select_faces);
             a.select_pattern.append(&mut b.select_pattern);
             a.part_faces.append(&mut b.part_faces);
@@ -6011,6 +6154,9 @@ impl Scene {
         self.lists.debug_yellow = result.debug_yellow;
         self.lists.select_root = result.select_root;
         self.lists.select_child = result.select_child;
+        self.lists.select_outline_root = result.select_outline_root;
+        self.lists.select_outline_child = result.select_outline_child;
+        self.lists.select_outline_prims = result.select_outline_prims;
         if gpu_mode {
             self.lists.gpu = Some(GpuCullView {
                 first_person: self.agent_idx.and_then(|own| self.first_person.map(|show| (own as u32, show))),
@@ -6689,8 +6835,9 @@ impl Scene {
                 let o = world.objects.get(idx)?;
                 let (p, r, hud) = Self::object_transform(world, idx, now, 0)?;
                 if o.is_avatar() {
+                    // Preserve the default for a self-target that carries no offset.
                     let off = if obj == source && off.length_squared() < 1e-4 {
-                        Vec3::X
+                        crate::world::lookat::SELF_STARE.as_vec3()
                     } else {
                         off
                     };
@@ -8518,6 +8665,31 @@ mod tests {
             system: None,
             layer: None,
             first_person_hidden: false,
+        }
+    }
+
+    #[test]
+    fn zero_alpha_gltf_mask_keeps_an_independent_outline_while_opaque_keeps_its_solid_outline() {
+        for two_sided in [false, true] {
+            for (pbr_alpha, independent) in [(0, false), (2, true)] {
+                let mut face = FaceDraw {
+                    pbr_alpha: Some(pbr_alpha),
+                    te_alpha: 0.0,
+                    two_sided,
+                    ..test_face(Pass::Opaque, false)
+                };
+                face.pass = classify(&face, AlphaKind::Opaque);
+                let g = ObjGpu {
+                    faces: vec![face],
+                    ..Default::default()
+                };
+                let mut solid = Vec::new();
+                let mut prims = OutlinePrims::default();
+                g.collect_outline(false, true, &mut solid, &mut prims, g.faces.iter().map(|f| f.cmd));
+                assert_eq!(prims.prims.len(), usize::from(independent));
+                assert_eq!(prims.draws.len(), usize::from(independent));
+                assert_eq!(solid.len(), usize::from(!independent));
+            }
         }
     }
 

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lldraghandle.cpp, llui/lldraghandle.h, newview/llinspectavatar.cpp,
+//   newview/llinspectavatar.h, llui/llmenugl.cpp, llui/llmenugl.h,
+//   newview/llnearbyvoicemoderation.cpp, newview/llnearbyvoicemoderation.h,
+//   llui/llresizebar.cpp, llui/llresizebar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The one look shared by every right-click menu of the interface, after
 //! Firestorm's LLContextMenu / LLMenuItemGL (indra/llui/llmenugl.cpp,
 //! originally LGPL 2.1): flat rows, label on the left, a ▸ for sub-menus,
@@ -1188,6 +1202,24 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
         ui.close();
     }
     clicked && enabled
+}
+
+/// Check entry that closes the menu only when it turns on, and leaves it
+/// open, redrawn with the new state, when it turns off ("Lock interface":
+/// unlocking shows the rows the lock hid, human request, 2026-11-29).
+pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
+    let response = row(ui, p, icon, label, true, End::Check(checked), false);
+    if checked {
+        // a menu that closes on any click stays open for this row
+        let key = keep_open_id(ui.layer_id());
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+    }
+    let clicked = response.clicked();
+    if clicked && !checked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked
 }
 
 /// Check entry that leaves the menu open (several options in a row, like

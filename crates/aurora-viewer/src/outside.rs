@@ -23,8 +23,9 @@
 //! has the focus (`App::in_front`).
 //!
 //! A window of the interface goes outside when its title bar's button asks
-//! for it (`widgets::Floater::goes_outside`: every window whose title bar
-//! the window outside draws, but the Dev Toolbox; none goes by itself).
+//! for it, or its title-bar move drag crosses the viewer's edge
+//! (`widgets::Floater::goes_outside`: every eligible window, but the Dev
+//! Toolbox; none goes by itself).
 //! The wish is kept with the interface's layout
 //! ([`wanted`]); the window draws its body in its window outside once
 //! there is one ([`native`]), asks for it otherwise ([`ask`]), and says at
@@ -55,8 +56,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::theme::Palette;
+use crate::window_display::{self, OutsidePlacements, SavedWindowPlacement};
 use aurora_render::{EguiHandOver, OutsideEvent, OutsideFrame, Renderer};
 use egui::epaint::ClippedShape;
 use winit::event::WindowEvent;
@@ -95,6 +98,8 @@ pub(crate) struct Ask {
     /// The window's id in the interface.
     pub window: egui::Id,
     pub title: String,
+    /// Where the title-bar drag crossed the edge of the viewer.
+    pub tearoff: Option<egui::Pos2>,
     /// Where it is in the viewer's window, in points: its window outside
     /// opens there, where the system lets a program place its windows.
     pub rect: egui::Rect,
@@ -224,7 +229,29 @@ pub(crate) fn wanted(ctx: &egui::Context, window: egui::Id) -> bool {
 }
 
 pub(crate) fn want(ctx: &egui::Context, window: egui::Id, outside: bool) {
-    ctx.data_mut(|d| d.insert_persisted(window.with("outside"), outside));
+    ctx.data_mut(|d| {
+        d.insert_persisted(window.with("outside"), outside);
+        if !outside {
+            d.remove_temp::<egui::Pos2>(drag_start_id(window));
+        }
+    });
+}
+
+fn drag_start_id(window: egui::Id) -> egui::Id {
+    window.with("outside drag start")
+}
+
+/// Carry the active in-viewer title-bar drag across the detach transition.
+pub(crate) fn start_drag(ctx: &egui::Context, window: egui::Id, position: egui::Pos2) {
+    ctx.data_mut(|d| d.insert_temp(drag_start_id(window), position));
+}
+
+pub(crate) fn take_start_drag(ctx: &egui::Context, window: egui::Id) -> Option<egui::Pos2> {
+    ctx.data_mut(|d| d.remove_temp::<egui::Pos2>(drag_start_id(window)))
+}
+
+pub(crate) fn clear_start_drag(ctx: &egui::Context, window: egui::Id) {
+    take_start_drag(ctx, window);
 }
 
 /// The window `window` has its window outside: it draws there.
@@ -275,6 +302,44 @@ type Resize = (egui::Id, egui::Vec2, bool);
 /// most: the system's bars take the rest, and no system tells their size
 /// through winit.
 const SCREEN_SHARE: f32 = 0.9;
+
+/// Once the title-bar drag transfers to another window, the viewer may
+/// never receive the physical button release.
+pub(crate) fn tearoff_release(ctx: &egui::Context, window: egui::Id, pos: egui::Pos2) -> Option<egui::Event> {
+    if !ctx.is_being_dragged(window.with("move")) {
+        return None;
+    }
+    ctx.input(|input| {
+        input.pointer.primary_down().then_some(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: input.modifiers,
+        })
+    })
+}
+
+#[cfg(windows)]
+fn continue_tearoff_drag(window: &Window) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+
+    // SAFETY: Read-only Win32 queries with scalar arguments. winit's Left
+    // is the logical primary button; GetAsyncKeyState reads physical buttons.
+    let held = unsafe {
+        let button = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            VK_LBUTTON
+        } else {
+            VK_RBUTTON
+        };
+        GetAsyncKeyState(i32::from(button)) < 0
+    };
+    // The original window still owns the capture until winit starts this
+    // move. Waiting for a cursor event on the new window can miss the drag.
+    if held && let Err(error) = window.drag_window() {
+        log::debug!("window outside: continuing the tear-off drag failed: {error}");
+    }
+}
 
 /// `size` brought down to the screen the window is on, `room` in the
 /// interface's points: its content scrolls in what is left.
@@ -580,6 +645,9 @@ pub(crate) struct Outside {
     /// Windows of the interface closed by their cross while left as they
     /// are: gone at once, their close waits for their own code.
     closed: Vec<egui::Id>,
+    /// Last sampled display topology, used only while an interface window is outside.
+    displays: Option<Vec<crate::window_display::Display>>,
+    display_check: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -638,15 +706,80 @@ struct Native {
     /// What the pass of a dialog over it ([`modal_window`]) left this
     /// frame, drawn over the window's own.
     overlay: Option<Pass>,
-    /// A dialog was over it at the last frame: the window's events are its
-    /// (`held` for its pass), and the window under it gets none.
-    overlaid: bool,
-    held: Option<egui::RawInput>,
+    /// Where its events go: its own pass, or a dialog's over it.
+    route: Route,
     /// A field or a menu of the dialog over it read the keyboard at the
     /// dialog's last pass: kept apart from `reads_keys`, the dialog's pass
     /// running before or after the window's own in a frame, as the
     /// viewer's pass asks for them.
     dialog_keys: bool,
+}
+
+/// Where the events of a window outside go, apart from the system window
+/// for its tests: the window's own pass, or the pass of a dialog over it
+/// ([`modal_window`]), which runs after the window's in a frame or, asked
+/// earlier in the viewer's pass, before it.
+#[derive(Default)]
+struct Route {
+    /// A dialog was over it at the last frame: the window's events are its
+    /// (`held` for its pass), and the window under it gets none.
+    overlaid: bool,
+    held: Option<egui::RawInput>,
+    /// The keys an inventory list in it takes at its next pass, one at a
+    /// time (`inventory::keys_in_order`).
+    keys_held: Vec<egui::Event>,
+}
+
+/// The inventory's cut (`inventory::keys_in_order`): what was held put
+/// before the events, then cut to one key when the window's list may have
+/// the keyboard (true), the rest held.
+type Cut<'a> = &'a mut dyn FnMut(&mut Vec<egui::Event>, &mut Vec<egui::Event>, bool);
+
+impl Route {
+    /// The window's own pass, on what the system sent it (`fresh`), cut to
+    /// one key while an inventory list in it has the keyboard. Under a
+    /// dialog nothing is cut, and what was held goes to the dialog whole
+    /// ([`under_dialog`]). A dialog's pass over it run earlier in this
+    /// frame (`dialog_ran`: the viewer's second pass, `request_discard`, or
+    /// a dialog asked before the window) leaves what the window held back
+    /// for the dialog's pass at the next frame.
+    fn window(&mut self, fresh: egui::RawInput, dialog_ran: bool, cut: Cut) -> egui::RawInput {
+        let (raw, held) = if dialog_ran {
+            under_dialog(fresh, true)
+        } else {
+            let mut raw = fresh;
+            cut(&mut self.keys_held, &mut raw.events, !self.overlaid);
+            under_dialog(raw, self.overlaid)
+        };
+        self.held = held;
+        raw
+    }
+
+    /// The pass of a dialog over the window: what the window's pass in this
+    /// frame handed on. Nothing handed on: over it since the last frame, it
+    /// runs before the window (asked earlier in the viewer's pass) and
+    /// takes what the window held back whole; opened in this frame, what
+    /// the window held back waits for the next frame, the dialog then the
+    /// top one and its Enter not the one that opened it, and this frame's
+    /// events wait behind it (a dialog asked before the window has them).
+    fn dialog(&mut self, fresh: impl FnOnce() -> egui::RawInput, cut: Cut) -> egui::RawInput {
+        self.held.take().unwrap_or_else(|| {
+            let mut raw = fresh();
+            if self.overlaid {
+                cut(&mut self.keys_held, &mut raw.events, false);
+            } else if !self.keys_held.is_empty() {
+                self.keys_held.append(&mut raw.events);
+            }
+            raw
+        })
+    }
+
+    /// The frame is over: a dialog drew over the window (`dialog_ran`) or
+    /// not. What no pass took is dropped.
+    fn end_frame(&mut self, dialog_ran: bool) {
+        self.overlaid = dialog_ran;
+        self.held = None;
+    }
 }
 
 struct Pass {
@@ -764,22 +897,30 @@ fn pass(shared: &Rc<RefCell<Shared>>, ctx: &egui::Context, viewport: egui::Immed
     let target = over.map_or(ids.this, egui::ViewportId);
     let palette = shared.borrow().palette;
     let mut text_menu = None;
+    let mut cut = |held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>, list: bool| {
+        crate::ui::inventory::keys_in_order(ctx, list.then_some(target), held, events);
+    };
     let input = shared.borrow_mut().windows.get_mut(&target).map(|native| {
         let raw = if over.is_some() {
-            native.held.take().unwrap_or_else(|| native.input.take_egui_input(&native.window))
+            let (input, window) = (&mut native.input, &native.window);
+            let raw = native.route.dialog(|| input.take_egui_input(window), &mut cut);
+            // what waits for the dialog's next pass
+            if !native.route.keys_held.is_empty() {
+                ctx.request_repaint();
+            }
+            raw
         } else {
             if builder.title.is_some() && builder.title != native.title {
                 native.window.set_title(builder.title.as_deref().unwrap_or_default());
                 native.title = builder.title;
             }
-            if native.overlaid {
+            if native.route.overlaid {
                 native.text_menu.dismiss();
             } else {
                 text_menu = palette.map(|p| (std::mem::take(&mut native.text_menu), p));
             }
-            let (raw, held) = under_dialog(native.input.take_egui_input(&native.window), native.overlaid);
-            native.held = held;
-            raw
+            let fresh = native.input.take_egui_input(&native.window);
+            native.route.window(fresh, native.overlay.is_some(), &mut cut)
         };
         let size = native.window.inner_size();
         pass_input(
@@ -869,11 +1010,112 @@ impl Outside {
             keys: 0,
             kept: false,
             closed: Vec::new(),
+            displays: None,
+            display_check: None,
         }
     }
 
     pub fn is_open(&self, id: egui::ViewportId) -> bool {
         self.shared.borrow().windows.contains_key(&id)
+    }
+
+    /// Saves a detached interface window's latest physical position and screen.
+    pub fn remember_window_placement(&self, placements: &mut OutsidePlacements, ctx: &egui::Context, id: WindowId) {
+        let shared = self.shared.borrow();
+        if let Some((viewport, native)) = shared
+            .windows
+            .iter()
+            .find(|(_, native)| native.of_interface && native.window.id() == id)
+            && wanted(ctx, viewport.0)
+            && !crate::ui::layout::reset_pending(ctx, viewport.0)
+        {
+            window_display::remember(placements, viewport.0.value(), &native.window);
+        }
+    }
+
+    /// Reconcile native windows when the connected display topology changes.
+    fn recover_display_changes(&mut self, event_loop: &ActiveEventLoop, own: &Window, placements: &mut OutsidePlacements) {
+        const DISPLAY_CHECK_INTERVAL: Duration = Duration::from_millis(750);
+        let has_interface_window = self.shared.borrow().windows.values().any(|native| native.of_interface);
+        if !has_interface_window {
+            self.displays = None;
+            self.display_check = None;
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .display_check
+            .is_some_and(|last| now.duration_since(last) < DISPLAY_CHECK_INTERVAL)
+        {
+            return;
+        }
+        self.display_check = Some(now);
+
+        let mut displays: Vec<_> = event_loop
+            .available_monitors()
+            .map(|monitor| crate::window_display::Display::from(&monitor))
+            .collect();
+        displays.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then(a.x.cmp(&b.x))
+                .then(a.y.cmp(&b.y))
+                .then(a.width.cmp(&b.width))
+                .then(a.height.cmp(&b.height))
+                .then(a.scale_milli.cmp(&b.scale_milli))
+        });
+        let previous = self.displays.replace(displays);
+        let Some(displays) = self.displays.as_deref() else {
+            return;
+        };
+        if displays.is_empty() || previous.as_deref().is_none_or(|previous| previous == displays) {
+            return;
+        }
+        let home_monitor = own.current_monitor().or_else(|| event_loop.primary_monitor());
+        let home = window_display::monitor_index(home_monitor.as_ref(), displays).unwrap_or(0);
+        let windows: Vec<_> = self
+            .shared
+            .borrow()
+            .windows
+            .iter()
+            .filter(|(_, native)| native.of_interface)
+            .map(|(id, native)| (id.0.value(), Arc::clone(&native.window)))
+            .collect();
+        for (key, window) in windows {
+            let Some(current) = window_display::normal_position(&window) else {
+                continue;
+            };
+            let saved = placements.get(&key);
+            let size = window.inner_size();
+            let scale = window.scale_factor().max(0.01);
+            let logical_size = (
+                (f64::from(size.width) / scale).round() as u32,
+                (f64::from(size.height) / scale).round() as u32,
+            );
+            let placement = window_display::restore_placement(
+                saved.and_then(|saved| saved.display.as_ref()),
+                saved.and_then(|saved| saved.position),
+                Some(current),
+                logical_size,
+                displays,
+                home,
+            );
+            let Some(placement) = placement else {
+                continue;
+            };
+            if (placement.position.x, placement.position.y) != current {
+                window.set_outer_position(placement.position);
+            }
+            if let Some(display) = displays.get(placement.monitor_index) {
+                placements.insert(
+                    key,
+                    SavedWindowPlacement {
+                        position: Some((placement.position.x, placement.position.y)),
+                        display: Some(display.saved()),
+                    },
+                );
+            }
+        }
     }
 
     /// The renderer was replaced (a GPU recovery, the VR runtime closed):
@@ -882,12 +1124,13 @@ impl Outside {
     /// window is replaced too. The windows outside go; those of the
     /// interface ask for new ones at their next pass, opened where these
     /// were (`reconcile`), and a scenario opens its own again.
-    pub fn renderer_replaced(&mut self, ctx: &egui::Context) {
+    pub fn renderer_replaced(&mut self, ctx: &egui::Context, placements: &mut OutsidePlacements) {
         self.closing.clear();
         let windows = std::mem::take(&mut self.shared.borrow_mut().windows);
         for (id, native) in windows {
             set_native(ctx, id.0, false);
             if native.of_interface {
+                window_display::remember(placements, id.0.value(), &native.window);
                 self.replaced.insert(
                     id,
                     (
@@ -905,15 +1148,18 @@ impl Outside {
     /// Before the interface's pass: opens the windows outside that the
     /// interface's windows asked for at the last pass, with the attributes
     /// `attributes` gives each (and what the window it replaces was, after
-    /// `renderer_replaced`), and lets go of those none drew in.
+    /// `renderer_replaced`), and lets go of those none drew in. Returns the
+    /// primary button release for the viewer when a title drag moved outside.
     pub fn reconcile(
         &mut self,
         event_loop: &ActiveEventLoop,
         own: &Window,
         renderer: &mut Renderer,
         ctx: &egui::Context,
-        attributes: impl Fn(&Ask, Option<Was>) -> WindowAttributes,
-    ) {
+        display_recovery: bool,
+        placements: &mut OutsidePlacements,
+        attributes: impl Fn(&Ask, Option<Was>, Option<&SavedWindowPlacement>) -> WindowAttributes,
+    ) -> Option<egui::Event> {
         let (asks, seen, raises, sizes, kept) = ctx.data_mut(|d| {
             (
                 d.remove_temp::<Vec<Ask>>(asks_id()).unwrap_or_default(),
@@ -923,6 +1169,12 @@ impl Outside {
                 d.remove_temp::<bool>(kept_id()).unwrap_or(false),
             )
         });
+        if display_recovery {
+            self.recover_display_changes(event_loop, own, placements);
+        } else {
+            self.displays = None;
+            self.display_check = None;
+        }
         let zoom = ctx.zoom_factor();
         for (window, size, held) in sizes {
             if let Some(native) = self.shared.borrow().windows.get(&viewport(window)) {
@@ -1021,6 +1273,7 @@ impl Outside {
             }
             if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
                 let _ = native.input.take_egui_input(&native.window);
+                native.route.keys_held.clear();
                 native.reads_keys = false;
             }
         }
@@ -1040,19 +1293,32 @@ impl Outside {
                 .collect::<Vec<_>>()
         };
         ctx.data_mut(|d| d.insert_temp(untold_id(), untold));
+        let mut release = None;
         for ask in asks {
             let id = viewport(ask.window);
-            if self.is_open(id) {
+            if self.is_open(id) || !wanted(ctx, ask.window) || crate::ui::layout::reset_pending(ctx, ask.window) {
                 continue;
             }
             let was = self.replaced.remove(&id).map(|(was, _)| was);
-            match self.open(event_loop, renderer, ctx, id, attributes(&ask, was), false) {
+            let saved = placements.get(&ask.window.value());
+            match self.open(event_loop, renderer, ctx, id, attributes(&ask, was, saved), false) {
                 Ok(()) => {
-                    if let Some(native) = self.shared.borrow_mut().windows.get_mut(&id) {
+                    let window = self.shared.borrow_mut().windows.get_mut(&id).map(|native| {
                         native.of_interface = true;
                         native.title = Some(ask.title);
-                    }
+                        Arc::clone(&native.window)
+                    });
                     set_native(ctx, ask.window, true);
+                    if let Some(window) = window {
+                        window_display::remember(placements, ask.window.value(), &window);
+                        if let Some(pos) = ask.tearoff
+                            && let Some(event) = tearoff_release(ctx, ask.window, pos)
+                        {
+                            release = Some(event);
+                            #[cfg(windows)]
+                            continue_tearoff_drag(&window);
+                        }
+                    }
                 }
                 // the window stays inside the viewer's
                 Err(e) => {
@@ -1062,6 +1328,7 @@ impl Outside {
             }
         }
         self.replaced.retain(|_, (_, frames_left)| still_waited(frames_left));
+        release
     }
 
     /// A native window for `id`, drawn by `renderer` from the next frame
@@ -1123,8 +1390,7 @@ impl Outside {
                 redraw: true,
                 asked_for: false,
                 overlay: None,
-                overlaid: false,
-                held: None,
+                route: Route::default(),
                 dialog_keys: false,
             },
         );
@@ -1379,9 +1645,8 @@ impl Outside {
         for native in self.shared.borrow_mut().windows.values_mut() {
             // a dialog over it at this frame takes its events at the next
             let overlay = native.overlay.take();
-            native.overlaid = overlay.is_some();
-            native.dialog_keys &= native.overlaid;
-            native.held = None;
+            native.route.end_frame(overlay.is_some());
+            native.dialog_keys &= native.route.overlaid;
             let size = native.window.inner_size();
             let size = (size.width, size.height);
             // (a minimized window has no picture)
@@ -1687,6 +1952,20 @@ mod tests {
     }
 
     #[test]
+    fn tear_off_drag_request_is_one_shot_and_cleared_when_returning_inside() {
+        let ctx = egui::Context::default();
+        let window = egui::Id::unique("tear-off");
+        let position = egui::pos2(-2.0, 200.0);
+        assert_eq!(take_start_drag(&ctx, window), None);
+        start_drag(&ctx, window, position);
+        assert_eq!(take_start_drag(&ctx, window), Some(position));
+        assert_eq!(take_start_drag(&ctx, window), None);
+        start_drag(&ctx, window, position);
+        want(&ctx, window, false);
+        assert_eq!(take_start_drag(&ctx, window), None);
+    }
+
+    #[test]
     fn a_window_outside_is_raised_once_however_often_it_is_asked() {
         let ctx = egui::Context::default();
         let (chat, people) = (egui::Id::unique("conversations"), egui::Id::unique("people"));
@@ -1914,6 +2193,157 @@ mod tests {
         // a new window: nothing shown yet, everything to draw
         assert!(!drawn_again(false, true, true, size, (0, 0), &[], &[]));
         assert!(drawn_again(true, true, true, size, (0, 0), &[], &[]));
+    }
+
+    /// A window outside's passes over some frames, on the events the
+    /// system sent it: which pass got each, and at which frame.
+    #[derive(Default)]
+    struct Frames {
+        route: Route,
+        sent: Vec<egui::Event>,
+        frame: u32,
+        dialog_ran: bool,
+        got: Vec<(u32, &'static str, egui::Key)>,
+    }
+
+    impl Frames {
+        fn send(&mut self, keys: &[egui::Key]) {
+            self.sent.extend(keys.iter().map(|&key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }));
+        }
+
+        /// The inventory's cut on a list with the keyboard, as a model:
+        /// one key a pass.
+        fn cut(held: &mut Vec<egui::Event>, events: &mut Vec<egui::Event>, list: bool) {
+            events.splice(..0, held.drain(..));
+            if list && events.len() > 1 {
+                *held = events.split_off(1);
+            }
+        }
+
+        fn got(&mut self, pass: &'static str, raw: egui::RawInput) {
+            for event in raw.events {
+                match event {
+                    egui::Event::Key { key, .. } => self.got.push((self.frame, pass, key)),
+                    egui::Event::PointerGone => {}
+                    other => panic!("not sent: {other:?}"),
+                }
+            }
+        }
+
+        fn window(&mut self) {
+            let fresh = egui::RawInput {
+                events: std::mem::take(&mut self.sent),
+                ..Default::default()
+            };
+            let raw = self.route.window(fresh, self.dialog_ran, &mut Self::cut);
+            self.got("window", raw);
+        }
+
+        fn dialog(&mut self) {
+            let sent = &mut self.sent;
+            let fresh = || egui::RawInput {
+                events: std::mem::take(sent),
+                ..Default::default()
+            };
+            let raw = self.route.dialog(fresh, &mut Self::cut);
+            self.dialog_ran = true;
+            self.got("dialog", raw);
+        }
+
+        fn end(&mut self) {
+            self.route.end_frame(self.dialog_ran);
+            self.dialog_ran = false;
+            self.frame += 1;
+        }
+    }
+
+    /// Every key the system sent a window outside reaches one pass, once,
+    /// in order, while an inventory list in it takes one key a pass and a
+    /// dialog opens over it: the window's, or the dialog's once it is the
+    /// top one. A key in the frame of the one that opens a confirmation
+    /// answers it at its next frame, where the dialog runs after the window
+    /// or before it, and in a frame the viewer runs twice.
+    #[test]
+    fn keys_reach_the_window_or_its_dialog_once_in_order() {
+        use egui::Key::{A, B, C, D, Delete, Enter};
+        let answered = vec![(0, "window", Delete), (1, "dialog", Enter)];
+        // Delete opens the inventory's confirmation, its pass after the
+        // window's: its opening pass ignores Enter (`modal_keys::begin`)
+        let mut f = Frames::default();
+        f.send(&[Delete, Enter]);
+        f.window();
+        f.dialog();
+        f.end();
+        f.window();
+        f.dialog();
+        f.end();
+        assert_eq!(f.got, answered, "the dialog after the window");
+        // the viewer's second pass in that frame (`request_discard`)
+        let mut f = Frames::default();
+        f.send(&[Delete, Enter]);
+        f.window();
+        f.dialog();
+        f.window();
+        f.dialog();
+        f.end();
+        f.window();
+        f.dialog();
+        f.end();
+        assert_eq!(f.got, answered, "a second pass of the viewer");
+        // a dialog asked before the window (the viewer's own) opens over it
+        // while keys are held back: they wait for it, and the keys of its
+        // opening frame wait behind them
+        let mut f = Frames::default();
+        f.send(&[A, B, C]);
+        f.window();
+        f.end();
+        f.send(&[D]);
+        f.dialog();
+        f.window();
+        f.end();
+        f.dialog();
+        f.window();
+        f.end();
+        assert_eq!(
+            f.got,
+            vec![(0, "window", A), (2, "dialog", B), (2, "dialog", C), (2, "dialog", D)],
+            "the dialog before the window"
+        );
+    }
+
+    /// Older than the inventory's cut, and not its doing: at the frame after
+    /// a dialog closed, the window still gives its events to the dialog,
+    /// which no longer runs, and they are lost.
+    #[test]
+    fn the_frame_after_a_dialog_closes_loses_the_windows_events() {
+        use egui::Key::{A, B, Delete, Enter};
+        let mut f = Frames::default();
+        f.send(&[Delete]);
+        f.window();
+        f.dialog();
+        f.end();
+        f.send(&[Enter]);
+        f.window();
+        f.dialog();
+        f.end();
+        // Enter closed it: no dialog's pass
+        f.send(&[A]);
+        f.window();
+        f.end();
+        f.send(&[B]);
+        f.window();
+        f.end();
+        assert_eq!(
+            f.got,
+            vec![(0, "window", Delete), (1, "dialog", Enter), (3, "window", B)],
+            "A is lost"
+        );
     }
 
     /// Under a dialog, a window outside takes no event: the pointer leaves

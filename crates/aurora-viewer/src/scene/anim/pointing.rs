@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/lleditingmotion.cpp, llcharacter/lleditingmotion.h,
+//   llcharacter/lljointsolverrp3.cpp, llcharacter/lljointsolverrp3.h,
+//   llcharacter/lltargetingmotion.cpp, llcharacter/lltargetingmotion.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLEditingMotion and LLTargetingMotion (indra/llcharacter, originally
 //! LGPL 2.1). Joint states enter the regular priority blender, including
 //! the additive targeting torso; control avatars never run these motions.

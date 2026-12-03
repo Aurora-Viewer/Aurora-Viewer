@@ -1,6 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2011-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::{Panels, bars, chat::ChatUi, icons::Icons};
 use egui::Vec2;
+
+mod item_buttons;
 
 pub(super) fn button(command: &str) -> ToolButton {
     ToolButton {
@@ -1513,12 +1527,23 @@ fn favorites_left_grid_and_normal_customization_menu_stay_separate_on_every_bar(
                 appearance.y < customize.y,
                 "its settings precede customization: {bar:?}, islands={islands}"
             );
-            // the block's settings between (human request, 2026-11-25)
+            // the block's type between (human request, 2026-11-25); its
+            // editor and removal wait for "Customize interface" (human
+            // request, 2026-11-29)
             let floating = bench.text(aurora_i18n::tr!("toolbar-block-kind-floating"));
-            let edit = bench.text(aurora_i18n::tr!("toolbar-block-edit"));
-            assert!(appearance.y < floating.y && floating.y < edit.y && edit.y < customize.y);
-            let remove = bench.text(aurora_i18n::tr!("toolbar-block-remove"));
-            assert!(edit.y < remove.y && remove.y < customize.y, "the block's removal ends its settings");
+            assert!(appearance.y < floating.y && floating.y < customize.y);
+            let shapes = bench.frame(vec![]).shapes;
+            let shown = |wanted: &str| {
+                fn has(shape: &egui::Shape, wanted: &str) -> bool {
+                    match shape {
+                        egui::Shape::Text(t) => t.galley.text() == wanted,
+                        egui::Shape::Vec(v) => v.iter().any(|s| has(s, wanted)),
+                        _ => false,
+                    }
+                }
+                shapes.iter().any(|s| has(&s.shape, wanted))
+            };
+            assert!(!shown(aurora_i18n::tr!("toolbar-block-edit")) && !shown(aurora_i18n::tr!("toolbar-block-remove")));
             bench.pointer(customize, true, false);
             bench.pointer(customize, false, false);
             assert!(bench.state.open);
@@ -2904,7 +2929,7 @@ fn blocks_drawers_and_floating_blocks_switch_into_one_another() {
 }
 
 /// While the interface is edited its lock is set aside: the frame's edits
-/// act as unlocked, "Interface locked" still shows it, and it comes back
+/// act as unlocked, "Lock interface" still shows it, and it comes back
 /// after them; clicked meanwhile, it unlocks (human request, 2026-11-26).
 #[test]
 fn the_lock_is_set_aside_while_the_interface_is_edited() {
@@ -2934,7 +2959,7 @@ fn the_lock_is_set_aside_while_the_interface_is_edited() {
     ToolbarUi::restore_lock(&mut settings, suspended);
     assert!(settings.locked);
     assert_eq!(commands(settings.buttons.as_ref().expect("bottom")), ["inventory", "search"]);
-    // "Interface locked" clicked while editing: unlocked
+    // "Lock interface" clicked while editing: unlocked
     let suspended = state.suspend_lock(&ctx, &mut settings);
     state.pending = Some(Edit::Lock);
     assert!(state.commit(&layout(), &mut settings));
