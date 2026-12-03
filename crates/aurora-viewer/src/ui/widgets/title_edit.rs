@@ -162,8 +162,8 @@ pub fn editable_title(
     response
 }
 
-/// The whole text of the field `id` selected, as Firestorm's
-/// `select_on_focus` line editors.
+/// The whole text of the field `id` selected, for what is typed next to
+/// replace it.
 fn select_all(ui: &egui::Ui, id: egui::Id, text: &str) {
     let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
     state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
