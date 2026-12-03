@@ -447,8 +447,14 @@ impl App {
         }
         self.flush_build();
         self.world.inventory.request(folder);
-        // callbackMoveInventory: the new folder selected in the inventory
-        self.inventory_ui.show_original(&self.world.inventory, folder);
+        // callbackMoveInventory: the new folder selected in the active
+        // inventory panel, its tab and filters kept (#5646);
+        // getActiveInventoryPanel opens the inventory (auto_open) unless
+        // RLVa forbids it
+        self.inventory_ui.show_copied_folder(&self.world.inventory, folder);
+        if !self.world.rlva.has("showinv") {
+            ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+        }
         self.contents_copies
             .copies
             .push(PendingCopy::new(id, folder, &request, Instant::now()));

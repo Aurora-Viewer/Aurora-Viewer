@@ -1374,6 +1374,22 @@ impl InventoryUi {
             self.show_original(inv, id);
             return;
         }
+        self.select_here(inv, id);
+    }
+
+    /// The folder "Copy to inventory" just made for an object's contents,
+    /// selected on the tab in use with its search and filters kept (#5646),
+    /// as LLFloaterOpenObject::callbackMoveInventory
+    /// (indra/newview/llfloateropenobject.cpp) selects it in the active
+    /// inventory panel (setSelection, TAKE_FOCUS_NO). The folder is still
+    /// empty: Recent Items shows it, selected, once its items arrive.
+    pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
+        self.select_here(inv, id);
+    }
+
+    /// `id` selected and revealed on the tab and filters in use, where
+    /// `show_original` moves to the All tab and clears them.
+    fn select_here(&mut self, inv: &Inventory, id: Uuid) {
         self.keyboard_selection = false;
         self.selected = Some(id);
         self.selection.clear();
@@ -1465,11 +1481,7 @@ impl InventoryUi {
             self.show_original(inv, id);
             return;
         }
-        self.keyboard_selection = false;
-        self.selected = Some(id);
-        self.selection.clear();
-        self.selection.insert(id);
-        self.reveal_item(inv, id);
+        self.select_here(inv, id);
     }
 
     /// Demo: press the Detach and Delete confirmation's button
@@ -4053,6 +4065,38 @@ mod tests {
             assert_eq!(st.reveal, Some(item.id));
             // the main tab is cleared to show it; Recent Items keeps its own
             assert_eq!(st.search.is_empty(), kept == 0);
+        }
+    }
+
+    #[test]
+    fn a_copied_folder_is_selected_on_the_tab_in_use() {
+        let mut inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folder = Uuid::from_u128(3);
+        inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: inv.root,
+            ..Default::default()
+        }]);
+        for tab in [RECENT_TAB, 0] {
+            let mut st = InventoryUi::default();
+            st.switch_filter_tab(tab);
+            st.search = "hat".into();
+            st.filters.types = 1 << 6;
+            let filters = st.filters.clone();
+            st.selection.insert(Uuid::from_u128(9));
+            st.show_copied_folder(&inv, folder);
+            // LLFloaterOpenObject::callbackMoveInventory: no tab change, no
+            // search or filter cleared
+            assert_eq!(st.tab, tab);
+            assert_eq!(st.search, "hat");
+            assert_eq!(st.filters, filters);
+            assert_eq!(st.selected, Some(folder));
+            assert_eq!(st.selection, HashSet::from([folder]));
+            assert_eq!(st.reveal, Some(folder));
+            assert!(st.reveal_path.contains(&inv.root));
         }
     }
 
