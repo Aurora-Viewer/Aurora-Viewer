@@ -892,9 +892,9 @@ pub struct InventoryUi {
     /// A selection waiting for its row to be drawn (`show_copied_folder`),
     /// with the selection it replaces: LLFolderView::setSelectionByID keeps
     /// it (mSelectThisID) until the item passes the filter, and a hidden
-    /// row never becomes what Delete acts on. The user's own selection
-    /// since then cancels it.
-    pending_select: Option<(Uuid, Option<Uuid>)>,
+    /// row never becomes what Delete acts on. Any change of the selection
+    /// since then (a click, Ctrl+A, the keys) cancels it.
+    pending_select: Option<(Uuid, Option<Uuid>, HashSet<Uuid>)>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1393,7 +1393,7 @@ impl InventoryUi {
     /// row is drawn (`take_visible`), so Recent Items shows it selected once
     /// its items arrive, and what the filter hides is never selected.
     pub fn show_copied_folder(&mut self, inv: &Inventory, id: Uuid) {
-        self.pending_select = Some((id, self.selected));
+        self.pending_select = Some((id, self.selected, self.selection.clone()));
         self.reveal_item(inv, id);
     }
 
@@ -1455,8 +1455,9 @@ impl InventoryUi {
     /// frame are forgotten, after a waiting selection whose row was among
     /// them is made (`show_copied_folder`).
     fn take_visible(&mut self) {
-        if let Some((id, before)) = self.pending_select {
-            if self.selected != before {
+        if let Some((id, selected, selection)) = &self.pending_select {
+            let id = *id;
+            if self.selected != *selected || self.selection != *selection {
                 self.pending_select = None;
             } else if self.visible.contains(&id) {
                 self.pending_select = None;
@@ -4235,7 +4236,7 @@ mod tests {
         // none shown: the main window, to be opened
         draw(false, false);
         assert!(st.show_copied_folder_in_front(&ctx, &inv, folder));
-        assert!(st.pending_select.is_some_and(|(id, _)| id == folder));
+        assert!(st.pending_select.as_ref().is_some_and(|(id, ..)| *id == folder));
         // the additional window alone, on Recent Items, with the main one closed
         let mut st2 = InventoryUi {
             windows: std::mem::take(&mut st.windows),
@@ -4248,7 +4249,7 @@ mod tests {
         assert!(st2.pending_select.is_none(), "the main window is left alone");
         let shown = &st2.windows[0].state;
         assert_eq!(shown.tab, RECENT_TAB);
-        assert!(shown.pending_select.is_some_and(|(id, _)| id == folder));
+        assert!(shown.pending_select.as_ref().is_some_and(|(id, ..)| *id == folder));
         // both shown: the one in front
         draw(true, true);
         draw(true, true);
@@ -4268,11 +4269,13 @@ mod tests {
 
     /// #5646: the folder is empty when "Copy to inventory" selects it, so
     /// Recent Items does not list it yet; it shows, selected, once its
-    /// items arrive. Under a search that leaves it out, it never replaces
-    /// the selection, which Delete would act on.
+    /// items arrive. Under a search that leaves it out, or once the user
+    /// changed the selection meanwhile (Ctrl+A, a Ctrl- or Shift-click), it
+    /// never replaces the selection, which Delete would act on.
     #[test]
     fn a_copied_folder_is_selected_on_recent_once_its_items_arrive_and_shown() {
-        for search in ["", "hat"] {
+        for case in ["", "hat", "select-all", "ctrl-click", "shift-click"] {
+            let search = if case == "hat" { "hat" } else { "" };
             let ctx = egui::Context::default();
             let mut inv = view_inventory(false);
             let root = inv.root;
@@ -4332,6 +4335,28 @@ mod tests {
             assert_eq!(st.tab, RECENT_TAB);
             assert!(!st.visible.contains(&folder), "an empty folder is not recent");
             assert_eq!(st.selection, HashSet::from([before]), "nothing hidden is selected");
+            // the user's own selection while the folder waits
+            let modifiers = match case {
+                "ctrl-click" => Some(egui::Modifiers::COMMAND),
+                "shift-click" => Some(egui::Modifiers::SHIFT),
+                _ => None,
+            };
+            if case == "select-all" {
+                select_keys::select_all(&mut st);
+            } else if let Some(modifiers) = modifiers {
+                let row = *st.visible.iter().find(|id| **id != before).expect("a row on Recent Items");
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::ModifiersChanged(modifiers)],
+                        ..Default::default()
+                    },
+                    |ui| st.select(ui, row, false),
+                ));
+            }
+            let chosen = st.selection.clone();
+            if case.contains('-') {
+                assert!(chosen.len() > 1, "{case}: the selection grew");
+            }
             // the moved items arrive
             inv.add_items(vec![aurora_net::inventory::InvItem {
                 id: Uuid::from_u128(7_000_002),
@@ -4349,7 +4374,11 @@ mod tests {
             }
             assert_eq!(st.tab, RECENT_TAB);
             assert_eq!(st.search, search);
-            if search.is_empty() {
+            if case.contains('-') {
+                assert!(st.visible.contains(&folder), "{case}: the folder shows on Recent Items");
+                assert_eq!(st.selection, chosen, "{case}: the user's selection stays");
+                assert!(!st.selection.contains(&folder) || chosen.contains(&folder));
+            } else if search.is_empty() {
                 assert!(st.visible.contains(&folder), "the folder shows on Recent Items");
                 assert_eq!(st.selected, Some(folder));
                 assert_eq!(st.selection, HashSet::from([folder]));
