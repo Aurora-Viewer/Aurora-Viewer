@@ -3506,7 +3506,11 @@ impl Session<'_> {
                                 .filter_map(|p| p.trim().strip_prefix("max-age="))
                                 .find_map(|v| v.trim().parse::<u64>().ok())
                         });
-                        match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()) {
+                        match crate::http_body::read(resp, crate::http_body::CAPABILITY_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok())
+                        {
                             Some(v) if v.is_map() => {
                                 let names = v["agents"]
                                     .as_array()
@@ -4348,7 +4352,10 @@ impl Session<'_> {
                 let result = http.get(&url).header("Accept", "application/llsd+xml").send().await;
                 let reply = match result {
                     Ok(resp) if resp.status().is_success() => {
-                        let doc = crate::http_body::read(resp, crate::http_body::SMALL_REPLY).await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok());
+                        let doc = crate::http_body::read(resp, crate::http_body::SMALL_REPLY)
+                            .await
+                            .ok()
+                            .and_then(|b| aurora_llsd::from_xml(&b).ok());
                         match doc {
                             Some(d) if d.has("version") => Ok(d["version"].as_i32()),
                             _ => Err("malformed response".to_string()),

@@ -370,7 +370,11 @@ fn tree_budget(len: usize) -> usize {
 /// nested deeper than [`MAX_DEPTH`] or whose tree would take more than its
 /// budget (per input byte, and a hard cap) is refused.
 pub fn parse(src: &[u8]) -> Result<Element, XmlError> {
-    let mut p = Parser { src, pos: 0, left: tree_budget(src.len()) };
+    let mut p = Parser {
+        src,
+        pos: 0,
+        left: tree_budget(src.len()),
+    };
     // Skip UTF-8 BOM
     if p.starts_with(&[0xEF, 0xBB, 0xBF]) {
         p.pos = 3;
@@ -472,18 +476,23 @@ mod tests {
         // 100 000 empty elements with a newline each
         let mut doc = b"<r>".to_vec();
         for _ in 0..100_000 {
-            doc.extend_from_slice(b"<a/>
-");
+            doc.extend_from_slice(
+                b"<a/>
+",
+            );
         }
         doc.extend_from_slice(b"</r>");
         assert_eq!(parse(&doc).unwrap().elements().count(), 100_000);
 
         // the worst real shape: one `<undef />` and its whitespace per line
         let mut doc = b"<r>
-".to_vec();
+"
+        .to_vec();
         for _ in 0..100_000 {
-            doc.extend_from_slice(b"<undef />
-");
+            doc.extend_from_slice(
+                b"<undef />
+",
+            );
         }
         doc.extend_from_slice(b"</r>");
         assert_eq!(parse(&doc).unwrap().elements().count(), 100_000);
@@ -514,14 +523,22 @@ mod tests {
         assert!(p.element(0).is_ok());
         assert_eq!(p.left, 0);
         for short in 1..=cost {
-            let mut p = Parser { src, pos: 0, left: cost - short };
+            let mut p = Parser {
+                src,
+                pos: 0,
+                left: cost - short,
+            };
             assert_eq!(p.element(0).unwrap_err().msg, "document too large");
         }
     }
 
     #[test]
     fn the_floor_is_spent_node_by_node() {
-        let mut p = Parser { src: b"", pos: 0, left: tree_budget(0) };
+        let mut p = Parser {
+            src: b"",
+            pos: 0,
+            left: tree_budget(0),
+        };
         let one = NODE_COST + 1;
         assert!(p.charge((TREE_BYTES_FLOOR / one) * one).is_ok());
         assert_eq!(p.charge(one).unwrap_err().msg, "document too large");

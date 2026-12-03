@@ -60,7 +60,11 @@ pub async fn read(mut response: reqwest::Response, limit: usize) -> Result<Vec<u
     // a truthful length is worth reserving, a lie is not: no more than 1 MiB up front
     let announced = response.content_length().map_or(0, |len| len as usize);
     let mut bytes = Vec::with_capacity(announced.min(limit).min(1 << 20));
-    while let Some(chunk) = response.chunk().await.map_err(|e| BodyError::Transport(e.without_url().to_string()))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| BodyError::Transport(e.without_url().to_string()))?
+    {
         if chunk.len() > limit - bytes.len() {
             return Err(BodyError::TooLarge);
         }
@@ -100,7 +104,11 @@ mod tests {
     #[tokio::test]
     async fn a_body_within_the_limit_is_read_whole() {
         let body = vec![b'x'; 10_000];
-        let url = server(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()), body.clone()).await;
+        let url = server(
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()),
+            body.clone(),
+        )
+        .await;
         assert_eq!(read(get(&url).await, 10_000).await.expect("body"), body);
     }
 
@@ -126,7 +134,11 @@ mod tests {
     async fn a_lying_length_does_not_reserve_the_limit() {
         // a short body under a length it never reaches is a transport failure,
         // and the 64 MiB limit is not allocated for it
-        let url = server("HTTP/1.1 200 OK\r\nContent-Length: 30000000\r\nConnection: close\r\n\r\n".to_owned(), vec![b'x'; 10]).await;
+        let url = server(
+            "HTTP/1.1 200 OK\r\nContent-Length: 30000000\r\nConnection: close\r\n\r\n".to_owned(),
+            vec![b'x'; 10],
+        )
+        .await;
         assert!(matches!(read(get(&url).await, INVENTORY_REPLY).await, Err(BodyError::Transport(_))));
     }
 }
