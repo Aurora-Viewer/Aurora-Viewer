@@ -263,7 +263,14 @@ fn ocean() -> (Vec<Vertex>, Vec<u16>) {
 }
 
 impl Stage {
-    pub fn append(&mut self, renderer: &mut Renderer, lists: &mut DrawLists, floor: Vec3, yaw: f32) {
+    pub fn append(
+        &mut self,
+        renderer: &mut Renderer,
+        lists: &mut DrawLists,
+        floor: Vec3,
+        yaw: f32,
+        backdrop: crate::avatar_studio::Backdrop,
+    ) {
         if self.parts.is_empty() {
             for (vertices, indices) in [podium(), ocean()] {
                 let Some(mesh) = renderer.upload_mesh(&vertices, &indices) else {
@@ -276,6 +283,16 @@ impl Stage {
         }
         let rotation = Quat::from_rotation_z(yaw);
         for (i, (mesh, record)) in self.parts.iter().enumerate() {
+            let base_color = if i == 0 {
+                match backdrop.pedestal() {
+                    Some(color) => color,
+                    None => continue,
+                }
+            } else if backdrop.water() {
+                [0.22, 0.24, 0.28, 1.0]
+            } else {
+                continue;
+            };
             let (scale, center) = if i == 0 {
                 (Vec3::ONE, floor)
             } else {
@@ -285,7 +302,7 @@ impl Stage {
                 *record,
                 DrawRecord {
                     model: Mat4::from_scale_rotation_translation(scale, rotation, center).to_cols_array_2d(),
-                    base_color: [0.22, 0.24, 0.28, 1.0],
+                    base_color,
                     params: [0.0, 0.65, 0.38, 0.5],
                     flags: [if i == 0 { flags::PBR } else { 0 }, 0, 0, flags::STUDIO_STAGE],
                     ..Default::default()

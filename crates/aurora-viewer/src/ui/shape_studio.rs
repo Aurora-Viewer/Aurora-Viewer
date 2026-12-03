@@ -283,6 +283,17 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             });
     }
 
+    // ------------------------------------------------------------ the camera lock
+    egui::Area::new(Id::unique("shape_studio_lock"))
+        .order(egui::Order::Middle)
+        .pivot(Align2::CENTER_TOP)
+        .fixed_pos(Pos2::new(free.center().x, free.top() + 16.0))
+        .show(ctx, |ui| {
+            widgets::overlay(ui, p, egui::Margin::same(5), |ui| {
+                camera_lock(ui, p, st);
+            });
+        });
+
     // ------------------------------------------------------------ the camera pill
     egui::Area::new(Id::unique("shape_studio_camera"))
         .order(egui::Order::Middle)
@@ -1209,6 +1220,32 @@ fn action_bar(
     (changed, held)
 }
 
+/// The camera lock: on, picking a category or a slider no longer moves the
+/// camera (turning or zooming by hand turns it on). An Aurora addition.
+fn camera_lock(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
+    let locked = st.studio.locked;
+    let (icon, label, tip) = if locked {
+        (
+            "lock-filled",
+            aurora_i18n::tr!("shape-studio-camera-locked"),
+            aurora_i18n::tr!("shape-studio-camera-locked-hint"),
+        )
+    } else {
+        (
+            "lock-open",
+            aurora_i18n::tr!("shape-studio-camera-lock"),
+            aurora_i18n::tr!("shape-studio-camera-lock-hint"),
+        )
+    };
+    let kind = if locked { ActionKind::Primary } else { ActionKind::Flat };
+    if widgets::action_button(ui, p, icon, label, kind, Vec2::new(0.0, 30.0))
+        .on_hover_text(tip)
+        .clicked()
+    {
+        st.studio.set_locked(!locked);
+    }
+}
+
 /// MCD `CameraPill`: Auto (the category's framing), Face, Upper, Full;
 /// Turn (drag in the 3D view, a click turns a quarter); Background.
 fn camera_pill(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
@@ -1244,6 +1281,10 @@ fn camera_pill(ui: &mut egui::Ui, p: &Palette, st: &mut State) {
         let chosen = st.studio.manual == target;
         let lit = chosen || (st.studio.manual.is_none() && target == Some(auto_target));
         if pill_button(ui, p, icon, label, lit, chosen).on_hover_text(tip).clicked() {
+            // Auto follows the categories again
+            if target.is_none() {
+                st.studio.set_locked(false);
+            }
             st.studio.manual = target;
             st.studio.orbit_deg = 0.0;
             st.studio.zoom = 1.0;

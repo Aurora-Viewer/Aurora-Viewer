@@ -822,6 +822,9 @@ pub struct Session {
     pub glow_at: f64,
     /// A framing picked on the camera pill; None: Auto.
     pub manual: Option<CamTarget>,
+    /// The camera stays where it is: picking a category or a slider no
+    /// longer moves it. Turning or zooming it by hand locks it.
+    pub locked: bool,
     /// Drag in the 3D view (degrees around the avatar) and wheel zoom.
     pub orbit_deg: f32,
     pub zoom: f32,
@@ -927,6 +930,7 @@ impl Default for Session {
             glow: Region::Height,
             glow_at: f64::NEG_INFINITY,
             manual: None,
+            locked: false,
             orbit_deg: 0.0,
             zoom: 1.0,
             turning: false,
@@ -980,6 +984,7 @@ impl Session {
         self.hover = None;
         self.drag = None;
         self.manual = None;
+        self.locked = false;
         self.orbit_deg = 0.0;
         self.zoom = 1.0;
         self.turning = false;
@@ -997,9 +1002,11 @@ impl Session {
     pub fn pick(&mut self, index: usize, now: f64) {
         self.category = index.min(self.catalogue.len().saturating_sub(1));
         self.query.clear();
-        self.manual = None;
-        self.orbit_deg = 0.0;
-        self.zoom = 1.0;
+        if !self.locked {
+            self.manual = None;
+            self.orbit_deg = 0.0;
+            self.zoom = 1.0;
+        }
         if let Some(icon) = self.current().map(|c| c.cat.icon()) {
             self.light(icon, now);
         }
@@ -1009,6 +1016,17 @@ impl Session {
     pub fn light(&mut self, region: Region, now: f64) {
         self.glow = region;
         self.glow_at = now;
+    }
+
+    /// Locks the camera on what it shows now, or lets it follow the
+    /// categories again (from the view as it is, until the next pick).
+    pub fn set_locked(&mut self, locked: bool) {
+        if locked && !self.locked {
+            self.manual = Some(self.camera_target());
+        } else if !locked {
+            self.manual = None;
+        }
+        self.locked = locked;
     }
 
     /// The framing: the pill's choice, else the category's (Gentle).
