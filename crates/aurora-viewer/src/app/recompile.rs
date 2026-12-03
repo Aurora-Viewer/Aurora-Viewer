@@ -53,6 +53,11 @@ impl App {
             }
         }
         for (object, name, scripts) in found {
+            log::info!(
+                "recompile: \"{name}\" ({object}) listed with {} script(s), serial {:?}",
+                scripts.len(),
+                self.build.contents.objects.get(&object).map(|i| i.serial)
+            );
             let candidates: Vec<Candidate> = scripts
                 .into_iter()
                 .map(|(item, script)| {
@@ -162,13 +167,21 @@ impl App {
                     return;
                 }
                 match self.script_info(target).filter(|i| i.can_edit) {
-                    Some(info) => self.send(NetCommand::SaveScript {
-                        request,
-                        target,
-                        handle: info.handle,
-                        options,
-                        source,
-                    }),
+                    Some(info) => {
+                        log::info!(
+                            "recompile: saving item {} of object {} for {:?}",
+                            target.item,
+                            target.object,
+                            options.compile
+                        );
+                        self.send(NetCommand::SaveScript {
+                            request,
+                            target,
+                            handle: info.handle,
+                            options,
+                            source,
+                        })
+                    }
                     None => self.recompile_abandon(slot, no_permission()),
                 }
             }
@@ -207,6 +220,15 @@ impl App {
         }
         self.object_menu.held.retain(|r| r.waiting());
         let Some(finished) = finished else { return false };
+        match result {
+            Ok(saved) => log::info!(
+                "recompile: item {} of object {} saved, {}",
+                target.item,
+                target.object,
+                if saved.compiled { "compiled" } else { "failed to compile" }
+            ),
+            Err(reason) => log::warn!("recompile: item {} of object {} not saved: {reason}", target.item, target.object),
+        }
         if let Ok(saved) = result {
             if target.object.is_nil() {
                 self.script_asset_saved(target, saved);

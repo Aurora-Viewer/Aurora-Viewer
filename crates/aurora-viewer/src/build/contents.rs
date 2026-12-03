@@ -157,8 +157,9 @@ impl BuildTool {
         inv.loading = true;
         inv.requested = Some(Instant::now());
         inv.asked_serial = serial;
-        // this request answers any asked for while the last was under way
-        inv.again = false;
+        // `again` stays: answers are not matched to their requests, and a
+        // slow answer to the last one, listing the contents from before a
+        // save, may still come first
         let (handle, local_id) = (o.key.region, o.key.local_id);
         self.send(BuildCmd::RequestTaskInventory {
             handle,
@@ -592,10 +593,11 @@ mod tests {
         assert!(build.contents.objects[&object].settled(), "nothing waits for an answer any more");
     }
 
-    /// A request sent anew (its answer lost, past RETRY) answers what was
-    /// asked behind the lost one: no extra listing after its answer.
+    /// A slow answer (past RETRY, a request sent anew after a save changed
+    /// the serial) may list the contents from before the save: it does not
+    /// settle them, the contents are asked once more.
     #[test]
-    fn a_request_sent_anew_answers_what_waited_behind_the_last() {
+    fn a_slow_answer_from_before_a_save_does_not_settle_the_contents() {
         let (world, mut build, idx) = fixture(true);
         let object = world.objects.get(idx).unwrap().full_id;
         let requests = |b: &BuildTool| {
@@ -605,14 +607,19 @@ mod tests {
                 .count()
         };
         build.request_contents(&world, idx, true);
+        // a save: asked again while the first is under way
         build.request_contents(&world, idx, true);
-        // the first answer is lost: past RETRY, a request goes out again
+        // the first is slow: past RETRY, a request goes out again
         let inv = build.contents.objects.get_mut(&object).expect("listing");
         inv.requested = Some(Instant::now() - RETRY - Duration::from_secs(1));
         build.request_contents(&world, idx, true);
         assert_eq!(requests(&build), 2);
+        // the first answer comes, from before the save: asked once more
         build.on_task_inventory(&world, object, Some(1), Vec::new());
-        assert_eq!(requests(&build), 2, "no listing more");
+        assert!(!build.contents.objects[&object].settled(), "it may predate the save");
+        assert_eq!(requests(&build), 3);
+        // an answer sent after the save settles them
+        build.on_task_inventory(&world, object, Some(2), Vec::new());
         assert!(build.contents.objects[&object].settled());
     }
 
