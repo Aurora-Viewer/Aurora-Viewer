@@ -77,8 +77,10 @@ fn reading(mode: Mode, t: f32) -> Reading {
         altitude: if mode == Mode::Flying { 86.0 + 5.0 * sway } else { 1.0 },
         above_ground: Some(if mode == Mode::Flying { 61.0 + 5.0 * sway } else { 1.0 }),
         terrain: (mode == Mode::Flying && sway < -0.3).then_some(6),
-        depth: Some(4.8 + sway),
-        depth_ahead: Some(1.6 + sway),
+        // a shoal 6 s ahead
+        bottom: (0..=20)
+            .map(|i| 4.8 + sway - 3.4 * (-((i as f32 - 12.0) / 4.0).powi(2)).exp() + 0.2 * (i as f32 * 0.7 + t).sin())
+            .collect(),
         crossing: Some(Crossing {
             distance: 120.0,
             seconds: 120.0 / speed,

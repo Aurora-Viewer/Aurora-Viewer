@@ -379,15 +379,15 @@ pub fn terrain_ahead(at: Vec3, v: Vec3, ground: impl Fn(Vec3) -> Option<f32>) ->
     })
 }
 
-/// The shallowest water on our course, within `LOOK_AHEAD`.
-pub fn shallowest_ahead(at: Vec3, v: Vec3, water: f32, ground: impl Fn(Vec3) -> Option<f32>) -> Option<f32> {
-    if v.truncate().length() < UNDERWAY {
-        return None;
-    }
-    (1..=LOOK_AHEAD)
-        .filter_map(|t| ground(at + v * t as f32))
+/// The water's depth here, then every half second along our course for
+/// `LOOK_AHEAD`, as far as the land is known; here only when we are not
+/// under way. Negative over dry land.
+pub fn bottom_ahead(at: Vec3, v: Vec3, water: f32, ground: impl Fn(Vec3) -> Option<f32>) -> Vec<f32> {
+    let count = if v.truncate().length() < UNDERWAY { 0 } else { 2 * LOOK_AHEAD };
+    (0..=count)
+        .map_while(|i| ground(at + v * (i as f32 * 0.5)))
         .map(|g| water - g)
-        .reduce(f32::min)
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -508,9 +508,8 @@ pub struct Reading {
     pub above_ground: Option<f32>,
     /// Seconds until our path meets the land.
     pub terrain: Option<u32>,
-    /// Of the water here; negative over dry land.
-    pub depth: Option<f32>,
-    pub depth_ahead: Option<f32>,
+    /// The water's depth here and ahead (`bottom_ahead`).
+    pub bottom: Vec<f32>,
     pub crossing: Option<Crossing>,
     pub waypoint: Option<Waypoint>,
     pub contacts: Vec<Contact>,
@@ -520,6 +519,16 @@ impl Reading {
     /// Over the ground (m/s).
     pub fn speed(&self) -> f32 {
         self.velocity.truncate().length()
+    }
+
+    /// Of the water here; negative over dry land.
+    pub fn depth(&self) -> Option<f32> {
+        self.bottom.first().copied()
+    }
+
+    /// The shallowest water on our course.
+    pub fn depth_ahead(&self) -> Option<f32> {
+        self.bottom.iter().skip(1).copied().reduce(f32::min)
     }
 
     pub fn course(&self) -> Option<f32> {
@@ -637,8 +646,15 @@ mod tests {
         assert_eq!(terrain_ahead(at, Vec3::X * -25.0, hill), None);
         // land not received yet says nothing
         assert_eq!(terrain_ahead(at, Vec3::X * 25.0, |_| None), None);
-        assert_eq!(shallowest_ahead(at, Vec3::X * 25.0, 20.0, hill), Some(-40.0));
-        assert_eq!(shallowest_ahead(at, Vec3::ZERO, 20.0, hill), None);
+        let reading = |v: Vec3| Reading {
+            bottom: bottom_ahead(at, v, 20.0, hill),
+            ..Default::default()
+        };
+        let ahead = reading(Vec3::X * 25.0);
+        assert_eq!((ahead.depth(), ahead.depth_ahead()), (Some(10.0), Some(-40.0)));
+        assert_eq!(ahead.bottom.len(), 21);
+        let moored = reading(Vec3::ZERO);
+        assert_eq!((moored.depth(), moored.depth_ahead()), (Some(10.0), None));
     }
 
     #[test]
