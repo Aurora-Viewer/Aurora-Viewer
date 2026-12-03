@@ -1329,6 +1329,8 @@ struct Pipelines {
     rain_wet_update: wgpu::RenderPipeline,
     /// Snow footprints' update (`fs_snow_trail_update`).
     snow_trail_update: wgpu::RenderPipeline,
+    /// What deep snow lies on (`fs_snow_base`).
+    snow_base: wgpu::RenderPipeline,
     /// Rain prototype's wet ground and puddles (`fs_rain_wet`).
     rain_wet: wgpu::RenderPipeline,
     /// The same with the screen-space reflections' G-buffer (`fs_rain_wet_g`).
@@ -2442,6 +2444,9 @@ pub(crate) struct Backend {
     /// when (kept in the atlas, which nothing else draws then; drawn again
     /// when it follows the camera, or after `SHELTER_REFRESH`).
     shelter_drawn: Option<(Mat4, Instant)>,
+    /// Deep snow's base map as it was last drawn: the shelter map it read,
+    /// its corner, and when (drawn again after `SHELTER_REFRESH`).
+    snow_base_drawn: Option<(Option<(Mat4, Instant)>, [f32; 2], Instant)>,
     /// Where the shelter map is centred (`follow_shelter`): the camera when
     /// it last went a metre from it.
     shelter_centre: Option<Vec3>,
@@ -4871,6 +4876,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // what deep snow lies on
+            wgpu::BindGroupLayoutEntry {
+                binding: 37,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             // rain prototype: the wetness memory
             wgpu::BindGroupLayoutEntry {
                 binding: 27,
@@ -5677,6 +5693,7 @@ impl Backend {
             shadow_count: 2,
             shelter_slot: 2,
             shelter_drawn: None,
+            snow_base_drawn: None,
             shelter_centre: None,
             shadow_merge,
             post_buffer,
@@ -6604,6 +6621,18 @@ impl Backend {
             depth_format: None,
             ..base("snow footprints", "vs_snow_print", "fs_snow_print")
         });
+        let snow_base = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::Always,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Rgba32Float),
+            depth_format: None,
+            ..base("snow base", "vs_rain_wet", "fs_snow_base")
+        });
         let rain_far = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -7361,6 +7390,7 @@ impl Backend {
             rain_far: rain_far.resolve(&mut done),
             rain_wet_update: rain_wet_update.resolve(&mut done),
             snow_trail_update: snow_trail_update.resolve(&mut done),
+            snow_base: snow_base.resolve(&mut done),
             glow: glow.resolve(&mut done),
             glow_water: glow_water.resolve(&mut done),
             glow_max: glow_max.resolve(&mut done),
@@ -7824,6 +7854,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 28,
                         resource: wgpu::BindingResource::TextureView(&water_effects.snow_trail_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 37,
+                        resource: wgpu::BindingResource::TextureView(&water_effects.snow_base_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -10259,7 +10293,11 @@ impl Backend {
         }
         u.lightning = f.rain_look.lightning;
         u.aurora = f.rain_look.aurora;
-        u.snow_far = [f.rain_look.snow_distance, f.rain_look.snow_rough as f32, 0.0, 0.0];
+        // the base map's corner, on its own texels (32 at a time)
+        let base_step = crate::water_effects::SNOW_BASE_TEXEL * 32.0;
+        let base_half = crate::water_effects::SNOW_BASE_TEXEL * crate::water_effects::SNOW_BASE_SIZE as f32 * 0.5;
+        let base_origin = f.rain_look.trail_centre.map(|c| ((c - base_half) / base_step).round() * base_step);
+        u.snow_far = [f.rain_look.snow_distance, f.rain_look.snow_rough as f32, base_origin[0], base_origin[1]];
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
@@ -14932,6 +14970,46 @@ impl Backend {
                 size,
             );
         }
+        // what deep snow lies on, from the shelter map
+        // (again only when that was drawn again, or my avatar walked on)
+        let base_now = (self.shelter_drawn, f.rain_look.trail_centre.map(|c| (c / (crate::water_effects::SNOW_BASE_TEXEL * 32.0)).round()));
+        let base_due = self
+            .snow_base_drawn
+            .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
+        if base_due && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
+            self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow base"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_base_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_base);
+                pass.draw(0..3, 0..1);
+            }
+            let size = wgpu::Extent3d {
+                width: crate::water_effects::SNOW_BASE_SIZE,
+                height: crate::water_effects::SNOW_BASE_SIZE,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_base_target.as_image_copy(),
+                self.water_effects.snow_base.as_image_copy(),
+                size,
+            );
+        }
         mark(&mut encoder, MARK_WEATHER_MEMORY_END);
         if water_particles > 0 && above_water_possible {
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "submerged water particles", false, false);
@@ -15358,7 +15436,8 @@ impl Backend {
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "deep snow", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
                 pass.set_pipeline(&self.pipelines.snow_mesh);
-                pass.draw(0..mesh.vertices(), 0..1);
+                // twice: an edge's lower side and its upper one
+                pass.draw(0..mesh.vertices(), 0..2);
             }
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
             bind_mesh(&mut pass, &self.groups.b);

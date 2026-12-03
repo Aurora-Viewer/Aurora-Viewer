@@ -191,6 +191,9 @@ pub(crate) fn wet_textures(device: &wgpu::Device, size: u32) -> WetTextures {
 /// print's walls came out in ragged streaks).
 pub const SNOW_TRAIL_SIZE: u32 = 2048;
 pub const SNOW_TRAIL_EXTENT: f32 = 32.0;
+/// Deep snow's base map: texels a side, and the metres a texel (8 cm).
+pub const SNOW_BASE_SIZE: u32 = 1024;
+pub const SNOW_BASE_TEXEL: f32 = 0.08;
 
 #[derive(Debug, Clone, Default)]
 pub struct WaterGround {
@@ -301,6 +304,12 @@ pub(crate) struct WaterGpu {
     pub snow_trail_target_view: wgpu::TextureView,
     pub snow_trail: wgpu::Texture,
     pub snow_trail_view: wgpu::TextureView,
+    /// What deep snow lies on round my avatar (`fs_snow_base`): drawn into
+    /// `snow_base_target` and copied into `snow_base` (frame binding 37).
+    pub snow_base_target: wgpu::Texture,
+    pub snow_base_target_view: wgpu::TextureView,
+    pub snow_base: wgpu::Texture,
+    pub snow_base_view: wgpu::TextureView,
     ground_snapshot: Option<std::sync::Arc<[[f32; 2]]>>,
     group: wgpu::BindGroup,
     pipeline: wgpu::ComputePipeline,
@@ -471,6 +480,7 @@ impl WaterGpu {
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         );
         let snow_trail_view = snow_trail.create_view(&Default::default());
+        let (snow_base_target, snow_base_target_view, snow_base, snow_base_view) = wet_textures(device, SNOW_BASE_SIZE);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("water simulation"),
             layout: &pipeline.get_bind_group_layout(0),
@@ -593,6 +603,10 @@ impl WaterGpu {
             snow_trail_target_view,
             snow_trail,
             snow_trail_view,
+            snow_base_target,
+            snow_base_target_view,
+            snow_base,
+            snow_base_view,
             ground_snapshot: None,
             group,
             pipeline,
