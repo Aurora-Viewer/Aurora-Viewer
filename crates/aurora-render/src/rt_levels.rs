@@ -195,6 +195,7 @@ impl Making {
 /// scratch memory each of its builds asks for (wgpu-core 30 allocates it
 /// afresh at each `build_acceleration_structures`, from the sizes the level
 /// was made with), in bytes; Vulkan only, for the profile's log.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn level_bytes(
     device: &wgpu::Device,
     flags: wgpu::AccelerationStructureFlags,
@@ -228,6 +229,16 @@ pub(crate) fn level_bytes(
         })
     };
     Some((got.acceleration_structure_size, got.build_scratch_size))
+}
+
+/// [`level_bytes`]: Metal's sizes are not asked (no Vulkan on macOS).
+#[cfg(target_os = "macos")]
+pub(crate) fn level_bytes(
+    _device: &wgpu::Device,
+    _flags: wgpu::AccelerationStructureFlags,
+    _sizes: &[wgpu::BlasTriangleGeometrySizeDescriptor],
+) -> Option<(u64, u64)> {
+    None
 }
 
 #[cfg(test)]
