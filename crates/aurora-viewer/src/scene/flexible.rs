@@ -166,6 +166,7 @@ impl Scene {
         };
         let cull = flexi_cull();
         let held = AtomicUsize::new(0);
+        let weather = self.weather_wind;
         let mut states: Vec<(usize, &mut State)> = self.flexibles.iter_mut().map(|(&idx, state)| (idx, state)).collect();
         let updates = frame_par::filter_map_mut(&mut states, FLEXIBLE_GRAIN, |(idx, state)| {
             let idx = *idx;
@@ -191,20 +192,17 @@ impl Scene {
             state.last = now;
             let region = world.regions.get(&o.key.region);
             let offset = world.region_offset(o.key.region).unwrap_or(Vec3::ZERO);
-            let weather = self.weather_wind;
-            state.sim.update(p, pos, rot, dt, |sample| {
-                if hud {
-                    Vec3::ZERO
-                } else if let Some(w) = weather {
-                    // Aurora Weather's wind, drawn for this viewer only (the
-                    // region's otherwise, as the Legacy Viewer), a little
-                    // uneven from place to place so that flexis side by
-                    // side do not sway in step
-                    weather_gusting(w, sample, clock)
-                } else {
-                    region.map_or(Vec3::ZERO, |r| r.wind.velocity(sample - offset, r.heightmap.size_x as f32))
-                }
-            });
+            // the air's wind: Aurora Weather's while it blows, drawn for this
+            // viewer only, a little uneven from place to place so that flexis
+            // side by side do not sway in step; the region's otherwise, as in
+            // Firestorm
+            let air = |sample: Vec3| match weather {
+                Some(w) => weather_gusting(w, sample, clock),
+                None => region.map_or(Vec3::ZERO, |r| r.wind.velocity(sample - offset, r.heightmap.size_x as f32)),
+            };
+            state
+                .sim
+                .update(p, pos, rot, dt, |sample| if hud { Vec3::ZERO } else { air(sample) });
             if cull && !hud {
                 let water = region.and_then(|r| r.info.as_ref()).map(|i| i.water_height);
                 if !views.show(pos, flexi_bounds(scale), water) {

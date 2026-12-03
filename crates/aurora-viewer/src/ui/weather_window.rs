@@ -1264,20 +1264,65 @@ fn debris_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
 }
 
 /// "Presets": the whole weather at once (what falls and its colour, the
-/// fog, the wind's strength, the debris), full width above the cards.
+/// fog, the wind's strength, the debris), full width above the cards: the
+/// built-in ones, then the user's own (the one drawn now marked, with a
+/// button that deletes it), and the weather now saved under a name.
 fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    use crate::weather::{CurrentPreset, PRESET_NAME_MAX, WeatherPreset};
     card(ui, p, "sparkles-filled", aurora_i18n::tr!("ui-weather-presets"), None, |ui, _| {
+        let current = w.current_preset();
+        let button = |ui: &mut egui::Ui, name: &str, on: bool, tip: &str| {
+            let text = RichText::new(name).size(LABEL_SIZE);
+            ui.add(egui::Button::new(text).selected(on)).on_hover_text(tip).clicked()
+        };
+        let mut pick = None;
+        let mut forget = None;
         ui.horizontal_wrapped(|ui| {
-            for preset in crate::weather::WeatherPreset::ALL {
-                if ui
-                    .button(RichText::new(preset.label()).size(LABEL_SIZE))
-                    .on_hover_text(aurora_i18n::tr!("ui-weather-presets-tip"))
-                    .clicked()
-                {
+            for preset in WeatherPreset::ALL {
+                let on = current == Some(CurrentPreset::BuiltIn(preset));
+                if button(ui, preset.label(), on, aurora_i18n::tr!("ui-weather-presets-tip")) {
                     w.apply_preset(preset);
                 }
             }
+            for (i, saved) in w.saved.iter().enumerate() {
+                let on = current == Some(CurrentPreset::Saved(i));
+                if button(ui, &saved.name, on, aurora_i18n::tr!("ui-weather-preset-saved-tip")) {
+                    pick = Some(i);
+                }
+            }
+            if let Some(CurrentPreset::Saved(i)) = current
+                && widgets::icon_button(ui, p, "trash-filled", aurora_i18n::tr!("ui-weather-preset-forget-tip"), true)
+            {
+                forget = Some(i);
+            }
         });
+        if let Some(i) = pick {
+            w.apply_saved(i);
+        }
+        if let Some(i) = forget {
+            w.saved.remove(i);
+        }
+        // the weather now, saved under a name (kept while it is typed)
+        let id = egui::Id::new("weather_preset_name");
+        let mut name: String = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let tip = aurora_i18n::tr!("ui-weather-preset-save-tip");
+            let label_w = (ui.available_width() * 0.3).min(90.0);
+            label(ui, p, aurora_i18n::tr!("ui-weather-preset-save"), tip, label_w);
+            let field = ui.add(
+                egui::TextEdit::singleline(&mut name)
+                    .hint_text(aurora_i18n::tr!("ui-weather-preset-save-hint"))
+                    .char_limit(PRESET_NAME_MAX)
+                    .desired_width((ui.available_width() - 24.0 - gap).clamp(0.0, 240.0)),
+            );
+            let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let ok = !name.trim().is_empty();
+            if (widgets::icon_button(ui, p, "device-floppy-filled", tip, ok) || entered) && w.save_preset(&name) {
+                name.clear();
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, name));
     });
 }
 
@@ -1777,9 +1822,11 @@ mod tests {
                 cards,
                 [
                     Card::Precipitation,
+                    Card::Tint,
                     Card::Ground,
                     Card::Fog,
                     Card::Wind,
+                    Card::Debris,
                     Card::Thunder,
                     Card::NorthernLights
                 ],

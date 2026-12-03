@@ -7,9 +7,11 @@ use std::time::Instant;
 
 pub mod debris;
 pub mod fog;
+pub mod presets;
 pub mod tint;
 pub use debris::DebrisChoice;
 pub use fog::{FogDrift, FogTier};
+pub use presets::{CurrentPreset, PRESET_NAME_MAX, SavedWeather};
 pub use tint::WeatherPreset;
 
 /// What falls from the sky.
@@ -206,6 +208,9 @@ pub struct WeatherSettings {
     pub debris_pictures_leaves: Vec<std::path::PathBuf>,
     pub debris_pictures_paper: Vec<std::path::PathBuf>,
     pub quality: WeatherQuality,
+    /// The user's own presets (weather/presets.rs).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<SavedWeather>,
     /// The menu was used this session: `AURORA_RAIN` no longer applies.
     #[serde(skip)]
     pub touched: bool,
@@ -276,6 +281,7 @@ impl Default for WeatherSettings {
             debris_pictures_leaves: Vec::new(),
             debris_pictures_paper: Vec::new(),
             quality: WeatherQuality::High,
+            saved: Vec::new(),
             touched: false,
             former_region_weather: None,
         }
@@ -311,6 +317,8 @@ impl WeatherSettings {
     /// until the window is used (they are read before these values).
     pub fn in_effect(&self) -> WeatherSettings {
         let mut w = self.clone();
+        // (only the window shows them)
+        w.saved.clear();
         // a preset first: the variables below override what it sets
         // (`AURORA_FOG=off` keeps a Dust storm's fog away)
         if !w.touched
