@@ -7434,7 +7434,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_FEED=<url>` | Profile "Feed" tab on this page |
 | `AURORA_DEMO_APPEARANCE=<mode>` | Appearance window and outfits |
 | `AURORA_DEMO_WEARABLE_FAVORITES=1\|evening\|recent\|custom\|create\|import\|import-done` | Favorite Wearables window on the Appearance demo's favorites |
-| `AURORA_DEMO_AVATAR_STUDIO=1|white|reveal|cycle|pedestal|t-pose|a-pose|grounding|hover-height|hover-menu|environment|pose-cycle|pose-menu|lighting-menu|animation-editor|animation-editor-hover|animation-jump` | Studio backdrop, transitions, grounded poses, display hover height, lighting, menu previews and the native animation editor |
+| `AURORA_DEMO_AVATAR_STUDIO=1|white|reveal|cycle|pedestal|t-pose|a-pose|grounding|hover-height|hover-menu|environment|pose-cycle|pose-menu|lighting-menu|backdrop-white|backdrop-green|backdrop-beach|backdrop-menu|view-side|view-menu|animation-editor|animation-editor-hover|animation-jump` | Studio backdrop, transitions, grounded poses, display hover height, lighting, backdrops and views, menu previews and the native animation editor |
 | `AURORA_DEMO_OUTFITS=<count>[,closed][,scroll][,locate][,newest][,oldest][,favorites][,images]` | A large wardrobe in the Appearance demo: generated outfits, the window closed, scrolled or located on the current outfit, sorted by date, favorites or images |
 | `AURORA_DEMO_APPEARANCE_SIZE=<width>,<height>` | Size of the Appearance window in the Appearance demo |
 | `AURORA_DEMO_OUTFIT_RESTORE=warm\|cold` | The outfit's attachments restored at login against a region that puts part of it back by itself |
@@ -7442,7 +7442,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_WORN_COMPLETE=1\|<n>` | An avatar missing three listed objects, which come once everything is asked for |
 | `AURORA_DEMO_WORN_TRACE=1` | With `AURORA_WORN_TRACE=1`: an avatar missing four listed objects, each lost in another way |
 | `AURORA_DEMO_SHAPE=<mode>` | Worn shape editor (Legacy style) and permission scenarios |
-| `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|zoom-out\|draft\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
+| `AURORA_DEMO_SHAPE_STUDIO=body\|nose\|torso\|hips\|head\|legs\|compare\|search\|face\|plain\|turn\|locked\|zoom-out\|draft\|drag\|drag-old\|pose-standard\|pose-a\|pose-t\|readonly\|male\|dirty\|save-as` | The Shape Studio (Aurora style of the shape editor) on the demo avatar |
 | `AURORA_DEMO_SHAPE_XML=<file>` | With `AURORA_DEMO_SHAPE`: imports an appearance XML into the shape draft |
 | `AURORA_DEMO_SHAPE_XML_EXPORT=<file>` | With `AURORA_DEMO_SHAPE`: exports the shape draft to an appearance XML |
 | `AURORA_DEMO_WEARABLE=<type>[:mode]` | Skin, hair, eyes and system clothing editors |
@@ -12218,6 +12218,13 @@ of `other` keep bouncing. Save stores the asset and applies it as the
 appearance, as a simulator bake would.
 
 **Avatar Studio.** `AURORA_DEMO_AVATAR_STUDIO=1` opens the studio at frame 640.
+`backdrop-white`, `backdrop-green` and `backdrop-beach` choose that backdrop
+(the Background menu: the aurora by default, plain white or chroma-key green
+for product photos, a sunny sea); `backdrop-menu` and `view-menu` open those
+menus at frame 800; `view-side` turns the camera to the avatar's left side
+(the View menu, which also remembers three cameras for before and after
+pictures). The backdrop and the View slots last until the viewer quits; they
+are not settings.
 Shared seating: on the grid, sit on furniture before entering Studio. Its whole
 linkset and other avatars seated on its root or child prims should appear,
 including their body attachments. Other furniture, standing bystanders and
@@ -12414,7 +12421,9 @@ the glow on the first one, as MCD Next's appearance demo does; `compare`
 makes the nose edits and holds "Hold to compare" (the avatar shows the saved
 shape, the header still counts the changes); `search` searches "lips";
 `face` picks Face on the camera pill; `plain` turns Background off (no dimming,
-no blur); `turn` turns the camera 120° around the avatar. Every mode shows the AO
+no blur); `turn` turns the camera 120° around the avatar; `locked` turns it
+60° on Body, presses the camera lock (top centre) and picks Head: the camera
+must stay on the turned whole body. Every mode shows the AO
 pose (the avatar's own animations; the Studio sends no customise
 animation), the eyes and eyelids left to the head; `pose-standard`, `pose-a` and `pose-t`
 pick MCD Next's calm stand with a breath, the A pose or the T pose on the

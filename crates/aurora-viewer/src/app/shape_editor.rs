@@ -759,6 +759,8 @@ impl App {
             return false;
         }
         s.orbit_deg += dx * 0.35;
+        // turned by hand: the camera stays there
+        s.set_locked(true);
         true
     }
 
@@ -769,6 +771,7 @@ impl App {
             return false;
         }
         s.zoom = (s.zoom * 0.9f32.powf(steps)).clamp(0.45, s.zoom_max);
+        s.set_locked(true);
         true
     }
 
@@ -790,6 +793,7 @@ impl App {
             "legs" => (Cat::Legs, &[(692, 80)], 692),
             _ => (Cat::Body, &[], 0),
         };
+        let head = index(Cat::Head);
         let (cat, values, pin) = edits;
         let i = index(cat);
         self.shape_ui.studio.pick(i, now);
@@ -824,6 +828,13 @@ impl App {
             "pose-t" => s.pose = crate::shape_editor::pose::Pose::T,
             "pose-standard" => s.pose = crate::shape_editor::pose::Pose::Standard,
             "turn" => s.orbit_deg = 120.0,
+            // turned by hand on Body, locked, then Head picked: the camera
+            // stays on the whole body, turned
+            "locked" => {
+                s.orbit_deg = 60.0;
+                s.set_locked(true);
+                s.pick(head, now);
+            }
             // Head, zoomed out by the wheel as far as it goes: the whole body
             "zoom-out" => {
                 s.zoom = f32::MAX;
