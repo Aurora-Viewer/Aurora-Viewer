@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llglsandbox.cpp, newview/llmanip.cpp, newview/llmanip.h,
+//   newview/llglsandbox.cpp, llmath/llmath.h, llmath/llquaternion.cpp,
+//   newview/llmanip.cpp, newview/llmanip.h,
 //   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
 //   newview/llmanipscale.cpp, newview/llmanipscale.h,
 //   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
@@ -16,10 +17,10 @@
 
 //! Camera and geometry helpers of the build tools (LLManip / LLViewerCamera
 //! math: screen-size scaling, mouse rays, line / plane intersections,
-//! grid subdivision levels).
+//! grid subdivision levels) and the Euler angles of the rotation fields.
 
 use egui::Pos2;
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 
 /// What the manipulators need to know about the camera this frame.
 #[derive(Debug, Clone, Copy)]
@@ -307,6 +308,50 @@ pub fn round_to(v: f32, unit: f32) -> f32 {
     if unit <= 0.0 { v } else { (v / unit).round() * unit }
 }
 
+/// Sine of the pitch past which the Euler angles are in gimbal lock, 0.025°
+/// away from ±90° (`GIMBAL_THRESHOLD`, indra/llmath/llmath.h).
+const GIMBAL_THRESHOLD: f32 = 0.000436;
+
+/// The Euler angles (radians: roll about X, pitch about Y, yaw about Z) the
+/// build floater shows for a rotation. Port of LLQuaternion::getEulerAngles
+/// (indra/llmath/llquaternion.cpp, originally LGPL 2.1), the conversion of
+/// LLPanelObject::getState and LLManipRotate::render: the rotation is
+/// X·Y·Z, glam's intrinsic `EulerRot::XYZ`, with the same gimbal-lock
+/// answer (roll 0) so that both viewers show the same numbers (#4890).
+/// The quaternion does not need to be normalised.
+pub fn euler_from_rotation(q: Quat) -> Vec3 {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+    let sx = 2.0 * (x * w - y * z);
+    let sy = 2.0 * (y * w + x * z);
+    let ys = w * w - y * y;
+    let xz = x * x - z * z;
+    let cx = ys - xz;
+    let cy = (sx * sx + cx * cx).sqrt();
+    if cy > GIMBAL_THRESHOLD {
+        Vec3::new(sx.atan2(cx), sy.atan2(cy), (2.0 * (z * w - x * y)).atan2(ys + xz))
+    } else if sy > 0.0 {
+        Vec3::new(0.0, std::f32::consts::FRAC_PI_2, 2.0 * (z + x).atan2(w + y))
+    } else {
+        Vec3::new(0.0, -std::f32::consts::FRAC_PI_2, 2.0 * (z - x).atan2(w - y))
+    }
+}
+
+/// The rotation of Euler angles typed in the build floater (radians, X Y Z).
+/// Port of LLQuaternion::setQuat(roll, pitch, yaw)
+/// (indra/llmath/llquaternion.cpp, originally LGPL 2.1), called by
+/// LLPanelObject::sendRotation; it equals glam's intrinsic `EulerRot::XYZ`.
+pub fn rotation_from_euler(e: Vec3) -> Quat {
+    let (sx, cx) = (e.x * 0.5).sin_cos();
+    let (sy, cy) = (e.y * 0.5).sin_cos();
+    let (sz, cz) = (e.z * 0.5).sin_cos();
+    Quat::from_xyzw(
+        sx * cy * cz + cx * sy * sz,
+        cx * sy * cz - sx * cy * sz,
+        cx * cy * sz + sx * sy * cz,
+        cx * cy * cz - sx * sy * sz,
+    )
+}
+
 /// Distance in pixels from point `m` to segment `a`-`b`, and the parameter.
 pub fn seg_distance(m: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let ab = b - a;
@@ -340,6 +385,65 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// Degrees on 0..360, as the build floater shows them.
+    fn shown(e: Vec3) -> [f32; 3] {
+        e.to_array().map(|a| a.to_degrees().rem_euclid(360.0))
+    }
+
+    #[test]
+    fn rotation_fields_show_firestorms_euler_angles() {
+        // #4890: the object Aurora showed as <278.95, 10, 252.55> with its old
+        // Z·Y·X conversion; Firestorm showed <64.6, 69.1, 214.05>.
+        let old = Quat::from_euler(
+            glam::EulerRot::ZYX,
+            252.55f32.to_radians(),
+            10f32.to_radians(),
+            278.95f32.to_radians(),
+        );
+        let got = shown(euler_from_rotation(old));
+        for (got, want) in got.iter().zip([64.6, 69.1, 214.05]) {
+            assert!((got - want).abs() < 0.1, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn typed_euler_angles_make_the_same_rotation_as_firestorm_and_come_back() {
+        for deg in [
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+            [0.0, 45.0, 0.0],
+            [0.0, 0.0, 60.0],
+            [64.6, 69.1, 214.05],
+            [-120.0, 33.0, 170.0],
+            [10.0, -80.0, 300.0],
+        ] {
+            let e = Vec3::from_array(deg).map(f32::to_radians);
+            let q = rotation_from_euler(e);
+            let glam = Quat::from_euler(glam::EulerRot::XYZ, e.x, e.y, e.z);
+            assert!(q.abs_diff_eq(glam, 1e-6), "{deg:?}");
+            assert!((q.length() - 1.0).abs() < 1e-5);
+            // the angles shown give back the same rotation
+            let back = rotation_from_euler(euler_from_rotation(q));
+            assert!(back.dot(q).abs() > 1.0 - 1e-6, "{deg:?}");
+            let want = deg.map(|a: f32| a.rem_euclid(360.0));
+            for (got, want) in shown(euler_from_rotation(q)).iter().zip(want) {
+                let d = (got - want).rem_euclid(360.0);
+                assert!(d.min(360.0 - d) < 0.01, "{deg:?}: {got} vs {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn gimbal_lock_puts_the_turn_on_z_like_firestorm() {
+        for pitch in [90.0f32, -90.0] {
+            let q = rotation_from_euler(Vec3::new(20f32.to_radians(), pitch.to_radians(), 50f32.to_radians()));
+            let e = euler_from_rotation(q);
+            assert_eq!(e.x, 0.0);
+            assert!((e.y.to_degrees() - pitch).abs() < 1e-4);
+            assert!(rotation_from_euler(e).dot(q).abs() > 1.0 - 1e-5, "{pitch}");
         }
     }
 
