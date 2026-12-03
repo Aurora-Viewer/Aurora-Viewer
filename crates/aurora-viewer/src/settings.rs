@@ -57,6 +57,7 @@ pub mod backup;
 mod chat_log;
 pub mod draw_stepping;
 mod hover_height;
+pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
 
@@ -1483,6 +1484,11 @@ pub struct Settings {
     /// The account whose responses `autoresponse` holds, and its file.
     #[serde(skip)]
     pub(crate) autoresponse_account: Option<autoresponse_account::Binding>,
+    /// The account whose bars and selected interface `toolbar`,
+    /// `classic_bars` and `toolbar_selection` hold, and its file
+    /// (interface_account.rs).
+    #[serde(skip)]
+    pub(crate) interface_account: Option<interface_account::Binding>,
     /// The chat bar as a command line (FSCmdLine*, Preferences › Chat ›
     /// Commands).
     pub chat_commands: crate::cmdline::ChatCommandSettings,
@@ -2189,7 +2195,9 @@ pub struct Settings {
     /// Width of the chat island of the bottom islands (px, 0 = the default
     /// of the screen's width, `ui::bars::dock::default_chat_width`).
     pub chat_island_width: f32,
-    /// Shared toolbar, like the window layout and graphics preferences.
+    /// The bars. While an account is logged in, its own
+    /// (interface_account.rs); the file keeps the ones last used, which an
+    /// account with none of its own starts from.
     /// None delays migration until the first account enters the world.
     #[serde(rename = "toolbar_common", default)]
     pub toolbar: Option<crate::ui::toolbar::ToolbarSettings>,
@@ -2992,6 +3000,7 @@ impl Default for Settings {
             autoresponse: Default::default(),
             autoresponse_imported: false,
             autoresponse_account: None,
+            interface_account: None,
             chat_commands: Default::default(),
             keywords: Default::default(),
             spelling: Default::default(),
@@ -4243,9 +4252,10 @@ impl Settings {
         self
     }
 
-    /// Deliberate difference from Firestorm's per-account toolbars.xml, at the
-    /// human's request: every account uses the same toolbar. Resolve the old
-    /// layout only once, after login, to retain the account being tested.
+    /// Resolves the bars of a profile that has none yet, once, after login:
+    /// the layout the account had in the earlier per-account form, or the
+    /// default one. Each account then keeps its own (interface_account.rs,
+    /// human request, 2026-12-03), starting from the ones in place.
     pub fn migrate_toolbar(&mut self, account: uuid::Uuid) -> bool {
         let mut changed = false;
         if self.toolbar.is_none() {
@@ -4272,7 +4282,9 @@ impl Settings {
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
         let responses = self.autoresponse_binding();
-        let old = std::mem::take(self);
+        let mut old = std::mem::take(self);
+        // the account logged in keeps its file, which takes the default bars
+        let interface = old.interface_account.take();
         *self = Settings {
             username: old.username,
             remember_username: old.remember_username,
@@ -4306,6 +4318,7 @@ impl Settings {
         if let Some((file, _)) = responses {
             self.bind_autoresponse(file, Default::default(), Default::default());
         }
+        self.interface_account = interface;
     }
 
     /// "Show recent emojis" of the chat style in use (Preferences > Chat
@@ -4323,6 +4336,7 @@ impl Settings {
     /// yet is replaced by the newer one.
     pub fn save(&self) {
         self.save_autoresponse_account();
+        self.save_interface_account();
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
