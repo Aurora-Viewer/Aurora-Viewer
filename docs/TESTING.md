@@ -1201,7 +1201,11 @@ when unfocused") is ignored during a screenshot.
   top left of the work area: the picture stays sharp, drawn at the
   window's pixel size up to 2560 x 1440 pixels, whatever the render scale
   and the FSR or DLSS mode (the second renderer's `world resolution` line
-  in the log gives its size, `scale 100%`).
+  in the log gives its size, `scale 100%`). With `AURORA_GPU_OOM=8,30,2`
+  the video memory refuses the picture: the log says `second camera:
+  picture … refused`, then `the picture drawn with at most … pixels`, and
+  the window shows a smaller picture a moment later, the 3D view never
+  black.
 - **`AURORA_DEMO_DIRECTOR=1|play|lock|green|record|record-alpha|orbit|capture|anim|montage|titles|render`**: at frame 620, the Director (toolbar
   `director`) opens on a track of four keyframes around our avatar, 9 s
   long, the third keyframe selected (`director demo: 4 keyframes over 9.0 s`

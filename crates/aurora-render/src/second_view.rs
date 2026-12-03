@@ -50,14 +50,38 @@ pub const MAX_SIDE: u32 = 4096;
 /// per point: both sides shrink together past `MAX_PIXELS` or `MAX_SIDE`,
 /// so the picture keeps the shape of its rectangle.
 pub fn target_size(size: egui::Vec2, scale: f32) -> [u32; 2] {
-    let pixels = size * scale;
+    fit(size * scale, MAX_PIXELS)
+}
+
+/// `pixels` shrunk to at most `max_pixels` pixels and `MAX_SIDE` on a side,
+/// in its own shape.
+fn fit(pixels: egui::Vec2, max_pixels: f32) -> [u32; 2] {
     let max = MAX_SIDE as f32;
-    let area = (MAX_PIXELS / (pixels.x * pixels.y).max(1.0)).sqrt();
+    let area = (max_pixels / (pixels.x * pixels.y).max(1.0)).sqrt();
     let fit = area.min(max / pixels.max_elem().max(1.0)).min(1.0);
     [
         (pixels.x * fit).round().clamp(1.0, max) as u32,
         (pixels.y * fit).round().clamp(1.0, max) as u32,
     ]
+}
+
+/// Fewest pixels the picture's budget goes down to after refusals of the
+/// video memory (`smaller_budget`): about the old 1024-pixel side's
+/// pictures, which fitted where the larger ones are refused.
+pub(crate) const MIN_PIXELS: f32 = 1024.0 * 512.0;
+
+/// The picture's size `size` within the renderer's budget of `max_pixels`
+/// (`Renderer::second_budget`), which the video memory may have lowered.
+pub(crate) fn within(size: [u32; 2], max_pixels: f32) -> [u32; 2] {
+    fit(egui::vec2(size[0] as f32, size[1] as f32), max_pixels)
+}
+
+/// The budget after the video memory refused the second view (its
+/// renderer's targets or its picture): half, down to `MIN_PIXELS`. A full
+/// card otherwise refused the same size again at every try, and a large
+/// window had no picture at all.
+pub(crate) fn smaller_budget(max_pixels: f32) -> f32 {
+    (max_pixels * 0.5).max(MIN_PIXELS)
 }
 
 /// The window's settings as the second view draws with them: at the size
@@ -235,8 +259,17 @@ impl Target {
     /// are (preview.rs): the post pass writes display-encoded values, which
     /// egui puts on the window as they are. An sRGB view would decode them
     /// once more and darken the picture (a 0.35 grey shown as 0.10).
-    pub fn new(device: &wgpu::Device, egui: &mut egui_wgpu::Renderer, format: wgpu::TextureFormat, size: [u32; 2]) -> Target {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    ///
+    /// Refused by a full video memory, none is made: an invalid texture
+    /// given to egui voided every frame's submit after it, and the whole
+    /// window stayed black.
+    pub fn new(
+        device: &wgpu::Device,
+        egui: &mut egui_wgpu::Renderer,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+    ) -> Result<Target, String> {
+        let desc = wgpu::TextureDescriptor {
             label: Some("second camera"),
             size: wgpu::Extent3d {
                 width: size[0],
@@ -249,10 +282,11 @@ impl Target {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
+        };
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * u64::from(format.block_copy_size(None).unwrap_or(4));
+        let (texture, view) = crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false)?;
         let id = egui.register_native_texture(device, &view, wgpu::FilterMode::Linear);
-        Target { texture, id, size }
+        Ok(Target { texture, id, size })
     }
 }
 
@@ -347,6 +381,22 @@ mod tests {
         assert_eq!(w, MAX_SIDE);
         assert!(((w as f32 / h as f32) - 40.0).abs() < 0.5, "{w}×{h}");
         assert_eq!(target_size(egui::Vec2::ZERO, 1.0), [1, 1]);
+    }
+
+    #[test]
+    fn a_full_video_memory_halves_the_budget_down_to_its_floor() {
+        let budget = smaller_budget(MAX_PIXELS);
+        assert_eq!(budget, MAX_PIXELS * 0.5);
+        let [w, h] = within([2560, 1440], budget);
+        assert!(w * h <= budget as u32 + 4000, "{w}×{h}");
+        assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01, "{w}×{h}");
+        // within the budget: as it is
+        assert_eq!(within([800, 600], budget), [800, 600]);
+        let mut budget = MAX_PIXELS;
+        for _ in 0..10 {
+            budget = smaller_budget(budget);
+        }
+        assert_eq!(budget, MIN_PIXELS);
     }
 
     #[test]

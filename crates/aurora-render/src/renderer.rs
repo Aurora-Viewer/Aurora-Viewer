@@ -2327,6 +2327,10 @@ pub(crate) struct Backend {
     second_seed: Option<Box<BackendInit>>,
     /// The second camera's renderer and picture, while its window is open.
     second: Option<Box<SecondView>>,
+    /// Most pixels the second camera's picture is drawn with
+    /// (`second_view::MAX_PIXELS`), halved each time the video memory
+    /// refuses it, for the rest of the session (`second_view::smaller_budget`).
+    second_budget: f32,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -2901,6 +2905,12 @@ impl std::ops::DerefMut for EguiSlot {
 struct SecondView {
     backend: Backend,
     target: Option<crate::second_view::Target>,
+    /// When to try the picture's texture again after a refusal (a new size
+    /// is a try too).
+    target_backoff: crate::gpu_alloc::Backoff,
+    /// The renderer's targets were refused at the last frame: a refusal
+    /// lowers the budget once, not at every frame it lasts.
+    refused: bool,
     /// Frames since the last one that asked for the view.
     idle: u32,
 }
@@ -5774,6 +5784,7 @@ impl Backend {
             closes_ngx: !external,
             second_seed,
             second: None,
+            second_budget: crate::second_view::MAX_PIXELS,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -11382,7 +11393,25 @@ impl Backend {
         if offscreen || self.external || self.lost.get() || self.second_seed.is_none() || job.size.contains(&0) {
             return None;
         }
+        // (within what the video memory let the second view have)
+        let job = crate::second_view::SecondViewJob {
+            size: crate::second_view::within(job.size, self.second_budget),
+            ..job
+        };
         Some(crate::second_view::packet(packet, &job))
+    }
+
+    /// The video memory refused the second view (`what`): its picture is
+    /// drawn smaller from the next frame.
+    fn second_view_refused(&mut self, what: &str) {
+        let budget = crate::second_view::smaller_budget(self.second_budget);
+        if budget < self.second_budget {
+            log::warn!(
+                "second camera: {what} refused by the video memory, the picture drawn with at most {:.0} pixels",
+                budget
+            );
+        }
+        self.second_budget = budget;
     }
 
     /// Draw the second camera's view after the window's frame, into its
@@ -11417,11 +11446,17 @@ impl Backend {
             match Backend::new(init) {
                 Ok(backend) => {
                     log::info!("second camera: renderer made ({} ms)", started.elapsed().as_millis());
+                    let refused = backend.oom.targets || backend.remake;
                     self.second = Some(Box::new(SecondView {
                         backend,
                         target: None,
+                        target_backoff: Default::default(),
+                        refused,
                         idle: 0,
                     }));
+                    if refused {
+                        self.second_view_refused("the renderer's targets");
+                    }
                 }
                 Err(e) => {
                     // (not tried again every frame: the window stays empty)
@@ -11436,19 +11471,36 @@ impl Backend {
         };
         second.idle = 0;
         let size = [packet.surface.width, packet.surface.height];
+        let now = Instant::now();
         if second.target.as_ref().is_none_or(|t| t.size != size) {
+            let new_size = second.target.as_ref().is_some_and(|t| t.size != size);
             // (the interface drawn with the old picture is already submitted)
             if let Some(old) = second.target.take() {
                 self.egui.free_texture(&old.id);
             }
-            second.target = Some(crate::second_view::Target::new(
-                &self.device,
-                &mut self.egui,
-                self.config.format,
-                size,
-            ));
+            if new_size || second.target_backoff.ready(now) {
+                match crate::second_view::Target::new(&self.device, &mut self.egui, self.config.format, size) {
+                    Ok(target) => {
+                        second.target = Some(target);
+                        second.target_backoff.succeeded();
+                    }
+                    Err(e) => {
+                        log::warn!("second camera: picture {}x{} refused: {e}", size[0], size[1]);
+                        second.target_backoff.failed_try(now);
+                        self.second_view_refused("its picture");
+                        return;
+                    }
+                }
+            }
         }
-        packet.output = second.target.as_ref().map(|t| t.texture.clone());
+        let Some(second) = self.second.as_mut() else {
+            return;
+        };
+        // (no picture to draw into: nothing drawn, nothing shown)
+        let Some(output) = second.target.as_ref().map(|t| t.texture.clone()) else {
+            return;
+        };
+        packet.output = Some(output);
         // the window's reflection probes, captured by this renderer: the
         // second one's own stay empty, and without them the ambient light
         // of everything in shade is black
@@ -11456,6 +11508,12 @@ impl Backend {
             second.backend.remake_frame_groups();
         }
         let _ = second.backend.render_view(packet);
+        let refused = second.backend.oom.targets;
+        let newly = refused && !second.refused;
+        second.refused = refused;
+        if newly {
+            self.second_view_refused("the renderer's targets");
+        }
     }
 
     /// The second camera's renderer let go, with its picture.
