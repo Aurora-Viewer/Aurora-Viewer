@@ -6635,7 +6635,6 @@ controls-pan-tip = Нажмите и потяните, чтобы сдвинут
 controls-pan = Сдвиг
 controls-object-view = Вид объекта
 controls-object-view-tip = Щелчок в мире наводит камеру на точку, как при нажатой Alt.
-controls-reset-camera = Сбросить камеру (как в разделе «Настройки → Камера»)
 controls-reset-view = Вернуться к аватару
 controls-shots = Профили камеры
 controls-shots-none = Нет профиля камеры

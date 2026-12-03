@@ -10079,12 +10079,30 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, the view behind the avatar.
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
+        self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+    }
+
+    /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", indra/newview/llfloatercamera.cpp): changeCameraToDefault,
+    /// then switchToPreset("rear_view"), which only the Rear preset's settings
+    /// follow (`CameraSettings::reset_view`; #4725, #5221) and which RLVa's
+    /// preset lock refuses. Preferences › Camera keeps the full reset
+    /// (`reset_camera_all`).
+    fn reset_camera_to_rear_view(&mut self) {
+        if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            let before = self.settings.camera.clone();
+            self.settings.camera.reset_view(&self.settings.camera_views);
+            self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
+            if self.settings.camera != before {
+                self.settings.save();
+            }
+        }
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
     }
 

@@ -6447,7 +6447,6 @@ controls-pan-tip = 上下左右移動相機：按住並拖動。
 controls-pan = 平移
 controls-object-view = 物件視角
 controls-object-view-tip = 在世界中點選即可將相機聚焦到該處，與按住 Alt 相同。
-controls-reset-camera = 重設相機（類似偏好設定 › 相機）
 controls-reset-view = 返回化身
 controls-shots = 相機預設
 controls-shots-none = 無相機預設

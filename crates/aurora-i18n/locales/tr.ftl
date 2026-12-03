@@ -6467,7 +6467,6 @@ controls-pan-tip = Kamerayı yukarı, aşağı, sola ve sağa kaydırın: basıl
 controls-pan = Kaydır
 controls-object-view = Nesne görünümü
 controls-object-view-tip = Dünyada bir tıklama, Alt ile olduğu gibi kamerayı oraya odaklar.
-controls-reset-camera = Kamerayı sıfırla (Tercihler › Kamera gibi)
 controls-reset-view = Avatara dön
 controls-shots = Kamera ön ayarları
 controls-shots-none = Kamera ön ayarı yok

@@ -6458,7 +6458,6 @@ controls-pan-tip = Flytt kameraet opp, ned, til venstre og høyre: trykk og dra.
 controls-pan = Panorer
 controls-object-view = Objektvisning
 controls-object-view-tip = Et klikk i verden fokuserer kameraet der, som med Alt.
-controls-reset-camera = Tilbakestill kameraet (som Innstillinger › Kamera)
 controls-reset-view = Tilbake til avataren
 controls-shots = Kameraforhåndsvalg
 controls-shots-none = Ingen kameraforhåndsvalg

@@ -253,7 +253,8 @@ pub enum ControlAction {
     Preset(CameraPreset),
     /// The orbit joystick's centre (LLJoystickCameraRotate::resetJoystickCamera).
     ResetOrbit,
-    /// Every camera setting back, like Preferences › Camera.
+    /// The view back (LLFloaterCamera's "reset_view"): the camera behind
+    /// the avatar in the Rear view, its other settings kept.
     ResetCamera,
     Zoom(f32),
     RollBy(f32),
@@ -626,7 +627,7 @@ impl ControlsUi {
             if mouselook.clicked() {
                 out.actions.push(ControlAction::Mouselook);
             }
-            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera")) {
+            if square_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view")) {
                 out.actions.push(ControlAction::ResetCamera);
             }
         });
@@ -1469,7 +1470,7 @@ fn classic_camera(ui: &mut egui::Ui, p: &Palette, view: &View, naming: &mut Shot
         if widgets::icon_button(ui, p, "device-floppy-filled", aurora_i18n::tr!("controls-shot-save-tip"), true) {
             naming.start();
         }
-        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera"), true) {
+        if widgets::icon_button(ui, p, "restore", aurora_i18n::tr!("controls-reset-camera-view"), true) {
             out.actions.push(ControlAction::ResetCamera);
         }
     });

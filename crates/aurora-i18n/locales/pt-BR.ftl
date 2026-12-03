@@ -6516,7 +6516,6 @@ controls-pan-tip = Mova a câmera para cima, para baixo, para a esquerda e para 
 controls-pan = Deslocar
 controls-object-view = Visualização de objeto
 controls-object-view-tip = Um clique no mundo foca a câmera ali, como acontece com Alt.
-controls-reset-camera = Redefinir a câmera (como Preferências › Câmera)
 controls-reset-view = Voltar ao avatar
 controls-shots = Predefinições de câmera
 controls-shots-none = Nenhuma predefinição de câmera
