@@ -5372,6 +5372,15 @@ impl Scene {
 
     // ------------------------------------------------------------ terrain & water
 
+    /// Changes when a chunk of terrain comes or goes: what `land_chunks` is
+    /// asked again for. (An order of its own in each map: summed.)
+    pub fn land_mark(&self) -> u64 {
+        self.regions.iter().fold(self.regions.len() as u64, |mark, (handle, region)| {
+            let one = (handle ^ (region.chunks.len() as u64).rotate_left(21)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            mark.wrapping_add((one ^ (one >> 31)).wrapping_mul(0xff51_afd7_ed55_8ccd))
+        })
+    }
+
     /// The chunks of terrain there are, per 256 m square of the grid (the
     /// far terrain leaves their place to them).
     pub fn land_chunks(&self, world: &World) -> HashMap<crate::far_terrain::Cell, [u32; 2]> {

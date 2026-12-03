@@ -44,7 +44,7 @@ const MAP_BLOCK_RES: u32 = 1024;
 const MAX_REQUEST_REGIONS: u32 = 64;
 /// The far terrain's blocks: one at most this often, each once an hour. Far
 /// under what the open map asks (every block in view, each minute).
-const AROUND_EVERY: Duration = Duration::from_millis(500);
+const AROUND_EVERY: Duration = Duration::from_secs(1);
 const AROUND_UPDATE: Duration = Duration::from_secs(3600);
 /// A block is asked again after this long (BLOCK_UPDATE_TIMER).
 const BLOCK_UPDATE: Duration = Duration::from_secs(60);
@@ -2068,5 +2068,81 @@ mod overlay_tests {
         m.apply_blocks(vec![block]);
         m.track_location(1000.0 * 256.0 + 10.0, 1001.0 * 256.0 + 20.0, 30.0, false);
         assert_eq!(m.track.as_ref().map(|t| t.label.as_str()), Some("Track Test (10, 20, 30)"));
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    /// The regions each request sent covers: (x, y, width, height).
+    fn sent(map: &mut WorldMap) -> Vec<(u16, u16, u16, u16)> {
+        std::mem::take(&mut map.out)
+            .into_iter()
+            .filter_map(|c| match c {
+                NetCommand::MapBlockRequest {
+                    min_x,
+                    min_y,
+                    max_x,
+                    max_y,
+                    ..
+                } => Some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// LLWorldMap::updateRegions: 64 regions a request, the block whole.
+    #[test]
+    fn a_block_is_asked_in_requests_the_server_takes_whole() {
+        let mut map = WorldMap::default();
+        map.want_regions(1000, 1000, 1000, 1000);
+        let asked = sent(&mut map);
+        assert_eq!(asked.len(), 4);
+        let mut cells = HashSet::new();
+        for (x, y, w, h) in asked {
+            assert!(u32::from(w) * u32::from(h) <= MAX_REQUEST_REGIONS);
+            for dy in 0..h {
+                for dx in 0..w {
+                    assert!(cells.insert((x + dx, y + dy)), "asked twice");
+                }
+            }
+        }
+        assert_eq!(cells.len(), 256);
+        assert!((992..1008).all(|y| (992..1008).all(|x| cells.contains(&(x, y)))));
+        map.want_regions(1000, 1000, 1000, 1000);
+        assert!(sent(&mut map).is_empty(), "once a minute");
+    }
+
+    #[test]
+    fn the_regions_around_are_asked_slowly_the_nearest_first_and_once() {
+        let mut map = WorldMap::default();
+        let start = Instant::now();
+        map.want_around((1000, 1000), 32.0, start);
+        assert!(sent(&mut map).iter().all(|b| b.0 / 16 == 62 && b.1 / 16 == 62), "our own block");
+        map.want_around((1000, 1000), 32.0, start + Duration::from_millis(900));
+        assert!(sent(&mut map).is_empty(), "too soon");
+        let (mut blocks, mut last) = (1, 0.0f64);
+        for k in 1..200u64 {
+            map.want_around((1000, 1000), 32.0, start + AROUND_EVERY * k as u32);
+            let asked = sent(&mut map);
+            if let Some((x, y, ..)) = asked.first() {
+                blocks += 1;
+                let off = |v: u16| {
+                    let lo = f64::from(v / 16 * 16);
+                    (lo - 1000.0).max(1000.0 - lo - 16.0).max(0.0)
+                };
+                let d = off(*x).hypot(off(*y));
+                assert!(d >= last && d <= 32.0, "{d} after {last}");
+                last = d;
+            }
+        }
+        // 5 x 5 blocks without the corners out of reach
+        assert!((21..=25).contains(&blocks), "{blocks}");
+        // not again within the hour, then again
+        map.want_around((1000, 1000), 1.0, start + Duration::from_secs(1800));
+        assert!(sent(&mut map).is_empty());
+        map.want_around((1000, 1000), 1.0, start + AROUND_UPDATE + Duration::from_secs(60));
+        assert!(!sent(&mut map).is_empty());
     }
 }

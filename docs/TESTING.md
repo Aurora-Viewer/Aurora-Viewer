@@ -5752,7 +5752,7 @@ both open states and the selection count. Capture at frame 620.
   prints `g_far=` (GPU time of its draws), `far_patches=`, `far_tris=` (in
   view) and `far_vram_mb=`, and the log a `far terrain:` line every 10 s.
   Capture from `AURORA_CAPTURE_FRAMES=1000` (the map answers one block
-  every half second; `AURORA_DEMO_UI_FEATURE=off` hides the interface).
+  a second; `AURORA_DEMO_UI_FEATURE=off` hides the interface).
 - **`AURORA_DEMO_CLOUDS=fair|broken|stratocumulus|overcast`**: turns on
   Preferences › Aurora › Clouds › Volumetric for this launch (in memory,
   `AURORA_CLOUDS=legacy` keeps the Legacy Viewer's flat layer under the

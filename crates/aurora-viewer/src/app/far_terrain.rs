@@ -46,7 +46,10 @@ impl App {
             let url = crate::grids::map_server(self.world.opensim_extras(), login.raw["map-server-url"].as_str());
             far.map_server(url, self.net.runtime(), || self.net.caps_http());
         }
-        let land = self.scene.land_chunks(&self.world);
+        let mark = self.scene.land_mark();
+        if far.land_changed(mark) {
+            far.set_land(mark, self.scene.land_chunks(&self.world));
+        }
         far.update(
             &mut self.world,
             &Input {
@@ -54,7 +57,6 @@ impl App {
                 distance,
                 draw_distance: self.scene.draw_distance,
                 radius: self.settings.planet_radius(),
-                land: &land,
                 grid: grid.as_deref(),
             },
         )

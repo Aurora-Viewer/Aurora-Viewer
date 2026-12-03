@@ -90,8 +90,6 @@ pub struct Input<'a> {
     pub draw_distance: f32,
     /// Planet curvature's radius (m).
     pub radius: Option<f32>,
-    /// The chunks of real terrain of each 256 m square (`Scene::land_chunks`).
-    pub land: &'a HashMap<Cell, [u32; 2]>,
     /// The grid's name for the heights kept, None when it is not known.
     pub grid: Option<&'a str>,
 }
@@ -144,7 +142,11 @@ pub struct FarTerrain {
     map_generation: Option<u64>,
     /// The patches with real land.
     real: HashSet<Key>,
-    real_mark: u64,
+    real_mark: Option<u64>,
+    /// The chunks of real terrain.
+    land: HashMap<Cell, [u32; 2]>,
+    /// The sea level the patches were made for (m).
+    water: f32,
     draws: Arc<Vec<FarDraw>>,
     /// What `draws` were chosen for.
     chosen: Option<Chosen>,
@@ -172,7 +174,7 @@ struct Chosen {
     origin: (u32, u32),
     reach: f32,
     start: f32,
-    real: u64,
+    real: Option<u64>,
     map: u64,
 }
 
@@ -199,7 +201,9 @@ impl FarTerrain {
             with_land: HashSet::new(),
             map_generation: None,
             real: HashSet::new(),
-            real_mark: 0,
+            real_mark: None,
+            land: HashMap::new(),
+            water: 0.0,
             draws: Arc::default(),
             chosen: None,
             seen: HashMap::new(),
@@ -251,7 +255,8 @@ impl FarTerrain {
         self.with_land.clear();
         self.map_generation = None;
         self.real.clear();
-        self.real_mark = 0;
+        self.real_mark = None;
+        self.land.clear();
         self.draws = Arc::default();
         self.chosen = None;
         self.seen.clear();
@@ -273,6 +278,11 @@ impl FarTerrain {
             self.keep_land(world, now);
         }
         let water = world.main_water_height();
+        if (water - self.water).abs() > 0.05 {
+            // (a region with a sea level of its own: the flat land follows)
+            self.water = water;
+            self.store.generation += 1;
+        }
         let reach = reach(input.distance, input.eye.z, water, input.radius);
         let (start, band) = seam(input.draw_distance);
         let global = (
@@ -283,7 +293,6 @@ impl FarTerrain {
             .map
             .want_around(((global.0 / 256.0) as u32, (global.1 / 256.0) as u32), reach / 256.0, now);
         self.follow_map(world);
-        self.follow_land(input.land);
         let mut changed = self.take_made();
         changed |= self.take_tiles();
         let wanted = Chosen {
@@ -296,7 +305,7 @@ impl FarTerrain {
         };
         if changed || self.chosen.is_none_or(|c| c.stale(&wanted)) {
             self.chosen = Some(wanted);
-            self.choose(input, &wanted, start - band, water, now);
+            self.choose(&wanted, start - band, water, now);
             self.longest = self.longest.max(now.elapsed());
         }
         self.make(water);
@@ -369,24 +378,23 @@ impl FarTerrain {
         }
     }
 
-    /// The patches with real land: never drawn as one with their neighbours.
-    fn follow_land(&mut self, land: &HashMap<Cell, [u32; 2]>) {
-        // (the order of a map's entries is not the same from frame to frame)
-        let mark = land.iter().fold(land.len() as u64, |m, (cell, mask)| {
-            let one = (u64::from(cell.0) << 32 | u64::from(cell.1)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            let chunks = (u64::from(mask[1]) << 32 | u64::from(mask[0])).wrapping_mul(0xff51_afd7_ed55_8ccd);
-            m.wrapping_add((one ^ chunks).rotate_left(17).wrapping_mul(0xc4ce_b9fe_1a85_ec53))
-        });
-        if mark == self.real_mark {
-            return;
-        }
-        self.real_mark = mark;
+    /// Whether the real terrain is not the one `set_land` was given.
+    pub fn land_changed(&self, mark: u64) -> bool {
+        self.real_mark != Some(mark)
+    }
+
+    /// The chunks of real terrain of each 256 m square (`Scene::land_chunks`),
+    /// known by `mark` (`Scene::land_mark`). Their patches are never drawn as
+    /// one with their neighbours.
+    pub fn set_land(&mut self, mark: u64, land: HashMap<Cell, [u32; 2]>) {
+        self.real_mark = Some(mark);
         self.real.clear();
         for &cell in land.keys() {
             for level in 2..=tree::LEVELS {
                 self.real.insert(Key::around(cell, level));
             }
         }
+        self.land = land;
     }
 
     fn take_made(&mut self) -> bool {
@@ -426,11 +434,11 @@ impl FarTerrain {
     }
 
     /// Choose the patches again.
-    fn choose(&mut self, input: &Input, wanted: &Chosen, covered: f32, water: f32, now: Instant) {
+    fn choose(&mut self, wanted: &Chosen, covered: f32, water: f32, now: Instant) {
         self.last_choice = Some(now);
         let mut draws = Vec::new();
         for root in tree::roots(wanted.origin, wanted.eye, wanted.reach) {
-            self.select(root, input.land, wanted, covered, water, now, &mut draws);
+            self.select(root, wanted, covered, water, now, &mut draws);
         }
         draws.truncate(aurora_render::far_terrain::MAX_PATCHES as usize);
         self.draws = Arc::new(draws);
@@ -448,16 +456,7 @@ impl FarTerrain {
 
     /// Adds what covers `key`; false when something of it is not ready.
     #[allow(clippy::too_many_arguments)]
-    fn select(
-        &mut self,
-        key: Key,
-        land: &HashMap<Cell, [u32; 2]>,
-        wanted: &Chosen,
-        covered: f32,
-        water: f32,
-        now: Instant,
-        out: &mut Vec<FarDraw>,
-    ) -> bool {
+    fn select(&mut self, key: Key, wanted: &Chosen, covered: f32, water: f32, now: Instant, out: &mut Vec<FarDraw>) -> bool {
         if !self.with_land.contains(&key) {
             return true;
         }
@@ -472,14 +471,14 @@ impl FarTerrain {
         let rank = distance - key.size() * 4.0;
         if !split {
             if self.want(key, rank, now) {
-                self.push(key, land, wanted, covered, out);
+                self.push(key, wanted, covered, out);
                 return true;
             }
             // not there yet: its children, if they were drawn until now
             if key.level > 1 {
                 for child in key.children() {
                     if self.nodes.get(&child).is_some_and(|n| n.patch.is_some()) {
-                        self.push(child, land, wanted, covered, out);
+                        self.push(child, wanted, covered, out);
                     }
                 }
             }
@@ -488,7 +487,7 @@ impl FarTerrain {
         let mark = out.len();
         let mut whole = true;
         for child in key.children() {
-            whole &= self.select(child, land, wanted, covered, water, now, out);
+            whole &= self.select(child, wanted, covered, water, now, out);
         }
         if whole || near_real {
             return true;
@@ -496,7 +495,7 @@ impl FarTerrain {
         // until its children are all there it stands for them
         if self.want(key, rank, now) {
             out.truncate(mark);
-            self.push(key, land, wanted, covered, out);
+            self.push(key, wanted, covered, out);
             return true;
         }
         false
@@ -532,11 +531,15 @@ impl FarTerrain {
         node.patch.is_some()
     }
 
-    fn push(&self, key: Key, land: &HashMap<Cell, [u32; 2]>, wanted: &Chosen, covered: f32, out: &mut Vec<FarDraw>) {
+    fn push(&self, key: Key, wanted: &Chosen, covered: f32, out: &mut Vec<FarDraw>) {
         let Some(patch) = self.nodes.get(&key).and_then(|n| n.patch.clone()) else {
             return;
         };
-        let real = if key.level == 1 { land.get(&(key.x, key.y)).copied() } else { None };
+        let real = if key.level == 1 {
+            self.land.get(&(key.x, key.y)).copied()
+        } else {
+            None
+        };
         let origin = key.corner(wanted.origin);
         // all of it under real terrain
         if real == Some([u32::MAX; 2]) {
@@ -629,7 +632,7 @@ impl FarTerrain {
     fn around(&mut self, key: Key) -> Option<(Vec<Known>, u64)> {
         let side = i64::from(key.side());
         let mut out = Vec::with_capacity(((side + 2) * (side + 2)) as usize);
-        let mut mark = 0u64;
+        let mut mark = u64::from(self.water.to_bits());
         let mut whole = true;
         for y in -1..=side {
             for x in -1..=side {
@@ -666,7 +669,9 @@ impl FarTerrain {
 
     /// Where it stands, every 10 s under `AURORA_PROFILE`.
     fn log(&mut self, now: Instant) {
-        if std::env::var_os("AURORA_PROFILE").is_none() || self.logged.is_some_and(|t| now.duration_since(t).as_secs() < 10) {
+        static PROFILED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let profiled = *PROFILED.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some());
+        if !profiled || self.logged.is_some_and(|t| now.duration_since(t).as_secs() < 10) {
             return;
         }
         self.logged = Some(now);
@@ -783,15 +788,7 @@ mod tests {
     /// Frames until nothing changes any more.
     fn settle(far: &mut FarTerrain, land: &HashMap<Cell, [u32; 2]>, eye: Vec3, reach: f32, draw_distance: f32) {
         let (start, band) = seam(draw_distance);
-        let input = Input {
-            eye,
-            distance: reach,
-            draw_distance,
-            radius: None,
-            land,
-            grid: None,
-        };
-        far.follow_land(land);
+        far.set_land(land.len() as u64, land.clone());
         for _ in 0..400 {
             let wanted = Chosen {
                 eye,
@@ -801,7 +798,7 @@ mod tests {
                 real: far.real_mark,
                 map: 0,
             };
-            far.choose(&input, &wanted, start - band, 20.0, Instant::now());
+            far.choose(&wanted, start - band, 20.0, Instant::now());
             far.make(20.0);
             let changed = far.take_made() | far.take_tiles();
             if !changed && far.jobs == 0 && far.nodes.values().all(|n| n.patch.is_some()) {
