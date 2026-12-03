@@ -803,6 +803,11 @@ pub fn text_shadow(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text
 /// the floater_map_north… labels of floater_map.xml), `rot` = angle of east
 /// (radians, counter-clockwise).
 pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
+    draw_directions_avoiding(painter, rect, rot, |_| false);
+}
+
+/// Move labels inwards along their bearing until they clear a map overlay.
+pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot: f32, blocked: impl Fn(Rect) -> bool) {
     use aurora_i18n::tr;
     let font = egui::FontId::proportional(12.0);
     let pad = painter.layout_no_wrap(tr!("map-dir-n").into(), font.clone(), LETTERS).size().x * 0.5;
@@ -830,9 +835,15 @@ pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
         // ray from the center to the shrunk border
         let tx = if co.abs() > 1e-4 { half_w / co.abs() } else { f32::MAX };
         let ty = if s.abs() > 1e-4 { half_h / s.abs() } else { f32::MAX };
-        let t = tx.min(ty);
-        let p = pos2(c.x + co * t, c.y - s * t);
-        painter.galley(p - g.size() * 0.5, g, LETTERS);
+        let mut t = tx.min(ty);
+        while t >= 0.0 {
+            let p = pos2(c.x + co * t, c.y - s * t);
+            if !blocked(Rect::from_center_size(p, g.size())) {
+                painter.galley(p - g.size() * 0.5, g, LETTERS);
+                break;
+            }
+            t -= 6.0;
+        }
     }
 }
 
