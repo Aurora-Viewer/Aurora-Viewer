@@ -4866,8 +4866,8 @@ pub fn split_action_button_fit(ui: &egui::Ui, label: &str) -> f32 {
     face + arrow
 }
 
-/// A button with a menu beside it: its face runs `label`, the chevron past
-/// a thin divider opens the menu (lit while `open`). `id` keeps both parts
+/// A button with a menu beside it: its face runs `label`, the chevron
+/// beside it opens the menu (lit while `open`). `id` keeps both parts
 /// the same while the label changes. The face is greyed when not `enabled`;
 /// the chevron always opens. Returns the face's response and the chevron's.
 pub fn split_action_button(
@@ -4916,11 +4916,8 @@ pub fn split_action_button(
     } else if arrow_hot {
         ui.painter().rect_filled(arrow_rect, right, lit(true));
     }
-    let x = face_rect.max.x;
-    ui.painter().line_segment(
-        [egui::pos2(x, rect.min.y + 6.0), egui::pos2(x, rect.max.y - 6.0)],
-        Stroke::new(1.0, p.ink.gamma_multiply(0.18)),
-    );
+    // no line between the two parts (docs/BRANDING.md): the pill of the
+    // hovered one tells them apart
     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     let left = face_rect.center().x - content / 2.0;
     if let Some(texture) = super::icons::global(icon) {

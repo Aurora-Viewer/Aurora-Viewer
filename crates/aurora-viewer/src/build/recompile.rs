@@ -270,6 +270,9 @@ pub struct Object {
 
 /// The scripts of a recompile and the one being worked on.
 pub struct Recompile {
+    /// This recompile's own id: what its window keeps per object (folded,
+    /// failures seen, a menu open) starts afresh with the next one.
+    pub run: Uuid,
     /// The window's target: Recompile at its foot runs every object for it.
     pub target: CompileTarget,
     pub rows: Vec<Row>,
@@ -277,9 +280,9 @@ pub struct Recompile {
     pub objects: Vec<Object>,
     /// Objects to list again (`Listing::Stale`), taken by the app.
     pub relist: Vec<(Uuid, String)>,
-    /// Saves sent for scripts of objects taken out since: the object and
-    /// the script, to log their answer.
-    let_go: HashMap<Uuid, (String, String)>,
+    /// Saves sent for scripts of objects taken out since: the object, the
+    /// script and when it was let go, to log their answer.
+    let_go: HashMap<Uuid, (String, String, Instant)>,
     next_id: u64,
     settings: ScriptSettings,
     environment: Environment,
@@ -293,6 +296,7 @@ pub struct Recompile {
 impl Recompile {
     pub fn new(target: CompileTarget, settings: ScriptSettings, agent: Uuid, agent_name: String) -> Recompile {
         Recompile {
+            run: Uuid::new_v4(),
             target,
             rows: Vec::new(),
             objects: Vec::new(),
@@ -390,7 +394,7 @@ impl Recompile {
                         "recompile: \"{object}\" taken out while \"{script}\" was compiling: its save was sent, its answer is logged when it comes; {} other script(s) not started",
                         untouched - 1
                     );
-                    self.let_go.insert(request, (object, script));
+                    self.let_go.insert(request, (object, script, Instant::now()));
                 } else {
                     log::info!(
                         "recompile: \"{object}\" taken out while \"{script}\" was at {:?}: nothing was sent for it, it is unchanged; {} other script(s) not started",
@@ -403,6 +407,42 @@ impl Recompile {
         }
         self.drop_rows(id);
         self.objects.retain(|o| o.id != id);
+        // nor listed once more
+        self.relist.retain(|(o, _)| *o != id);
+    }
+
+    /// A save let go whose answer has not come within `STEP_TIMEOUT` (a
+    /// teleport, the region gone) is given up, logged; true while some
+    /// are still awaited.
+    pub fn expire_let_go(&mut self, now: Instant) -> bool {
+        self.let_go.retain(|_, (object, script, since)| {
+            let keep = now.saturating_duration_since(*since) <= STEP_TIMEOUT;
+            if !keep {
+                log::warn!(
+                    "recompile: \"{script}\" of \"{object}\", taken out while compiling: no answer to its save within {} s",
+                    STEP_TIMEOUT.as_secs()
+                );
+            }
+            keep
+        });
+        self.waiting()
+    }
+
+    /// Every script of the object has its result (or the object is gone
+    /// from the tree): its contents can be listed once, for the item ids
+    /// its saves gave.
+    pub fn object_finished(&self, id: Uuid) -> bool {
+        self.object_rows(id).all(|(_, r)| r.outcome.is_some())
+    }
+
+    /// The one row of that object with that script's name, once its rows
+    /// were made again (a run lists the contents afresh, rows and ids new).
+    pub fn find_row(&self, object: Uuid, script: &str) -> Option<u64> {
+        let mut rows = self.object_rows(object).filter(|(_, r)| r.script == script);
+        match (rows.next(), rows.next()) {
+            (Some((_, r)), None) => Some(r.id),
+            _ => None,
+        }
     }
 
     /// The window closes: every object is taken out as by its ✕. Whether a
@@ -761,7 +801,7 @@ impl Recompile {
     /// The save's answer: compiled, or the compiler's errors.
     pub fn saved(&mut self, request: Uuid, result: &Result<ScriptSaved, String>) -> bool {
         // a script of an object taken out while it compiled
-        if let Some((object, script)) = self.let_go.remove(&request) {
+        if let Some((object, script, _)) = self.let_go.remove(&request) {
             match result {
                 Ok(saved) if saved.compiled => {
                     log::info!("recompile: \"{script}\" of \"{object}\", taken out while compiling: compiled")
@@ -1128,6 +1168,80 @@ mod tests {
         assert!(q.saved(request, &saved(false, &["(1, 1) : ERROR : Syntax error"])));
         assert!(!q.owns(request) && !q.saved(request, &saved(true, &[])), "once");
         assert!(q.finished());
+    }
+
+    /// A save let go whose answer never comes (a teleport, the region gone)
+    /// is given up after `STEP_TIMEOUT`, so a closed window's queue goes.
+    #[test]
+    fn a_save_let_go_without_an_answer_is_given_up() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        next(&mut q, now);
+        let [Need::Load { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        q.loaded(request, Ok("x".into()), now);
+        let [Need::Save { request, .. }] = next(&mut q, now)[..] else {
+            panic!()
+        };
+        assert!(q.closing(), "waits for the answer");
+        assert!(q.expire_let_go(Instant::now()), "still within its time");
+        assert!(!q.expire_let_go(Instant::now() + STEP_TIMEOUT + Duration::from_secs(1)));
+        assert!(!q.owns(request), "given up");
+    }
+
+    /// An object taken out while it waits to be listed once more is not
+    /// listed: its relist goes with it.
+    #[test]
+    fn an_object_taken_out_is_not_listed_once_more() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts.clone());
+        next(&mut q, now);
+        q.queue_object(door, "Door".into(), CompileTarget::Lsl2, Redo::All);
+        q.listed(door, scripts);
+        compile_current(&mut q, now);
+        q.poll(now, |_| None);
+        assert_eq!(q.relist, vec![(door, "Door".to_string())]);
+        q.remove_object(door);
+        assert!(q.relist.is_empty());
+    }
+
+    /// A script to open is found again by its name once a run made its
+    /// object's rows anew; an object is finished once each script has its
+    /// result.
+    #[test]
+    fn a_row_is_found_again_by_its_name_and_an_object_finishes() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        let (door, scripts) = object(100, &[1, 2]);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts.clone());
+        next(&mut q, now);
+        let (first, name) = (q.rows[0].id, q.rows[0].script.clone());
+        assert_eq!(q.find_row(door, &name), Some(first));
+        assert!(!q.object_finished(door));
+        compile_current(&mut q, now);
+        assert!(!q.object_finished(door), "one script left");
+        next(&mut q, now);
+        compile_current(&mut q, now);
+        assert!(q.object_finished(door));
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts);
+        q.poll(now, |_| None);
+        let found = q.find_row(door, &name).expect("found again");
+        assert_ne!(found, first, "its new row");
+        // a name twice cannot be told
+        q.rows[1].script = name.clone();
+        assert_eq!(q.find_row(door, &name), None);
+        // gone from the tree: finished, listed once for its new ids
+        q.remove_object(door);
+        assert!(q.object_finished(door));
     }
 
     #[test]

@@ -275,7 +275,10 @@ fn full_target(t: CompileTarget) -> &'static str {
 
 /// Forget the chosen target once the window is closed.
 pub fn forget_target(ctx: &egui::Context, slot: usize) {
-    ctx.data_mut(|d| d.remove::<(CompileTarget, CompileTarget)>(target_id(slot)));
+    ctx.data_mut(|d| {
+        d.remove::<(CompileTarget, CompileTarget)>(target_id(slot));
+        d.remove::<bool>(target_id(slot).with("open"));
+    });
 }
 
 fn target_id(slot: usize) -> egui::Id {
@@ -320,7 +323,7 @@ fn tree(ui: &mut egui::Ui, p: &Palette, r: &Recompile, lua_scripts: bool, events
                 if n > 0 {
                     ui.add_space(OBJECT_GAP);
                 }
-                ui.push_id(o.id, |ui| object(ui, p, r, o, lua_scripts, events));
+                ui.push_id((r.run, o.id), |ui| object(ui, p, r, o, lua_scripts, events));
             }
         });
 }
@@ -853,6 +856,21 @@ mod tests {
             Badge::Icon("circle-check-filled", Tone::Success)
         );
         assert_eq!(object_badge(&Listing::Listed, 3, 3, 2, 0), Badge::Count("2/3".into(), Tone::Muted));
+    }
+
+    /// A closed window forgets its target and whether its menu was open,
+    /// so the next window in its slot starts afresh.
+    #[test]
+    fn a_closed_window_forgets_its_target_menu() {
+        let ctx = egui::Context::default();
+        let id = target_id(0);
+        ctx.data_mut(|d| {
+            d.insert_temp(id, (CompileTarget::Mono, CompileTarget::Lsl2));
+            d.insert_temp(id.with("open"), true);
+        });
+        forget_target(&ctx, 0);
+        assert!(ctx.data(|d| d.get_temp::<(CompileTarget, CompileTarget)>(id)).is_none());
+        assert!(ctx.data(|d| d.get_temp::<bool>(id.with("open"))).is_none());
     }
 
     /// The footer keeps its labels while they fit, gaps counted, and

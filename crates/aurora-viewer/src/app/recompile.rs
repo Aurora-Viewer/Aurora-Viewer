@@ -185,21 +185,59 @@ impl App {
             .is_some_and(|r| r.loaded(request, result.clone(), Instant::now()))
     }
 
-    /// A save's answer, when it was the recompile's: the script's new
-    /// asset kept as after an editor's save.
+    /// A save's answer, when it was the recompile's. Firestorm's queue
+    /// only reports it (LLFloaterCompileQueue::finishLSLUpload): no listing
+    /// of the contents, no GetScriptRunning, where an editor's save asks
+    /// both (`script_asset_saved`). The new asset is kept on the listed
+    /// item, and the object's contents are listed once when its last
+    /// script has its result, for the item ids its saves gave.
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
-        let ours = self
+        let mut finished = None;
+        for r in self
             .object_menu
             .queues
             .iter_mut()
             .filter_map(|w| w.recompile.as_mut())
             .chain(self.object_menu.held.iter_mut())
-            .any(|r| r.saved(request, result));
-        self.object_menu.held.retain(|r| r.waiting());
-        if ours && let Ok(saved) = result {
-            self.script_asset_saved(target, saved);
+        {
+            if r.saved(request, result) {
+                finished = Some(r.object_finished(target.object));
+                break;
+            }
         }
-        ours
+        self.object_menu.held.retain(|r| r.waiting());
+        let Some(finished) = finished else { return false };
+        if let Ok(saved) = result {
+            if target.object.is_nil() {
+                self.script_asset_saved(target, saved);
+            } else if let Some(item) = self
+                .build
+                .contents
+                .objects
+                .get_mut(&target.object)
+                .and_then(|inv| inv.items.iter_mut().find(|it| it.item_id == target.item))
+            {
+                item.asset_id = saved.asset;
+            }
+        }
+        if finished
+            && !target.object.is_nil()
+            && let Some(idx) = self.world.objects.index_of_uuid(&target.object)
+        {
+            self.build.request_contents(&self.world, idx, true);
+            self.flush_build();
+        }
+        true
+    }
+
+    /// The saves let go by closed windows whose answer never came are given
+    /// up after a while, and their recompile with them.
+    pub(super) fn recompile_expire_held(&mut self) {
+        if self.object_menu.held.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        self.object_menu.held.retain_mut(|r| r.expire_let_go(now));
     }
 
     /// A script's experiences, when the recompile asked for them.
@@ -345,7 +383,11 @@ impl App {
     /// by an id the simulator no longer knows (no text, no experience, no
     /// running state).
     fn recompile_open(&mut self, slot: usize, row: u64) {
-        let Some(target) = self.recompile_ref(slot).and_then(|r| r.row(row)).map(|r| r.target) else {
+        let Some((target, script)) = self
+            .recompile_ref(slot)
+            .and_then(|r| r.row(row))
+            .map(|r| (r.target, r.script.clone()))
+        else {
             return;
         };
         if target.object.is_nil() {
@@ -366,6 +408,8 @@ impl App {
         self.object_menu.opening.push(Opening {
             slot,
             row,
+            object: target.object,
+            script,
             asked,
             since: Instant::now(),
         });
@@ -378,7 +422,31 @@ impl App {
             return;
         }
         let now = Instant::now();
-        for o in std::mem::take(&mut self.object_menu.opening) {
+        for mut o in std::mem::take(&mut self.object_menu.opening) {
+            // a run of the object made its rows again, with new ids: the
+            // script is found again by its name
+            if self.recompile_ref(o.slot).and_then(|r| r.row(o.row)).is_none() {
+                match self.recompile_ref(o.slot).and_then(|r| r.find_row(o.object, &o.script)) {
+                    Some(row) => o.row = row,
+                    None if self
+                        .recompile_ref(o.slot)
+                        .is_some_and(|r| r.objects.iter().any(|ob| ob.id == o.object))
+                        && now.duration_since(o.since) < OPEN_WAIT =>
+                    {
+                        // its rows are not made yet: still listing
+                        self.object_menu.opening.push(o);
+                        continue;
+                    }
+                    None => {
+                        log::warn!("recompile: \"{}\" of object {} to open has no row any more", o.script, o.object);
+                        self.world.system_notice(
+                            aurora_i18n::tr!("script-queue-open-gone"),
+                            crate::world::notice_topics::Topic::Items,
+                        );
+                        continue;
+                    }
+                }
+            }
             let Some(row) = self.recompile_ref(o.slot).and_then(|r| r.row(o.row)) else {
                 continue;
             };
@@ -464,6 +532,10 @@ pub(super) struct Opening {
     pub(super) slot: usize,
     /// The row's id ([`crate::build::recompile::Row::id`]).
     row: u64,
+    /// The row's object and script, to find it again once a run of the
+    /// object has made its rows anew.
+    object: Uuid,
+    script: String,
     asked: Option<Instant>,
     since: Instant,
 }

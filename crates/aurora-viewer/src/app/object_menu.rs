@@ -828,6 +828,7 @@ impl App {
             }
         }
         self.recompile_opening();
+        self.recompile_expire_held();
         self.flush_build();
     }
 }
