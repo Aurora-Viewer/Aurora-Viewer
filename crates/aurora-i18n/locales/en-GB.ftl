@@ -854,7 +854,7 @@ vr-vibrancy = VR Colour vibrancy
 
 vr-vibrancy-help = Adjust headset colour intensity. The default is 1.0.
 
-vr-eye-height-help = Raises or lowers your eyes in First person and Avatar mode, in metres, from where the avatar's eyes are. 0 keeps them at the avatar's eyes. The flycam is not affected.
+vr-eye-height-help = Raises or lowers your eyes in First person, in metres, from where the avatar's eyes are. 0 keeps them at the avatar's eyes. Avatar mode and the flycam are not affected.
 
 game-control-crosshair-hint = Draw a crosshair at the centre of the screen while flying the flycam.
 

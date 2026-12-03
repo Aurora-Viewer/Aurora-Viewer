@@ -149,7 +149,7 @@ Preferences › Camera › VR:
   the room stay consistent. Second Life content and avatars are often a little
   larger than real life; 1.05× to 1.2× can feel more natural.
 - **Eye height** (−0.5 to +0.5 m, default 0): raises or lowers the eyes from the
-  avatar's eyes in First person and Avatar mode. The flycam is not affected.
+  avatar's eyes in First person. Avatar mode and the flycam are not affected.
 
 Both take effect at once, without leaving VR.
 

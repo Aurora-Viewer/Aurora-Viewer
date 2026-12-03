@@ -541,7 +541,7 @@ pub struct VrSettings {
     /// bigger (aurora_render::stereo_view::Anchor::set_view_scale).
     #[serde(rename = "vr_world_scale")]
     pub world_scale: f32,
-    /// Metres added to the eyes' height in First person and Avatar mode.
+    /// Metres added to the eyes' height in First person.
     #[serde(rename = "vr_eye_height")]
     pub eye_height: f32,
 }

@@ -68,7 +68,7 @@ pub struct Anchor {
     /// Real metres to world metres for the tracked positions (eye
     /// separation, lean, room-scale steps): 1 / the world scale.
     shrink: f32,
-    /// World metres added to the eyes' height, outside the flycam.
+    /// World metres added to the eyes' height, in First person only.
     lift: f32,
 }
 
@@ -132,7 +132,7 @@ impl Anchor {
     /// bigger: the eyes' separation and every tracked move are shrunk by it,
     /// about the head's reference, so the stereo depth, the lean and the
     /// room-scale steps all agree. `eye_height` raises (or lowers) the eyes in
-    /// First person and Avatar mode. Out-of-range or broken values are
+    /// First person. Out-of-range or broken values are
     /// bounded; 1 and 0 draw the headset 1:1.
     pub fn set_view_scale(&mut self, world_scale: f32, eye_height: f32) {
         let scale = if world_scale.is_finite() {
@@ -156,12 +156,13 @@ impl Anchor {
         }
     }
 
-    /// The eye height offset, in world metres.
+    /// The eye height offset, in world metres: First person only, where the
+    /// eyes are the avatar's; Avatar mode's camera and the flycam are not.
     fn lift(&self) -> Vec3 {
-        if matches!(self.mode, Some(RigMode::Flycam)) {
-            Vec3::ZERO
-        } else {
+        if matches!(self.mode, Some(RigMode::FirstPerson)) {
             Vec3::Z * self.lift
+        } else {
+            Vec3::ZERO
         }
     }
     /// Follow artificial translation/yaw without cancelling physical head motion.
@@ -331,11 +332,19 @@ mod tests {
     }
 
     #[test]
-    fn eye_height_raises_the_eyes_outside_the_flycam() {
+    fn eye_height_raises_the_eyes_in_first_person_only() {
         let view = rig_view(Vec3::new(8.0, 5.0, 3.0), 0.6);
         let head = pose(Vec3::Y * 1.6);
+        let mut avatar = Anchor::new(view, head).expect("anchor");
+        avatar.follow_head(view, head, RigMode::Avatar).expect("avatar");
+        let behind = avatar.eye(head, fov(), 0.1).expect("eye").position;
+        avatar.set_view_scale(1.0, 0.1);
+        assert!(
+            avatar.eye(head, fov(), 0.1).expect("eye").position.abs_diff_eq(behind, 1e-5),
+            "Avatar mode has no eye height"
+        );
         let mut anchor = Anchor::new(view, head).expect("anchor");
-        anchor.follow_head(view, head, RigMode::Avatar).expect("follow");
+        anchor.follow_head(view, head, RigMode::FirstPerson).expect("follow");
         let before = anchor.eye(head, fov(), 0.1).expect("eye").position;
         anchor.set_view_scale(1.0, 0.1);
         let raised = anchor.eye(head, fov(), 0.1).expect("eye").position;
