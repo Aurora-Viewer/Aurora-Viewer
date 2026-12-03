@@ -312,7 +312,14 @@ fn tree(ui: &mut egui::Ui, p: &Palette, r: &Recompile, lua_scripts: bool, events
         .max_height(ui.available_height())
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            for o in &r.objects {
+            // an object's header and its scripts one row apart, the same
+            // pitch for both; a little more between the objects
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().interact_size.y = TREE_ROW;
+            for (n, o) in r.objects.iter().enumerate() {
+                if n > 0 {
+                    ui.add_space(OBJECT_GAP);
+                }
                 ui.push_id(o.id, |ui| object(ui, p, r, o, lua_scripts, events));
             }
         });
@@ -350,13 +357,7 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
             text
         }
     };
-    let color = if failed > 0 || matches!(o.listing, Listing::Missed) {
-        p.danger
-    } else if total > 0 && compiled == total {
-        p.success
-    } else {
-        p.muted
-    };
+    let badge = object_badge(&o.listing, total, done, compiled, failed);
     let id = ui.make_persistent_id("object");
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     // an object opens by itself when one of its scripts fails
@@ -372,7 +373,6 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
         format!("{} · {}", o.name, short_target(o.compile))
     };
     let header = state.show_header(ui, |ui| {
-        ui.label(RichText::new(name).size(12.5).strong().color(p.ink));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let remove = aurora_i18n::tr!("script-queue-object-remove", object = o.name.clone());
             if widgets::icon_button(ui, p, "x", &remove, true) {
@@ -407,14 +407,13 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
                 events.push(QueueEvent::RecompileObject(o.id, Some(t)));
             }
             ui.data_mut(|d| d.insert_temp(open_id, still_open && picked.is_none()));
-            ui.label(RichText::new(status).size(12.0).color(color));
+            draw_badge(ui, p, &badge).on_hover_text(status);
+            name_rest(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(name).size(12.5).strong().color(p.ink)).truncate())
+            });
         });
     });
     header.body(|ui| {
-        // the scripts close together under their object; the objects keep
-        // the window's spacing between them
-        ui.spacing_mut().item_spacing.y = 0.0;
-        ui.spacing_mut().interact_size.y = SCRIPT_ROW;
         for (i, row) in rows {
             ui.push_id(row.id, |ui| script_row(ui, p, r, i, row, events));
         }
@@ -425,11 +424,6 @@ fn object(ui: &mut egui::Ui, p: &Palette, r: &Recompile, o: &Object, lua_scripts
 /// Copy and Open, then its errors and warnings as text to select.
 fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &crate::build::recompile::Row, events: &mut Vec<QueueEvent>) {
     ui.horizontal(|ui| {
-        let color = match &row.outcome {
-            Some(Outcome::Compiled { .. }) => p.success,
-            Some(Outcome::Failed { .. } | Outcome::Error(_)) => p.danger,
-            Some(Outcome::Skipped(_)) | None => p.muted,
-        };
         let status = match (&row.outcome, r.step_of(i)) {
             (None, Step::Waiting) => outcome_label(None, row.compile),
             (None, Step::Checking) => aurora_i18n::tr!("script-queue-compile-checking").into(),
@@ -438,13 +432,6 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
             (None, Step::Compiling) => aurora_i18n::tr!("script-queue-compile-compiling").into(),
             (Some(outcome), _) => outcome_label(Some(outcome), row.compile),
         };
-        if ui
-            .add(egui::Label::new(RichText::new(&row.script).size(12.5).color(p.ink)).sense(egui::Sense::click()))
-            .on_hover_text(aurora_i18n::tr!("script-queue-open"))
-            .clicked()
-        {
-            events.push(QueueEvent::Open(row.id));
-        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button(ui, p, "external-link-filled", aurora_i18n::tr!("script-queue-open"), true) {
                 events.push(QueueEvent::Open(row.id));
@@ -453,7 +440,17 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
             if widgets::icon_button(ui, p, "copy-filled", aurora_i18n::tr!("script-queue-copy"), copy) {
                 ui.ctx().copy_text(row.text());
             }
-            ui.label(RichText::new(status).size(12.0).color(color));
+            draw_badge(ui, p, &script_badge(row.outcome.as_ref(), r.step_of(i))).on_hover_text(status);
+            let name = name_rest(ui, |ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(&row.script).size(12.5).color(p.ink))
+                        .truncate()
+                        .sense(egui::Sense::click()),
+                )
+            });
+            if name.on_hover_text(aurora_i18n::tr!("script-queue-open")).clicked() {
+                events.push(QueueEvent::Open(row.id));
+            }
         });
     });
     // the compiler's errors and the preprocessor's warnings, as text that
@@ -477,9 +474,108 @@ fn script_row(ui: &mut egui::Ui, p: &Palette, r: &Recompile, i: usize, row: &cra
     }
 }
 
-/// The height of a script's row under its object: its 20 px buttons with a
-/// point above and below.
-const SCRIPT_ROW: f32 = 22.0;
+/// How a status shows in the tree: an icon or a count in its tone, or a
+/// spinner while the work is under way; its words are the tooltip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Badge {
+    Icon(&'static str, Tone),
+    /// A count, "2/3", in its tone.
+    Count(String, Tone),
+    /// The failed scripts of an object: ✕ and their number.
+    Failed(usize),
+    Spinner,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Success,
+    Caution,
+    Danger,
+    Muted,
+}
+
+/// A script's badge: a clock while it waits, a spinner while it is
+/// checked, loaded, preprocessed or compiled, then a green check, an amber
+/// warning when it compiled with warnings, a red cross when it failed and a
+/// grey minus when it was skipped.
+fn script_badge(outcome: Option<&Outcome>, step: Step) -> Badge {
+    match (outcome, step) {
+        (None, Step::Waiting) => Badge::Icon("clock-filled", Tone::Muted),
+        (None, _) => Badge::Spinner,
+        (Some(Outcome::Compiled { warnings }), _) if warnings.is_empty() => Badge::Icon("circle-check-filled", Tone::Success),
+        (Some(Outcome::Compiled { .. }), _) => Badge::Icon("alert-triangle-filled", Tone::Caution),
+        (Some(Outcome::Failed { .. } | Outcome::Error(_)), _) => Badge::Icon("circle-x-filled", Tone::Danger),
+        (Some(Outcome::Skipped(_)), _) => Badge::Icon("circle-minus", Tone::Muted),
+    }
+}
+
+/// An object's badge: a spinner while its contents are listed, "2/3" while
+/// its scripts run, then a green check when all compiled, ✕ and the number
+/// of the failed ones, or how many compiled when some were skipped.
+fn object_badge(listing: &Listing, total: usize, done: usize, compiled: usize, failed: usize) -> Badge {
+    match listing {
+        Listing::Asked(_) | Listing::Ready(..) | Listing::Stale(_) => Badge::Spinner,
+        Listing::Missed => Badge::Icon("alert-triangle-filled", Tone::Danger),
+        Listing::Listed if total == 0 => Badge::Icon("circle-minus", Tone::Muted),
+        Listing::Listed if failed > 0 => Badge::Failed(failed),
+        Listing::Listed if compiled == total => Badge::Icon("circle-check-filled", Tone::Success),
+        Listing::Listed if done < total => Badge::Count(format!("{done}/{total}"), Tone::Muted),
+        Listing::Listed => Badge::Count(format!("{compiled}/{total}"), Tone::Muted),
+    }
+}
+
+fn tone(p: &Palette, tone: Tone) -> egui::Color32 {
+    match tone {
+        Tone::Success => p.success,
+        Tone::Caution => p.amber,
+        Tone::Danger => p.danger,
+        Tone::Muted => p.muted,
+    }
+}
+
+/// Draw `badge` in a right-to-left row; its response takes the tooltip.
+fn draw_badge(ui: &mut egui::Ui, p: &Palette, badge: &Badge) -> egui::Response {
+    const SIDE: f32 = 16.0;
+    match badge {
+        Badge::Icon(icon, t) => status_icon(ui, icon, tone(p, *t), SIDE),
+        Badge::Count(text, t) => ui.label(RichText::new(text).size(12.0).color(tone(p, *t))),
+        Badge::Failed(n) => {
+            let color = p.danger;
+            // right to left: the number, then the cross before it
+            let resp = ui.label(RichText::new(n.to_string()).size(12.0).color(color));
+            let icon = status_icon(ui, "circle-x-filled", color, SIDE);
+            resp.union(icon)
+        }
+        Badge::Spinner => {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SIDE), egui::Sense::hover());
+            egui::Spinner::new().size(SIDE - 2.0).color(p.violet_light).paint_at(ui, rect);
+            resp
+        }
+    }
+}
+
+/// The rest of a right-to-left row, from its left edge: a name shortened to
+/// the room left.
+fn name_rest(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> egui::Response) -> egui::Response {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add).inner
+}
+
+/// A status as its icon alone, tinted with its colour.
+fn status_icon(ui: &mut egui::Ui, icon: &str, color: egui::Color32, side: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+    if let Some(texture) = crate::ui::icons::global(icon) {
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        ui.painter().image(texture.id(), rect, uv, color);
+    }
+    resp
+}
+
+/// The height of a row of the tree, an object's header or one of its
+/// scripts: the header's 22 px split button with a point above and below.
+const TREE_ROW: f32 = 24.0;
+
+/// Between one object (its scripts included) and the next.
+const OBJECT_GAP: f32 = 6.0;
 
 #[cfg(test)]
 mod tests {
@@ -615,12 +711,102 @@ mod tests {
                 assert_eq!(drawn("Lamp · Legacy"), 1, "{case}: the lamp's own target");
                 assert_eq!(drawn("Door"), 1, "{case}: the window's target is not repeated");
                 assert_eq!(
-                    drawn(aurora_i18n::tr!("script-queue-object-listing")),
-                    1,
-                    "{case}: the bell is listing"
+                    drawn(aurora_i18n::tr!("script-queue-compiled")),
+                    0,
+                    "{case}: a status is its badge, not words"
                 );
             },
         );
+    }
+
+    /// An object's first script sits as far under its header as the next
+    /// script sits under it (the opened door: its header, script 0, script 1).
+    #[test]
+    fn an_object_and_its_scripts_share_one_pitch() {
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            "script_queue",
+            &[Vec2::new(540.0, 460.0)],
+            &[(1.0, 1.0), (1.0, 1.4)],
+            recompile,
+            |(queue, r), ctx, p| {
+                show(ctx, p, 0, queue, Some(r), true);
+            },
+            |_, _, case, _, texts| {
+                let middle = |text: &str| {
+                    texts
+                        .iter()
+                        .find(|t| t.source == text)
+                        .unwrap_or_else(|| panic!("{case}: {text:?} is drawn"))
+                        .rect
+                        .center()
+                        .y
+                };
+                let (door, first, second) = (middle("Door"), middle("script 0.lsl"), middle("script 1.lsl"));
+                assert!(
+                    ((first - door) - (second - first)).abs() < 0.5,
+                    "{case}: header to first script {}, between scripts {}",
+                    first - door,
+                    second - first
+                );
+            },
+        );
+    }
+
+    /// Every state of a script has its own badge, its words in the tooltip.
+    #[test]
+    fn each_script_state_has_its_badge() {
+        let compiled = Outcome::Compiled { warnings: vec![] };
+        let warned = Outcome::Compiled {
+            warnings: vec!["w".into()],
+        };
+        let failed = Outcome::Failed {
+            errors: vec!["e".into()],
+            warnings: vec![],
+        };
+        let error = Outcome::Error("e".into());
+        let skipped = Outcome::Skipped(crate::build::recompile::Skip::Permissions);
+        assert_eq!(script_badge(None, Step::Waiting), Badge::Icon("clock-filled", Tone::Muted));
+        for step in [Step::Checking, Step::Loading, Step::Preprocessing, Step::Compiling] {
+            assert_eq!(script_badge(None, step), Badge::Spinner, "{step:?}");
+        }
+        assert_eq!(
+            script_badge(Some(&compiled), Step::Waiting),
+            Badge::Icon("circle-check-filled", Tone::Success)
+        );
+        assert_eq!(
+            script_badge(Some(&warned), Step::Waiting),
+            Badge::Icon("alert-triangle-filled", Tone::Caution)
+        );
+        assert_eq!(
+            script_badge(Some(&failed), Step::Waiting),
+            Badge::Icon("circle-x-filled", Tone::Danger)
+        );
+        assert_eq!(
+            script_badge(Some(&error), Step::Waiting),
+            Badge::Icon("circle-x-filled", Tone::Danger)
+        );
+        assert_eq!(
+            script_badge(Some(&skipped), Step::Waiting),
+            Badge::Icon("circle-minus", Tone::Muted)
+        );
+    }
+
+    /// An object: a spinner while listed, a count while running, then a
+    /// check, the failures, or how many compiled beside skipped ones.
+    #[test]
+    fn each_object_state_has_its_badge() {
+        assert_eq!(
+            object_badge(&Listing::Missed, 0, 0, 0, 0),
+            Badge::Icon("alert-triangle-filled", Tone::Danger)
+        );
+        assert_eq!(object_badge(&Listing::Listed, 0, 0, 0, 0), Badge::Icon("circle-minus", Tone::Muted));
+        assert_eq!(object_badge(&Listing::Listed, 3, 1, 1, 0), Badge::Count("1/3".into(), Tone::Muted));
+        assert_eq!(object_badge(&Listing::Listed, 3, 2, 1, 1), Badge::Failed(1));
+        assert_eq!(
+            object_badge(&Listing::Listed, 3, 3, 3, 0),
+            Badge::Icon("circle-check-filled", Tone::Success)
+        );
+        assert_eq!(object_badge(&Listing::Listed, 3, 3, 2, 0), Badge::Count("2/3".into(), Tone::Muted));
     }
 
     /// The footer keeps its labels while they fit, gaps counted, and
