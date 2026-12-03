@@ -36,6 +36,15 @@ pub const SKY_HEIGHT: u32 = 640;
 const FIELD_SIZE: (u32, u32) = (768 + 2, 240);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// How long after the last frame (s) half the rows are enough: later, the
+/// new ones would show as lines between the old.
+const HALF_ROWS_WITHIN: f32 = 0.06;
+
+/// The frames without the lights after which the map is let go
+/// (`Backend::prepare_aurora`): a switch flipped back and forth does not
+/// make it again each time.
+pub(crate) const KEPT_FRAMES: u32 = 240;
+
 /// The rows of the light (each is a step of the walk up the layer, which
 /// covers about a fifth of them) and the places a row averages, for a Weather
 /// quality (0 Low, 1 Medium, 2 High).
@@ -114,6 +123,8 @@ pub(crate) struct AuroraMap {
     /// The frame it was last drawn for: half its rows are drawn a frame,
     /// all of them after a frame without (made, turned on again, a still).
     last: Option<u64>,
+    /// The moment it was last drawn at (s).
+    time: f32,
     /// What it was drawn for: all the rows follow another look.
     look: [f32; 4],
 }
@@ -161,16 +172,19 @@ fn group(
     })
 }
 
-impl AuroraMap {
-    pub(crate) fn new(device: &wgpu::Device) -> AuroraMap {
-        let sky = texture(device, "aurora sky map", (SKY_WIDTH, SKY_HEIGHT));
-        Self::with(device, &sky, include_str!("shaders/aurora_map.wgsl"))
-    }
+/// The passes' pipelines, compiled by a thread of their own: a third of a
+/// second with nothing in the driver's cache.
+pub(crate) struct Pipelines {
+    field: wgpu::ComputePipeline,
+    light: wgpu::ComputePipeline,
+    sky: wgpu::ComputePipeline,
+}
 
-    fn with(device: &wgpu::Device, sky_map: &wgpu::Texture, source: &str) -> AuroraMap {
+impl Pipelines {
+    fn new(device: &wgpu::Device) -> Pipelines {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("aurora map"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/aurora_map.wgsl").into()),
         });
         let pipeline = |entry: &str| {
             device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
@@ -182,7 +196,35 @@ impl AuroraMap {
                 cache: None,
             })
         };
-        let field = pipeline("cs_field");
+        Pipelines {
+            field: pipeline("cs_field"),
+            light: pipeline("cs_light"),
+            sky: pipeline("cs_sky"),
+        }
+    }
+
+    /// Starts the thread; it sends `None` when they are refused.
+    pub(crate) fn start(device: &wgpu::Device) -> std::sync::mpsc::Receiver<Option<Pipelines>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        let device = device.clone();
+        // (a thread that cannot start drops `send`: the receiver sees it)
+        if let Err(e) = std::thread::Builder::new().name("aurora-lights".into()).spawn(move || {
+            let (made, refused) = crate::gpu_alloc::scoped(&device, || Pipelines::new(&device));
+            let _ = send.send((!refused).then_some(made));
+        }) {
+            log::warn!("northern lights: no thread to make them ({e})");
+        }
+        receive
+    }
+}
+
+impl AuroraMap {
+    pub(crate) fn new(device: &wgpu::Device, pipelines: Pipelines) -> AuroraMap {
+        let sky = texture(device, "aurora sky map", (SKY_WIDTH, SKY_HEIGHT));
+        Self::with(device, pipelines, &sky)
+    }
+
+    fn with(device: &wgpu::Device, Pipelines { field, light, sky }: Pipelines, sky_map: &wgpu::Texture) -> AuroraMap {
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("aurora map params"),
             size: std::mem::size_of::<AuroraU>() as u64,
@@ -204,8 +246,8 @@ impl AuroraMap {
             ],
         );
         AuroraMap {
-            light: pipeline("cs_light"),
-            sky: pipeline("cs_sky"),
+            light,
+            sky,
             field,
             params,
             lin: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -219,6 +261,7 @@ impl AuroraMap {
             made: None,
             view: sky_map.create_view(&Default::default()),
             last: None,
+            time: 0.0,
             look: [0.0; 4],
         }
     }
@@ -306,7 +349,10 @@ impl AuroraMap {
     ) {
         self.ensure_light(device, light_rows);
         let mut turn = rows(self.last.replace(frame), frame);
-        if std::mem::replace(&mut self.look, look) != look {
+        let elapsed = time - std::mem::replace(&mut self.time, time);
+        // another look, or rows too far apart in time (few frames a second,
+        // a clock that jumped)
+        if std::mem::replace(&mut self.look, look) != look || !(0.0..=HALF_ROWS_WITHIN).contains(&elapsed) {
             turn.0 = true;
         }
         let Some(made) = &self.made else { return };
@@ -374,6 +420,8 @@ mod tests {
     fn the_sky_shader_knows_the_maps_width() {
         let env = include_str!("shaders/env.wgsl");
         assert!(env.contains(&format!("const AURORA_MAP_WIDTH: f32 = {SKY_WIDTH}.0;")));
+        // and fades at dusk as `night` does
+        assert!(env.contains("let night = 1.0 - smoothstep(-0.2, 0.0, normalize(frame.sky_sun.xyz).z);"));
     }
 
     fn half(bits: u16) -> f32 {
@@ -388,7 +436,7 @@ mod tests {
 
     /// The whole map's texels, drawn off screen at a fixed moment; none
     /// without an adapter.
-    fn drawn(look: [f32; 4], detail: (u32, u32), times: &[f32], source: &str) -> Option<Vec<[f32; 3]>> {
+    fn drawn(look: [f32; 4], detail: (u32, u32), times: &[f32]) -> Option<Vec<[f32; 3]>> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
         let caps = adapter.get_downlevel_capabilities().flags;
@@ -397,7 +445,7 @@ mod tests {
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).ok()?;
         let sky = texture(&device, "sky", (SKY_WIDTH, SKY_HEIGHT));
-        let mut map = AuroraMap::with(&device, &sky, source);
+        let mut map = AuroraMap::with(&device, Pipelines::new(&device), &sky);
         let row = (SKY_WIDTH * 8).next_multiple_of(256);
         let out = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -456,19 +504,17 @@ mod tests {
         ((sum / light) as f32, worst / top)
     }
 
-    const SOURCE: &str = include_str!("shaders/aurora_map.wgsl");
-
     #[test]
     fn no_piece_of_a_curtain_is_stepped_over() {
         let _gpu = crate::test_gpu::lock();
         // low and high in the sky, against twice the rows of High
         for (look, time) in [([0.9, 0.0, 0.25, 0.0], 100.0), ([0.5, 5.5, 0.6, 3.0], 5000.0)] {
-            let Some(reference) = drawn(look, (768, 4), &[time], SOURCE) else {
+            let Some(reference) = drawn(look, (768, 4), &[time]) else {
                 eprintln!("no GPU adapter: skipped");
                 return;
             };
             for quality in [0, 2] {
-                let map = drawn(look, detail(quality), &[time], SOURCE).expect("drawn before");
+                let map = drawn(look, detail(quality), &[time]).expect("drawn before");
                 let (mean, worst) = apart(&map, &reference);
                 eprintln!("{look:?} at {time}, quality {quality}: mean {mean:.4}, worst {worst:.4}");
                 assert!(mean < 0.09, "{look:?} at {time}, quality {quality}: mean {mean}");
@@ -482,14 +528,28 @@ mod tests {
         let look = [1.0, 0.0, 0.25, 0.0];
         // two frames at 60 Hz: the second draws half the rows
         let (t0, t1) = (100.0, 100.0 + 1.0 / 60.0);
-        let Some(all) = drawn(look, detail(2), &[t1], SOURCE) else {
+        let Some(all) = drawn(look, detail(2), &[t1]) else {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        let half = drawn(look, detail(2), &[t0, t1], SOURCE).expect("drawn before");
+        let half = drawn(look, detail(2), &[t0, t1]).expect("drawn before");
         let (mean, worst) = apart(&half, &all);
         eprintln!("half the rows: mean {mean:.5}, worst {worst:.5}");
         assert!(mean < 0.01 && worst < 0.03, "mean {mean}, worst {worst}");
+    }
+
+    #[test]
+    fn a_slow_frame_draws_all_the_rows() {
+        let _gpu = crate::test_gpu::lock();
+        let look = [1.0, 0.0, 0.25, 0.0];
+        // five frames a second: rows 200 ms apart would show
+        let Some(all) = drawn(look, detail(0), &[100.2]) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        assert_eq!(drawn(look, detail(0), &[100.0, 100.2]).expect("drawn before"), all);
+        // nor a clock set back
+        assert_eq!(drawn(look, detail(0), &[300.0, 100.2]).expect("drawn before"), all);
     }
 
     #[test]
@@ -497,7 +557,7 @@ mod tests {
         let _gpu = crate::test_gpu::lock();
         // the curtains toward the south, then the seam at the north in them
         for heading in [0.0] {
-            let Some(map) = drawn([0.9, heading, 0.3, 0.0], detail(2), &[100.0], SOURCE) else {
+            let Some(map) = drawn([0.9, heading, 0.3, 0.0], detail(2), &[100.0]) else {
                 eprintln!("no GPU adapter: skipped");
                 return;
             };

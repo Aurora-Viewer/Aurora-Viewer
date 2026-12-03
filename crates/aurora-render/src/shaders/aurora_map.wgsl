@@ -27,8 +27,8 @@ struct AuroraU {
     // distance of the main curtain toward the heading, its swing, the span
     // along its side (squared), storm (pink fringe)
     geom: vec4<f32>,
-    // time (s), places a row of the light averages, the rows drawn this frame: their parity, 1 for
-    // all of them (aurora_map.rs `rows`)
+    // time (s), places a row of the light averages, the rows drawn this
+    // frame: their parity, 1 for all of them (aurora_map.rs `rows`)
     step: vec4<f32>,
 };
 
@@ -147,7 +147,7 @@ fn cs_field(@builtin(global_invocation_id) id: vec3<u32>) {
     let ay = (across(q + vec2<f32>(0.0, e)) - a) / e;
     let w = warped(q);
     let x = q.x + w.x;
-    textureStore(across_out, at, clamp(a, vec4<f32>(-8.0), vec4<f32>(8.0)));
+    textureStore(across_out, at, a);
     textureStore(slope_out, at, sqrt(ax * ax + ay * ay));
     textureStore(slow_out, at, vec4<f32>(
         w.x,
@@ -240,7 +240,6 @@ fn cs_light(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     textureStore(light_out, vec2<u32>(id.x, y), sum / f32(parts));
 }
-
 
 // The light of a place (its three layers) at height `h`.
 fn emission(h: f32, light: vec4<f32>) -> vec3<f32> {

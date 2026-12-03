@@ -5229,8 +5229,8 @@ both open states and the selection count. Capture at frame 620.
   looking their way, soft folded curtains, rayed in places, brightest at
   a green lower edge (pink along it above 0.6), the colours chosen toward
   the top, thinning out into the sky, drifting, pulsing and flickering.
-  `1,0,0,0.95` with `real:0,75` looks up into an overhead display. `AURORA_WEATHER_QUALITY=low|medium` shows the same curtains,
-  coarser. `off` turns them off whatever the settings say (the weather
+  `1,0,0,0.95` with `real:0,75` looks up into an overhead display.
+  `AURORA_WEATHER_QUALITY=low|medium` shows the same curtains, coarser. `off` turns them off whatever the settings say (the weather
   profile's scenes without them use it).
 - **`AURORA_DEMO_TERRAIN_CROSSING=1`** seeds a neighbouring region's terrain
   at frame 60, then changes the main region at frames 600 and 900 while

@@ -1180,7 +1180,7 @@ fn northern_lights_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings)
                     );
                     let mut i = usize::from(w.aurora_colours.index());
                     if widgets::segmented(ui, p, &mut i, &options) {
-                        w.aurora_colours = AuroraColours::ALL[i.min(AuroraColours::ALL.len() - 1)];
+                        w.aurora_colours = AuroraColours::ALL.get(i).copied().unwrap_or_default();
                     }
                 });
                 ui.horizontal(|ui| {

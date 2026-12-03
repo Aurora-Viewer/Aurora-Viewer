@@ -577,8 +577,8 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
 
 // Aurora Weather: the northern lights, at night (aurora_map.rs). Their
 // curtains are drawn each frame into a map of the sky (aurora_map.wgsl):
-// folded sheets with their rays, green from a sharp lower edge, the colours
-// chosen toward the top (frame.aurora.w). Here only its look-up, whatever
+// soft folded sheets, rayed in places, brightest at a green lower edge, the
+// colours chosen toward the top (frame.aurora.w). Here only its look-up, whatever
 // sees the sky (the view, the water, the probes). Columns: azimuth from
 // north, clockwise, with one more on each side (the clamping sampler then
 // wraps); rows: elevation, `(pi / 2) * v * v`.

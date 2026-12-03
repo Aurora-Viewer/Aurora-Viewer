@@ -2451,6 +2451,10 @@ pub(crate) struct Backend {
     /// first time they do (about 25 MB), the frame groups reading black
     /// until then.
     aurora_map: Option<crate::aurora_map::AuroraMap>,
+    /// Its pipelines, while a thread of their own makes them.
+    aurora_making: Option<std::sync::mpsc::Receiver<Option<crate::aurora_map::Pipelines>>>,
+    /// The frames since the lights last showed, while the map is kept.
+    aurora_idle: u32,
     contact: crate::contact_shadows::ContactShadows,
     /// The volumetric clouds (clouds.rs), made while the setting is on.
     clouds: Option<crate::clouds::Clouds>,
@@ -3892,26 +3896,58 @@ impl Backend {
     }
 
     /// The northern lights' sky map (aurora_map.rs): made while they show,
-    /// gone with them (the frame groups read black without it); refused by
+    /// gone a while after them (the frame groups read black without it); refused by
     /// the memory, the sky goes without.
     fn prepare_aurora(&mut self, f: &FrameParams) {
         if !crate::aurora_map::wanted(f.rain_look.aurora, f.sky.sun_dir) {
-            if self.aurora_map.take().is_some() {
+            self.aurora_idle = self.aurora_idle.saturating_add(1);
+            if self.aurora_idle > crate::aurora_map::KEPT_FRAMES && self.aurora_map.take().is_some() {
                 self.remake_frame_groups();
             }
             return;
         }
+        self.aurora_idle = 0;
         let quality = f.rain_look.quality.min(2);
         if self.aurora_map.as_ref().is_some_and(|m| m.ready(quality)) {
             return;
         }
         let old = self.aurora_map.take();
         let had = old.is_some();
-        self.aurora_map = extra(&mut self.oom, &self.device, self.lost.get(), "northern lights", |d| {
-            let mut map = old.unwrap_or_else(|| crate::aurora_map::AuroraMap::new(d));
-            map.ensure(d, quality);
-            map
-        });
+        // the pipelines first, made by a thread: no lights until they are
+        // there (again after a refusal, once the memory allows)
+        let mut pipelines = None;
+        if !had && self.oom.extras_ready(Instant::now()) {
+            use std::sync::mpsc::TryRecvError;
+            let making = self
+                .aurora_making
+                .get_or_insert_with(|| crate::aurora_map::Pipelines::start(&self.device));
+            match making.try_recv() {
+                Ok(made) => {
+                    self.aurora_making = None;
+                    if made.is_none() && !self.lost.get() {
+                        first_use(&mut self.oom, "northern lights", false, true);
+                    }
+                    pipelines = made;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.aurora_making = None;
+                    first_use(&mut self.oom, "northern lights", false, true);
+                }
+            }
+        }
+        if had || pipelines.is_some() {
+            self.aurora_map = extra(&mut self.oom, &self.device, self.lost.get(), "northern lights", |d| {
+                let mut map = match (old, pipelines) {
+                    (Some(map), _) => map,
+                    (None, Some(p)) => crate::aurora_map::AuroraMap::new(d, p),
+                    (None, None) => return None,
+                };
+                map.ensure(d, quality);
+                Some(map)
+            })
+            .flatten();
+        }
         if had || self.aurora_map.is_some() {
             self.remake_frame_groups();
         }
@@ -5953,6 +5989,8 @@ impl Backend {
             stars,
             milky_way,
             aurora_map: None,
+            aurora_making: None,
+            aurora_idle: 0,
             contact,
             clouds: None,
             clouds_now: false,
