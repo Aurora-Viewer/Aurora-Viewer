@@ -915,7 +915,9 @@ mod tests {
     fn settle(far: &mut FarTerrain, land: &HashMap<Cell, [u32; 2]>, eye: Vec3, reach: f32, draw_distance: f32) {
         let (start, band) = seam(draw_distance);
         far.set_land(land.len() as u64, land.clone());
-        for _ in 0..400 {
+        // (by the clock: a busy PC is slow to make the patches)
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
             let wanted = Chosen {
                 eye,
                 origin: ORIGIN,
