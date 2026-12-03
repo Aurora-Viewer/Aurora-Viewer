@@ -235,12 +235,13 @@ pub fn seed(inv: &mut Inventory, agent: Uuid) {
         ..Default::default()
     }]);
     // A calling card made by a viewer (create_inventory_callingcard): ours,
-    // naming the wolf by key in its description. Opening it shows his profile,
-    // named Orion Example by the demo's name service.
+    // naming the wolf by key in its description, and received with no name
+    // (#3473). It takes his user name, Orion Example by the demo's name
+    // service, once that name arrives; opening it shows his profile.
     inv.add_items(vec![InvItem {
         id: Uuid::from_u128(8114),
         parent: personal,
-        name: aurora_i18n::tr!("demo-orion-example").into(),
+        name: String::new(),
         desc: crate::demo::DEMO_LOUP.to_string(),
         asset_type: 2,
         inv_type: 2,

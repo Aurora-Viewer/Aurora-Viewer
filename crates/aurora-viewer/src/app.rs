@@ -10722,6 +10722,8 @@ impl App {
             legacy_format: s.legacy_username_format,
             trim_resident: s.trim_resident,
         };
+        // before the lookups are sent: a card's resident is asked for now
+        self.world.name_calling_cards();
         let caps = self
             .world
             .main()

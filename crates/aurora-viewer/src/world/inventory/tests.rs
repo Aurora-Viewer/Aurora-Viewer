@@ -244,6 +244,60 @@ fn viewer_made_calling_cards_take_their_resident_from_the_description() {
 }
 
 #[test]
+fn keyed_calling_cards_take_their_residents_user_name_locally() {
+    let mut inv = fixture();
+    let me = id(2);
+    let jane = Uuid::from_u128(0x7A4E);
+    let card = |n: u128, name: &str, desc: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 2,
+        desc: desc.into(),
+        creator: me,
+        owner: me,
+        ..Default::default()
+    };
+    // A card with no name, and one without a key, which keeps its name.
+    inv.add_items(vec![card(9110, "", &jane.to_string()), card(9111, "Old friend", "no key")]);
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // The name is not known yet: the card waits, nothing is renamed.
+    let asked = std::cell::RefCell::new(Vec::new());
+    assert!(!inv.name_calling_cards(|id| {
+        asked.borrow_mut().push(id);
+        None
+    }));
+    assert!(asked.into_inner().contains(&jane));
+    assert_eq!(inv.items[&id(9110)].name, "");
+    // LLAvatarName::getUserName: "Jane Doe" (a "janedoe Resident" reads "janedoe").
+    let generation = inv.generation;
+    let revision = inv.items.revision();
+    assert!(inv.name_calling_cards(|id| (id == jane).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.items[&id(9111)].name, "Old friend");
+    assert!(inv.generation > generation && inv.items.revision() > revision);
+    // sorted again by its new name, before "Old friend"
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9110) < pos(9111), "{rows:?}");
+    // Her card is not asked for again.
+    inv.name_calling_cards(|id| {
+        assert_ne!(id, jane, "no lookup left");
+        None
+    });
+    // The server resends the card without its name: it takes the known name
+    // at once, and the record is not seen as changed.
+    let version = inv.folders[&id(8000)].info.version;
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9110)].name, "Jane Doe");
+    assert_eq!(inv.folders[&id(8000)].info.version, version);
+    // A card the resident's name already titles is renamed too, as updateItem
+    // does for every keyed card.
+    inv.add_items(vec![card(9112, "Somebody", &jane.to_string())]);
+    assert_eq!(inv.items[&id(9112)].name, "Jane Doe");
+}
+
+#[test]
 fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal() {
     let mut inv = fixture();
     inv.items.insert(
