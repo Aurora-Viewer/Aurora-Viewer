@@ -10049,8 +10049,10 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, and the view behind the avatar. The Camera Controls reset
+    /// buttons call `reset_camera_view` instead, so a view reset keeps the
+    /// camera preferences (#5620).
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
