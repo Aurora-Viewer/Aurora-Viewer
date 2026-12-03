@@ -4120,6 +4120,7 @@ impl App {
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
+            self.settings.release_interface_account();
             // a folder change still being placed ends with the session, and
             // one the transcript thread dropped is not taken later: the
             // account keeps the folder its files are in
@@ -4191,7 +4192,9 @@ impl App {
         self.listings_ui = Default::default();
         self.demo_slm = None;
         self.task_notecards.clear();
-        self.toolbar_ui.notecards = Default::default();
+        // the PC's saved interfaces stay; what the session's inventory was
+        // doing for them goes
+        self.toolbar_ui.notecards.session_ended();
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
@@ -4498,13 +4501,10 @@ impl App {
                 }
                 return;
             }
+            // an interface exported to a notecard
             if self.toolbar_ui.notecards.saved(request, &result) {
                 if let Ok(item) = result {
                     self.world.inventory.add_items(vec![item]);
-                }
-                if let Some(selection) = self.toolbar_ui.notecards.take_selection() {
-                    self.settings.toolbar_selection = Some(selection);
-                    self.settings.save();
                 }
                 return;
             }
@@ -4574,20 +4574,6 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
-            if self.toolbar_ui.notecards.removed(request, &result) {
-                if let Ok(reply) = result {
-                    self.world.inventory.remove(&reply.removed);
-                    self.world.inventory.apply(reply.contents);
-                    self.world.inventory.created_folders(reply.folders);
-                }
-                if let Some((owner, item)) = self.toolbar_ui.notecards.take_removed()
-                    && let Some(selection) = self.settings.toolbar_selection.as_mut()
-                    && selection.removed(owner, item)
-                {
-                    self.settings.save();
-                }
-                return;
-            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);
@@ -5021,6 +5007,11 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
+                }
+                // its own bars and selected interface, before the first frame
+                // in the world
+                self.interface_account_login(l.agent_id);
+                if !self.demo {
                     self.settings.save();
                 }
                 self.bridge_runtime = Default::default();
@@ -23483,7 +23474,6 @@ impl App {
             let was = self.settings.clone();
             if preset.apply(&mut self.settings, &layout) {
                 self.toolbar_ui.interface_loaded(&was, &self.settings);
-                self.toolbar_ui.notecards.selection_changed();
                 self.toolbar_ui.selected = None;
                 egui::Popup::close_all(&ctx);
                 self.settings.save();
@@ -23493,15 +23483,8 @@ impl App {
         // an interface loaded while editing, undone or redone: what it wrote
         // besides the bars, as a load does
         if let Some(load) = self.toolbar_ui.take_load_back() {
-            let selected = self.settings.toolbar_selection.clone();
             let again = load.take_back(&mut self.settings);
             self.toolbar_ui.load_taken_back(again);
-            // a save waiting for its reply stays acknowledged unless the
-            // selected interface itself changed (a Conversations edit
-            // undone carries only the chat thumbnails)
-            if self.settings.toolbar_selection != selected {
-                self.toolbar_ui.notecards.selection_changed();
-            }
             self.settings.save();
             a.settings_changed = true;
         }

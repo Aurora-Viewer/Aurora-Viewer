@@ -16732,7 +16732,6 @@ toolbar-notecard-help = Layout and appearance of toolbars, buttons, drawers and 
 toolbar-notecard-saved = Interface layout saved in your inventory.
 toolbar-notecard-invalid = This notecard does not contain a compatible interface layout.
 toolbar-notecard-unavailable = This notecard is no longer available or cannot be copied.
-toolbar-notecard-layout-changed = The interface changed while the notecard was loading. Load it again to apply its layout.
 toolbar-notecard-demo-valid = Photographer interface
 toolbar-notecard-demo-invalid = Other notecard
 
@@ -16760,9 +16759,19 @@ toolbar-preset-save-new = New personal interface
 toolbar-preset-save-replace = Replace this personal interface
 toolbar-preset-save-unavailable = This interface cannot be saved here. Choose another name or an available, editable personal interface.
 
-toolbar-interface-delete-unavailable = This personal interface cannot be deleted.
-
-toolbar-interface-delete-confirm = Move the personal interface “{ $name }” to Trash?
+toolbar-saved-missing = This saved interface is no longer in the list.
+toolbar-saved-delete-confirm = Delete the saved interface “{ $name }”? It is removed for every account of this computer. Notecards in your inventory are not changed.
+toolbar-import-notecard = Import from notecard
+toolbar-import-notecard-tip = Add the interface held by a notecard of your inventory to the saved interfaces.
+toolbar-import-notecard-confirm = Import
+toolbar-imported = The interface “{ $name }” was added to the saved interfaces.
+toolbar-import-existing = The interface “{ $name }” is already in the saved interfaces.
+toolbar-export-notecard = Export to notecard
+toolbar-export-notecard-tip = Write the selected saved interface to a notecard in { $folder }, to share it or to take it to another computer.
+toolbar-export-notecard-select = Select a saved interface to export it. A preset or unsaved changes are saved first.
+toolbar-exported = The interface “{ $name }” was exported to a notecard in { $folder }.
+toolbar-export-failed = The interface could not be exported to a notecard.
+toolbar-export-unavailable = “{ $name }” cannot be exported: { $folder } holds a notecard of that name that cannot be replaced. Rename the interface, or that notecard.
 ## Teleport failures (world/teleport_failure.rs; teleport_strings.xml "errors")
 teleport-failed-title = Teleport failed.
 teleport-error-invalid-tport = Teleport attempts are limited to 6 per minute. If you are having trouble, wait one minute and try teleporting again. If the problem persists, log out and log in again.

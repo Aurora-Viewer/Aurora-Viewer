@@ -41,6 +41,7 @@ pub(crate) mod notecards;
 pub(crate) mod notice;
 pub(crate) mod presets;
 pub(crate) mod profile;
+pub(crate) mod saved;
 pub(crate) mod selection;
 pub(crate) mod shortcuts;
 pub(crate) mod structure;

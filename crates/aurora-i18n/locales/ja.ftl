@@ -16530,7 +16530,6 @@ toolbar-notecard-help = ツールバー、ボタン、ドロワー、メニュ�
 toolbar-notecard-saved = インターフェースの配置をインベントリに保存しました。
 toolbar-notecard-invalid = このノートカードには互換性のあるインターフェース設定がありません。
 toolbar-notecard-unavailable = このノートカードは利用できないか、コピー権限がありません。
-toolbar-notecard-layout-changed = 読み込み中にインターフェースが変更されました。設定を適用するには、もう一度読み込んでください。
 toolbar-notecard-demo-valid = Photographer インターフェース
 toolbar-notecard-demo-invalid = その他のノートカード
 
@@ -16558,9 +16557,19 @@ toolbar-preset-save-new = 新しい個人インターフェース
 toolbar-preset-save-replace = この個人インターフェースを上書き
 toolbar-preset-save-unavailable = ここには保存できません。別の名前か、使用可能で編集可能な個人インターフェースを選択してください。
 
-toolbar-interface-delete-unavailable = この個人インターフェースは削除できません。
-
-toolbar-interface-delete-confirm = 個人インターフェース「{ $name }」をゴミ箱に移動しますか？
+toolbar-saved-missing = この保存したインターフェースは、もう一覧にありません。
+toolbar-saved-delete-confirm = 保存したインターフェース「{ $name }」を削除しますか？このコンピュータのすべてのアカウントから削除されます。インベントリのノートカードは変更されません。
+toolbar-import-notecard = ノートカードからインポート
+toolbar-import-notecard-tip = インベントリのノートカードに含まれるインターフェースを、保存したインターフェースに追加します。
+toolbar-import-notecard-confirm = インポート
+toolbar-imported = インターフェース「{ $name }」を保存したインターフェースに追加しました。
+toolbar-import-existing = インターフェース「{ $name }」は、すでに保存したインターフェースにあります。
+toolbar-export-notecard = ノートカードにエクスポート
+toolbar-export-notecard-tip = 選択中の保存したインターフェースを{ $folder }のノートカードに書き出します。共有したり、別のコンピュータに持ち運んだりできます。
+toolbar-export-notecard-select = エクスポートするには、保存したインターフェースを選択してください。プリセットや未保存の変更は、先に保存してください。
+toolbar-exported = インターフェース「{ $name }」を{ $folder }のノートカードにエクスポートしました。
+toolbar-export-failed = インターフェースをノートカードにエクスポートできませんでした。
+toolbar-export-unavailable = 「{ $name }」をエクスポートできません：{ $folder }に、置き換えられない同名のノートカードがあります。インターフェースまたはそのノートカードの名前を変更してください。
 ## Teleport failures (world/teleport_failure.rs; teleport_strings.xml "errors")
 teleport-failed-title = テレポートに失敗しました。
 teleport-error-invalid-tport = テレポートは1分間に6回までです。うまくいかない場合は1分待ってからもう一度お試しください。問題が続く場合は、ログアウトして再度ログインしてください。
