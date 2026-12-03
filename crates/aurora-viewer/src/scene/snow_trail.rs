@@ -691,8 +691,13 @@ mod tests {
         for f in 0..frames {
             let x = f as f32 * 3.0 / 60.0;
             let lift = 0.12 * (f as f32 * 0.2).sin().max(0.0);
-            let shin = Mat4::from_scale_rotation_translation(Vec3::new(0.06, 0.06, 0.2), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.32 + lift));
-            let foot = Mat4::from_scale_rotation_translation(Vec3::new(0.13, 0.05, 0.04), glam::Quat::IDENTITY, Vec3::new(x + 0.05, 0.0, 0.04 + lift));
+            let shin =
+                Mat4::from_scale_rotation_translation(Vec3::new(0.06, 0.06, 0.2), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.32 + lift));
+            let foot = Mat4::from_scale_rotation_translation(
+                Vec3::new(0.13, 0.05, 0.04),
+                glam::Quat::IDENTITY,
+                Vec3::new(x + 0.05, 0.0, 0.04 + lift),
+            );
             if let Some(p) = body_print(shin, 0.0, 0.45, false, 0.0) {
                 shin_trail.add(p, print_spacing(&p), &mut out);
             }
@@ -713,7 +718,8 @@ mod tests {
     #[test]
     fn a_joint_fills_the_gap_between_two_parts() {
         // a thigh and a shin along x, 10 cm of gap between their ends
-        let part = |x: f32| Mat4::from_scale_rotation_translation(Vec3::new(0.2, 0.07, 0.07), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.07));
+        let part =
+            |x: f32| Mat4::from_scale_rotation_translation(Vec3::new(0.2, 0.07, 0.07), glam::Quat::IDENTITY, Vec3::new(x, 0.0, 0.07));
         let m = joint_volume(part(0.0), part(0.5)).expect("a joint");
         let p = body_print(m, 0.0, JOINT_PRESS, false, 0.0).expect("it presses");
         assert!((p[0] - 0.25).abs() < 1e-4 && p[3] >= 0.25 - 1e-4, "{p:?}");
