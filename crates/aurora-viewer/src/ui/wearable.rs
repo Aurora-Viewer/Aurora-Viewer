@@ -197,6 +197,11 @@ pub fn show(
         footer.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 let size = Vec2::new((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0, 30.0);
+                // Cancel apart on the left, the two saves together with Save,
+                // the window's primary action, on the right
+                if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true).clicked() {
+                    cancel = true;
+                }
                 let save = widgets::action_button_if(
                     ui,
                     p,
@@ -209,9 +214,6 @@ pub fn show(
                 if save.clicked() {
                     // onSaveAsButtonClicked: the prompt starts from the name field
                     st.copy_name = Some(st.name.clone().unwrap_or_else(|| editor::current_name(world, draft).to_owned()));
-                }
-                if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true).clicked() {
-                    cancel = true;
                 }
                 let save = widgets::action_button_if(
                     ui,
