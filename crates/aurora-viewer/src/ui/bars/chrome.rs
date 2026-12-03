@@ -202,6 +202,9 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
     // (#2737). The individual readouts stay out when the system island is
     // in the same interface; else the first one shown is kept.
     let mut compact_widths = widths;
+    // the place block takes what the compact island draws, not the full
+    // island's fixed part (#4001)
+    compact_widths[0] = if widths[0] > 0.0 { super::place::COMPACT_WIDTH } else { 0.0 };
     compact_widths[1] = widths[5];
     compact_widths[2] = islands::system_width_for(ui, st, true);
     compact_widths[6] = 0.0;

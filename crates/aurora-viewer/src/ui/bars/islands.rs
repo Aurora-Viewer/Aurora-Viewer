@@ -293,13 +293,13 @@ pub(super) fn demo_open(ctx: &egui::Context, resp: &egui::Response, which: super
 /// thumbnails stand left of the account and take up to a third of the rest:
 /// without them in the decision, a narrow row could squeeze the place under
 /// its least room while still calling itself full (#4001).
-fn row_is_compact(width: f32, has_bug: bool, system: f32, account: f32, thumbs: usize) -> bool {
+fn row_is_compact(width: f32, has_bug: bool, system: f32, account: f32, thumbs_scroll: bool, thumbs: usize) -> bool {
     let left = PAD * 2.0 + SLOT + if has_bug { MARGIN + PAD * 2.0 + SLOT } else { 0.0 };
     // the screen's right margin, the bell, the system and the account, each
     // 8 apart, as `top` lays them out
     let right = MARGIN + (PAD * 2.0 + SLOT) + MARGIN + system + MARGIN + account + MARGIN;
     let thumbs_room = (width - right).max(0.0) / 3.0;
-    let shown = crate::ui::chat::thumbnails::top_width(thumbs, SLOT, PAD, thumbs_room);
+    let shown = crate::ui::chat::thumbnails::top_room(thumbs_scroll, thumbs, SLOT, PAD, thumbs_room);
     let right = right + if shown > 0.0 { shown + MARGIN } else { 0.0 };
     width < left + right + COMPACT_PLACE_MIN + MARGIN * 2.0
 }
@@ -332,6 +332,7 @@ pub fn top(
         st.show_bug_report,
         system_width(ui, st),
         account_width(ui, st),
+        st.conversation_thumbnails_scroll,
         st.conversation_thumbnails,
     );
 
@@ -681,9 +682,12 @@ pub(super) fn account_part(
                 super::status_menu(ui, p, st.status, action);
                 // the balance block beside it is not drawn while the balance
                 // is hidden: its switch stays reachable here, not only in
-                // Preferences
-                menu::separator(ui, p);
-                super::balance_switch(ui, p, st, action);
+                // Preferences. A compact row draws no balance either, so the
+                // switch would toggle nothing.
+                if !compact {
+                    menu::separator(ui, p);
+                    super::balance_switch(ui, p, st, action);
+                }
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
                 super::balance_menu(ui, p, st, action, compact);
@@ -1726,8 +1730,8 @@ pub(crate) mod tests {
     fn conversation_thumbnails_count_in_the_compact_row() {
         let (system, account) = (300.0, 120.0);
         let width = 760.0;
-        assert!(!row_is_compact(width, true, system, account, 0));
-        assert!(row_is_compact(width, true, system, account, 8));
+        assert!(!row_is_compact(width, true, system, account, false, 0));
+        assert!(row_is_compact(width, true, system, account, false, 8));
     }
 
     /// Every margin the row draws counts in the compact decision: six
@@ -1741,11 +1745,11 @@ pub(crate) mod tests {
             left + right + COMPACT_PLACE_MIN + MARGIN * 2.0
         };
         let six = threshold(false);
-        assert!(!row_is_compact(six, false, 0.0, 0.0, 0));
-        assert!(row_is_compact(six - 1.0, false, 0.0, 0.0, 0));
+        assert!(!row_is_compact(six, false, 0.0, 0.0, false, 0));
+        assert!(row_is_compact(six - 1.0, false, 0.0, 0.0, false, 0));
         let seven = threshold(true);
-        assert!(!row_is_compact(seven, true, 0.0, 0.0, 0));
-        assert!(row_is_compact(seven - 1.0, true, 0.0, 0.0, 0));
+        assert!(!row_is_compact(seven, true, 0.0, 0.0, false, 0));
+        assert!(row_is_compact(seven - 1.0, true, 0.0, 0.0, false, 0));
     }
 
     /// The pointer over an island is over the interface; between the

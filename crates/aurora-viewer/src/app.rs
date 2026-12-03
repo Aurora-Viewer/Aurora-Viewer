@@ -2125,6 +2125,21 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 }
 
 impl App {
+    /// Keep the window's least size in step with the windows' and the bars'
+    /// scales when either changes (#4001).
+    fn apply_window_min_size(&self) {
+        let Some(window) = self.current_window.upgrade() else {
+            return;
+        };
+        let (w, h) = gpu_recovery::min_window_size(ui_scale(&self.settings), bar_scale(&self.settings));
+        let min = winit::dpi::LogicalSize::new(w, h);
+        window.set_min_inner_size(Some(min));
+        let current = window.inner_size().to_logical::<f64>(window.scale_factor());
+        if current.width < f64::from(w) || current.height < f64::from(h) {
+            let _ = window.request_inner_size(min);
+        }
+    }
+
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
     pub fn new() -> anyhow::Result<Box<App>> {
@@ -12000,6 +12015,7 @@ impl App {
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            self.apply_window_min_size();
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -14306,6 +14322,7 @@ impl App {
                 self.settings.ui_scale = 1.0;
                 self.settings.bar_scale = 1.0;
                 apply_ui_scale(&self.egui_ctx, &self.settings);
+                self.apply_window_min_size();
             }
             let key = match self.frame_count {
                 620 => Some(egui::Key::Plus),
@@ -14993,6 +15010,7 @@ impl App {
             // Zoom changes no render/network setting or crash record field.
             // In particular, never fsync the crash snapshot during a drag.
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            self.apply_window_min_size();
         }
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
@@ -15040,6 +15058,7 @@ impl App {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            self.apply_window_min_size();
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
@@ -23702,7 +23721,7 @@ impl ApplicationHandler for App {
         }
         // captures keep a fixed, predictable window
         let capture = self.capture.is_some();
-        let (min_w, min_h) = gpu_recovery::min_window_size(ui_scale(&self.settings));
+        let (min_w, min_h) = gpu_recovery::min_window_size(ui_scale(&self.settings), bar_scale(&self.settings));
         let (mut w, mut h) = (self.settings.window_width.max(min_w), self.settings.window_height.max(min_h));
         // (a forced size is placed like a capture's window: not where the
         // last session was, not maximized)

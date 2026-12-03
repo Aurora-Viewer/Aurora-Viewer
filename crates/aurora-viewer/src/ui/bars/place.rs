@@ -48,6 +48,9 @@ const DEST_FOCUSED: &str = "bars_place_destination_focused";
 /// The room the place's texts keep before the island gives its buttons up
 /// for one menu button, in a narrow window (#2737).
 const COMPACT_TEXT_MIN: f32 = 80.0;
+/// The width the compact island draws: its rating, the least room for the
+/// place's text and its menu button (#4001).
+pub(super) const COMPACT_WIDTH: f32 = PAD * 2.0 + BADGE + LOC_GAP * 2.0 + COMPACT_TEXT_MIN + SLOT;
 
 /// How much the place island says, from the most to the least: every right
 /// named, the forbidden ones named, the position, the parcel and the region
@@ -368,6 +371,14 @@ pub fn island(
 /// favourites, the star and the parcel rights live in its menu there, so
 /// nothing is drawn over anything else (#2737).
 fn compact_island(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo, rect: Rect) -> Option<BarAction> {
+    if panels.nav_edit.is_some() {
+        let mut field = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(LOC_LEFT, 3.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        return super::location_field(&mut field, p, panels, st, &st.slurl, (rect.width() - LOC_LEFT * 2.0).max(1.0));
+    }
     let mut action = None;
     let top = rect.center().y - SLOT / 2.0;
     let resp = ui.interact(rect, Id::unique("bars_place_island"), Sense::click());
@@ -1085,6 +1096,14 @@ mod tests {
         st.home_entry = false;
         assert!(go_home_enabled(&st, true));
         assert!(!go_home_enabled(&st, false));
+    }
+
+    /// The compact island's width is its rating, the least room for the
+    /// place's text and its menu button, not the full island's (#4001).
+    #[test]
+    fn the_compact_width_is_what_the_compact_island_draws() {
+        assert_eq!(COMPACT_WIDTH, PAD * 2.0 + BADGE + LOC_GAP * 2.0 + COMPACT_TEXT_MIN + SLOT);
+        assert_eq!(COMPACT_WIDTH, 147.0);
     }
 
     /// The full island's buttons and the least room for its text decide

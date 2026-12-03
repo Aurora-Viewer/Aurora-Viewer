@@ -2870,7 +2870,7 @@ pub fn top_bars(
             // controls and the low-priority readouts; the back, forward and
             // home arrows, the clock, the voice light and the location field
             // stay, as the Legacy navigation bar's do (#4001)
-            let compact = ui.ctx().content_rect().width() < CLASSIC_FULL_MIN_WIDTH;
+            let compact = crate::ui::bar_scale::screen(ui.ctx()).width() < CLASSIC_FULL_MIN_WIDTH;
             ui.horizontal_centered(|ui| {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.x = 4.0;
