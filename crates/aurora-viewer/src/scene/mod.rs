@@ -56,6 +56,7 @@ pub mod body_physics;
 pub mod build_hologram;
 pub mod complexity;
 pub mod creation_preview;
+pub mod debris_textures;
 pub(crate) mod default_motions;
 pub mod describe;
 pub mod draw_limits;
@@ -119,6 +120,7 @@ mod sync_plan;
 mod sync_slow;
 pub mod thunder;
 mod tree_detail;
+pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
@@ -683,6 +685,13 @@ impl ObjGpu {
 /// never auto alpha-mask a rigged face or a HUD attachment. Soft genital
 /// and hair alphas stay visible; an explicit MASK material / PBR mask is
 /// unchanged.
+/// Aurora Weather: a face whose base texture is in `slot` counts as foliage
+/// (the canopy map): its slot's verdict, never an opaque texture (a slot
+/// reused for one before its new verdict).
+fn leafy_slot(foliage: &[bool], alpha: &[AlphaKind], slot: u32) -> bool {
+    foliage.get(slot as usize).copied().unwrap_or(false) && alpha.get(slot as usize).is_some_and(|a| *a != AlphaKind::Opaque)
+}
+
 fn face_mode(f: &FaceDraw, alpha: &[AlphaKind], channel: &[bool], object_auto_mask: bool) -> (Pass, bool) {
     let tex_alpha = alpha.get(f.base_slot as usize).copied().unwrap_or(AlphaKind::Opaque);
     let mut pass = classify(f, tex_alpha);
@@ -1027,6 +1036,13 @@ pub struct Scene {
     studio_visible: bool,
     studio_roots: Vec<Uuid>,
     pub studio_stage: avatar_studio::Stage,
+    /// Aurora Weather's tumbleweeds (their own meshes and records).
+    pub tumbleweeds: tumbleweeds::Tumbleweeds,
+    /// Aurora Weather's wind at the camera (m/s, as sheltered as we are),
+    /// None without it: the flexis feel it instead of the region's.
+    pub weather_wind: Option<Vec3>,
+    /// Aurora Weather's debris pictures (the user's image files).
+    pub debris_textures: debris_textures::DebrisTextures,
     pub studio_pose: crate::avatar_studio::Pose,
     pub studio_floor_offset: f32,
     pub studio_hover_height: f32,
@@ -1950,6 +1966,9 @@ impl Scene {
             studio_visible: false,
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
+            tumbleweeds: Default::default(),
+            weather_wind: None,
+            debris_textures: Default::default(),
             studio_pose: Default::default(),
             studio_floor_offset: 0.0,
             studio_hover_height: 0.0,
@@ -2726,6 +2745,10 @@ impl Scene {
         }
         self.water.clear(renderer);
         self.studio_stage.clear(renderer);
+        // (their meshes and records are this renderer's: a recovery or a
+        // relog makes them again)
+        self.tumbleweeds.clear(renderer);
+        self.debris_textures.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
         self.portals.clear(renderer);
@@ -3808,6 +3831,8 @@ impl Scene {
     fn reclassify_slots(&mut self, renderer: &mut Renderer, slots: &[u32]) {
         let alpha = &self.textures.alpha_by_slot;
         let channel = &self.textures.alpha_channel_by_slot;
+        // Aurora Weather's foliage (the canopy map): marked on the records
+        let foliage = &self.textures.foliage_by_slot;
         for &slot in slots {
             for &(_, idx) in self.slot_users.range((slot, 0)..=(slot, u32::MAX)) {
                 let idx = idx as usize;
@@ -3822,10 +3847,14 @@ impl Scene {
                         continue;
                     }
                     let (pass, pool) = face_mode(f, alpha, channel, object_auto_mask);
-                    if pass == f.pass && pool == f.glow_pool {
+                    // Aurora Weather's foliage, set or cleared with the slot's
+                    // verdict (a reused slot's new texture may not be leaves)
+                    let leafy = leafy_slot(foliage, alpha, slot);
+                    let foliage_changed = renderer.records.get(f.record).is_some_and(|r| r.foliage() != leafy);
+                    if pass == f.pass && pool == f.glow_pool && !foliage_changed {
                         continue;
                     }
-                    any = true;
+                    any |= pass != f.pass || pool != f.glow_pool;
                     let before = f.record_flags();
                     f.pass = pass;
                     f.glow_pool = pool;
@@ -3835,13 +3864,14 @@ impl Scene {
                     // (a rank follows the pass: a rigged face's, and a
                     // blended face's of an object neither rigged nor a HUD)
                     let rank = face_layer_rank(f, object_auto_mask);
-                    if (mode_changed || rank.is_some())
+                    if (mode_changed || rank.is_some() || foliage_changed)
                         && let Some(mut r) = renderer.records.get(record).copied()
                     {
                         r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
                         if let Some(rank) = rank {
                             r.set_layer_rank(rank);
                         }
+                        r.set_foliage(leafy);
                         renderer.records.set(record, r);
                     }
                     renderer.records.set_face(record, face);
@@ -3869,6 +3899,7 @@ impl Scene {
         self.fresh_usage.insert(idx);
         let alpha = &self.textures.alpha_by_slot;
         let channel = &self.textures.alpha_channel_by_slot;
+        let foliage = &self.textures.foliage_by_slot;
         let mut last_slot = None;
         // (an object appearing keeps its rez effect through a rebuild)
         // (and its geometry may have been what it waited for)
@@ -3888,12 +3919,16 @@ impl Scene {
             let mode = f.record_flags();
             // (a new record has rank 0: only another one is written)
             let rank = face_layer_rank(f, object_auto_mask).filter(|&rank| rank != 0);
-            if (mode != 0 || rank.is_some())
+            let leafy = leafy_slot(foliage, alpha, f.base_slot);
+            if (mode != 0 || rank.is_some() || leafy)
                 && let Some(mut r) = renderer.records.get(f.record).copied()
             {
                 r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
                 if let Some(rank) = rank {
                     r.set_layer_rank(rank);
+                }
+                if leafy {
+                    r.set_foliage(true);
                 }
                 renderer.records.set(f.record, r);
             }
@@ -4553,6 +4588,10 @@ impl Scene {
             if plant.is_some() {
                 rec.params[3] = 0.5;
             }
+            // a Linden tree is always foliage (Aurora Weather's leaves)
+            if o.is_tree() {
+                rec.set_foliage(true);
+            }
             // LLVOVolume: prims of the "light" material are fullbright
             if o.prim_material == LL_MCODE_LIGHT {
                 rec.flags[0] |= flags::FULLBRIGHT;
@@ -4763,6 +4802,12 @@ impl Scene {
                 g.tex_ids.push(base_tex);
             }
             rec.tex[0] = self.textures.acquire(renderer, base_tex, source);
+            // a Linden tree's or grass's texture is foliage, whatever the
+            // classifier says (what blows about falls through grass to the
+            // ground, as through a crown)
+            if (o.is_tree() || o.pcode == aurora_prim::params::LL_PCODE_LEGACY_GRASS) && !base_tex.is_nil() {
+                self.textures.force_foliage(base_tex, rec.tex[0]);
+            }
             let rigged = rigged_owner.is_some();
             if let Some((owner, _, binds)) = rigged_owner {
                 rec.flags[0] |= flags::SKINNED;

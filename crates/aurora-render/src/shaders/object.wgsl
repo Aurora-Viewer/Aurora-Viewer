@@ -1176,8 +1176,11 @@ fn avatar_snow_on(m_in: Material, in: VsOut) -> Material {
         fract(sin(dot(i + vec2<f32>(0.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453),
         fract(sin(dot(i + vec2<f32>(1.0, 1.0), vec2<f32>(127.1, 311.7))) * 43758.5453));
     let patches = mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
-    let cover = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
-    m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9), cover), m.color.a);
+    let cover_full = smoothstep(patches * 0.8, patches * 0.8 + 0.3, in.snow * up * 1.25);
+    // the snow's tint (white by default), thinner as its opacity falls
+    let tint = snow_tint();
+    let cover = cover_full * min(tint.a, 1.0);
+    m.color = vec4<f32>(mix(m.color.rgb, vec3<f32>(0.86, 0.88, 0.9) * tint.rgb, cover), m.color.a);
     m.roughness = mix(m.roughness, 0.85, cover);
     m.metallic *= 1.0 - cover;
     m.legacy_spec *= 1.0 - cover;
@@ -3988,6 +3991,42 @@ fn fs_fog_voxel(in: ShadowOut) -> @location(0) vec4<f32> {
     textureStore(fog_voxels, vec3<i32>(floor(c)), vec4<u32>(fog_voxel_grid.dims.w * 2u + select(0u, 1u, opaque), 0u, 0u, 0u));
     // (the target is a stand-in, discarded with the pass)
     return vec4<f32>(0.0);
+}
+
+// ---------------------------------------------------------- the canopy map
+// Aurora Weather's debris (debris.rs): the shelter map's foliage (a foliage
+// texture or a Linden tree, never a worn object) drawn from above again
+// into a small target with a depth of its own, so that each texel keeps
+// the top of the foliage over it: x 1 where there is foliage, y its top.
+// Leaves start just under it, and fall through it to the floor below.
+@fragment
+fn fs_canopy(in: ShadowOut) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    portal_clip(rec, in.world_pos);
+    if (!canopy_leafy(rec)) { discard; }
+    let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && alpha < 0.02) { discard; }
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < rec.params.w) { discard; }
+    return vec4<f32>(1.0, in.world_pos.z, 0.0, 0.0);
+}
+
+// Foliage for the canopy map: the flag, never on a worn object nor a
+// rigged mesh (hair on a mannequin).
+fn canopy_leafy(rec: DrawRecord) -> bool {
+    return (rec.identity.z & FOLIAGE_MARK) != 0u && (rec.flags.x & (FLAG_ANCHORED | FLAG_SKINNED)) == 0u;
+}
+
+// The floor under the foliage (debris_sim.wgsl `debris_floor`): the same
+// casters without the foliage, depth only (the terrain with the shelter's
+// own pipeline), the topmost of what is left.
+@fragment
+fn fs_canopy_floor(in: ShadowOut) {
+    let rec = records[in.record];
+    portal_clip(rec, in.world_pos);
+    if (canopy_leafy(rec)) { discard; }
+    let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && alpha < 0.02) { discard; }
+    if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && alpha < rec.params.w) { discard; }
 }
 
 // --------------------------------------------------------------- particles

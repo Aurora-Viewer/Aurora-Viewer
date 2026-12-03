@@ -226,7 +226,55 @@ struct Frame {
     // [5] its cells (main view); [6] the ground map's corner (xy, m) and
     // side (z; 0: none)
     fog_look: array<vec4<f32>, 7>,
+    // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
+    // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
+    // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
+    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    weather_tint: array<vec4<f32>, 4>,
+    // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
+    // leaves', [2..4] the paper's (debris.wgsl)
+    debris_pictures: array<vec4<u32>, 4>,
 };
+
+// How fast what falls falls, and how far flakes swing (1: as before).
+fn fall_speed_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].x;
+}
+fn flutter_scale() -> f32 {
+    if (frame.weather_tint[2].z < 0.5) { return 1.0; }
+    return frame.weather_tint[3].y;
+}
+
+// The rain's colour and opacity: white and 1 when no tint is set.
+fn rain_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[0];
+}
+
+// The snow's colour and opacity: white and 1 when no tint is set.
+fn snow_tint() -> vec4<f32> {
+    if (frame.weather_tint[2].z < 0.5) { return vec4<f32>(1.0); }
+    return frame.weather_tint[1];
+}
+
+// How thick the rain's liquid is: 0 (clear water) when no tint is set.
+fn liquid_thickness() -> f32 {
+    return frame.weather_tint[2].x;
+}
+
+// Where the wind stands between its lulls (0) and its gusts (1).
+fn weather_gust() -> f32 {
+    return frame.weather_tint[2].y;
+}
+
+// How much sand blows (the debris' sand, 0..1): its drifts and snakes.
+fn sand_level() -> f32 {
+    return frame.weather_tint[2].w;
+}
+
+// Sand's colour (linear), its streaks, drifts and snakes alike.
+const SAND_COLOUR: vec3<f32> = vec3<f32>(0.62, 0.49, 0.32);
 
 // frame.features.x: "HDR and Emissive" off, the Legacy Viewer's G-buffer has
 // no emissive target (RenderEnableEmissiveBuffer, HAS_EMISSIVE): the PBR
@@ -304,7 +352,7 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z, w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w spare
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -319,6 +367,7 @@ const LAYER_RANK_MAX: u32 = 7u;
 const LAYER_DEPTH_STEP: f32 = 9.5367431640625e-7; // 2^-20
 const FLAG_STUDIO_STAGE: u32 = 536870912u; // flags.w bit 29, local scenery, not the avatar reveal
 const FLAG_PICK_IGNORES_ALPHA: u32 = 268435456u; // flags.w bit 28, Alt-focus keeps clear texels (emissive mask mode)
+const FOLIAGE_MARK: u32 = 1u; // identity.z bit 0, Aurora Weather's foliage (fs_canopy)
 const PORTAL_HALF_WIDTH: f32 = 1.0;
 const PORTAL_HALF_HEIGHT: f32 = 1.5;
 const PORTAL_SURFACE_SCALE: f32 = 1.16;

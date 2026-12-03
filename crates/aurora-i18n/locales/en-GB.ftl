@@ -816,6 +816,14 @@ ui-weather-fog-follow-sky = Colour of the sky’s light
 ui-weather-fog-follow-sky-tip = The fog takes the colour of the sky’s light, as the haze does; off, it takes its own colour
 
 ui-weather-fog-colour-tip = The fog’s own colour
+ui-weather-tint = Colour
+ui-weather-rain-colour = Rain colour
+ui-weather-snow-colour = Snow colour
+ui-weather-fall-colour-tip = The colour of what falls, and of what it leaves on the ground and on avatars. White is the plain rain or snow
+ui-weather-presets-tip = Sets the colour of what falls, how it falls, the puddles, the fog, the wind’s strength and the debris together; Plain puts them all back as they were at first
+ui-weather-thickness-tip = How thick the rain is: clear water is seen through and mirrors the sky; a thick liquid (blood, paint) is not seen through, and its puddles show its own colour, darker and duller
+ui-weather-fog-follows-fall = Fog takes this colour
+ui-weather-fog-follows-fall-tip = While it falls, the fog takes the colour of the rain or snow (not when it is white)
 
 wearable-favorites-all = All Favourites
 
