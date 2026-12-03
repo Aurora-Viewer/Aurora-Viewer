@@ -79,6 +79,13 @@ fn normal_at(angle: f32) -> vec3<f32> {
     let sun = normalize(frame.sun_dir.xyz);
     return cos(angle) * sun + sin(angle) * normalize(cross(sun, vec3<f32>(0.0, 0.0, 1.0)));
 }
+// the same light, to the rounding: Metal's compiler may contract the
+// products and sums of two copies of one function differently (a face in a
+// penumbra differed by that on an Apple GPU, its neighbour in full shadow
+// did not), where Vulkan gives the same bits
+fn same(a: vec3<f32>, b: vec3<f32>) -> bool {
+    return all(abs(a - b) <= 1e-5 * max(abs(a), abs(b)) + vec3<f32>(1e-6));
+}
 ";
     for name in [
         "projector_walk",
@@ -166,7 +173,7 @@ fn rule(v: vec4<f32>) -> f32 {
     let lit = ll_classic_sun_ambient(base, n, 1.0, vec2<f32>(0.0), a);
     let local = ll_local_diffuse(base, n, vec3<f32>(0.0), vec2<f32>(0.0));
     var out = 0u;
-    if (all(shadowed == lit)) { out |= 2u; }
+    if (same(shadowed, lit)) { out |= 2u; }
     if (all(shadowed == vec3<f32>(0.0)) && all(local == vec3<f32>(0.0))) { out |= 4u; }
     // (as shade_material asks it under a classic sky)
     if (dot(n, frame.sun_dir.xyz) <= 0.0) { out |= 8u; }
@@ -234,8 +241,8 @@ fn rule(v: vec4<f32>) -> f32 {
     lookups = 0u;
     let skipped = shade_pbr(base, 0.0, 0.6, 1.0, n, view, vec3<f32>(0.0), v.y, vec2<f32>(0.0), legacy);
     var out = 0u;
-    if (all(whole == skipped) && all(whole_local == shade_pbr_local)) { out |= 1u; }
-    if (all(whole == lit)) { out |= 2u; }
+    if (same(whole, skipped) && same(whole_local, shade_pbr_local)) { out |= 1u; }
+    if (same(whole, lit)) { out |= 2u; }
     if (lookups == 0u) { out |= 4u; }
     // (as shade_material asks it under such a sky)
     if (dot(n, normalize(frame.sun_dir.xyz)) <= 0.0) { out |= 8u; }
