@@ -181,7 +181,10 @@ impl Source {
         Ok(client)
     }
 
-    pub async fn bytes(&self, client: &Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+    /// The small file at `url`, or `None` when it is larger than `limit`:
+    /// no file the Release workflow publishes is, so the release was made
+    /// by hand, and it must be skipped rather than fail the whole check.
+    async fn small_file(&self, client: &Client, url: &str, limit: usize) -> Result<Option<Vec<u8>>> {
         self.validate_url(url)?;
         let mut response = client
             .get(url)
@@ -191,10 +194,12 @@ impl Source {
             .error_for_status()?;
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await? {
-            ensure!(bytes.len().saturating_add(chunk.len()) <= limit, "update metadata too large");
+            if bytes.len().saturating_add(chunk.len()) > limit {
+                return Ok(None);
+            }
             bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     /// The release list: the one kept when GitHub says it has not changed
@@ -274,7 +279,7 @@ impl Source {
     }
 
     /// What the signatures of `r` cover, or `None` when a file is missing or
-    /// a signature does not match (logged). A network error is an error:
+    /// too large, or a signature does not match (logged). A network error is an error:
     /// the check is tried again, rather than an older release offered.
     async fn signed(&self, client: &Client, r: &GithubRelease) -> Result<Option<Signed>> {
         if let Ok(kept) = self.signed.lock()
@@ -295,8 +300,12 @@ impl Source {
         let (Some(file), Some(sig)) = (asset(&sidecar), asset(&format!("{sidecar}{}", signature::SUFFIX))) else {
             return refuse(&format!("{sidecar} or its signature is missing"));
         };
-        let file = self.bytes(client, &file.browser_download_url, 1024).await?;
-        let sig = self.bytes(client, &sig.browser_download_url, 1024).await?;
+        let Some(file) = self.small_file(client, &file.browser_download_url, 1024).await? else {
+            return refuse(&format!("{sidecar} is too large"));
+        };
+        let Some(sig) = self.small_file(client, &sig.browser_download_url, 1024).await? else {
+            return refuse(&format!("the signature of {sidecar} is too large"));
+        };
         if let Err(e) = signature::verify(&self.keys, &file, &sig) {
             return refuse(&format!("{sidecar}: {e}"));
         }
@@ -310,8 +319,12 @@ impl Source {
                 let Some(sig) = asset(&format!("{POLICY}{}", signature::SUFFIX)) else {
                     return refuse("the update policy is not signed");
                 };
-                let policy = self.bytes(client, &policy.browser_download_url, 16 * 1024).await?;
-                let sig = self.bytes(client, &sig.browser_download_url, 1024).await?;
+                let Some(policy) = self.small_file(client, &policy.browser_download_url, 16 * 1024).await? else {
+                    return refuse("the update policy is too large");
+                };
+                let Some(sig) = self.small_file(client, &sig.browser_download_url, 1024).await? else {
+                    return refuse("the signature of the update policy is too large");
+                };
                 if let Err(e) = signature::verify(&self.keys, &policy, &sig) {
                     return refuse(&format!("{POLICY}: {e}"));
                 }

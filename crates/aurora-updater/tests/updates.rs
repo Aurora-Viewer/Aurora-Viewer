@@ -1211,6 +1211,27 @@ fn many_unsigned_releases_above_a_signed_one_never_hide_it_or_its_minimum() {
 }
 
 #[test]
+fn an_oversized_file_skips_its_release_instead_of_failing_the_check() {
+    let signer = signer(1);
+    let name = vouching("v9.0.0");
+    let files = [
+        format!("{name}.sha256"),
+        format!("{name}.sha256.sig"),
+        "aurora-update-policy.json".to_owned(),
+        "aurora-update-policy.json.sig".to_owned(),
+    ];
+    for file in files {
+        let mut feed = Feed::new();
+        feed.release("v9.0.0", Some(&signer), Some(&policy("9.0.0", "")));
+        feed.replace("v9.0.0", &file, vec![b'x'; 64 * 1024]);
+        feed.release("v0.3.0", Some(&signer), None);
+        let server = feed.serve();
+        let found = offered(&server, &signer, "0.2.0", Channel::Stable);
+        assert_eq!(found.as_deref(), Some("0.3.0"), "{file}");
+    }
+}
+
+#[test]
 fn nothing_is_offered_when_every_newer_release_is_unsigned() {
     let signer = signer(1);
     let mut feed = Feed::new();
