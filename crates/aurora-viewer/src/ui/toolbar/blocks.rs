@@ -448,6 +448,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, settings: &ToolbarSettings)
             continue;
         }
         egui::Area::new(Id::unique(("toolbar_block_grip_area", target.bar, &first.command)))
+            .constrain_to(crate::ui::bar_scale::screen(ctx))
             .order(egui::Order::Foreground)
             .fixed_pos(rect.min)
             .constrain(false)

@@ -645,6 +645,7 @@ fn emoji_picker(
         egui::LayerId::new(egui::Order::Foreground, Id::unique("chat_island_emoji_picker")),
     );
     let shown = egui::Area::new(Id::unique("chat_island_emoji_picker"))
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(match bar {

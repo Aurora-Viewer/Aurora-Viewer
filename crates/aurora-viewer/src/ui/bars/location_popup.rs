@@ -142,6 +142,7 @@ pub(crate) fn show(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Sta
     let mut action = None;
     crate::ui::bar_scale::mark_local(&ctx, egui::LayerId::new(egui::Order::Foreground, state_id()));
     let shown = egui::Area::new(state_id())
+        .constrain_to(crate::ui::bar_scale::screen(&ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
         .constrain(false)

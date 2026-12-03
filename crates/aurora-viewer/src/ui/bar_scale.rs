@@ -225,6 +225,7 @@ pub fn show<R>(ui: &mut Ui, id: Id, add: impl FnOnce(&mut Ui) -> R) -> R {
             s.local.insert(layer);
         });
         egui::Area::new(id)
+            .constrain_to(local)
             .order(Order::Background)
             .fixed_pos(local.min)
             .movable(false)

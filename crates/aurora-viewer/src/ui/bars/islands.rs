@@ -490,6 +490,7 @@ pub(crate) fn area_surface<R>(
     // (the windows keep their title clear of it: `layout::clear_of_islands`)
     crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, rect));
     egui::Area::new(Id::unique(("bars_island", name)))
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
         .constrain(false)

@@ -520,6 +520,7 @@ fn show_lifted_chat(
         crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, over));
     }
     let (out, layer) = egui::Area::new(Id::unique("bars_chat_lift"))
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(over.min)
         .constrain(false)

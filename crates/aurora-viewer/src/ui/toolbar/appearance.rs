@@ -127,6 +127,7 @@ impl Editor {
         let picker = Id::unique(("toolbar_icon_side_picker", &button.command));
         crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, picker));
         egui::Area::new(picker)
+            .constrain_to(crate::ui::bar_scale::screen(ctx))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .constrain(false)

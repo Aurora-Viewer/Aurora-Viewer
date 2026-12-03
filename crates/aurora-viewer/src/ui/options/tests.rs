@@ -2045,6 +2045,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
 #[test]
 fn a_borrowed_row_edits_the_setting_of_its_page() {
     let mut frames = Frames::new();
+    // the whole page, its two scales included, without the window's scroll area
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.flash_unread_conversations = !s.flash_unread_conversations;
     s.audio.perceptual_volume = !s.audio.perceptual_volume;

@@ -1074,6 +1074,7 @@ pub fn show(
     );
     crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, area));
     egui::Area::new(area)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Foreground)
         .fixed_pos(position)
         .layout(egui::Layout::top_down(egui::Align::Min))
