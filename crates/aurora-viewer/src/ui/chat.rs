@@ -4899,17 +4899,27 @@ fn classic_pane(
             // the edges of the lines above, half the theme's spacing between
             ui.spacing_mut().item_spacing.x *= 0.5;
             // the recent emojis' arrow, before the emoji button
-            // (`emoji::recent`): up shows the row, down hides it
-            let (arrow, tip) = st.recent_emojis.arrow();
-            if tool_resp(ui, p, icons, arrow, false).on_hover_text(tip).clicked() {
-                st.recent_emojis.ask_toggle();
-                st.conv_focus_request = true;
+            // (`emoji::recent`): up shows the row, down hides it; none when
+            // Preferences › Chat chooses the right click or neither
+            if st.recent_emojis.arrow_shown() {
+                let (arrow, tip) = st.recent_emojis.arrow();
+                if tool_resp(ui, p, icons, arrow, false).on_hover_text(tip).clicked() {
+                    st.recent_emojis.ask_toggle();
+                    st.conv_focus_request = true;
+                }
             }
             let b = tool_resp(ui, p, icons, "mood-smile-filled", st.emoji_open);
             emoji_btn = Some(b.rect);
-            if b.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+            let b = b.on_hover_text(st.recent_emojis.emoji_tip());
+            if b.clicked() {
                 st.emoji_open = !st.emoji_open;
                 st.gif_open = false;
+            }
+            // its right click turns the recent emojis' row when Preferences
+            // › Chat chooses it over the arrow
+            if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
+                st.recent_emojis.ask_toggle();
+                st.conv_focus_request = true;
             }
             // shown once a key is entered (Preferences › Chat › GIFs)
             if st.gifs.usable() {

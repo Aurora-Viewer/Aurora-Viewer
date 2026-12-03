@@ -84,6 +84,21 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(show_recent_emojis_legacy),
                     );
                 });
+                // what turns the switch above from the fields: a right click
+                // on the emoji button (the default, the human's choice of
+                // 2026-12-03), the arrow before it (as the Legacy Viewer
+                // always draws it), or neither; both chat styles
+                use crate::settings::RecentEmojisToggle;
+                cx.combo(
+                    tr!("ui-options-recent-emojis-toggle"),
+                    tr!("ui-options-recent-emojis-toggle-hint"),
+                    &field!(recent_emojis_toggle),
+                    &[
+                        (RecentEmojisToggle::RightClick, tr!("ui-options-recent-emojis-toggle-right-click")),
+                        (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
+                        (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
+                    ],
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(
