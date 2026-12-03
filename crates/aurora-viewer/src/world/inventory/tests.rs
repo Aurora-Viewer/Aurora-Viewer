@@ -280,7 +280,7 @@ fn keyed_calling_cards_take_their_residents_user_name_locally() {
     let rows = &inv.folders[&id(8000)].items;
     let pos = |n: u128| rows.iter().position(|row| *row == id(n));
     assert!(pos(9110) < pos(9111), "{rows:?}");
-    // Her card is not asked for again.
+    // Her card is not asked for again until it is read again.
     inv.name_calling_cards(|id| {
         assert_ne!(id, jane, "no lookup left");
         None
@@ -295,6 +295,19 @@ fn keyed_calling_cards_take_their_residents_user_name_locally() {
     // does for every keyed card.
     inv.add_items(vec![card(9112, "Somebody", &jane.to_string())]);
     assert_eq!(inv.items[&id(9112)].name, "Jane Doe");
+    // A newer name in the cache wins when the card is read again.
+    inv.server_updated(Vec::new(), vec![card(9110, "", &jane.to_string())]);
+    inv.name_calling_cards(|id| (id == jane).then(|| "Jane Smith".to_owned()));
+    assert_eq!(inv.items[&id(9110)].name, "Jane Smith");
+    // Names sort as the folder does, numbers by value (`natural_order`).
+    inv.add_items(vec![card(9113, "user2", "no key"), card(9114, "user10", "no key")]);
+    let bob = Uuid::from_u128(0xB0B);
+    inv.add_items(vec![card(9115, "", &bob.to_string())]);
+    inv.sort_children(id(8000));
+    inv.name_calling_cards(|id| (id == bob).then(|| "user3".to_owned()));
+    let rows = &inv.folders[&id(8000)].items;
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9113) < pos(9115) && pos(9115) < pos(9114), "{rows:?}");
 }
 
 #[test]

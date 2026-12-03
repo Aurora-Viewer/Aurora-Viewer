@@ -603,13 +603,7 @@ impl Inventory {
             let Some(target) = self.items.get(&id).and_then(calling_card_key) else {
                 continue;
             };
-            let Some(name) = self
-                .card_names
-                .get(&target)
-                .cloned()
-                .or_else(|| user_name(target))
-                .filter(|n| !n.is_empty())
-            else {
+            let Some(name) = user_name(target).filter(|n| !n.is_empty()) else {
                 self.cards_to_name.insert(id);
                 continue;
             };
@@ -619,7 +613,8 @@ impl Inventory {
                 continue;
             }
             item.name = name;
-            let (parent, key) = (item.parent, item.name.to_lowercase());
+            // `sort_children`'s order
+            let (parent, key) = (item.parent, crate::natural_order::key(&item.name));
             let items = &self.items;
             if let Some(f) = self.folders.get_mut(&parent)
                 && let Some(at) = f.items.iter().position(|other| *other == id)
@@ -627,7 +622,7 @@ impl Inventory {
                 f.items.remove(at);
                 let at = f
                     .items
-                    .partition_point(|other| items.get(other).is_some_and(|o| o.name.to_lowercase() <= key));
+                    .partition_point(|other| items.get(other).is_some_and(|o| crate::natural_order::key(&o.name) <= key));
                 f.items.insert(at, id);
             }
             renamed = true;
@@ -1122,19 +1117,18 @@ impl Inventory {
 /// every calling card action reads: without it, opening the card showed our
 /// own profile. The friendship cards made by the server have no key there.
 /// The card is also renamed to the resident's user name, here and only
-/// here (never sent): at once when `names` knows it, else once
-/// `Inventory::name_calling_cards` learns it (`pending`), as
-/// LLViewerInventoryItem::onCallingCardNameLookup does. Such a card can
+/// here (never sent): at once with the name last given to a card of theirs
+/// (`names`), and by `Inventory::name_calling_cards` from the name cache
+/// (`pending`), as LLViewerInventoryItem::onCallingCardNameLookup does. Such a card can
 /// arrive with no name at all (#3473).
 fn calling_card_target(item: &mut InvItem, names: &HashMap<Uuid, String>, pending: &mut HashSet<Uuid>) {
     let Some(id) = calling_card_key(item) else { return };
     item.creator = id;
-    match names.get(&id) {
-        Some(name) => item.name = name.clone(),
-        None => {
-            pending.insert(item.id);
-        }
+    if let Some(name) = names.get(&id) {
+        item.name = name.clone();
     }
+    // asked again of the name cache, which may know a newer name
+    pending.insert(item.id);
 }
 
 /// The resident a calling card names by key in its description.
