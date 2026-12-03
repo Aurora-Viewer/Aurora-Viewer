@@ -9358,7 +9358,7 @@ failure. Grid validation and any paid upload are performed by the human.
   saved one, never saved. `<key>:0|1` hides or shows a button in every
   window, `<kind>/<key>:0|1` in one kind of window (the window's id without
   its number or uuid parts: `profile`, `script_editor`). The keys:
-  `collapse`, `outside`, `inside`, `help`, `reset`, and the windows' own
+  `collapse` (an open window's), `expand` (a collapsed bar's), `outside`, `inside`, `help`, `reset`, and the windows' own
   (`compact`, `widen`, `full-view`, `export`, `pause`, `undo`, `redo`,
   `settings`, `detach`, `attach`…). What to look for: the buttons gone from
   the bars, the close cross always there, and every action still in the

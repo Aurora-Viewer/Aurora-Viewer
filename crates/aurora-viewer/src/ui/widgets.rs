@@ -1618,7 +1618,12 @@ impl<'a> Floater<'a> {
                             (false, true) => aurora_i18n::tr!("common-expand"),
                             (false, false) => aurora_i18n::tr!("common-collapse"),
                         };
-                        if shows(title_buttons::COLLAPSE) {
+                        // collapse and expand each with its own choice
+                        if shows(if minimized {
+                            title_buttons::EXPAND
+                        } else {
+                            title_buttons::COLLAPSE
+                        }) {
                             let response = title_button(ui, p, icon).on_hover_text(tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -2172,7 +2177,13 @@ impl<'a> Floater<'a> {
                         {
                             back = true;
                         }
-                        if self.compact_minimized.is_some() && shows(title_buttons::COLLAPSE) {
+                        if self.compact_minimized.is_some()
+                            && shows(if compact.is_some() {
+                                title_buttons::EXPAND
+                            } else {
+                                title_buttons::COLLAPSE
+                            })
+                        {
                             let tip = if compact.is_some() {
                                 aurora_i18n::tr!("common-full-view")
                             } else {
@@ -3527,6 +3538,7 @@ pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_b
         ui.add_space(24.0);
         ui.spacing_mut().item_spacing.x = 6.0;
         // from the left: reset, help, outside, collapse, then the cross
+        // (an open window: no expand)
         for key in [
             title_buttons::RESET,
             title_buttons::HELP,

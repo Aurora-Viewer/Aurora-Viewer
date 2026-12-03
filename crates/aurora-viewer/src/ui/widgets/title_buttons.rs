@@ -36,9 +36,14 @@ use std::sync::Mutex;
 #[cfg(not(test))]
 use std::sync::RwLock;
 
-/// Collapse and expand, or the compact and full views of a window that has
-/// both (`Floater::compact_when_minimized`).
+/// Collapse on an open window, or its compact view on a window that has one
+/// (`Floater::compact_when_minimized`).
 pub const COLLAPSE: &str = "collapse";
+/// Expand on a collapsed window's bar, or its full view on a window in its
+/// compact view: a key of its own, so that the bars of collapsed windows
+/// can go without it (a double click on the title and the right-click menu
+/// still expand them).
+pub const EXPAND: &str = "expand";
 /// Out of the viewer's window, into a window of the system.
 pub const OUTSIDE: &str = "outside";
 /// Back inside the viewer's window, on a window outside it.
@@ -63,6 +68,11 @@ pub const KNOWN: &[Known] = &[
         key: COLLAPSE,
         icon: "minus",
         label: || aurora_i18n::tr!("ui-title-buttons-collapse"),
+    },
+    Known {
+        key: EXPAND,
+        icon: "square",
+        label: || aurora_i18n::tr!("ui-title-buttons-expand"),
     },
     Known {
         key: OUTSIDE,
@@ -435,6 +445,7 @@ impl MenuWindow<'_> {
         let mut out = Vec::new();
         if self.collapse.is_some() {
             out.push(standard(COLLAPSE));
+            out.push(standard(EXPAND));
         }
         if self.outside.is_some() {
             out.push(standard(OUTSIDE));

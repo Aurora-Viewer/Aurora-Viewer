@@ -184,6 +184,47 @@ fn the_bar_draws_only_the_buttons_its_kind_shows() {
 }
 
 #[test]
+fn expand_is_a_button_of_its_own() {
+    tb::publish(&hiding(&[tb::EXPAND]));
+    let mut h = Harness::new();
+    assert!(h.drawn().contains(&"collapse"), "an open window keeps its collapse button");
+    // collapse it with that button
+    let at = h
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("floater_minimize", ID))))
+        .expect("the collapse button")
+        .center();
+    let event = |pressed| {
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                pressed,
+                button: egui::PointerButton::Primary,
+                modifiers: Default::default(),
+            },
+        ]
+    };
+    h.frame(event(true));
+    h.frame(event(false));
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    assert!(!h.drawn().contains(&"collapse"), "its bar shows no expand button");
+    // and the menu still expands it
+    h.click("Fixture title", egui::PointerButton::Secondary);
+    h.click(aurora_i18n::tr!("common-expand"), egui::PointerButton::Primary);
+    for _ in 0..30 {
+        h.frame(Vec::new());
+    }
+    assert!(
+        h.drawn().contains(&"collapse"),
+        "expanded again from the menu, its collapse button back"
+    );
+    tb::publish(&TitleButtons::default());
+}
+
+#[test]
 fn a_hidden_buttons_action_stays_in_the_right_click_menu() {
     tb::publish(&hiding(&[tb::COLLAPSE, tb::RESET, tb::HELP, "export"]));
     let mut h = Harness::new();
