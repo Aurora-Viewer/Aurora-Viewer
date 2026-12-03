@@ -233,6 +233,16 @@ pub fn clean_on_arrival(now: &WeatherSettings) -> bool {
     now.fall() <= 0.0
 }
 
+/// The Weather window's main switch turned off (`was_on`: the weather drawn
+/// the frame before): whether what the weather left (lying snow, wet ground
+/// and puddles, footprints, snow on the avatars) goes at once, as with the
+/// clean-up button. Off is no weather at all: left to melt, it lay for half
+/// an hour, and took no footprints (`footprints_pressed`). The Falling card
+/// turned off is snow or rain stopping: what lies melts and dries as usual.
+pub fn clean_on_switch_off(was_on: bool, now: &WeatherSettings) -> bool {
+    was_on && !now.enabled
+}
+
 impl WeatherSettings {
     /// The weather drawn: these settings with what their switches turn off
     /// taken out (`App::update_weather_now`, the window's summary). Off is
@@ -319,6 +329,24 @@ impl WeatherSettings {
             return true;
         }
         self.precipitation == Precipitation::Snow
+    }
+
+    /// Snow falls now: chosen, and something falls. `snowing` alone is only
+    /// the card's choice, still Snow with the main switch or the "Falling"
+    /// card off (`in_effect` takes the amount out, not the choice).
+    pub fn snow_falling(&self) -> bool {
+        self.snowing() && self.fall() > 0.0
+    }
+
+    /// The footprints are pressed this frame (`SnowTrails::press`: the
+    /// avatars' skeletons, a scan of the moving prims and ground rays):
+    /// with the window's main switch on, while snow falls or still lies
+    /// (`snow_lying`, the renderer's memory). With the main switch off
+    /// none of it runs, even over snow still melting: it ran every frame
+    /// with weather off and Snow left chosen, and cost a car's driver most
+    /// of the frame (#4399).
+    pub fn footprints_pressed(&self, snow_lying: bool) -> bool {
+        self.enabled && self.snow_footprints && self.snow_settles && (self.snow_falling() || snow_lying)
     }
 
     /// How hard whatever falls falls, rain or snow (0..1): what the drops
@@ -674,6 +702,55 @@ mod tests {
         assert!(!clean_on_arrival(&weather(Precipitation::Rain, 0.6)));
         assert!(clean_on_arrival(&weather(Precipitation::Snow, 0.0)), "snow at amount 0");
         assert!(clean_on_arrival(&weather(Precipitation::Rain, 0.0)), "rain at amount 0");
+    }
+
+    #[test]
+    fn no_footprint_work_with_the_weather_off_whatever_was_chosen() {
+        // Snow chosen and falling: pressed; with the main switch or the
+        // "Falling" card off, the choice stays Snow and nothing falls
+        let snow = WeatherSettings {
+            enabled: true,
+            precipitation_on: true,
+            precipitation: Precipitation::Snow,
+            amount: 0.8,
+            touched: true,
+            ..WeatherSettings::default()
+        };
+        assert!(snow.in_effect().snow_falling());
+        assert!(snow.in_effect().footprints_pressed(false));
+        let main_off = WeatherSettings {
+            enabled: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(main_off.snowing() && !main_off.snow_falling(), "the choice stays, nothing falls");
+        assert!(!main_off.footprints_pressed(false));
+        // off, not even over snow still lying from before: none is left,
+        // the main switch turned off cleans the ground up at once
+        assert!(!main_off.footprints_pressed(true));
+        assert!(clean_on_switch_off(true, &main_off), "turned off: cleaned up");
+        assert!(!clean_on_switch_off(false, &main_off), "already off: once only");
+        assert!(!clean_on_switch_off(true, &snow.in_effect()), "still on");
+        // the "Falling" card off with the main switch on: only while snow lies
+        let card_off = WeatherSettings {
+            precipitation_on: false,
+            ..snow.clone()
+        }
+        .in_effect();
+        assert!(!card_off.footprints_pressed(false));
+        assert!(card_off.footprints_pressed(true), "melting snow keeps its footprints");
+        assert!(!clean_on_switch_off(true, &card_off), "snow stopping: it melts as usual");
+        // the footprints' own switches
+        let no_prints = WeatherSettings {
+            snow_footprints: false,
+            ..snow.clone()
+        };
+        assert!(!no_prints.in_effect().footprints_pressed(true));
+        let no_settling = WeatherSettings {
+            snow_settles: false,
+            ..snow
+        };
+        assert!(!no_settling.in_effect().footprints_pressed(true));
     }
 
     #[test]

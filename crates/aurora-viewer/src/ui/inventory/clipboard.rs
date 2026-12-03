@@ -204,6 +204,19 @@ fn list_focused_id() -> egui::Id {
     egui::Id::unique("inventory_list_focused_frame")
 }
 
+fn list_focused_in_id(window: egui::ViewportId) -> egui::Id {
+    list_focused_id().with(window)
+}
+
+/// An inventory list in `window` had the keyboard in the last frame drawn:
+/// egui keeps a focus in each window, and a list's stays when another
+/// window takes the keys.
+pub(super) fn list_focused_in(ctx: &egui::Context, window: egui::ViewportId) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(list_focused_in_id(window)))
+        .is_some_and(|at| at + 1 >= now)
+}
+
 /// An inventory list had the keyboard in the last frame drawn (keys reach
 /// the viewer before the frame that draws the list): whether it was the
 /// explorer (`aurora::Frame::explorer`), None when no list had it.
@@ -212,6 +225,14 @@ pub(super) fn list_focused_recently(ctx: &egui::Context) -> Option<bool> {
     ctx.data(|d| d.get_temp::<(u64, bool)>(list_focused_id()))
         .filter(|(at, _)| at + 1 >= now)
         .map(|(_, explorer)| explorer)
+}
+
+/// A list that had the keyboard in the frame just drawn, for the tests of
+/// the keys it keeps.
+#[cfg(test)]
+pub(super) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(list_focused_id(), (now, explorer)));
 }
 
 pub(super) fn list_has_focus(ui: &egui::Ui, st: &InventoryUi) -> bool {
@@ -251,7 +272,11 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     if ui.memory(|m| m.has_focus(focus_id(st))) {
         let now = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let explorer = st.aurora.is_some_and(|frame| frame.explorer);
-        ui.ctx().data_mut(|d| d.insert_temp(list_focused_id(), (now, explorer)));
+        let window = ui.ctx().viewport_id();
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(list_focused_id(), (now, explorer));
+            d.insert_temp(list_focused_in_id(window), now);
+        });
     }
     // the explorer's right-click on its empty space: the menu of the folder shown (Windows Explorer's
     // and Dolphin's menu of the empty space)
@@ -579,18 +604,24 @@ pub(super) fn shortcuts(
     super::keyboard::commands(ui, inv, root, st, prefs, facts, actions);
     // egui-winit consumes the physical C/X/V presses and emits these native
     // clipboard events instead. Testing key_pressed(C) would miss real input.
+    // each with the modifiers held when it came: the last change of them
+    // before it in the pass, else the pass's (`i.modifiers`, its last)
     let mut events = Vec::new();
     ui.input_mut(|input| {
+        let mut held = None;
         input.events.retain(|event| {
+            if let egui::Event::ModifiersChanged(modifiers) = event {
+                held = Some(*modifiers);
+            }
             if matches!(event, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)) {
-                events.push(event.clone());
+                events.push((event.clone(), held.unwrap_or(input.modifiers)));
                 false
             } else {
                 true
             }
         });
     });
-    for event in events {
+    for (event, held) in events {
         if st.pending.is_some()
             || actions
                 .iter()
@@ -603,7 +634,8 @@ pub(super) fn shortcuts(
             // Windows meaning); the list's Shift+Delete purges instead
             egui::Event::Cut
                 if cfg!(target_os = "windows")
-                    && ui.input(|i| i.modifiers.shift && !i.modifiers.command)
+                    && held.shift
+                    && !held.command
                     && super::shortcuts::get(ui.ctx()).keeps(
                         &crate::keybinds::Input::key(winit::keyboard::KeyCode::Delete),
                         false,
@@ -660,7 +692,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-type-ahead-ime")
                 || matches!(mode.as_str(), "ime" | "aurora-ime")
                 || mode.starts_with("enter")
-                || mode == "aurora-explorer-enter"
+                || mode.starts_with("aurora-explorer-enter")
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
         })
@@ -863,9 +895,11 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
         }
         return Vec::new();
     }
-    if mode == "explorer-enter" {
+    if mode.starts_with("explorer-enter") {
         // #5376: select the subfolder listed in the Medium explorer, keep the
         // list's keyboard, then Enter goes into it, as a double-click does.
+        // `-ctrl-a` presses Ctrl+A in the same frame: it selects the rows of
+        // the folder Enter went into, the keys taken in turn (`key_order`).
         let folder = Uuid::from_u128(8001);
         if (640..680).contains(&frame) {
             st.selected = Some(folder);
@@ -873,16 +907,38 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
             ctx.memory_mut(|memory| memory.request_focus(focus_id(st)));
         }
         if matches!(frame, 660 | 690) {
-            log::info!("demo inventory explorer enter: frame={frame}, browse={}", st.browse.as_u128());
+            let mut selection: Vec<_> = st.selection.iter().map(|id| id.as_u128()).collect();
+            selection.sort_unstable();
+            log::info!(
+                "demo inventory explorer enter: frame={frame}, browse={}, selected={:?}, selection={selection:?}",
+                st.browse.as_u128(),
+                st.selected.map(|id| id.as_u128())
+            );
         }
+        // Ctrl as egui-winit gives it on Linux and Windows
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let chord = mode.ends_with("-ctrl-a");
         if frame == 680 {
-            return vec![egui::Event::Key {
-                key: egui::Key::Enter,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }];
+            let mut keys = vec![key(egui::Key::Enter, egui::Modifiers::NONE)];
+            if chord {
+                keys.push(egui::Event::ModifiersChanged(ctrl));
+                keys.push(key(egui::Key::A, ctrl));
+            }
+            return keys;
+        }
+        if frame == 683 && chord {
+            return vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)];
         }
         return Vec::new();
     }
@@ -1617,6 +1673,159 @@ mod tests {
         h.frame(vec![enter_key()]);
         assert_eq!(h.st.browse, id(8001), "Enter goes into the folder");
         assert!(h.st.type_ahead.text().is_empty(), "and starts a new prefix");
+    }
+
+    /// Keys pressed in one frame act as when pressed one per frame, each
+    /// after the one before it, as Firestorm handles each key in turn
+    /// (`key_order`): what follows Enter acts in the folder Enter went
+    /// into, Enter after Delete answers its confirmation, and Tab after
+    /// Enter gives the other pane the keyboard once Enter has acted.
+    #[test]
+    fn keys_in_one_frame_act_in_turn() {
+        fn explorer(h: &mut Harness) {
+            h.classic = false;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+            let mut item = h.world.inventory.items[&id(8104)].clone();
+            item.parent = id(8001);
+            h.world.inventory.server_updated(Vec::new(), vec![item]);
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+        }
+        // both panes of the split view in the right-click tests folder, its
+        // subfolder selected in each, the left one with the keyboard
+        fn split(h: &mut Harness) {
+            h.classic = false;
+            h.prefs.dual_panel = true;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(1400.0, 900.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            h.dual.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            let row = h
+                .ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", h.dual.ui_id, id(8001)))))
+                .expect("right pane row");
+            h.click(row.left_center() + egui::vec2(80.0, 0.0), Default::default());
+            h.select(id(8001), false);
+        }
+        fn state(h: &Harness, actions: &[InvAction]) -> String {
+            let mut selection: Vec<_> = h.st.selection.iter().collect();
+            selection.sort();
+            format!(
+                "{:?}",
+                (
+                    (h.st.browse, h.st.selected, selection, h.st.plain.is_open(id(8000))),
+                    (h.dual.browse, h.dual.selected, h.dual.plain.is_open(id(8000))),
+                    (
+                        h.st.dialog.is_some(),
+                        h.ctx.memory(|m| (m.has_focus(focus_id(&h.st)), m.has_focus(focus_id(&h.dual))))
+                    ),
+                    actions.len(),
+                )
+            )
+        }
+        let enter_into = |h: &mut Harness| {
+            explorer(h);
+            h.select(id(8001), false);
+        };
+        let tree_folder = |h: &mut Harness| h.select(id(8000), false);
+        let tree_item = |h: &mut Harness| {
+            h.add_trash();
+            h.frame(Vec::new());
+            h.select(id(8100), false);
+        };
+        // the first letter of the row in the folder Enter goes into
+        let letter = {
+            let h = Harness::new();
+            rules::name(&h.world.inventory, id(8104)).chars().next().expect("named").to_string()
+        };
+        let cases: [(&str, &dyn Fn(&mut Harness), Vec<Event>, &dyn Fn(&Harness, &[InvAction]) -> bool); 4] = [
+            (
+                "explorer: Enter, a letter",
+                &enter_into,
+                vec![enter_key(), Event::Text(letter.clone())],
+                &|h, _| h.st.browse == id(8001) && h.st.selected == Some(id(8104)),
+            ),
+            ("tree: Enter, Down", &tree_folder, vec![enter_key(), arrow(true, false)], &|h, _| {
+                !h.st.plain.is_open(id(8000)) && h.st.selected.is_some_and(|row| row != id(8000) && row != id(8001))
+            }),
+            (
+                "tree: Delete, Enter",
+                &tree_item,
+                vec![delete_key(Default::default()), enter_key()],
+                &|h, actions| h.st.dialog.is_none() && actions.len() == 1,
+            ),
+            ("split: Enter, Tab", &split, vec![enter_key(), key(egui::Key::Tab)], &|h, _| {
+                h.st.browse == id(8001) && h.dual.browse == id(8000) && h.ctx.memory(|m| m.has_focus(focus_id(&h.dual)))
+            }),
+        ];
+        for (name, setup, keys, acted) in cases {
+            // (a frame drawn after the click that gave the list its keyboard,
+            // as the viewer draws between a click and the next keys)
+            let mut apart = Harness::new();
+            setup(&mut apart);
+            apart.frame(Vec::new());
+            let mut actions = Vec::new();
+            for key in keys.clone() {
+                actions.extend(apart.frame(vec![key]));
+            }
+            // (a modal's default button answers Enter at the next pass)
+            actions.extend(apart.frame(Vec::new()));
+            assert!(acted(&apart, &actions), "{name}: one key per frame: {}", state(&apart, &actions));
+            let expected = state(&apart, &actions);
+
+            let mut together = Harness::new();
+            setup(&mut together);
+            together.frame(Vec::new());
+            let mut held = keys;
+            let mut actions = Vec::new();
+            loop {
+                let mut pass = Vec::new();
+                super::super::key_order::in_order(&together.ctx, Some(egui::ViewportId::ROOT), &mut held, &mut pass);
+                actions.extend(together.frame(pass));
+                if held.is_empty() {
+                    break;
+                }
+            }
+            actions.extend(together.frame(Vec::new()));
+            assert_eq!(state(&together, &actions), expected, "{name}: in one frame");
+        }
+    }
+
+    /// A letter typed in the frame Alt goes down is typed: a text's
+    /// modifiers are those of the key that typed it, not the pass's last
+    /// (`select_keys`). Alt+D, Alt+P are the list's own shortcuts.
+    #[test]
+    fn a_letter_typed_as_alt_goes_down_is_typed() {
+        let typed = |frames: Vec<Vec<Event>>| {
+            let mut h = Harness::new();
+            h.classic = false;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(800.0, 950.0));
+            h.st.show_original(&h.world.inventory, id(8100));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.select(id(8001), false);
+            h.frame(Vec::new());
+            for events in frames {
+                h.frame(events);
+            }
+            h.frame(vec![Event::ModifiersChanged(egui::Modifiers::NONE)]);
+            h.st.selected
+        };
+        // the first letter of a row after the selected one
+        let letter = {
+            let h = Harness::new();
+            rules::name(&h.world.inventory, id(8104)).chars().next().expect("named").to_string()
+        };
+        let letter = vec![key(egui::Key::A), Event::Text(letter)];
+        let alt = vec![Event::ModifiersChanged(egui::Modifiers::ALT)];
+        let apart = typed(vec![letter.clone(), alt.clone()]);
+        assert!(apart.is_some_and(|row| row != id(8001)), "the letter finds a row");
+        assert_eq!(typed(vec![[letter, alt].concat()]), apart, "Alt in the frame of the letter");
     }
 
     #[test]

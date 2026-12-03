@@ -39,6 +39,23 @@ pub struct SecondCameraUi {
     pub framing_changed: bool,
     /// `AURORA_DEMO_SECOND_CAMERA` was looked at (app/second_camera.rs).
     pub demo_done: bool,
+    /// The picture's size in pixels last asked for: kept while the window
+    /// is being resized (`held_size`).
+    size: Option<[u32; 2]>,
+}
+
+/// The picture's size for this frame: `wanted`, the window's, except while
+/// a mouse button is held (an edge or a corner of the window being
+/// dragged), where the picture keeps its `held` size and egui stretches it
+/// until the button is let go. Each new size remakes the
+/// second view's targets and starts its temporal history over: at every
+/// frame of a resize, the picture was smeared and its targets made again
+/// and again.
+fn held_size(held: Option<[u32; 2]>, wanted: [u32; 2], button_down: bool) -> [u32; 2] {
+    match held {
+        Some(held) if button_down => held,
+        _ => wanted,
+    }
 }
 
 impl SecondCameraUi {
@@ -52,6 +69,7 @@ impl SecondCameraUi {
         unavailable: Option<Unavailable>,
     ) -> Option<Picture> {
         if !*open {
+            self.size = None;
             return None;
         }
         let mut reset = false;
@@ -107,8 +125,14 @@ impl SecondCameraUi {
                 if fade > 0.01 {
                     self.framing_choice(ui, p, camera, rect, fade);
                 }
+                let wanted = aurora_render::second_view::target_size(rect.size(), ui.ctx().pixels_per_point());
+                let size = held_size(self.size, wanted, ui.input(|i| i.pointer.any_down()));
+                self.size = Some(size);
+                // (the shape follows the window at once: the projection
+                // costs nothing to change, and the held picture stretched
+                // over the new rectangle keeps the world's proportions)
                 Some(Picture {
-                    size: aurora_render::second_view::target_size(rect.size(), ui.ctx().pixels_per_point()),
+                    size,
                     aspect: rect.width() / rect.height().max(1.0),
                 })
             })
@@ -137,5 +161,22 @@ impl SecondCameraUi {
             camera.set_framing(*framing);
             self.framing_changed = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::held_size;
+
+    #[test]
+    fn a_resize_keeps_the_picture_until_the_button_is_let_go() {
+        // first picture: the window's size, button down or not
+        assert_eq!(held_size(None, [300, 400], true), [300, 400]);
+        // an edge dragged: the picture keeps its size
+        assert_eq!(held_size(Some([300, 400]), [900, 700], true), [300, 400]);
+        // let go: the new size
+        assert_eq!(held_size(Some([300, 400]), [900, 700], false), [900, 700]);
+        // the picture dragged to turn the camera: nothing changes
+        assert_eq!(held_size(Some([300, 400]), [300, 400], true), [300, 400]);
     }
 }

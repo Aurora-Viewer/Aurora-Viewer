@@ -195,7 +195,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
 mod about;
@@ -353,6 +353,7 @@ mod teleport_lookup;
 mod teleport_screen;
 mod texture_library;
 mod texture_refresh;
+mod toolbar_items;
 mod toolbar_notecards;
 mod ui_image_cache;
 mod uninstall;
@@ -363,7 +364,9 @@ mod wearable_editor;
 mod wearable_favorites;
 mod world_click_demo;
 mod world_look;
+mod worn_complete;
 mod worn_demo;
+mod worn_trace;
 
 enum Screen {
     Login,
@@ -711,6 +714,8 @@ pub struct App {
     game_control: game_control::State,
     /// Keys and bindable mouse buttons held down.
     down: HashSet<Input>,
+    /// The main window's own snapshot, independent of detached focus changes.
+    own_modifiers: ModifiersState,
     shift: bool,
     ctrl: bool,
     /// Command held, on macOS only. Keyboard shortcuts treat it as Control
@@ -786,6 +791,9 @@ pub struct App {
     /// What the viewer's own window reads of a drag held in another window
     /// over it, at the next pass (`carry_pointer`).
     carry_own: Vec<egui::Event>,
+    /// The keys an inventory list takes at the next pass, one at a time
+    /// (`inventory::keys_in_order`).
+    inventory_keys_held: Vec<egui::Event>,
     /// The window such a drag is or was last over, and the keys held it
     /// was given (`carry_keys`).
     carry_keyed: Option<(WindowId, egui::Modifiers)>,
@@ -1183,6 +1191,10 @@ pub struct App {
     area_search_feed: area_search::Feed,
     /// What the regions send (app/interest_list.rs).
     interest_list: interest_list::InterestList,
+    /// AURORA_WORN_TRACE (app/worn_trace.rs).
+    worn_trace: worn_trace::WornTraceLog,
+    /// Avatars left without what they wear (app/worn_complete.rs).
+    worn_complete: worn_complete::WornComplete,
     /// "Asset blacklist" (World menu).
     blacklist_ui: ui::blacklist::BlacklistUi,
     group_titles_ui: ui::group_titles::GroupTitlesUi,
@@ -1668,6 +1680,34 @@ fn shortcut_while_typing(typing: bool, mods: Mods, code: KeyCode, logical: Optio
     typing && (mods.ctrl || mods.alt) && bound && !crate::keybinds::text_field_keeps_key(code, logical, mods)
 }
 
+/// A toolbar shortcut on a function key, alone or with Shift, runs while a
+/// text field has the keyboard too (human request, 2026-12-02): the key
+/// types nothing there, which is why `ui::toolbar::shortcuts::refusal` lets
+/// it be a shortcut without Ctrl or Alt. `toolbar` is whether the press is
+/// a working toolbar shortcut.
+fn toolbar_function_key(input: &Input, mods: Mods, toolbar: bool) -> bool {
+    toolbar && !mods.ctrl && !mods.alt && matches!(input, Input::Key(key) if ui::toolbar::shortcuts::function_key(key))
+}
+
+/// What a key press is bound to: a toolbar shortcut goes before the
+/// Preferences action of the same key (`App::on_input`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    Nothing,
+    Preferences,
+    Toolbar,
+}
+
+/// Whether the focused inventory list keeps a key it handles itself
+/// (`ui::inventory::list_keeps_chord`). Not one a toolbar shortcut has: the
+/// shortcut window said it takes the list's command over
+/// (`ui::toolbar::shortcuts::conflict`), and F5 alone, the list's Refresh,
+/// did nothing on a button right after its item was dragged from the list
+/// (human report, 2026-12-02).
+fn inventory_list_keeps(ctx: &egui::Context, code: KeyCode, mods: Mods, shift: bool, alt: bool, toolbar: bool) -> bool {
+    !toolbar && ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt)
+}
+
 fn fullscreen_shortcut(
     pressed: bool,
     repeat: bool,
@@ -1690,7 +1730,9 @@ fn fullscreen_shortcut(
 
 /// The shortcut wins over the focused widget, so egui must not also treat
 /// the key as editing. Find, the script editor and a document save still
-/// own their chords (the checks in the key handler).
+/// own their chords (the checks in the key handler). A toolbar shortcut on
+/// a function key alone claims it too (`toolbar_function_key`): the focused
+/// widget must not run its own command of that key as well.
 fn shortcut_claims_focus(
     ctx: &egui::Context,
     code: KeyCode,
@@ -1698,9 +1740,12 @@ fn shortcut_claims_focus(
     mods: Mods,
     shift: bool,
     alt: bool,
-    bound: bool,
+    bound: Bound,
 ) -> bool {
-    if !shortcut_while_typing(true, mods, code, Some(logical), bound) {
+    let toolbar = bound == Bound::Toolbar;
+    if !shortcut_while_typing(true, mods, code, Some(logical), bound != Bound::Nothing)
+        && !toolbar_function_key(&Input::key(code), mods, toolbar)
+    {
         return false;
     }
     let letter = |ch: &str| matches!(logical, winit::keyboard::Key::Character(s) if s.eq_ignore_ascii_case(ch));
@@ -1715,7 +1760,7 @@ fn shortcut_claims_focus(
     }
     // a focused inventory list keeps its file manager's chords (Ctrl+Shift+A
     // inverts there, not People; Ctrl+Shift+N makes a folder, not the sunset)
-    if ui::inventory::list_keeps_chord(ctx, &Input::key(code), mods.ctrl, shift, alt) {
+    if inventory_list_keeps(ctx, code, mods, shift, alt, toolbar) {
         return false;
     }
     true
@@ -1731,14 +1776,34 @@ fn script_editor_keeps(logical: &winit::keyboard::Key, shift: bool, alt: bool) -
         if c.eq_ignore_ascii_case("k") || (["s", "g", "o"].iter().any(|l| c.eq_ignore_ascii_case(l)) && !shift && !alt))
 }
 
-/// The interface scale, or AURORA_UI_SCALE for this launch (brought into
-/// the range of the Preferences, 0.75–2).
-fn ui_scale(settings: &Settings) -> f32 {
-    std::env::var("AURORA_UI_SCALE")
+/// A scale given for this launch by `var`, brought into the range of the
+/// Preferences (0.75–2).
+fn scale_var(var: &str) -> Option<f32> {
+    std::env::var(var)
         .ok()
         .and_then(|v| v.trim().parse::<f32>().ok())
         .filter(|s| s.is_finite())
-        .map_or(settings.ui_scale, |s| s.clamp(0.75, 2.0))
+        .map(|s| s.clamp(0.75, 2.0))
+}
+
+/// The windows' scale, egui's zoom, or AURORA_UI_SCALE for this launch.
+fn ui_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_UI_SCALE").unwrap_or(settings.ui_scale)
+}
+
+/// The bars' scale, or AURORA_BAR_SCALE for this launch; AURORA_UI_SCALE
+/// alone scales the bars with the windows, as it did before the two.
+fn bar_scale(settings: &Settings) -> f32 {
+    scale_var("AURORA_BAR_SCALE")
+        .or_else(|| scale_var("AURORA_UI_SCALE"))
+        .unwrap_or(settings.bar_scale)
+}
+
+/// egui's zoom at the windows' scale, and the bars' ratio to it.
+fn apply_ui_scale(ctx: &egui::Context, settings: &Settings) {
+    let windows = ui_scale(settings);
+    ctx.set_zoom_factor(windows);
+    ui::bar_scale::set_ratio(ctx, bar_scale(settings) / windows);
 }
 
 /// The text size, or AURORA_TEXT_SIZE for this launch (brought into the
@@ -2069,6 +2134,8 @@ impl App {
         ui::fonts::fallback::start();
         // the regional 12 / 24 hours and time zone of the bars' clock, read once
         ui::bars::clock::read_system_clock();
+        // the grid's clock, refined from the event queues' replies (#4233)
+        aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
         if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
             && std::env::var("AURORA_DEMO_INVENTORY")
@@ -2165,7 +2232,8 @@ impl App {
         apply_chat_text_scale(&egui_ctx, &settings);
         crate::crash::update(&skin.theme, &settings);
         let palette = skin.theme.palette();
-        egui_ctx.set_zoom_factor(ui_scale(&settings));
+        let cursors = crate::cursors::Cursors::with_preferences(&palette, &settings.pointer);
+        apply_ui_scale(&egui_ctx, &settings);
         // last view of the previous session for the loading screen
         let mut backdrop = ui::backdrop::Backdrop::default();
         if settings.loading_backdrop && std::env::var_os("AURORA_CAPTURE").is_none() {
@@ -2284,6 +2352,7 @@ impl App {
             shift: false,
             ctrl: false,
             command: false,
+            own_modifiers: ModifiersState::empty(),
             super_held: false,
             ime_preedit: false,
             screen: Screen::Login,
@@ -2322,6 +2391,7 @@ impl App {
             outside,
             carry: Default::default(),
             carry_own: Vec::new(),
+            inventory_keys_held: Vec::new(),
             carry_keyed: None,
             outside_demo: None,
             egui_shadow: Default::default(),
@@ -2356,7 +2426,7 @@ impl App {
             couple_demo_since: None,
             hud_drag: None,
             interactions: Default::default(),
-            cursors: crate::cursors::Cursors::with_palette(&palette),
+            cursors,
             cursor_shown: Default::default(),
             build_demo: Default::default(),
             rt_walk_demo: Default::default(),
@@ -2542,6 +2612,8 @@ impl App {
             avatar_render_settings_ui: Default::default(),
             area_search_feed: Default::default(),
             interest_list: Default::default(),
+            worn_trace: Default::default(),
+            worn_complete: Default::default(),
             blacklist_ui: Default::default(),
             group_titles_ui: Default::default(),
             bumps_ui: Default::default(),
@@ -4010,7 +4082,16 @@ impl App {
         // login screen selects next time
         self.settings.last_login = Some(self.settings.login_key());
         self.settings.save();
+        // the grid's clock of an earlier session no longer counts (#4233)
+        ui::bars::clock::begin_login();
         self.net.send(NetCommand::Login(Box::new(req)));
+    }
+
+    /// What turns the recent emojis' row from the fields: Preferences ›
+    /// Chat's choice, or AURORA_DEMO_EMOJI_TOGGLE's in the demo.
+    fn recent_emojis_control(&self) -> crate::settings::RecentEmojisToggle {
+        let chosen = self.settings.recent_emojis_toggle;
+        if self.demo { crate::demo::emoji_toggle_or(chosen) } else { chosen }
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
@@ -4076,6 +4157,7 @@ impl App {
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
+            self.settings.release_interface_account();
             // a folder change still being placed ends with the session, and
             // one the transcript thread dropped is not taken later: the
             // account keeps the folder its files are in
@@ -4147,7 +4229,9 @@ impl App {
         self.listings_ui = Default::default();
         self.demo_slm = None;
         self.task_notecards.clear();
-        self.toolbar_ui.notecards = Default::default();
+        // the PC's saved interfaces stay; what the session's inventory was
+        // doing for them goes
+        self.toolbar_ui.notecards.session_ended();
         self.script_editors.disconnected();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
@@ -4222,6 +4306,7 @@ impl App {
         self.screen = Screen::Login;
         // (the next session starts in the default mode: asked again there)
         self.interest_list = Default::default();
+        self.worn_complete = Default::default();
         self.login_form.busy = false;
         self.login_form.transition = None;
         self.login_form.pending_connect = None;
@@ -4453,13 +4538,10 @@ impl App {
                 }
                 return;
             }
+            // an interface exported to a notecard
             if self.toolbar_ui.notecards.saved(request, &result) {
                 if let Ok(item) = result {
                     self.world.inventory.add_items(vec![item]);
-                }
-                if let Some(selection) = self.toolbar_ui.notecards.take_selection() {
-                    self.settings.toolbar_selection = Some(selection);
-                    self.settings.save();
                 }
                 return;
             }
@@ -4529,20 +4611,6 @@ impl App {
             return;
         }
         if let NetEvent::InventoryEdited { request, result } = ev {
-            if self.toolbar_ui.notecards.removed(request, &result) {
-                if let Ok(reply) = result {
-                    self.world.inventory.remove(&reply.removed);
-                    self.world.inventory.apply(reply.contents);
-                    self.world.inventory.created_folders(reply.folders);
-                }
-                if let Some((owner, item)) = self.toolbar_ui.notecards.take_removed()
-                    && let Some(selection) = self.settings.toolbar_selection.as_mut()
-                    && selection.removed(owner, item)
-                {
-                    self.settings.save();
-                }
-                return;
-            }
             if self.toolbar_ui.notecards.folders_created(request, &result) {
                 if let Ok(reply) = result {
                     self.world.inventory.remove(&reply.removed);
@@ -4976,6 +5044,11 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
+                }
+                // its own bars and selected interface, before the first frame
+                // in the world
+                self.interface_account_login(l.agent_id);
+                if !self.demo {
                     self.settings.save();
                 }
                 self.bridge_runtime = Default::default();
@@ -5012,6 +5085,9 @@ impl App {
                 } else {
                     ui::emoji::recent::Recent::load(crate::settings::account_dir(&l.agent_id))
                 };
+                // the bars drawn before this frame's copy of the choice
+                // find it already (no arrow flashing in or out at login)
+                self.chat_ui.recent_emojis.control = self.recent_emojis_control();
                 self.world.favorites = if self.demo {
                     Default::default()
                 } else {
@@ -5275,7 +5351,17 @@ impl App {
                 camera_eye,
                 camera_at,
                 force_mouselook,
+                auto_pilot,
+                ..
             } => {
+                // the sit's walk replaces a running one (startAutoPilotGlobal
+                // ends it, its finish callback included) and the turn to a
+                // selection, which would otherwise turn the agent away from
+                // the seat's facing until the seat arrives (World::face_sit)
+                if self.world.sit_walk(object, auto_pilot) {
+                    self.selection_turn = None;
+                    self.stop_autopilot(false);
+                }
                 self.camera.on_sit_response(object, camera_eye, camera_at, force_mouselook);
                 // VR ignores creator poses, but the saved desktop view must
                 // receive seats entered while the headset is active.
@@ -6041,6 +6127,18 @@ impl App {
         (!keys.is_empty()).then_some(keys)
     }
 
+    /// What a key press is bound to, the toolbar's shortcut first.
+    fn bound(&self, code: KeyCode, mods: Mods) -> Bound {
+        let input = Input::key(code);
+        if self.toolbar_shortcut(&input, mods).is_some() {
+            Bound::Toolbar
+        } else if self.settings.keybinds.triggered(&input, mods).is_some() {
+            Bound::Preferences
+        } else {
+            Bound::Nothing
+        }
+    }
+
     /// A key or a bindable mouse button changed state.
     fn on_input(&mut self, input: Input, pressed: bool) {
         // the Director's playback (or a held playhead) ends on Escape,
@@ -6075,6 +6173,7 @@ impl App {
         // a toolbar button's, drawer's or floating block's shortcut, before
         // a Preferences action a modifier-less binding would fall back to
         if let Some(keys) = self.toolbar_shortcut(&input, mods) {
+            log::info!("toolbar shortcut {input:?}: {}", keys.join(", "));
             ui::toolbar::shortcuts::press_all(&self.egui_ctx, keys);
             return;
         }
@@ -10205,7 +10304,8 @@ impl App {
 
     /// A Windows Alt code typed in a text field (alt_codes.rs): true for one
     /// of its digits, which neither the field nor the viewer's shortcuts
-    /// see. Left Alt's release hands the character to egui's next frame.
+    /// see. The release of the last Alt held hands the character to egui's
+    /// next frame.
     /// Outside a text field, Alt and the numpad keep their shortcuts.
     fn alt_code_key(&mut self, event: &WindowEvent) -> bool {
         let WindowEvent::KeyboardInput { event: ke, .. } = event else {
@@ -10215,16 +10315,20 @@ impl App {
             return false;
         };
         let pressed = ke.state == ElementState::Pressed;
-        if code == KeyCode::AltLeft {
-            if pressed {
-                if !ke.repeat {
-                    self.alt_codes.alt_pressed();
-                }
-            } else if let Some(text) = self.alt_codes.alt_released(ke.text.as_deref())
+        // the press decides by what the layout types (AltGr is no Alt
+        // here); any Alt release lets go, so a sequence never stays held
+        if !pressed && matches!(code, KeyCode::AltLeft | KeyCode::AltRight) {
+            if let Some(text) = self.alt_codes.alt_released(code, ke.text.as_deref())
                 && !self.exit_prompt.open
                 && self.egui_ctx.egui_wants_keyboard_input()
             {
                 self.alt_text.push(text);
+            }
+            return false;
+        }
+        if pressed && crate::alt_codes::alt_key(code, &ke.logical_key) {
+            if !ke.repeat {
+                self.alt_codes.alt_pressed(code);
             }
             return false;
         }
@@ -11934,7 +12038,7 @@ impl App {
             crate::crash::update(&self.skin.theme, &self.settings);
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -11948,6 +12052,8 @@ impl App {
         // the run)
         self.world.mark_unnamed_objects =
             self.settings.mark_unnamed_objects || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.spoof));
+        // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+        self.world.chat_hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
         self.world.inventory_offers.auto_accept = self.settings.auto_accept_inventory;
         self.world.inventory_offers.auto_accept_chat = self.settings.auto_accept_inventory_chat;
         self.world.inventory_offers.auto_accept_notify = self.settings.auto_accept_inventory_notify;
@@ -12112,6 +12218,21 @@ impl App {
                 let request = uuid::Uuid::new_v4();
                 self.world_edits.insert(request);
                 self.send(NetCommand::EditInventory { request, change });
+            }
+            // the system folders a new account lacks (#5057,
+            // createCommonSystemCategories), once the region's capabilities
+            // are in: the session refuses an inventory change before them.
+            // The demo's inventory leaves some out on purpose, except as a
+            // new account.
+            if (!self.demo || crate::demo::new_account())
+                && !self.world.teleporting
+                && self.world.main().is_some_and(|r| !r.caps.is_empty())
+            {
+                for change in self.world.inventory.take_common_folders() {
+                    let request = uuid::Uuid::new_v4();
+                    self.world_edits.insert(request);
+                    self.send(NetCommand::EditInventory { request, change });
+                }
             }
             // outfit restore at login (queues the COF fetch below)
             let second_life = !matches!(self.settings.grid, crate::settings::GridChoice::Custom);
@@ -12336,7 +12457,9 @@ impl App {
         // part of it this frame draws, the height its details are chosen for
         // a 360° snapshot's face this frame: its camera swapped in, the
         // square photo frame asked (app/capture_360.rs)
+        self.worn_complete_frame();
         self.interest_list_frame();
+        self.worn_trace_frame();
         self.capture_360_frame(&mut gfx.renderer);
         self.outfit_batch_frame();
         self.outfit_portrait_frame(&gfx.renderer);
@@ -12388,10 +12511,17 @@ impl App {
         }
         self.update_native_movelock();
         self.update_movement();
+        let weather_was_on = self.weather_now.enabled;
         self.update_weather_now();
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+        }
+        // Aurora Weather: the main switch off takes everything the weather
+        // left on the ground with it (the Falling card off lets it melt)
+        if crate::weather::clean_on_switch_off(weather_was_on, &self.weather_now) {
+            log::info!("weather: main switch off, ground cleaned up");
+            self.env_ui.weather_clean = true;
         }
         self.update_audio();
         self.update_wind_sound(dt);
@@ -13023,13 +13153,13 @@ impl App {
             // also update locally every hover, independently of sendUpdates' 10 Hz throttle. Doing
             // this in UI preparation let an older simulator echo reach the GPU
             // for one frame, before the manipulator restored the current size.
-            self.build.cam = crate::build::geom::Cam::new(
+            self.build.cam = crate::build::geom::Cam::for_world(
                 render_eye,
                 studio_view.map_or(self.camera.target, |v| v.target),
-                vp,
+                view,
+                proj,
                 render_fov,
-                w as f32,
-                h as f32,
+                [w as f32, h as f32],
                 self.egui_ctx.pixels_per_point(),
             );
             if self.build.tool == crate::build::Tool::Edit
@@ -13048,13 +13178,13 @@ impl App {
                 };
             let panned = self.camera.pan_edit(pan, &mut self.world.agent, &self.settings.camera);
             if panned {
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    self.camera.proj(aspect) * self.camera.view(),
+                    self.camera.view(),
+                    self.camera.proj(aspect),
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -13086,27 +13216,23 @@ impl App {
             if bare {
                 self.scene.fit_clip = None;
             }
-            let mut selection_wire = if bare {
-                Default::default()
-            } else {
-                self.build.wire_selection(&self.world, &self.settings.build)
-            };
+            self.build.wireframe_supported = gfx.renderer.supports_selection_wireframe();
+            let mut highlights = self.build.prepare_highlights(&self.world, &self.settings.build, bare);
             if !bare {
                 // another avatar's attachment the open menu is about, outlined
                 // like a child prim of a selection (it cannot be selected)
-                for idx in self.menu_outline() {
-                    selection_wire.entry(idx).or_insert(false);
-                }
-                for (idx, current) in self.inspect_outline() {
-                    selection_wire.entry(idx).or_insert(current);
+                let menu = self.menu_outline().into_iter().map(|idx| (idx, false));
+                for (idx, current) in menu.chain(self.inspect_outline()) {
+                    if !highlights.contours.contains_key(&idx) {
+                        highlights.wire.entry(idx).or_insert(current);
+                    }
                 }
             }
-            self.scene.set_wire_selection(&mut self.world, selection_wire);
-            self.scene.selection_silhouettes = if bare {
-                Default::default()
-            } else {
-                self.build.silhouette_selection(&self.world, &self.settings.build)
-            };
+            if !self.build.wireframe_supported {
+                highlights.contours.extend(highlights.wire.drain());
+            }
+            self.scene
+                .set_object_selection(&mut self.world, highlights.wire, highlights.contours, !highlights.through_walls);
             // Use face coverage while highlighting local appearances. Actual
             // build selection, wire outlines and edits stay untouched; its
             // ordinary face overlay returns when the mode is switched off.
@@ -13216,13 +13342,13 @@ impl App {
                     cull.planes = [glam::Vec4::W; 6];
                 }
                 self.scene.fov_y = self.camera.fov_y;
-                self.build.cam = crate::build::geom::Cam::new(
+                self.build.cam = crate::build::geom::Cam::for_world(
                     self.camera.position,
                     self.camera.target,
-                    vp,
+                    view,
+                    proj,
                     self.camera.fov_y,
-                    w as f32,
-                    h as f32,
+                    [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 );
             }
@@ -13927,13 +14053,10 @@ impl App {
         }
         // Aurora Weather: the feet set down in the lying snow this frame, kept
         // with the region's other footprints; only while snow falls or lies
-        // (as the renderer's footprint map: in clear weather no avatar
-        // skeleton, prim scan or ground ray)
-        if self.weather_now.snow_footprints
-            && self.weather_now.snow_settles
-            && self.in_world()
-            && (self.weather_now.snowing() || gfx.renderer.snow_lying())
-        {
+        // (as the renderer's footprint map: in clear weather or with the
+        // Weather window's main switch off, no avatar skeleton, prim scan or
+        // ground ray)
+        if self.in_world() && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
             let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
@@ -14163,7 +14286,12 @@ impl App {
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
                 // frame (#3642)
-                snow_lying: if self.weather_now.snow_settles {
+                // (nor with the weather off: nothing of it is drawn; nor
+                // once AURORA_DEMO_FALLING_OFF's frame is reached)
+                snow_lying: if self.weather_now.enabled
+                    && self.weather_now.snow_settles
+                    && !(self.demo && crate::demo::footprints::falling_is_off(self.frame_count))
+                {
                     static LYING: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
                     LYING
                         .get_or_init(|| std::env::var("AURORA_SNOW_LYING").ok().and_then(|v| v.parse().ok()))
@@ -14257,7 +14385,8 @@ impl App {
             raw.events.retain(|event| !matches!(event, egui::Event::WindowFocused(false)));
             if self.frame_count == 600 {
                 self.settings.ui_scale = 1.0;
-                self.egui_ctx.set_zoom_factor(1.0);
+                self.settings.bar_scale = 1.0;
+                apply_ui_scale(&self.egui_ctx, &self.settings);
             }
             let key = match self.frame_count {
                 620 => Some(egui::Key::Plus),
@@ -14298,6 +14427,7 @@ impl App {
                 || std::env::var("AURORA_DEMO_TOOLBAR").is_ok_and(|mode| mode.starts_with("notecard-"))
                 || std::env::var("AURORA_DEMO_OBJECT_MENU").is_ok_and(|mode| mode.starts_with("customize"))
                 || std::env::var("AURORA_DEMO_MARKETPLACE_LISTINGS").is_ok_and(|mode| mode.starts_with("menu-"))
+                || ui::texture_picker::demo_menu_input()
                 || std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| {
                     matches!(
                         v.as_str(),
@@ -14322,6 +14452,7 @@ impl App {
                             | "aurora-keyboard-wide"
                             | "enter-key"
                             | "aurora-explorer-enter"
+                            | "aurora-explorer-enter-ctrl-a"
                     ) || v.starts_with("note-")
                         || v.starts_with("clipboard-")
                         || v.starts_with("delete-")
@@ -14413,6 +14544,7 @@ impl App {
             self.give_demo_input(&mut raw, vp, (w, h));
             self.contents_drop_demo_input(&mut raw, vp, (w, h));
             self.contents_folder_drag_demo_input(&mut raw);
+            self.toolbar_item_demo_input(&mut raw);
             if self.frame_count == 420
                 && std::env::var("AURORA_DEMO_ACTIONS").as_deref() == Ok("open-multi")
                 && let Some(c) = &self.interactions.contents
@@ -14425,6 +14557,7 @@ impl App {
             self.suggest_demo_input(&mut raw);
             self.double_click_menu_demo_input(&mut raw);
             raw.events.extend(ui::menu::search_demo_events(self.frame_count));
+            raw.events.extend(ui::texture_picker::demo_events(&ctx));
             raw.events.extend(ui::widgets::demo::events(&ctx, self.frame_count));
             raw.events.extend(ui::widgets::demo::worn_events(&ctx, self.frame_count));
             raw.events
@@ -14531,18 +14664,8 @@ impl App {
         }
         self.build.sync_mesh_inspector(&mut self.world, &mut self.scene);
         if self.in_world() && self.build.open {
-            for idx in self.build.sel_prims(&self.world) {
-                // counted again once the shape changes (a hollow adds a face)
-                if !self.build.face_count_known(&self.world, idx)
-                    && let Some(n) = self.media.face_count(&self.world, &self.scene, idx)
-                {
-                    self.build.set_face_count(&self.world, idx, n);
-                }
-            }
-            if self.build.face_counts.len() > 1024 {
-                self.build.face_counts.clear();
-                self.build.face_count_shapes.clear();
-            }
+            self.build
+                .refresh_selection_face_counts(&self.world, |id| self.scene.meshes.face_count(id));
         }
         let mut actions = UiActions::default();
         let vsync = gfx.renderer.vsync();
@@ -14570,6 +14693,9 @@ impl App {
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
         crate::keybinds::keep_select_all_exact(&mut raw.events);
+        // a list takes its keys in turn, like Firestorm: what follows the
+        // first key waits for the next pass
+        crate::ui::inventory::keys_in_order(&ctx, Some(egui::ViewportId::ROOT), &mut self.inventory_keys_held, &mut raw.events);
         self.sound_cues.before(&ctx, &raw);
         self.options_ui
             .prepare_scale_input(&raw, ctx.pixels_per_point(), self.numeric_drag.active());
@@ -14611,12 +14737,14 @@ impl App {
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.
             actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
+            // the layers the bars no longer draw at their scale lose it
+            ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
             if self.demo {
                 crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
             }
-            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale);
+            actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale, &mut self.settings.bar_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
                 inventory_drop = self.inventory_drag_input(ui.ctx(), &gfx.renderer);
@@ -14882,6 +15010,9 @@ impl App {
             // Windows substitutes arrows for the system Grabbing cursor.
             full.platform_output.cursor_image = self.cursors.hud_drag();
         }
+        if full.platform_output.cursor_icon == egui::CursorIcon::Default && full.platform_output.cursor_image.is_none() {
+            full.platform_output.cursor_image = self.cursors.pointer();
+        }
         if self.demo
             && self.frame_count == 650
             && (std::env::var_os("AURORA_DEMO_ACTIONS").is_some() || std::env::var_os("AURORA_DEMO_PLATE_HOVER").is_some())
@@ -14945,7 +15076,7 @@ impl App {
         if actions.ui_scale_changed {
             // Zoom changes no render/network setting or crash record field.
             // In particular, never fsync the crash snapshot during a drag.
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
         }
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
@@ -14976,6 +15107,7 @@ impl App {
                 self.palette = self.skin.theme.palette();
                 self.cursors.set_palette(&self.palette);
             }
+            self.cursors.set_preferences(&self.palette, &self.settings.pointer);
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
@@ -14991,7 +15123,7 @@ impl App {
             if !self.world.eep.parcel_held() {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
-            self.egui_ctx.set_zoom_factor(ui_scale(&self.settings));
+            apply_ui_scale(&self.egui_ctx, &self.settings);
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
@@ -15254,8 +15386,15 @@ impl App {
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || gfx.window.is_minimized().unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
-        let paced_by_vsync = gfx.renderer.vsync() && cap >= monitor_hz - 0.5;
-        let target = (cap >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / cap));
+        // the cap counts the frames shown; with frame generation the loop
+        // draws fewer (`drawn_cap`)
+        let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
+        // the mode the window presents in, not the setting: Windows' DLSS
+        // frame generation presents in the vsync-off mode whatever it says
+        let vsync = presents_in_vsync(gfx.renderer.present_mode(), gfx.renderer.vsync());
+        let paced_by_vsync = vsync && cap >= monitor_hz - 0.5;
+        let drawn = drawn_cap(cap, per_drawn);
+        let target = (drawn >= 1.0 && !paced_by_vsync).then(|| Duration::from_secs_f32(1.0 / drawn));
         // (while Windows holds the window, this thread is left to its loop:
         // the wait is done between the frames, on another thread)
         // Autotune's frame time: the frame's work and the GPU's, without the
@@ -15280,11 +15419,13 @@ impl App {
         gfx.renderer.reflex_sleep();
         self.frame_profile.lap(Lap::Limiter);
         // the rate the loop is held to: the cap, and the screen's with vsync
-        let held_to = match (gfx.renderer.vsync(), cap >= 1.0) {
+        let held_to = match (vsync, cap >= 1.0) {
             (true, true) => cap.min(monitor_hz),
             (true, false) => monitor_hz,
             (false, _) => cap,
         };
+        // (the drawn frames': with frame generation, a part of the shown)
+        let held_to = drawn_cap(held_to, per_drawn);
         self.autotune_frame(work, held_to);
         // the graph's frame time: from one end of the limiter to the next,
         // the pace the frames really leave at. `dt` starts after the input
@@ -17830,6 +17971,10 @@ impl App {
         if self.appearance_ui.json.has_confirmation() {
             ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
         }
+        // an inventory item the bars refuse was let go on them
+        if self.toolbar_ui.take_item_refused() {
+            self.toolbar_item_refused();
+        }
         match a.bar {
             BarAction::ImportStreamList => self.import_stream_list(),
             BarAction::ExportStreamList => self.export_stream_list(),
@@ -17972,6 +18117,7 @@ impl App {
                     false,
                 );
             }
+            BarAction::InventoryItem(item) => self.toolbar_item_clicked(item),
             BarAction::TeleportPlace { region, handle, position } => {
                 self.world.system_notice(
                     aurora_i18n::tr!("app-teleporting-to-2", value0 = region.clone()),
@@ -20361,12 +20507,14 @@ impl App {
                 // the conversations' thumbnails (#1134): the bars reserve
                 // their room, `thumbnails::show` draws them below
                 let thumbnails = if self.demo { ui::chat::thumbnails::demo_place() } else { None };
+                let scroll = if self.demo { ui::chat::thumbnails::demo_scroll() } else { None };
                 ui::chat::thumbnails::prepare(
                     &mut self.chat_ui,
                     &self.world,
                     thumbnails.unwrap_or(self.settings.chat_thumbnails),
                     self.settings.chat_thumbnails_flash,
                     self.settings.reduce_motion,
+                    scroll.unwrap_or(self.settings.chat_thumbnails_scroll),
                 );
                 self.toolbar_ui.show_name_tags = self.settings.show_name_tags;
                 self.toolbar_ui.show_huds = self.settings.show_huds;
@@ -20406,6 +20554,7 @@ impl App {
                         .map(|b| b.label())
                         .unwrap_or_default(),
                     conversation_thumbnails: self.chat_ui.thumbnails.top_count(),
+                    conversation_thumbnails_scroll: self.chat_ui.thumbnails.scrolls(),
                     region: if self.world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -20658,6 +20807,19 @@ impl App {
                     t.compose_top();
                     demo_toolbar = Some(t);
                 }
+                // AURORA_DEMO_ITEM_BUTTONS: inventory items as buttons, on
+                // bars of the run's own
+                if self.demo && toolbar_items::demo() {
+                    let layout = if classic_bars {
+                        layout
+                    } else {
+                        self.dock_layout.of(layout, autohide_chat_bar)
+                    };
+                    let base = self.settings.toolbar.clone().unwrap_or_default();
+                    if let Some(t) = toolbar_items::demo_toolbar(&ctx, &self.world.inventory, &base, layout) {
+                        demo_toolbar = Some(t);
+                    }
+                }
                 if self.demo && ui::bars::demo::get().access == Some(crate::settings::FavoritesAccess::Dock) {
                     let layout = self.dock_layout.of(layout, autohide_chat_bar).clone();
                     let mut t = demo_toolbar
@@ -20761,33 +20923,41 @@ impl App {
                 {
                     ui::toolbar::drawers::set_open(&ctx, drawer, true);
                 }
+                // the inventory items that are buttons, and the one on its way
+                toolbar_items::frame(&ctx, &mut self.toolbar_ui, toolbar_settings, &self.world);
                 self.toolbar_ui.prepare(&ctx, toolbar_settings);
-                ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
-                ui::bars::chrome::prepare_chat(
-                    &ctx,
-                    &self.chat_ui,
-                    if classic_bars {
-                        self.settings.chat_bar_width
-                    } else {
-                        self.settings.chat_island_width
-                    },
-                );
-                if chrome.top && !toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::top_bars(
-                        ui,
-                        &p,
-                        icons,
-                        layout,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
+                // the bars at their own scale (`ui::bar_scale`): laid out in
+                // their own points, what they leave given back on the screen
+                ui::bar_scale::scope(&ctx, || {
+                    ui::bars::chrome::prepare(ui, &p, &status, toolbar_settings, self.toolbar_ui.open);
+                    ui::bars::chrome::prepare_chat(
+                        &ctx,
+                        &self.chat_ui,
+                        if classic_bars {
+                            self.settings.chat_bar_width
+                        } else {
+                            self.settings.chat_island_width
+                        },
                     );
+                });
+                if chrome.top && !toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top"), |ui| {
+                        ui::bars::top_bars(
+                            ui,
+                            &p,
+                            icons,
+                            layout,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     a.bar = bar;
                     a.audio = Some(audio_action);
                 }
@@ -20796,6 +20966,21 @@ impl App {
                 self.grid_status_listed = toolbar_settings.placed("gridstatus", bar_layout);
                 self.toolbar_ui.islands = !classic_bars;
                 self.toolbar_ui.keybinds = self.toolbar_ui.shortcut_editing().then(|| self.settings.keybinds.clone());
+                // and the keys of the active gestures, by their items' names
+                self.toolbar_ui.gesture_keys = if self.toolbar_ui.shortcut_editing() {
+                    let inventory = &self.world.inventory;
+                    self.gesture_state
+                        .manager
+                        .keys()
+                        .map(|(item, key, mask, trigger)| ui::toolbar::shortcuts::GestureKey {
+                            key,
+                            mask,
+                            name: inventory.items.get(&item).map_or(trigger, |it| it.name.as_str()).to_owned(),
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 self.chat_ui.keep_focus = self.settings.chat_keep_focus;
                 self.chat_ui.hide_latest = !self.settings.chat_latest_button;
                 self.chat_ui.enter_toggles = self.settings.chat_enter_toggles;
@@ -20818,32 +21003,35 @@ impl App {
                     // hidden: the chat lines go down to the screen's bottom
                     (None, BarAction::None, screen_rect.bottom() - ui::bars::islands::MARGIN, false)
                 } else {
-                    ui::bars::bottom_bar(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        if demo_bars.read { 0 } else { self.world.conversations_badge() },
-                        self.world.social.latest_unread(),
-                        self.world.agent.flying,
-                        self.world.agent.is_sitting(),
-                        self.camera.mouselook(),
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                        &mut mic,
-                        ao_active,
-                        !classic_bars,
-                        Some(&mut self.emoji),
-                        &favorites,
-                    )
+                    ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_bottom"), |ui| {
+                        let (chat, bar, bottom_top, width_set) = ui::bars::bottom_bar(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            if demo_bars.read { 0 } else { self.world.conversations_badge() },
+                            self.world.social.latest_unread(),
+                            self.world.agent.flying,
+                            self.world.agent.is_sitting(),
+                            self.camera.mouselook(),
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                            &mut mic,
+                            ao_active,
+                            !classic_bars,
+                            Some(&mut self.emoji),
+                            &favorites,
+                        );
+                        (chat, bar, ui::bar_scale::to_screen_coord(ui.ctx(), bottom_top), width_set)
+                    })
                 };
                 // what the bars leave: where the windows are laid out and
                 // snapped this frame (above the dock with the islands)
@@ -20888,18 +21076,20 @@ impl App {
                     floating: false,
                 };
                 if chrome.top {
-                    let top_action = ui::bars::top::show(
-                        ui,
-                        &p,
-                        icons,
-                        bar_layout,
-                        &mut self.toolbar_ui,
-                        toolbar_settings,
-                        &mut self.panels,
-                        &mut mic,
-                        &side_row,
-                        classic_bars,
-                    );
+                    let top_action = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_top_toolbar"), |ui| {
+                        ui::bars::top::show(
+                            ui,
+                            &p,
+                            icons,
+                            bar_layout,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                            &mut self.panels,
+                            &mut mic,
+                            &side_row,
+                            classic_bars,
+                        )
+                    });
                     if !matches!(top_action, BarAction::None) {
                         a.bar = top_action;
                     }
@@ -20915,57 +21105,64 @@ impl App {
                         _ => {}
                     }
                 }
-                let (room, side_action) = ui::bars::side::bars(
-                    ui,
-                    &p,
-                    icons,
-                    bar_layout,
-                    &mut self.toolbar_ui,
-                    toolbar_settings,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    area,
-                    !classic_bars,
-                    shown_sides,
-                );
-                area = room;
-                if toolbar_settings.composed {
-                    let (bar, audio_action) = ui::bars::chrome::show(
+                let (room, side_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_sides"), |ui| {
+                    let (room, action) = ui::bars::side::bars(
                         ui,
                         &p,
                         icons,
-                        &mut self.panels,
-                        &status,
-                        &mut self.settings.audio,
-                        &mut self.audio_ui,
-                        media,
-                        &mut self.notif_ui,
-                        bell,
+                        bar_layout,
                         &mut self.toolbar_ui,
                         toolbar_settings,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        ui::bar_scale::to_local(ui.ctx(), area),
+                        !classic_bars,
+                        shown_sides,
                     );
+                    (ui::bar_scale::to_screen(ui.ctx(), room), action)
+                });
+                area = room;
+                if toolbar_settings.composed {
+                    let (bar, audio_action) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chrome"), |ui| {
+                        ui::bars::chrome::show(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &status,
+                            &mut self.settings.audio,
+                            &mut self.audio_ui,
+                            media,
+                            &mut self.notif_ui,
+                            bell,
+                            &mut self.toolbar_ui,
+                            toolbar_settings,
+                        )
+                    });
                     if !matches!(bar, BarAction::None) {
                         a.bar = bar;
                     }
                     if !matches!(audio_action, ui::audio::AudioAction::None) {
                         a.audio = Some(audio_action);
                     }
-                    let (out, resized) = ui::bars::chrome::show_chat(
-                        ui,
-                        &p,
-                        icons,
-                        &mut self.panels,
-                        &mut self.chat_ui,
-                        &self.gesture_state.manager,
-                        Some(&mut self.emoji),
-                        &side_row,
-                        match demo_chat_width.as_mut() {
-                            Some(width) => width,
-                            None if classic_bars => &mut self.settings.chat_bar_width,
-                            None => &mut self.settings.chat_island_width,
-                        },
-                    );
+                    let (out, resized) = ui::bar_scale::show(ui, egui::Id::unique("bars_scaled_chat"), |ui| {
+                        ui::bars::chrome::show_chat(
+                            ui,
+                            &p,
+                            icons,
+                            &mut self.panels,
+                            &mut self.chat_ui,
+                            &self.gesture_state.manager,
+                            Some(&mut self.emoji),
+                            &side_row,
+                            match demo_chat_width.as_mut() {
+                                Some(width) => width,
+                                None if classic_bars => &mut self.settings.chat_bar_width,
+                                None => &mut self.settings.chat_island_width,
+                            },
+                        )
+                    });
                     if out.is_some() {
                         chat = out;
                     }
@@ -20975,16 +21172,18 @@ impl App {
                     }
                 }
                 // the floating blocks, the quick import bar's included
-                let floating_action = ui::toolbar::floating::show(
-                    &ctx,
-                    &p,
-                    icons,
-                    &mut self.toolbar_ui,
-                    &mut self.panels,
-                    &mut mic,
-                    &side_row,
-                    &mut self.imports.launcher_open,
-                );
+                let floating_action = ui::bar_scale::scope(&ctx, || {
+                    ui::toolbar::floating::show(
+                        &ctx,
+                        &p,
+                        icons,
+                        &mut self.toolbar_ui,
+                        &mut self.panels,
+                        &mut mic,
+                        &side_row,
+                        &mut self.imports.launcher_open,
+                    )
+                });
                 if !matches!(floating_action, BarAction::None) {
                     a.bar = floating_action;
                 }
@@ -21005,7 +21204,7 @@ impl App {
                         demo: self.demo,
                     },
                 );
-                if let Some(action) = ui::bars::location_popup::show(ui, &p, &mut self.panels, &status) {
+                if let Some(action) = ui::bar_scale::scope(&ctx, || ui::bars::location_popup::show(ui, &p, &mut self.panels, &status)) {
                     a.bar = action;
                 }
                 // a bar's button or menu entry opens its window this very frame
@@ -21017,21 +21216,26 @@ impl App {
                     area = room;
                 }
                 ui::layout::set_work_area(ui.ctx(), area);
-                let menu_action = ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status);
+                let menu_action = ui::bar_scale::scope(&ctx, || ui::bars::dispatch_menu(ui, &p, &mut self.panels, &status));
                 if !matches!(menu_action, BarAction::None) {
                     a.bar = menu_action;
                 }
-                ui::chat::thumbnails::show(
-                    ui,
-                    &p,
-                    &mut self.world,
-                    &mut self.chat_ui,
-                    &mut self.panels,
-                    &self.avatar_pics,
-                    &self.ui_images,
-                    area,
-                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some()),
-                );
+                // the conversations' thumbnails fill a bar's slot: the bars' scale
+                let conversations_top =
+                    chrome.top && (!toolbar_settings.composed || toolbar_settings.location("bar_conversations", bar_layout).is_some());
+                ui::bar_scale::scope(&ctx, || {
+                    ui::chat::thumbnails::show(
+                        ui,
+                        &p,
+                        &mut self.world,
+                        &mut self.chat_ui,
+                        &mut self.panels,
+                        &self.avatar_pics,
+                        &self.ui_images,
+                        ui::bar_scale::to_local(&ctx, area),
+                        conversations_top,
+                    )
+                });
                 // the islands leave room between them, above and below: the
                 // windows move over the whole screen; the Legacy Viewer's
                 // bars are full width, the windows stay between them
@@ -21070,6 +21274,7 @@ impl App {
                     ui::toolbar::shortcuts::Fallback::None => {}
                     ui::toolbar::shortcuts::Fallback::Changed => toolbar_changed = true,
                     ui::toolbar::shortcuts::Fallback::ImportBar => a.bar = BarAction::ImportBar,
+                    ui::toolbar::shortcuts::Fallback::Item(item) => a.bar = BarAction::InventoryItem(item),
                     ui::toolbar::shortcuts::Fallback::Interface(key) => {
                         if key == ui::toolbar::drawers::INTERFACE_CUSTOMIZE {
                             a.bar = BarAction::CustomizeBars;
@@ -21096,6 +21301,7 @@ impl App {
                     };
                 }
                 ui::toolbar::ToolbarUi::restore_lock(toolbar_settings, lock_suspended);
+                toolbar_items::demo_keep(&ctx, toolbar_settings);
                 if toolbar_changed || chat_width_set || toolbar_migrated {
                     if toolbar_settings.composed {
                         self.settings.show_bug_report = toolbar_settings.placed("report_bug", bar_layout);
@@ -21214,7 +21420,7 @@ impl App {
                         crate::build::ui::shortcuts(&ctx, &mut self.build, &mut self.world, &mut self.settings.build);
                     }
                     self.build
-                        .draw_overlay(&ctx, &self.palette, &self.world, &self.scene, &self.settings.build, mods);
+                        .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
                     let mut env = crate::build::ui::Env {
@@ -21476,6 +21682,8 @@ impl App {
                     self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
                 // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
                 self.chat_ui.group_emotes = self.settings.group_emotes || (self.demo && crate::demo::emotes_grouped());
+                // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
+                self.chat_ui.hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
                 self.chat_ui.show_channel = self.settings.show_chat_channel || self.chat_ui.demo_channel;
                 // the Legacy chat style keeps its own switch; both are off by
                 // default, and the arrow beside the emoji buttons turns the
@@ -21498,6 +21706,8 @@ impl App {
                     *self.settings.recent_emojis_switch()
                 };
                 self.chat_ui.recent_emojis.above = self.settings.chat_style != crate::settings::ChatStyle::Legacy;
+                // AURORA_DEMO_EMOJI_TOGGLE chooses for the run, nothing saved
+                self.chat_ui.recent_emojis.control = self.recent_emojis_control();
                 self.chat_ui.send_typing = self.settings.send_typing_state;
                 self.chat_ui.typing_chevron = self.settings.typing_chevron;
                 // the Legacy Viewer's conversation options, read by the tabs
@@ -21513,6 +21723,11 @@ impl App {
                     crate::ui::notifications::open_conversations(&ctx, &mut open);
                 }
                 self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
+                self.chat_ui.unread_mark = self
+                    .demo
+                    .then(ui::chat::sidebar::demo_unread_mark)
+                    .flatten()
+                    .unwrap_or(self.settings.conversation_unread_mark);
                 self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
                 self.chat_ui.own_windows = self.settings.conversations_own_windows
                     || (self.demo && crate::demo::popout_scenario() == Some(crate::demo::Popout::Option));
@@ -21877,7 +22092,7 @@ impl App {
                     && let Some(rows) = self.world.chat_service.take_preview(id)
                 {
                     self.history_ui.set_stitched(
-                        crate::world::World::service_entries(&rows),
+                        crate::world::World::service_entries(&rows, self.world.agent_id, id),
                         self.world.chat_log.dir().map(std::path::Path::to_path_buf),
                     );
                 }
@@ -23433,7 +23648,6 @@ impl App {
             let was = self.settings.clone();
             if preset.apply(&mut self.settings, &layout) {
                 self.toolbar_ui.interface_loaded(&was, &self.settings);
-                self.toolbar_ui.notecards.selection_changed();
                 self.toolbar_ui.selected = None;
                 egui::Popup::close_all(&ctx);
                 self.settings.save();
@@ -23443,15 +23657,8 @@ impl App {
         // an interface loaded while editing, undone or redone: what it wrote
         // besides the bars, as a load does
         if let Some(load) = self.toolbar_ui.take_load_back() {
-            let selected = self.settings.toolbar_selection.clone();
             let again = load.take_back(&mut self.settings);
             self.toolbar_ui.load_taken_back(again);
-            // a save waiting for its reply stays acknowledged unless the
-            // selected interface itself changed (a Conversations edit
-            // undone carries only the chat thumbnails)
-            if self.settings.toolbar_selection != selected {
-                self.toolbar_ui.notecards.selection_changed();
-            }
             self.settings.save();
             a.settings_changed = true;
         }
@@ -24282,7 +24489,7 @@ impl ApplicationHandler for App {
                 let b = &mut self.settings.build;
                 for option in list.split(',').map(str::trim) {
                     match option {
-                        "hidden" => b.show_hidden_selection = true,
+                        "hidden" => b.occlude_selection = false,
                         "light" => b.show_light_radius = true,
                         "probes" => b.show_probe_volumes = true,
                         "locked" => b.select_locked_only = true,
@@ -25534,6 +25741,14 @@ impl ApplicationHandler for App {
                     .set_view(eye, eye + dir * 30.0, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, eye + dir * 30.0));
             }
+            // AURORA_DEMO_LAMP_ROWS: down the walls, at the floor the lamps
+            // light between them
+            if let Some((eye, target)) = crate::demo::lamp_rows::view()
+                && std::env::var_os("AURORA_DEMO_CAM").is_none()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                self.demo_sky_view = Some((eye, target));
+            }
             // (held only in an automated capture: a window left open is the
             // user's to move)
             if self.capture.is_none() {
@@ -25614,6 +25829,9 @@ impl ApplicationHandler for App {
                     if view.starts_with("folders-many") {
                         crate::world::outfit_folders::seed_demo_many(&mut self.world.inventory);
                     }
+                    if view.starts_with("folders-deep") {
+                        crate::world::outfit_folders::seed_demo_deep(&mut self.world.inventory, self.world.agent_id);
+                    }
                 }
                 if view.starts_with("layers") {
                     crate::world::appearance::seed_demo_layers(&mut self.world.inventory, self.world.agent_id);
@@ -25657,7 +25875,13 @@ impl ApplicationHandler for App {
                 self.panels.perf = false;
                 self.appearance_ui.open(
                     match view.as_str() {
-                        "outfits" | "multi-outfits" | "folders-outfits" | "folders-many-outfits" | "wearables-outfits" | "broken" => 1,
+                        "outfits"
+                        | "multi-outfits"
+                        | "folders-outfits"
+                        | "folders-many-outfits"
+                        | "folders-deep-outfits"
+                        | "wearables-outfits"
+                        | "broken" => 1,
                         "worn" | "multi-worn" | "save" | "wearables" | "take-off-folder" => 2,
                         _ => 0,
                     },
@@ -25858,6 +26082,7 @@ impl ApplicationHandler for App {
                         | "aurora-explorer-menu"
                         | "aurora-explorer-medium"
                         | "aurora-explorer-enter"
+                        | "aurora-explorer-enter-ctrl-a"
                         | "aurora-explorer-undo"
                         | "aurora-explorer-tabs"
                         | "aurora-explorer-split"
@@ -26026,6 +26251,14 @@ impl ApplicationHandler for App {
                             self.panels.camera_controls = false;
                         }
                         if view.starts_with("aurora-explorer") {
+                            if view == "aurora-explorer-enter-ctrl-a" {
+                                // a row in the subfolder, for the Ctrl+A
+                                // pressed with the Enter that goes into it
+                                if let Some(mut item) = self.world.inventory.items.get(&uuid::Uuid::from_u128(8104)).cloned() {
+                                    item.parent = uuid::Uuid::from_u128(8001);
+                                    self.world.inventory.server_updated(Vec::new(), vec![item]);
+                                }
+                            }
                             // Back, Up, the breadcrumb's chevrons and two
                             // folders pinned to Quick access
                             self.inventory_ui.demo_explorer(&view);
@@ -27272,8 +27505,7 @@ impl ApplicationHandler for App {
                             key_mods,
                             self.shift,
                             self.alt,
-                            self.settings.keybinds.triggered(&Input::key(code), key_mods).is_some()
-                                || self.toolbar_shortcut(&Input::key(code), key_mods).is_some(),
+                            self.bound(code, key_mods),
                         ))
         );
         let fullscreen_toggle = matches!(
@@ -27369,11 +27601,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested if !self.exit_windows_hidden => self.frame(event_loop),
             WindowEvent::ModifiersChanged(m) => {
-                self.super_held = m.state().super_key();
-                self.shift = m.state().shift_key();
-                self.ctrl = m.state().control_key();
-                self.alt = m.state().alt_key();
-                self.command = cfg!(target_os = "macos") && m.state().super_key();
+                if !from_outside {
+                    self.own_modifiers = m.state();
+                }
+                self.apply_window_modifiers(m.state());
                 if !self.ctrl || self.alt {
                     self.build.reset_selection_wheel();
                 }
@@ -27384,6 +27615,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
                 self.focused = true;
+                self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if !self.demo
                     && matches!(self.screen, Screen::Login)
@@ -27398,6 +27630,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                if !from_outside {
+                    self.own_modifiers = ModifiersState::empty();
+                }
                 self.super_held = false;
                 self.ime_preedit = false;
                 self.options_ui.cancel_joystick_capture();
@@ -27644,7 +27879,16 @@ impl ApplicationHandler for App {
                     // history shows: the build tools, the poser, or the
                     // interface editor
                     let history_open = self.build.open || (self.ik_editor.open && self.ik_editor.posing()) || self.toolbar_ui.open;
+                    // A key the user gave a toolbar button is the button's,
+                    // before the gesture of the same key (human report,
+                    // 2026-12-02: F5 on a button played the account's F5
+                    // gesture instead). Aurora's own: in Firestorm no menu
+                    // accelerator goes before a gesture's key, and the
+                    // shortcut window says which gesture loses it
+                    // (`ui::toolbar::shortcuts::gesture_conflict`).
+                    let toolbar_bound = pressed && self.toolbar_shortcut(&input, mods).is_some();
                     if pressed
+                        && !toolbar_bound
                         && !lens_shortcut
                         && !build_shortcut.is_some_and(|s| s.takes_gesture_key(history_open))
                         && (!ke.repeat || gesture_key.is_some_and(crate::gestures::Manager::repeat_triggers))
@@ -27734,13 +27978,13 @@ impl ApplicationHandler for App {
                     // Ctrl / Alt shortcuts of the viewer still work while a text
                     // field has the focus (chat bar, login fields...)
                     let shortcut = pressed
-                        && shortcut_while_typing(
+                        && (shortcut_while_typing(
                             typing,
                             mods,
                             code,
                             Some(&ke.logical_key),
-                            self.settings.keybinds.triggered(&input, mods).is_some() || self.toolbar_shortcut(&input, mods).is_some(),
-                        );
+                            self.settings.keybinds.triggered(&input, mods).is_some() || toolbar_bound,
+                        ) || toolbar_function_key(&input, mods, toolbar_bound));
                     // Ctrl+F belongs to the window with its own find when the
                     // script editor is active, the keyboard is in a conversation, or the
                     // pointer over a conversation with the keyboard nowhere:
@@ -27761,9 +28005,9 @@ impl ApplicationHandler for App {
                         && matches!(&ke.logical_key, winit::keyboard::Key::Character(c) if c.eq_ignore_ascii_case("s"))
                         && ui::inventory::document_save_focused(&self.egui_ctx);
                     // the focused inventory list's chord is the list's only
-                    // (shortcut_claims_focus gave it to egui)
-                    let inventory_chord =
-                        pressed && ui::inventory::list_keeps_chord(&self.egui_ctx, &Input::key(code), mods.ctrl, self.shift, self.alt);
+                    // (shortcut_claims_focus gave it to egui), unless a
+                    // toolbar shortcut has the key
+                    let inventory_chord = pressed && inventory_list_keeps(&self.egui_ctx, code, mods, self.shift, self.alt, toolbar_bound);
                     if pressed
                         && ((!resp.consumed && !typing) || shortcut || chat_pass)
                         && !ke.repeat
@@ -27968,16 +28212,22 @@ fn frame_cap(
     timed: bool,
     fps_limit: Option<u32>,
 ) -> f32 {
-    frame_cap_paced(
-        s,
-        aurora_render::dlss_fg_running(),
-        focused,
-        headset_engaged,
-        in_world,
-        monitor_hz,
-        timed,
-        fps_limit,
-    )
+    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
+    // must not throttle simulation while the headset is presenting.
+    if headset_engaged {
+        return fps_limit.map_or(0.0, |limit| limit as f32);
+    }
+    let mut cap = if s.fps_cap { s.fps_limit as f32 } else { f32::INFINITY };
+    if let Some(limit) = fps_limit {
+        cap = cap.min(limit as f32);
+    }
+    if !focused && s.background_fps_cap && !timed {
+        cap = cap.min(s.background_fps_limit as f32);
+    }
+    if !in_world {
+        cap = cap.min(monitor_hz);
+    }
+    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// DLSS frame generation runs only while the viewer is in front (its window
@@ -27990,42 +28240,37 @@ fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
     in_front || timed
 }
 
-/// [`frame_cap`] with DLSS frame generation running or not (`fg_paced`).
-#[allow(clippy::too_many_arguments)]
-fn frame_cap_paced(
-    s: &Settings,
-    fg_paced: bool,
-    focused: bool,
-    headset_engaged: bool,
-    in_world: bool,
-    monitor_hz: f32,
-    timed: bool,
-    fps_limit: Option<u32>,
-) -> f32 {
-    // The OpenXR frame waiter paces VR. Desktop foreground/background limits
-    // must not throttle simulation while the headset is presenting.
-    if headset_engaged {
-        return fps_limit.map_or(0.0, |limit| limit as f32);
-    }
-    // DLSS frame generation presents two frames for each drawn, under
-    // Fifo: the screen paces them, and the user's limit would only break
-    // the pairs (aurora-render dlss_fg.rs). The background, test and
-    // out-of-world limits still apply.
-    let mut cap = if s.fps_cap && !fg_paced {
-        s.fps_limit as f32
+/// Frames shown per frame drawn: 1 without frame generation, 2 with one
+/// generated for each real frame (DLSS's or FSR's), more with DLSS's
+/// multi-frame generation. As measured over the last second
+/// (`ui::perf::fg_shown_per_drawn`), rounded: the generators make a whole
+/// number of frames for each one drawn. (The first second of a start is not
+/// measured yet: the frames drawn then are not divided.)
+fn shown_per_drawn(measured: Option<f32>) -> f32 {
+    measured.filter(|r| r.is_finite()).map_or(1.0, |r| r.round().clamp(1.0, 8.0))
+}
+
+/// The window presents under vertical sync: the mode the backend reported
+/// with its last frame (Fifo or FifoRelaxed), or the setting before the
+/// first.
+fn presents_in_vsync(mode: Option<aurora_render::wgpu::PresentMode>, setting: bool) -> bool {
+    use aurora_render::wgpu::PresentMode as M;
+    mode.map_or(setting, |m| matches!(m, M::Fifo | M::FifoRelaxed))
+}
+
+/// The rate the frame limiter holds the drawn frames to for a cap on the
+/// frames shown (0 = none): the user's frame rate limit counts what the
+/// screen shows, as the top bar does, so with frame generation the viewer
+/// draws a half (a third, a quarter) of it. The generators space the frames
+/// they show by the drawn frames' interval (frame_gen_present.rs, sl-ngx's
+/// presenter, Streamline), so a slower drawn rate stays evenly paced.
+/// A cap stays a cap: at least 1 drawn a second.
+fn drawn_cap(shown_cap: f32, per_drawn: f32) -> f32 {
+    if shown_cap >= 1.0 {
+        (shown_cap / per_drawn.max(1.0)).max(1.0)
     } else {
-        f32::INFINITY
-    };
-    if let Some(limit) = fps_limit {
-        cap = cap.min(limit as f32);
+        shown_cap
     }
-    if !focused && s.background_fps_cap && !timed {
-        cap = cap.min(s.background_fps_limit as f32);
-    }
-    if !in_world {
-        cap = cap.min(monitor_hz);
-    }
-    if cap.is_finite() { cap } else { 0.0 }
 }
 
 /// Zero explicitly disables the user cap for reproducible uncapped tests;
@@ -28253,8 +28498,8 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        RightGesture, UiActions, WindowedGeometry, capture_files, exit_prompt_key, exit_prompt_modifiers, frame_cap, frame_cap_paced,
-        frame_generation_allowed, fullscreen_shortcut,
+        RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
@@ -28678,6 +28923,50 @@ mod tests {
         assert!(held(4501, true, true));
     }
 
+    /// A toolbar shortcut takes its key from the focused inventory list
+    /// (human report, 2026-12-02: F5 alone, the list's Refresh, did nothing
+    /// on a button just dragged from the inventory): the list keeps a key
+    /// of its own from a Preferences action, never from the bars.
+    #[test]
+    fn a_toolbar_shortcut_takes_its_key_from_the_focused_inventory_list() {
+        use super::{Bound, inventory_list_keeps, shortcut_claims_focus};
+        use crate::keybinds::Mods;
+        use winit::keyboard::{Key, KeyCode, NamedKey};
+        let ctx = egui::Context::default();
+        let f5 = Key::Named(NamedKey::F5);
+        let n = Key::Character("n".into());
+        let none = Mods::default();
+        let new_folder = Mods {
+            ctrl: true,
+            shift: true,
+            alt: false,
+        };
+        let refresh = |bound| shortcut_claims_focus(&ctx, KeyCode::F5, &f5, none, false, false, bound);
+        let folder = |bound| shortcut_claims_focus(&ctx, KeyCode::KeyN, &n, new_folder, true, false, bound);
+        // no list has the keyboard: a toolbar shortcut claims its function
+        // key from whatever has it, a Preferences action needs Ctrl or Alt
+        assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false));
+        assert!(refresh(Bound::Toolbar));
+        assert!(!refresh(Bound::Preferences), "a key alone is the focused widget's");
+        assert!(!refresh(Bound::Nothing));
+        assert!(folder(Bound::Toolbar) && folder(Bound::Preferences) && !folder(Bound::Nothing));
+        for explorer in [false, true] {
+            crate::ui::inventory::focus_list_for_test(&ctx, explorer);
+            assert!(inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, false), "Refresh");
+            assert!(
+                inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, false),
+                "New folder"
+            );
+            assert!(!folder(Bound::Preferences), "the list's, not the action's");
+            assert!(!refresh(Bound::Preferences));
+            // the bars' shortcut: the list neither keeps the key nor gets it
+            assert!(!inventory_list_keeps(&ctx, KeyCode::F5, none, false, false, true));
+            assert!(!inventory_list_keeps(&ctx, KeyCode::KeyN, new_folder, true, false, true));
+            assert!(refresh(Bound::Toolbar), "explorer {explorer}");
+            assert!(folder(Bound::Toolbar), "explorer {explorer}");
+        }
+    }
+
     /// Ctrl+P opens the preferences from the login screen, a login field
     /// focused or not, as in the world; it types no "p" in the field.
     #[test]
@@ -28717,6 +29006,27 @@ mod tests {
         assert!(!shortcut_while_typing(true, alt, KeyCode::ArrowLeft, None, true));
         // a plain P while typing is the field's
         assert!(!shortcut_while_typing(true, Mods::default(), KeyCode::KeyP, None, false));
+        // a toolbar shortcut on a function key, alone or with Shift, runs
+        // from a field too: it types nothing there
+        use super::toolbar_function_key;
+        let shift = Mods {
+            shift: true,
+            ..Default::default()
+        };
+        assert!(toolbar_function_key(&Input::key(KeyCode::F5), Mods::default(), true));
+        assert!(toolbar_function_key(&Input::key(KeyCode::F5), shift, true));
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::F5), Mods::default(), false),
+            "no shortcut on it"
+        );
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::KeyP), Mods::default(), true),
+            "a key that types"
+        );
+        assert!(
+            !toolbar_function_key(&Input::key(KeyCode::F5), ctrl, true),
+            "Ctrl goes the usual way"
+        );
         assert!(login_shortcut(&Screen::Login, action));
         // the other shortcuts wait for the world
         assert!(!login_shortcut(&Screen::Login, Some(Action::Fly)));
@@ -28890,7 +29200,7 @@ mod tests {
     }
 
     #[test]
-    fn frame_generation_sets_the_user_cap_aside() {
+    fn frame_generation_keeps_the_user_cap_on_the_frames_shown() {
         let capped = Settings {
             fps_cap: true,
             fps_limit: 90,
@@ -28898,13 +29208,39 @@ mod tests {
             background_fps_limit: 15,
             ..Settings::default()
         };
-        // in front, in world: the screen paces the pairs, no cap
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, None), 0.0);
-        assert_eq!(frame_cap_paced(&capped, false, true, false, true, 144.0, false, None), 90.0);
-        // the background, out-of-world and process caps stay
-        assert_eq!(frame_cap_paced(&capped, true, false, false, true, 144.0, false, None), 15.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, false, 144.0, false, None), 144.0);
-        assert_eq!(frame_cap_paced(&capped, true, true, false, true, 144.0, false, Some(60)), 60.0);
+        // the cap is the frames shown, frame generation or not
+        let shown = frame_cap(&capped, true, false, true, 144.0, false, None);
+        assert_eq!(shown, 90.0);
+        // none known to be generated: drawn as shown
+        assert_eq!(shown_per_drawn(None), 1.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(None)), 90.0);
+        // one generated for each drawn (DLSS's or FSR's): half drawn
+        assert_eq!(shown_per_drawn(Some(1.97)), 2.0);
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(2.0))), 45.0);
+        // DLSS's multi-frame generation, 4x
+        assert_eq!(drawn_cap(shown, shown_per_drawn(Some(4.0))), 22.5);
+        // no cap stays none, a low one stays a cap
+        assert_eq!(drawn_cap(0.0, 2.0), 0.0);
+        assert_eq!(drawn_cap(1.0, 2.0), 1.0);
+        assert_eq!(drawn_cap(2.0, 4.0), 1.0);
+        assert_eq!(shown_per_drawn(Some(f32::NAN)), 1.0);
+        // the background, out-of-world and process caps are frames shown too
+        assert_eq!(drawn_cap(frame_cap(&capped, false, false, true, 144.0, false, None), 2.0), 7.5);
+        assert_eq!(drawn_cap(frame_cap(&capped, true, false, true, 144.0, false, Some(60)), 2.0), 30.0);
+    }
+
+    #[test]
+    fn vsync_pacing_follows_the_mode_presented() {
+        use aurora_render::wgpu::PresentMode as M;
+        assert!(presents_in_vsync(Some(M::Fifo), false), "forced Fifo (Linux DLSS frame generation)");
+        assert!(presents_in_vsync(Some(M::FifoRelaxed), false));
+        assert!(
+            !presents_in_vsync(Some(M::Immediate), true),
+            "Windows frame generation: vsync-off mode"
+        );
+        assert!(!presents_in_vsync(Some(M::Mailbox), true));
+        assert!(presents_in_vsync(None, true), "before the first frame: the setting");
+        assert!(!presents_in_vsync(None, false));
     }
 
     #[test]
