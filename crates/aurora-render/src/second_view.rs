@@ -34,21 +34,45 @@ pub struct SecondViewJob {
     pub size: [u32; 2],
 }
 
-/// Longest side of the picture, in pixels: a large window is drawn smaller
-/// and stretched by egui, which keeps the cost of the second view bounded.
-pub const MAX_SIDE: u32 = 1024;
+/// Most pixels the picture is drawn with (2560 x 1440): up to that, the
+/// picture has one pixel per pixel of the window and stays sharp however
+/// large the window is made; past it (a window larger than a 1440p screen,
+/// or a high display scale), both sides shrink together and egui stretches
+/// the picture, which keeps the cost of the second view bounded. It was
+/// 1024 pixels on the longest side, which blurred a window stretched wide.
+pub const MAX_PIXELS: f32 = 2560.0 * 1440.0;
+
+/// Longest side of the picture, in pixels, whatever its area: a long,
+/// thin window stays within what every device takes for a texture.
+pub const MAX_SIDE: u32 = 4096;
 
 /// The pixel size of a picture shown over `size` points at `scale` pixels
-/// per point: both sides shrink together past `MAX_SIDE`, so the picture
-/// keeps the shape of its rectangle.
+/// per point: both sides shrink together past `MAX_PIXELS` or `MAX_SIDE`,
+/// so the picture keeps the shape of its rectangle.
 pub fn target_size(size: egui::Vec2, scale: f32) -> [u32; 2] {
     let pixels = size * scale;
     let max = MAX_SIDE as f32;
-    let fit = (max / pixels.max_elem().max(1.0)).min(1.0);
+    let area = (MAX_PIXELS / (pixels.x * pixels.y).max(1.0)).sqrt();
+    let fit = area.min(max / pixels.max_elem().max(1.0)).min(1.0);
     [
         (pixels.x * fit).round().clamp(1.0, max) as u32,
         (pixels.y * fit).round().clamp(1.0, max) as u32,
     ]
+}
+
+/// The window's settings as the second view draws with them: at the size
+/// of its picture, never smaller. The render scale and the upscaling modes
+/// of FSR (and of DLSS, which takes FSR's mode) are the window's way to buy
+/// frame rate on a large screen; on the second view's picture, already
+/// small, they only blurred it. FSR keeps its anti-aliasing at the native
+/// size (FSR native AA, or DLAA with DLSS), so the picture looks like the
+/// 3D view.
+pub fn picture_settings(mut settings: crate::types::RenderSettings) -> crate::types::RenderSettings {
+    settings.render_scale_percent = 100;
+    if let crate::types::AntiAliasing::Fsr(_) = settings.aa {
+        settings.aa = crate::types::AntiAliasing::Fsr(crate::types::FsrQuality::NativeAa);
+    }
+    settings
 }
 
 /// The paint callback's marker: the render thread replaces it with a mesh
@@ -178,7 +202,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             vsync: main.surface.vsync,
             fg_allowed: main.surface.fg_allowed,
         },
-        settings: main.settings,
+        settings: picture_settings(main.settings),
         hover: None,
         picks: Vec::new(),
         drawn: Vec::new(),
@@ -311,9 +335,38 @@ mod tests {
     fn large_pictures_shrink_and_keep_their_shape() {
         assert_eq!(target_size(egui::vec2(300.0, 400.0), 1.0), [300, 400]);
         assert_eq!(target_size(egui::vec2(300.0, 400.0), 2.0), [600, 800]);
-        let [w, h] = target_size(egui::vec2(1600.0, 900.0), 1.5);
-        assert_eq!(w, MAX_SIDE);
+        // a window stretched wide stays one pixel per pixel up to 1440p
+        assert_eq!(target_size(egui::vec2(1600.0, 900.0), 1.5), [2400, 1350]);
+        assert_eq!(target_size(egui::vec2(2560.0, 1440.0), 1.0), [2560, 1440]);
+        // larger: the same shape, within the budget
+        let [w, h] = target_size(egui::vec2(1920.0, 1080.0), 2.0);
+        assert!(w * h <= MAX_PIXELS as u32 + 4000, "{w}×{h}");
         assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01, "{w}×{h}");
+        // a long, thin window: its long side within MAX_SIDE
+        let [w, h] = target_size(egui::vec2(8000.0, 200.0), 1.0);
+        assert_eq!(w, MAX_SIDE);
+        assert!(((w as f32 / h as f32) - 40.0).abs() < 0.5, "{w}×{h}");
         assert_eq!(target_size(egui::Vec2::ZERO, 1.0), [1, 1]);
+    }
+
+    #[test]
+    fn the_picture_is_drawn_at_its_own_size() {
+        use crate::types::{AntiAliasing, FsrQuality, RenderSettings};
+        let mut main = RenderSettings {
+            render_scale_percent: 67,
+            aa: AntiAliasing::Fsr(FsrQuality::Performance),
+            dlss: true,
+            ..Default::default()
+        };
+        let second = picture_settings(main);
+        assert_eq!(second.render_scale_percent, 100);
+        assert_eq!(second.aa, AntiAliasing::Fsr(FsrQuality::NativeAa));
+        // DLSS stays, at the native size (DLAA)
+        assert!(second.dlss);
+        // the other anti-aliasing modes are the window's
+        for aa in [AntiAliasing::Taa, AntiAliasing::Smaa, AntiAliasing::Msaa(4), AntiAliasing::None] {
+            main.aa = aa;
+            assert_eq!(picture_settings(main).aa, aa);
+        }
     }
 }
