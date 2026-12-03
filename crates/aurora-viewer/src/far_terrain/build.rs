@@ -5,7 +5,7 @@
 use super::heights::{RegionHeights, SAMPLES};
 use super::tiles::Pixels;
 use super::tree::Key;
-use aurora_render::far_terrain::{FarPatch, PICTURE, SIDE};
+use aurora_render::far_terrain::{FarPatch, KEPT, PICTURE, SIDE, at};
 use std::sync::Arc;
 
 /// How far under the water what is no land at all lies (m): the sea covers
@@ -15,6 +15,10 @@ pub const VOID_DEPTH: f32 = 30.0;
 const LAND: f32 = 2.5;
 /// And where it shows sea: that much under it.
 const SEA: f32 = -8.0;
+
+/// A region never seen rises to its neighbours' land over this many samples
+/// (of 8 m) from their border.
+const RISE: f32 = 20.0;
 
 /// What is known of one region.
 #[derive(Clone, Default)]
@@ -82,13 +86,41 @@ impl Job {
                 None => flat = true,
             }
         }
-        flat.then(|| self.water + self.flat(i, j))
+        flat.then(|| self.flat(i, j))
     }
 
-    /// Land or sea from the map picture around a point (m over the water).
+    /// The height of a region never seen: land or sea from the map picture
+    /// around the point, the land rising to what is known beside it (a
+    /// mountain would end in a cliff).
     fn flat(&self, i: i64, j: i64) -> f32 {
+        let n = SAMPLES as i64 - 1;
+        let (cx, cy) = (i.div_euclid(n), j.div_euclid(n));
+        let (x, y) = (i.rem_euclid(n), j.rem_euclid(n));
+        let sea = self.sea(i, j);
+        let plain = self.water + LAND + (SEA - LAND) * sea;
+        let sides = [
+            (cx - 1, cy, n, y, x),
+            (cx + 1, cy, 0, y, n - x),
+            (cx, cy - 1, x, n, y),
+            (cx, cy + 1, x, 0, n - y),
+        ];
+        let (mut rise, mut weights) = (0.0, 0.0f32);
+        for (cx, cy, x, y, away) in sides {
+            let Some(h) = self.cell(cx, cy).and_then(|k| k.heights.as_ref()) else {
+                continue;
+            };
+            let near = (1.0 - away as f32 / RISE).max(0.0);
+            let weight = near * near * (3.0 - 2.0 * near);
+            rise += weight * (h.at(x as usize, y as usize) - plain);
+            weights += weight;
+        }
+        plain + rise / weights.max(1.0) * (1.0 - sea)
+    }
+
+    /// How much of the map picture around a point is sea (0..1).
+    fn sea(&self, i: i64, j: i64) -> f32 {
         let Some(pixels) = &self.pixels else {
-            return SEA;
+            return 1.0;
         };
         let n = i64::from(self.key.side()) * (SAMPLES as i64 - 1);
         let side = i64::from(PICTURE);
@@ -100,8 +132,7 @@ impl Job {
                 count += 1.0;
             }
         }
-        let sea: f32 = sea / count;
-        LAND + (SEA - LAND) * sea
+        sea / count
     }
 
     /// A vertex's height: the mean around it, as far as the next vertices.
@@ -132,9 +163,9 @@ impl Job {
         if !self.drawable() {
             return None;
         }
-        let mut heights = Vec::with_capacity(SIDE * SIDE);
-        for j in 0..SIDE as i64 {
-            for i in 0..SIDE as i64 {
+        let mut heights = Vec::with_capacity(KEPT * KEPT);
+        for j in -1..=SIDE as i64 {
+            for i in -1..=SIDE as i64 {
                 heights.push(self.vertex(i, j).unwrap_or(self.water - VOID_DEPTH));
             }
         }
@@ -155,7 +186,7 @@ fn painted(heights: &[f32], water: f32) -> Vec<u8> {
     for y in 0..side {
         for x in 0..side {
             let (i, j) = (x * (SIDE - 1) / side, (side - 1 - y) * (SIDE - 1) / side);
-            let over = heights[j * SIDE + i] - water;
+            let over = heights[at(i, j)] - water;
             let rgb: [u8; 3] = match over {
                 h if h < 0.5 => [29, 71, 95],
                 h if h < 3.0 => [158, 140, 102],
@@ -244,7 +275,7 @@ mod tests {
         let mut cells = vec![Known::default(); 9];
         cells[4] = hill(50.0);
         let patch = job(ONE, cells, None).run().expect("patch");
-        assert!(patch.heights.iter().all(|h| (h - 50.0).abs() < 0.01), "{:?}", patch.range);
+        assert!(patch.range.iter().all(|h| (h - 50.0).abs() < 0.01), "{:?}", patch.range);
     }
 
     #[test]
@@ -254,10 +285,25 @@ mod tests {
         let mut cells = vec![Known::default(); 9];
         cells[4] = flat();
         let patch = job(ONE, cells.clone(), picture).run().expect("patch");
-        assert!((patch.heights[16 * SIDE + 4] - 22.5).abs() < 0.1);
-        assert!(patch.heights[16 * SIDE + 28] < 20.0 - 4.0);
+        assert!((patch.heights[at(4, 16)] - 22.5).abs() < 0.1);
+        assert!(patch.heights[at(28, 16)] < 20.0 - 4.0);
         // and nothing at all before its map has come
         assert!(job(ONE, cells, None).run().is_none());
+    }
+
+    #[test]
+    fn a_region_never_seen_rises_to_the_land_beside_it() {
+        let mut cells = vec![Known::default(); 9];
+        cells[4] = flat();
+        cells[3] = hill(120.0);
+        let patch = job(ONE, cells.clone(), pixels(|_, _| SAND)).run().expect("patch");
+        let row = |i: usize| patch.heights[at(i, 16)];
+        assert!(row(0) > 119.0 && row(1) > 110.0, "{} {}", row(0), row(1));
+        assert!((1..32).all(|i| row(i) <= row(i - 1) + 0.01), "down to the plain");
+        assert!((row(30) - 22.5).abs() < 0.1);
+        // the sea stays the sea
+        let patch = job(ONE, cells, pixels(|_, _| WATER)).run().expect("patch");
+        assert!(patch.heights[at(8, 16)] < 20.0);
     }
 
     #[test]
@@ -266,8 +312,8 @@ mod tests {
         let mut cells = vec![Known::default(); 9];
         cells[4] = flat();
         let patch = job(ONE, cells, picture).run().expect("patch");
-        assert!(patch.heights[28 * SIDE + 16] > 20.0, "the north is land");
-        assert!(patch.heights[4 * SIDE + 16] < 20.0, "the south is sea");
+        assert!(patch.heights[at(16, 28)] > 20.0, "the north is land");
+        assert!(patch.heights[at(16, 4)] < 20.0, "the south is sea");
     }
 
     #[test]
@@ -277,8 +323,8 @@ mod tests {
         cells[4 + 1] = hill(40.0);
         cells[8 + 2] = hill(80.0);
         let patch = job(key, cells, None).run().expect("patch");
-        assert!((patch.heights[4 * SIDE + 4] - 40.0).abs() < 0.1, "south-west");
-        assert!((patch.heights[24 * SIDE + 24] - 80.0).abs() < 0.1, "north-east");
-        assert!(patch.heights[4 * SIDE + 28] < 0.0, "the void, south-east");
+        assert!((patch.heights[at(4, 4)] - 40.0).abs() < 0.1, "south-west");
+        assert!((patch.heights[at(24, 24)] - 80.0).abs() < 0.1, "north-east");
+        assert!(patch.heights[at(28, 4)] < 0.0, "the void, south-east");
     }
 }

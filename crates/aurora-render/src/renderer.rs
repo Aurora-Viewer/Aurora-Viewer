@@ -18982,7 +18982,7 @@ impl Backend {
         stats.gpu_traced = self.timer.as_ref().and_then(|t| t.last_traced);
         stats.gpu_clouds = self.timer.as_ref().and_then(|t| t.last_clouds).filter(|_| self.clouds_now);
         stats.gpu_far = self.timer.as_ref().and_then(|t| t.last_far).filter(|_| self.far_terrain.is_some());
-        stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0), |far| far.stats());
+        stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);

@@ -33,6 +33,8 @@ struct FarParams {
 
 const FAR_SIDE: u32 = 33u;
 const FAR_GRID: u32 = FAR_SIDE * FAR_SIDE;
+// the heights kept: one more on either side, for the light
+const FAR_KEPT: u32 = FAR_SIDE + 2u;
 // The real terrain goes on a little past where this starts (its chunks are
 // kept whole): this is drawn that much nearer there, so that it wins over it.
 const FAR_PULL: f32 = 0.01;
@@ -49,8 +51,8 @@ struct FarOut {
 };
 
 fn far_height(base: u32, p: vec2<i32>) -> f32 {
-    let q = vec2<u32>(clamp(p, vec2<i32>(0), vec2<i32>(i32(FAR_SIDE) - 1)));
-    return far_heights[base + q.y * FAR_SIDE + q.x];
+    let q = vec2<u32>(p + vec2<i32>(1));
+    return far_heights[base + q.y * FAR_KEPT + q.x];
 }
 
 @vertex
@@ -71,18 +73,15 @@ fn vs_far(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
         }
         drop = node.skirt;
     }
-    let base = node.slot * FAR_GRID;
+    let base = node.slot * FAR_KEPT * FAR_KEPT;
     let p = vec2<i32>(at);
     let h = far_height(base, p);
     let share = vec2<f32>(at) / f32(FAR_SIDE - 1u);
     let step = node.size / f32(FAR_SIDE - 1u);
-    // (one-sided on the patch's edge)
-    let lo = max(p - vec2<i32>(1), vec2<i32>(0));
-    let hi = min(p + vec2<i32>(1), vec2<i32>(i32(FAR_SIDE) - 1));
     let slope = vec2<f32>(
-        (far_height(base, vec2<i32>(hi.x, p.y)) - far_height(base, vec2<i32>(lo.x, p.y))) / (f32(hi.x - lo.x) * step),
-        (far_height(base, vec2<i32>(p.x, hi.y)) - far_height(base, vec2<i32>(p.x, lo.y))) / (f32(hi.y - lo.y) * step),
-    );
+        far_height(base, p + vec2<i32>(1, 0)) - far_height(base, p - vec2<i32>(1, 0)),
+        far_height(base, p + vec2<i32>(0, 1)) - far_height(base, p - vec2<i32>(0, 1)),
+    ) / (2.0 * step);
     var out: FarOut;
     out.world_pos = vec3<f32>(node.origin + share * node.size, h - drop);
     out.clip = world_clip(out.world_pos);

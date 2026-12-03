@@ -439,7 +439,7 @@ struct Period {
     gpu_clouds: f32,
     /// The far terrain's draws alone (inside g_objects).
     gpu_far: f32,
-    far_terrain: (u32, u64),
+    far_terrain: (u32, u32, u64),
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
@@ -1096,10 +1096,11 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     // patches and the video memory it holds
     let _ = write!(
         out,
-        " g_far={:.3} far_patches={} far_vram_mb={:.1}",
+        " g_far={:.3} far_patches={} far_tris={} far_vram_mb={:.1}",
         p.gpu_far / gpu_n,
         p.far_terrain.0,
-        p.far_terrain.1 as f64 / 1e6
+        p.far_terrain.1,
+        p.far_terrain.2 as f64 / 1e6
     );
     // the soft sun shadows alone (inside g_effects)
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);

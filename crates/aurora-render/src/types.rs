@@ -2907,8 +2907,9 @@ pub struct RenderStats {
     /// GPU time of the far terrain's draws (ms), part of
     /// [`GpuElement::Objects`]; None while off.
     pub gpu_far: Option<f32>,
-    /// Far terrain: patches handed to the GPU, video memory held (bytes).
-    pub far_terrain: (u32, u64),
+    /// Far terrain: patches handed to the GPU, triangles of those in view
+    /// (under `AURORA_PROFILE`), video memory held (bytes).
+    pub far_terrain: (u32, u32, u64),
     /// GPU time of the soft sun shadows alone (ms), part of
     /// [`GpuElement::Effects`] (0 while off).
     pub gpu_soft: Option<f32>,

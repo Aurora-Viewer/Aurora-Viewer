@@ -16,6 +16,9 @@ use std::sync::Arc;
 
 /// Vertices along a patch's side.
 pub const SIDE: usize = 33;
+/// Heights kept along it: one more on either side, for the light along the
+/// border to be its neighbour's.
+pub const KEPT: usize = SIDE + 2;
 /// Texels along a patch's picture.
 pub const PICTURE: u32 = 256;
 /// Grid steps between the vertices of each level of detail.
@@ -31,7 +34,8 @@ const KEPT_FRAMES: u64 = 240;
 pub struct FarPatch {
     /// Never given twice: what the GPU's copy is known by.
     pub id: u64,
-    /// `SIDE` x `SIDE` heights (m), south-west first.
+    /// `KEPT` x `KEPT` heights (m), south-west first; the outer ones are
+    /// not drawn.
     pub heights: Vec<f32>,
     /// BC7 mips of the `PICTURE` px map picture, north up.
     pub picture: crate::bc7::Chain,
@@ -45,18 +49,24 @@ impl FarPatch {
     /// None when a size is wrong.
     pub fn new(id: u64, heights: Vec<f32>, picture: crate::bc7::Chain) -> Option<FarPatch> {
         let fits = picture.first().is_some_and(|(w, h, _)| (*w, *h) == (PICTURE, PICTURE)) && picture.len() == mips() as usize;
-        if heights.len() != SIDE * SIDE || !fits || heights.iter().any(|h| !h.is_finite()) {
+        if heights.len() != KEPT * KEPT || !fits || heights.iter().any(|h| !h.is_finite()) {
             return None;
         }
-        let range = heights.iter().fold([f32::MAX, f32::MIN], |[lo, hi], &h| [lo.min(h), hi.max(h)]);
+        let drawn: Vec<f32> = (0..SIDE * SIDE).map(|k| heights[at(k % SIDE, k / SIDE)]).collect();
+        let range = drawn.iter().fold([f32::MAX, f32::MIN], |[lo, hi], &h| [lo.min(h), hi.max(h)]);
         Some(FarPatch {
             id,
-            errors: STRIDES.map(|s| level_error(&heights, s)),
+            errors: STRIDES.map(|s| level_error(&drawn, s)),
             range,
             heights,
             picture,
         })
     }
+}
+
+/// Where a patch keeps the height of one of its vertices.
+pub fn at(x: usize, y: usize) -> usize {
+    (y + 1) * KEPT + x + 1
 }
 
 /// A patch where a frame draws it.
@@ -231,6 +241,52 @@ struct Args {
     first_instance: u32,
 }
 
+fn profiled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some())
+}
+
+/// Reference of `cull` in far_terrain_cull.wgsl (kept line for line): the
+/// level a patch is drawn at, None when it is not.
+fn cull(node: &Node, far: &Params) -> Option<usize> {
+    let [ex, ey, ez, pixels] = far.eye;
+    let (lo, hi) = (node.origin, node.origin.map(|v| v + node.size));
+    let outside = |lo: f32, hi: f32, e: f32| (lo - e).max(e - hi).max(0.0);
+    let near = outside(lo[0], hi[0], ex).hypot(outside(lo[1], hi[1], ey));
+    let farthest = (lo[0] - ex)
+        .abs()
+        .max((hi[0] - ex).abs())
+        .hypot((lo[1] - ey).abs().max((hi[1] - ey).abs()));
+    if near > far.reach[2] {
+        return None;
+    }
+    let bend = far.sea[3];
+    let bottom = node.heights[0] - node.skirt - farthest * farthest * bend;
+    let top = node.heights[1] - near * near * bend;
+    if bend > 0.0 {
+        let up = (ez - far.sea[0]).max(1.0);
+        let stands = (node.heights[1] - far.sea[0]).max(0.0);
+        if near > ((up / bend).sqrt() + (stands / bend).sqrt()) * 1.02 {
+            return None;
+        }
+    }
+    let center = Vec3::new((lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (top + bottom) * 0.5);
+    let half = Vec3::new(node.size * 0.5, node.size * 0.5, (top - bottom) * 0.5);
+    for p in far.planes {
+        let n = Vec3::new(p[0], p[1], p[2]);
+        if n.dot(center) + p[3] + n.abs().dot(half) < 0.0 {
+            return None;
+        }
+    }
+    let eye = Vec3::new(ex, ey, ez);
+    let nearest = eye.clamp(Vec3::new(lo[0], lo[1], node.heights[0]), Vec3::new(hi[0], hi[1], node.heights[1]));
+    let allowed = PIXELS * eye.distance(nearest).max(1.0) / pixels;
+    Some((1..4).filter(|&l| node.errors[l] <= allowed).last().unwrap_or(0))
+}
+
+/// The shader's: an error of fewer pixels does not show.
+const PIXELS: f32 = 1.5;
+
 /// The skirt's depth (m): past the coarsest level's error, and past the
 /// step between two neighbours one size apart.
 fn skirt(size: f32, range: [f32; 2]) -> f32 {
@@ -297,6 +353,7 @@ pub(crate) struct FarTerrain {
     frame: u64,
     /// Patches the frame may draw (0: none).
     count: u32,
+    triangles: u32,
     /// The video memory refused the store: not asked again for a while.
     refused: Option<std::time::Instant>,
 }
@@ -440,6 +497,7 @@ impl FarTerrain {
             building: None,
             frame: 0,
             count: 0,
+            triangles: 0,
             refused: None,
         }
     }
@@ -465,7 +523,7 @@ impl FarTerrain {
         let heights = buffer(
             device,
             "far terrain heights",
-            u64::from(capacity) * (SIDE * SIDE * 4) as u64,
+            u64::from(capacity) * (KEPT * KEPT * 4) as u64,
             storage | wgpu::BufferUsages::COPY_SRC,
         );
         let nodes = buffer(
@@ -513,21 +571,22 @@ impl FarTerrain {
         }
     }
 
-    /// Room for `wanted` patches, the ones already there kept.
-    fn grow(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, wanted: u32) {
+    /// Room for `wanted` patches, the ones already there kept. Whether some
+    /// were copied over.
+    fn grow(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, wanted: u32) -> bool {
         let most = device.limits().max_texture_array_layers.min(MAX_PATCHES);
         let capacity = wanted.next_power_of_two().clamp(64, most);
         if self.store.as_ref().is_some_and(|s| s.capacity >= capacity) {
-            return;
+            return false;
         }
         if self.refused.is_some_and(|t| t.elapsed().as_secs() < 30) {
-            return;
+            return false;
         }
         let (store, refused) = crate::gpu_alloc::scoped(device, || self.make_store(device, capacity));
         if refused {
             log::warn!("far terrain: the video memory refused {capacity} patches");
             self.refused = Some(std::time::Instant::now());
-            return;
+            return false;
         }
         if let Some(old) = &self.store {
             for level in 0..mips() {
@@ -557,14 +616,14 @@ impl FarTerrain {
             encoder.copy_buffer_to_buffer(&old.heights, 0, &store.heights, 0, old.heights.size());
         }
         self.slots.resize_with(capacity as usize, || None);
-        self.store = Some(store);
+        self.store.replace(store).is_some()
     }
 
     fn upload(&self, queue: &wgpu::Queue, slot: u32, patch: &FarPatch) {
         let Some(store) = &self.store else { return };
         queue.write_buffer(
             &store.heights,
-            u64::from(slot) * (SIDE * SIDE * 4) as u64,
+            u64::from(slot) * (KEPT * KEPT * 4) as u64,
             bytemuck::cast_slice(&patch.heights),
         );
         for (level, (w, h, blocks)) in patch.picture.iter().enumerate() {
@@ -683,7 +742,9 @@ impl FarTerrain {
             return;
         }
         // (with room for the patches they take the place of)
-        self.grow(device, encoder, far.draws.len() as u32 * 5 / 4);
+        // (what is kept is copied by this frame's commands, after its writes:
+        // nothing new may be written with them)
+        let grown = self.grow(device, encoder, far.draws.len() as u32 * 5 / 4);
         let Some(capacity) = self.store.as_ref().map(|s| s.capacity) else {
             return;
         };
@@ -691,7 +752,7 @@ impl FarTerrain {
         let mut uploads = 0;
         for draw in far.draws.iter() {
             let known = self.places.contains_key(&draw.patch.id);
-            if !known && uploads >= UPLOADS && !wait {
+            if !known && (grown || (uploads >= UPLOADS && !wait)) {
                 continue;
             }
             let Some((slot, new)) = self.place(draw.patch.id) else {
@@ -755,6 +816,10 @@ impl FarTerrain {
         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
         drop(pass);
         self.count = count;
+        if profiled() {
+            let levels = level_triangles();
+            self.triangles = nodes.iter().filter_map(|n| cull(n, &params)).map(|l| levels[l]).sum();
+        }
     }
 
     /// Draws what `prepare` kept, in scene pass A, with the scene's groups 0
@@ -769,8 +834,9 @@ impl FarTerrain {
         pass.multi_draw_indexed_indirect(&self.args, 0, 4);
     }
 
-    /// Patches handed to the GPU this frame, and video memory held (bytes).
-    pub fn stats(&self) -> (u32, u64) {
+    /// Patches handed to the GPU this frame, triangles of those in view
+    /// (under `AURORA_PROFILE`), and video memory held (bytes).
+    pub fn stats(&self) -> (u32, u32, u64) {
         let bytes = self.store.as_ref().map_or(0, |s| {
             let picture: u64 = (0..mips())
                 .map(|l| {
@@ -784,7 +850,7 @@ impl FarTerrain {
                 .sum();
             u64::from(s.capacity) * picture + s.heights.size() + s.nodes.size() + s.visible.size()
         });
-        (self.count, bytes)
+        (self.count, self.triangles, bytes)
     }
 }
 
@@ -921,18 +987,18 @@ mod tests {
 
     #[test]
     fn a_level_strays_by_what_it_skips() {
-        let mut heights = vec![20.0; SIDE * SIDE];
+        let mut heights = vec![20.0; KEPT * KEPT];
         let flat = FarPatch::new(1, heights.clone(), picture()).expect("patch");
         assert_eq!(flat.errors, [0.0; 4]);
         // a slope is kept by every level
         for (i, h) in heights.iter_mut().enumerate() {
-            *h = (i % SIDE) as f32 * 2.0 + (i / SIDE) as f32;
+            *h = (i % KEPT) as f32 * 2.0 + (i / KEPT) as f32;
         }
         let slope = FarPatch::new(2, heights.clone(), picture()).expect("patch");
         assert!(slope.errors.iter().all(|e| *e < 1e-4), "{:?}", slope.errors);
-        assert_eq!(slope.range, [0.0, 96.0]);
+        assert_eq!(slope.range, [3.0, 99.0]);
         // a peak between the coarse vertices is lost by them
-        heights[17 * SIDE + 17] += 50.0;
+        heights[at(17, 17)] += 50.0;
         let peak = FarPatch::new(3, heights.clone(), picture()).expect("patch");
         assert_eq!(peak.errors[0], 0.0);
         assert!(peak.errors[1] >= 49.9 && peak.errors[3] >= 49.9, "{:?}", peak.errors);
@@ -940,12 +1006,12 @@ mod tests {
         assert!(FarPatch::new(4, vec![0.0; 10], picture()).is_none());
         heights[0] = f32::NAN;
         assert!(FarPatch::new(5, heights, picture()).is_none());
-        assert!(FarPatch::new(6, vec![0.0; SIDE * SIDE], Vec::new()).is_none());
+        assert!(FarPatch::new(6, vec![0.0; KEPT * KEPT], Vec::new()).is_none());
     }
 
     #[test]
     fn only_what_the_far_terrain_draws_is_not_pointed_at() {
-        let patch = Arc::new(FarPatch::new(1, vec![30.0; SIDE * SIDE], picture()).expect("patch"));
+        let patch = Arc::new(FarPatch::new(1, vec![30.0; KEPT * KEPT], picture()).expect("patch"));
         let draw = |x: f32, real| FarDraw {
             patch: patch.clone(),
             origin: [x, 0.0],
@@ -970,6 +1036,42 @@ mod tests {
         assert!(!far.covers(eye, Vec3::new(300.0, 50.0, 90.0)), "an object above it");
         assert!(far.covers(eye, Vec3::new(10.0, 570.0, 30.0)), "the crossfade");
         assert!(!far.covers(eye, Vec3::new(10.0, 520.0, 30.0)));
+    }
+
+    #[test]
+    fn patches_out_of_view_or_past_the_horizon_are_culled_and_far_ones_coarser() {
+        let view = glam::camera::rh::view::look_to_mat4(Vec3::new(0.0, 0.0, 30.0), Vec3::Y, Vec3::Z);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        let planes = crate::gpu_cull::view_planes(proj * view);
+        let params = |curvature: f32| Params {
+            planes: std::array::from_fn(|i| planes[i].to_array()),
+            eye: [0.0, 0.0, 30.0, 1000.0],
+            reach: [192.0, 64.0, 16_000.0, 1000.0],
+            sea: [20.0, 10.0, 1.0, curvature],
+            jitter: [0.0; 4],
+        };
+        let node = |y: f32, top: f32| Node {
+            origin: [-128.0, y],
+            size: 256.0,
+            slot: 0,
+            heights: [15.0, top],
+            skirt: 4.0,
+            real: 0,
+            mask: [0; 2],
+            pad: [0; 2],
+            errors: [0.0, 1.0, 4.0, 20.0],
+        };
+        let flat = params(0.0);
+        assert_eq!(cull(&node(300.0, 40.0), &flat), Some(0), "near: the finest");
+        assert_eq!(cull(&node(-600.0, 40.0), &flat), None, "behind the camera");
+        assert_eq!(cull(&node(700.0, 40.0), &flat), Some(1));
+        assert_eq!(cull(&node(3000.0, 40.0), &flat), Some(2));
+        assert_eq!(cull(&node(15_000.0, 40.0), &flat), Some(3));
+        assert_eq!(cull(&node(16_500.0, 40.0), &flat), None, "out of reach");
+        // a planet of 1,000 km: the horizon is 4.5 km away from 10 m up
+        let small = params(0.5 / 1.0e6);
+        assert_eq!(cull(&node(9_000.0, 21.0), &small), None, "under the horizon");
+        assert!(cull(&node(9_000.0, 80.0), &small).is_some(), "a hill over it");
     }
 
     #[test]
