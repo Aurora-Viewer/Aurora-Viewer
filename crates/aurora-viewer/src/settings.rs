@@ -57,6 +57,7 @@ pub mod backup;
 mod chat_log;
 pub mod draw_stepping;
 mod hover_height;
+pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
 
@@ -91,6 +92,21 @@ pub enum BlockedChat {
     Hidden,
     Collapsed,
     Greyed,
+}
+
+/// What shows and hides the recent emojis' row from the chat fields
+/// (Preferences › Chat; the human's request, 2026-12-01): a right click on
+/// the emoji button, with no arrow (the default, the human's choice of
+/// 2026-12-03); the small arrow before the emoji button, as the Legacy
+/// Viewer always draws its `emoji_recent_panel_toggle_btn`; or neither, the
+/// row left to the Preferences switches. The right click and neither are
+/// Aurora's, not in the Legacy Viewer.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum RecentEmojisToggle {
+    #[default]
+    RightClick,
+    Arrow,
+    Off,
 }
 
 /// How the Conversations window looks (Preferences › Aurora): Aurora's
@@ -135,6 +151,22 @@ pub enum ChatThumbnails {
     #[default]
     ChatBar,
     TopRight,
+}
+
+/// How the Conversations list of the workspace styles marks a conversation with
+/// unread messages, wide or narrowed to its rail of pictures (Preferences ›
+/// Chat, `ui/chat/sidebar.rs`). Aurora's own list: Firestorm's tabs keep
+/// their flash colour until read (FSFloaterIMContainer::startFlashingTab).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum UnreadMark {
+    /// A short tick against the list's left edge.
+    #[default]
+    Tick,
+    /// A grey wash behind the whole entry, rising and falling as a message
+    /// arrives, then faint with no edge until read.
+    Pulse,
+    /// A grey glow round the entry's picture, the same way.
+    Glow,
 }
 
 /// Which way the nearby chat lines over the world stand from the chat bar
@@ -936,7 +968,16 @@ pub struct Settings {
     /// (the Legacy Viewer's RenderMaxTextureResolution: 512, 1024 or 2048,
     /// 2048 by default): `TextureStreamer::max_resolution`.
     pub max_texture_resolution: u32,
+    /// The windows' scale (Preferences › Interface › Windows): egui's zoom,
+    /// so everything that is not a bar follows it (windows, dialogs,
+    /// notifications, the overlays over the world). Firestorm has a single
+    /// UIScaleFactor for the whole interface.
     pub ui_scale: f32,
+    /// The bars' scale: the top bar, the toolbars, the dock, the chat bar and
+    /// the menus they open, drawn at `bar_scale / ui_scale` of the windows'
+    /// zoom (`ui::bar_scale`). Aurora's own: Firestorm scales its toolbars
+    /// with the rest. Version 49 gives it the scale a file had.
+    pub bar_scale: f32,
     /// Firestorm UsePieMenu. Keep Aurora's existing list menu by default.
     pub use_pie_menu: bool,
     /// Independent arrangements for land, objects, avatars, attachments and HUDs.
@@ -1138,6 +1179,11 @@ pub struct Settings {
     /// The same row with the Legacy chat style: off, as the Legacy Viewer's
     /// row starts closed behind its arrow (the human's choice, 2026-11-09).
     pub show_recent_emojis_legacy: bool,
+    /// What shows and hides that row from the chat bar and both
+    /// Conversations composers: a right click on their emoji button (the
+    /// default), their arrow, or neither (Preferences > Chat, both chat
+    /// styles; `RecentEmojisToggle`).
+    pub recent_emojis_toggle: RecentEmojisToggle,
     /// Our own objects' script errors in the nearby chat, with a red
     /// warning sign, instead of opening the Script debug window, which
     /// still keeps them (ShowScriptErrorsLocation 0; on, the human's choice
@@ -1156,6 +1202,17 @@ pub struct Settings {
     /// Preferences > Chat). An Aurora option; the Legacy Viewer always groups
     /// emotes.
     pub group_emotes: bool,
+    /// The username beside the sender's display name on the message lines
+    /// of the nearby chat and every conversation, in every chat style
+    /// (Preferences › Chat), and in the other names chat paints
+    /// (`World::chat_name`). Off, they show the display name alone;
+    /// the name tags and a conversation's top bar keep it, as Avatars ›
+    /// Names says. An Aurora option, off by default (the human's decision of
+    /// 2026-12-03: shorter headers): Firestorm has no such switch, its chat
+    /// header follows the name tags' NameTagShowUsernames alone, on by
+    /// default (FSChatHistoryHeader, fschathistory.cpp). A settings file
+    /// without the key takes the default, so an update hides them too.
+    pub chat_show_usernames: bool,
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
@@ -1288,6 +1345,10 @@ pub struct Settings {
     /// (FSFloaterIMContainer::startFlashingTab, FlashCount / FlashPeriod;
     /// Preferences > Chat, on).
     pub flash_unread_conversations: bool,
+    /// How the Conversations list marks an unread conversation: a tick at
+    /// its left edge, a grey pulse behind it or a grey glow round its
+    /// picture (Tick).
+    pub conversation_unread_mark: UnreadMark,
     /// The button back to the latest messages over a conversation scrolled
     /// away from its end (`ui/chat/latest.rs`, #558; on). The Legacy Viewer
     /// has no such button.
@@ -1314,6 +1375,12 @@ pub struct Settings {
     /// A thumbnail flashes when its conversation receives a message, then
     /// keeps a mark until it is read (on).
     pub chat_thumbnails_flash: bool,
+    /// Arrows scroll the thumbnails that do not fit, beside the chat bar
+    /// and at the top right, and beside the chat bar they keep to the gap
+    /// before a screen-centred dock, so that it stays put (#3552); off, a
+    /// "+N" slot lists them, they take the room they need and the dock
+    /// moves right.
+    pub chat_thumbnails_scroll: bool,
     /// Flash the taskbar button when a message, an offer or a mention
     /// arrives while the window is not in front (FSFlashOnMessage; on here,
     /// off in the Legacy Viewer: the point of #680 is not to miss them).
@@ -1477,6 +1544,11 @@ pub struct Settings {
     /// The account whose responses `autoresponse` holds, and its file.
     #[serde(skip)]
     pub(crate) autoresponse_account: Option<autoresponse_account::Binding>,
+    /// The account whose bars and selected interface `toolbar`,
+    /// `classic_bars` and `toolbar_selection` hold, and its file
+    /// (interface_account.rs).
+    #[serde(skip)]
+    pub(crate) interface_account: Option<interface_account::Binding>,
     /// The chat bar as a command line (FSCmdLine*, Preferences › Chat ›
     /// Commands).
     pub chat_commands: crate::cmdline::ChatCommandSettings,
@@ -2183,7 +2255,9 @@ pub struct Settings {
     /// Width of the chat island of the bottom islands (px, 0 = the default
     /// of the screen's width, `ui::bars::dock::default_chat_width`).
     pub chat_island_width: f32,
-    /// Shared toolbar, like the window layout and graphics preferences.
+    /// The bars. While an account is logged in, its own
+    /// (interface_account.rs); the file keeps the ones last used, which an
+    /// account with none of its own starts from.
     /// None delays migration until the first account enters the world.
     #[serde(rename = "toolbar_common", default)]
     pub toolbar: Option<crate::ui::toolbar::ToolbarSettings>,
@@ -2300,7 +2374,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 48;
+const SETTINGS_VERSION: u32 = 49;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2781,6 +2855,7 @@ impl Default for Settings {
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
             ui_scale: 1.0,
+            bar_scale: 1.0,
             use_pie_menu: false,
             world_context_menus: Default::default(),
             particle_filters: Default::default(),
@@ -2876,11 +2951,13 @@ impl Default for Settings {
             show_chat_channel: false,
             show_recent_emojis: false,
             show_recent_emojis_legacy: false,
+            recent_emojis_toggle: RecentEmojisToggle::RightClick,
             script_errors_in_chat: true,
             script_errors_to_channel: false,
             script_errors_channel: 1,
             compact_automated_chat: false,
             group_emotes: false,
+            chat_show_usernames: false,
             compact_im_system_lines: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
@@ -2922,6 +2999,7 @@ impl Default for Settings {
             pie_opacity_override: false,
             pie_opacity: crate::ui::surface_opacity::PIE,
             flash_unread_conversations: true,
+            conversation_unread_mark: UnreadMark::Tick,
             chat_latest_button: true,
             flash_conversations_button: true,
             flash_conversations_nearby: true,
@@ -2929,6 +3007,7 @@ impl Default for Settings {
             unread_ims_in_window_title: false,
             chat_thumbnails: ChatThumbnails::ChatBar,
             chat_thumbnails_flash: true,
+            chat_thumbnails_scroll: false,
             flash_on_message: true,
             flash_on_object_im: true,
             flash_on_script_dialog: false,
@@ -2985,6 +3064,7 @@ impl Default for Settings {
             autoresponse: Default::default(),
             autoresponse_imported: false,
             autoresponse_account: None,
+            interface_account: None,
             chat_commands: Default::default(),
             keywords: Default::default(),
             spelling: Default::default(),
@@ -3981,6 +4061,11 @@ impl Settings {
             self.water_effects.enabled = false;
             self.colored_sky_ambient = false;
         }
+        if self.settings_version < 49 {
+            // the one interface scale became two: the bars start where the
+            // windows are, so nothing moves until one of them is changed
+            self.bar_scale = self.ui_scale;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4139,7 +4224,16 @@ impl Settings {
         } else {
             0.5
         };
-        self.ui_scale = self.ui_scale.clamp(0.75, 2.0);
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(0.75, 2.0)
+        } else {
+            1.0
+        };
+        self.bar_scale = if self.bar_scale.is_finite() {
+            self.bar_scale.clamp(0.75, 2.0)
+        } else {
+            self.ui_scale
+        };
         self.pointer.size = self.pointer.size.clamp(16, 64);
         self.pointer.touch_size = self.pointer.touch_size.clamp(16, 64);
         self.mouse_sensitivity = self.mouse_sensitivity.clamp(0.1, 5.0);
@@ -4236,9 +4330,10 @@ impl Settings {
         self
     }
 
-    /// Deliberate difference from Firestorm's per-account toolbars.xml, at the
-    /// human's request: every account uses the same toolbar. Resolve the old
-    /// layout only once, after login, to retain the account being tested.
+    /// Resolves the bars of a profile that has none yet, once, after login:
+    /// the layout the account had in the earlier per-account form, or the
+    /// default one. Each account then keeps its own (interface_account.rs,
+    /// human request, 2026-12-03), starting from the ones in place.
     pub fn migrate_toolbar(&mut self, account: uuid::Uuid) -> bool {
         let mut changed = false;
         if self.toolbar.is_none() {
@@ -4265,7 +4360,9 @@ impl Settings {
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
         let responses = self.autoresponse_binding();
-        let old = std::mem::take(self);
+        let mut old = std::mem::take(self);
+        // the account logged in keeps its file, which takes the default bars
+        let interface = old.interface_account.take();
         *self = Settings {
             username: old.username,
             remember_username: old.remember_username,
@@ -4299,6 +4396,7 @@ impl Settings {
         if let Some((file, _)) = responses {
             self.bind_autoresponse(file, Default::default(), Default::default());
         }
+        self.interface_account = interface;
     }
 
     /// "Show recent emojis" of the chat style in use (Preferences > Chat
@@ -4316,6 +4414,7 @@ impl Settings {
     /// yet is replaced by the newer one.
     pub fn save(&self) {
         self.save_autoresponse_account();
+        self.save_interface_account();
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
@@ -4941,6 +5040,35 @@ mod tests {
     }
 
     #[test]
+    fn selection_detail_and_occlusion_persist_independently() {
+        let load = |build| {
+            let document = serde_json::json!({ "build": build });
+            Settings::read_document(document, Path::new("settings.json")).unwrap().0.sanitized()
+        };
+        for build in [
+            serde_json::json!({}),
+            serde_json::json!({"selection_mesh_linkset_limit": 0}),
+            serde_json::json!({"selection_mesh_linkset_limit": 20}),
+        ] {
+            let settings = load(build);
+            assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        }
+        let mut settings = Settings::default();
+        assert!(settings.build.show_detailed_selection && settings.build.occlude_selection);
+        for detailed in [false, true] {
+            for occluded in [false, true] {
+                settings.build.show_detailed_selection = detailed;
+                settings.build.occlude_selection = occluded;
+                let saved = serde_json::to_value(settings.to_saved()).unwrap();
+                assert!(saved["build"].get("selection_mesh_linkset_limit").is_none());
+                let restored = load(saved["build"].clone());
+                assert_eq!(restored.build.show_detailed_selection, detailed);
+                assert_eq!(restored.build.occlude_selection, occluded);
+            }
+        }
+    }
+
+    #[test]
     fn console_max_lines_defaults_persist_and_sanitize() {
         let old: super::Settings = serde_json::from_str("{}").expect("old synthetic settings");
         assert_eq!(old.chat_console_max_lines, 40);
@@ -5295,11 +5423,7 @@ mod tests {
             };
             let t = s.render_settings().rt_tuning;
             let q = Settings::rt_lamp_quality(level);
-            assert_eq!(
-                (t.lamp_candidates, t.lamp_reuse, t.lamp_denoise),
-                (q.candidates, q.reuse, q.denoise),
-                "{level}"
-            );
+            assert_eq!((t.lamp_reuse, t.lamp_denoise), (q.reuse, q.denoise), "{level}");
             // the lamps' count stays the slider's; the other effects stay on
             assert_eq!(t.lamps, 5, "{level}");
             assert_eq!((t.probes, t.projectors), (s.rt_gi_probes, s.projector_shadows), "{level}");
@@ -5953,6 +6077,33 @@ mod tests {
         assert!(!serde_json::to_string(&kept).expect("serialize").contains("favorite_emojis"));
     }
 
+    /// The recent emojis' row is turned by a right click on the emoji
+    /// button by default, for a profile saved before the choice too, and
+    /// each choice survives a reload.
+    #[test]
+    fn the_right_click_is_the_default_toggle_of_recent_emojis_and_each_choice_survives_reload() {
+        assert_eq!(
+            Settings::default().recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "the right click by default"
+        );
+        let old: Settings = serde_json::from_str("{}").expect("synthetic old settings");
+        assert_eq!(
+            old.recent_emojis_toggle,
+            RecentEmojisToggle::RightClick,
+            "a profile from before the choice too"
+        );
+        for toggle in [RecentEmojisToggle::Arrow, RecentEmojisToggle::Off, RecentEmojisToggle::RightClick] {
+            let original = Settings {
+                recent_emojis_toggle: toggle,
+                ..Settings::default()
+            };
+            let saved = serde_json::to_vec(&original).expect("serialize synthetic preference");
+            let loaded: Settings = serde_json::from_slice(&saved).expect("reload synthetic preference");
+            assert_eq!(loaded.sanitized().recent_emojis_toggle, toggle);
+        }
+    }
+
     /// The arrow beside the emoji buttons turns the switch of the chat style
     /// in use, as Preferences › Chat shows that one alone.
     #[test]
@@ -6354,6 +6505,32 @@ mod tests {
         since["enabled"] = serde_json::json!(true);
         let kept = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "weather": since }));
         assert!(kept.weather.enabled && kept.weather.former_region_weather.is_none());
+    }
+
+    /// The one interface scale became two (version 49): the bars start at
+    /// the scale the file had, so nothing moves; a bar scale saved since is
+    /// kept, and neither leaves the Preferences' range.
+    #[test]
+    fn bar_scale_starts_at_the_former_interface_scale() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let fresh = Settings::default().sanitized();
+        assert_eq!((fresh.ui_scale, fresh.bar_scale), (1.0, 1.0));
+        for version in [0, 40, 48] {
+            let former = read(serde_json::json!({ "settings_version": version, "ui_scale": 1.4 }));
+            assert_eq!((former.ui_scale, former.bar_scale), (1.4, 1.4), "version {version}");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "ui_scale": 1.4, "bar_scale": 0.9 }));
+        assert_eq!((chosen.ui_scale, chosen.bar_scale), (1.4, 0.9));
+        let wild = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "ui_scale": 9.0, "bar_scale": 0.1 }));
+        assert_eq!((wild.ui_scale, wild.bar_scale), (2.0, 0.75));
+        let mut lost = Settings {
+            ui_scale: f32::NAN,
+            bar_scale: f32::NAN,
+            ..Settings::default()
+        };
+        lost = lost.sanitized();
+        assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

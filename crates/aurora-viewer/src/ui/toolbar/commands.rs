@@ -321,7 +321,7 @@ fn show_children(
         let zone = ui.interact(rect, Id::unique(("main_menu_drop", parent)), egui::Sense::hover());
         super::drop_preview::protect(ui.ctx(), rect, ui.layer_id());
         if zone.dnd_hover_payload::<Drag>().is_some()
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())
         {
             let rank = super::insertion(&rects, pos, true);
             let y = rects
@@ -333,7 +333,7 @@ fn show_children(
             && let Some(drag) = zone.dnd_release_payload::<Drag>()
             && drag.members.is_empty()
             && catalogue.can_place(&drag.button.command, parent, &settings.menu_layout)
-            && let Some(pos) = ui.ctx().pointer_interact_pos()
+            && let Some(pos) = crate::ui::bar_scale::pointer_in(ui.ctx(), ui.layer_id())
         {
             toolbar.pending = Some(Edit::MenuInsert(
                 parent.to_owned(),

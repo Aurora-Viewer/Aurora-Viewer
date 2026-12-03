@@ -34,21 +34,116 @@ pub struct SecondViewJob {
     pub size: [u32; 2],
 }
 
-/// Longest side of the picture, in pixels: a large window is drawn smaller
-/// and stretched by egui, which keeps the cost of the second view bounded.
-pub const MAX_SIDE: u32 = 1024;
+/// Most pixels the picture is drawn with (2560 x 1440): up to that, the
+/// picture has one pixel per pixel of the window and stays sharp however
+/// large the window is made; past it (a window larger than a 1440p screen,
+/// or a high display scale), both sides shrink together and egui stretches
+/// the picture, which keeps the cost of the second view bounded. It was
+/// 1024 pixels on the longest side, which blurred a window stretched wide.
+pub const MAX_PIXELS: f32 = 2560.0 * 1440.0;
+
+/// Longest side of the picture, in pixels, whatever its area: a long,
+/// thin window stays within what every device takes for a texture.
+pub const MAX_SIDE: u32 = 4096;
 
 /// The pixel size of a picture shown over `size` points at `scale` pixels
-/// per point: both sides shrink together past `MAX_SIDE`, so the picture
-/// keeps the shape of its rectangle.
+/// per point: both sides shrink together past `MAX_PIXELS` or `MAX_SIDE`,
+/// so the picture keeps the shape of its rectangle.
 pub fn target_size(size: egui::Vec2, scale: f32) -> [u32; 2] {
-    let pixels = size * scale;
+    fit(size * scale, MAX_PIXELS)
+}
+
+/// `pixels` shrunk to at most `max_pixels` pixels and `MAX_SIDE` on a side,
+/// in its own shape.
+fn fit(pixels: egui::Vec2, max_pixels: f32) -> [u32; 2] {
     let max = MAX_SIDE as f32;
-    let fit = (max / pixels.max_elem().max(1.0)).min(1.0);
+    let area = (max_pixels / (pixels.x * pixels.y).max(1.0)).sqrt();
+    let fit = area.min(max / pixels.max_elem().max(1.0)).min(1.0);
     [
         (pixels.x * fit).round().clamp(1.0, max) as u32,
         (pixels.y * fit).round().clamp(1.0, max) as u32,
     ]
+}
+
+/// Fewest pixels the picture's budget goes down to after refusals of the
+/// video memory (`Budget::refused`): about the old 1024-pixel side's
+/// pictures, which fitted where the larger ones are refused.
+pub(crate) const MIN_PIXELS: f32 = 1024.0 * 512.0;
+
+/// What the video memory let the second view have: the most pixels its
+/// picture is drawn with, and the size it last refused.
+///
+/// Each refusal at a new size (the picture's texture, or the second
+/// renderer's targets) halves the budget, down to `MIN_PIXELS`: a full
+/// card otherwise refused the same size at every try, and a large window
+/// had no picture at all. A size already refused waits for its backoff; a
+/// smaller one is tried at once. The renderer keeps it through a remake
+/// (the memory was full), and starts again from `MAX_PIXELS` once the
+/// second view has not been asked for during `IDLE_FRAMES` (its window
+/// closed, or paused: mouselook, RLVa): the memory may have been given
+/// back since, and a refusal then costs one try.
+#[derive(Debug, Clone)]
+pub(crate) struct Budget {
+    pub max_pixels: f32,
+    refused_at: Option<[u32; 2]>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Budget {
+            max_pixels: MAX_PIXELS,
+            refused_at: None,
+        }
+    }
+}
+
+impl Budget {
+    /// The picture's size `size` within the budget.
+    pub fn within(&self, size: [u32; 2]) -> [u32; 2] {
+        fit(egui::vec2(size[0] as f32, size[1] as f32), self.max_pixels)
+    }
+
+    /// The video memory refused the second view at `size`; true when the
+    /// budget went down (once per size: a refusal that lasts is not a new
+    /// one at every frame).
+    pub fn refused(&mut self, size: [u32; 2]) -> bool {
+        if self.refused_at == Some(size) {
+            return false;
+        }
+        self.refused_at = Some(size);
+        // (half of what was refused, not of the budget: a window smaller
+        // than the budget would otherwise keep its refused size)
+        let asked = self.max_pixels.min(size[0] as f32 * size[1] as f32);
+        let smaller = (asked * 0.5).max(MIN_PIXELS);
+        let shrank = smaller < self.max_pixels;
+        self.max_pixels = smaller;
+        shrank
+    }
+
+    /// `size` was refused and nothing went through since.
+    pub fn refused_size(&self, size: [u32; 2]) -> bool {
+        self.refused_at == Some(size)
+    }
+
+    /// The second view was drawn.
+    pub fn accepted(&mut self) {
+        self.refused_at = None;
+    }
+}
+
+/// The window's settings as the second view draws with them: at the size
+/// of its picture, never smaller. The render scale and the upscaling modes
+/// of FSR (and of DLSS, which takes FSR's mode) are the window's way to buy
+/// frame rate on a large screen; on the second view's picture, already
+/// small, they only blurred it. FSR keeps its anti-aliasing at the native
+/// size (FSR native AA, or DLAA with DLSS), so the picture looks like the
+/// 3D view.
+pub fn picture_settings(mut settings: crate::types::RenderSettings) -> crate::types::RenderSettings {
+    settings.render_scale_percent = 100;
+    if let crate::types::AntiAliasing::Fsr(_) = settings.aa {
+        settings.aa = crate::types::AntiAliasing::Fsr(crate::types::FsrQuality::NativeAa);
+    }
+    settings
 }
 
 /// The paint callback's marker: the render thread replaces it with a mesh
@@ -178,7 +273,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             vsync: main.surface.vsync,
             fg_allowed: main.surface.fg_allowed,
         },
-        settings: main.settings,
+        settings: picture_settings(main.settings),
         hover: None,
         picks: Vec::new(),
         drawn: Vec::new(),
@@ -211,8 +306,17 @@ impl Target {
     /// are (preview.rs): the post pass writes display-encoded values, which
     /// egui puts on the window as they are. An sRGB view would decode them
     /// once more and darken the picture (a 0.35 grey shown as 0.10).
-    pub fn new(device: &wgpu::Device, egui: &mut egui_wgpu::Renderer, format: wgpu::TextureFormat, size: [u32; 2]) -> Target {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+    ///
+    /// Refused by a full video memory, none is made: an invalid texture
+    /// given to egui voided every frame's submit after it, and the whole
+    /// window stayed black.
+    pub fn new(
+        device: &wgpu::Device,
+        egui: &mut egui_wgpu::Renderer,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+    ) -> Result<Target, String> {
+        let desc = wgpu::TextureDescriptor {
             label: Some("second camera"),
             size: wgpu::Extent3d {
                 width: size[0],
@@ -225,10 +329,11 @@ impl Target {
             format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
+        };
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * u64::from(format.block_copy_size(None).unwrap_or(4));
+        let (texture, view) = crate::gpu_alloc::try_texture(device, &desc, &Default::default(), bytes, false)?;
         let id = egui.register_native_texture(device, &view, wgpu::FilterMode::Linear);
-        Target { texture, id, size }
+        Ok(Target { texture, id, size })
     }
 }
 
@@ -311,9 +416,72 @@ mod tests {
     fn large_pictures_shrink_and_keep_their_shape() {
         assert_eq!(target_size(egui::vec2(300.0, 400.0), 1.0), [300, 400]);
         assert_eq!(target_size(egui::vec2(300.0, 400.0), 2.0), [600, 800]);
-        let [w, h] = target_size(egui::vec2(1600.0, 900.0), 1.5);
-        assert_eq!(w, MAX_SIDE);
+        // a window stretched wide stays one pixel per pixel up to 1440p
+        assert_eq!(target_size(egui::vec2(1600.0, 900.0), 1.5), [2400, 1350]);
+        assert_eq!(target_size(egui::vec2(2560.0, 1440.0), 1.0), [2560, 1440]);
+        // larger: the same shape, within the budget
+        let [w, h] = target_size(egui::vec2(1920.0, 1080.0), 2.0);
+        assert!(w * h <= MAX_PIXELS as u32 + 4000, "{w}×{h}");
         assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01, "{w}×{h}");
+        // a long, thin window: its long side within MAX_SIDE
+        let [w, h] = target_size(egui::vec2(8000.0, 200.0), 1.0);
+        assert_eq!(w, MAX_SIDE);
+        assert!(((w as f32 / h as f32) - 40.0).abs() < 0.5, "{w}×{h}");
         assert_eq!(target_size(egui::Vec2::ZERO, 1.0), [1, 1]);
+    }
+
+    #[test]
+    fn each_refused_size_halves_the_budget_down_to_its_floor() {
+        let mut budget = Budget::default();
+        let window = [2560, 1440];
+        assert_eq!(budget.within(window), window);
+        // refused: half, in the window's shape
+        assert!(budget.refused(window));
+        let [w, h] = budget.within(window);
+        assert!(w * h <= (MAX_PIXELS * 0.5) as u32 + 4000, "{w}×{h}");
+        assert!(((w as f32 / h as f32) - 16.0 / 9.0).abs() < 0.01, "{w}×{h}");
+        // the same size refused again (the refusal lasts): no new cut
+        assert!(!budget.refused(window));
+        assert!(budget.refused_size(window));
+        // the smaller size refused too: half again
+        assert!(!budget.refused_size([w, h]));
+        assert!(budget.refused([w, h]));
+        // within the budget: as it is
+        assert_eq!(budget.within([800, 600]), [800, 600]);
+        // a window smaller than the budget, refused: half of its own size
+        let mut small = Budget::default();
+        assert!(small.refused([1600, 900]));
+        let [w, h] = small.within([1600, 900]);
+        assert!(w * h <= 1600 * 900 / 2 + 2000 && w < 1600, "{w}×{h}");
+        // down to the floor, which is not cut further
+        for i in 0..20 {
+            budget.refused([i, i]);
+        }
+        assert_eq!(budget.max_pixels, MIN_PIXELS);
+        assert!(!budget.refused([99, 99]));
+        // drawn: a refusal of that size counts again
+        budget.accepted();
+        assert!(!budget.refused_size([99, 99]));
+    }
+
+    #[test]
+    fn the_picture_is_drawn_at_its_own_size() {
+        use crate::types::{AntiAliasing, FsrQuality, RenderSettings};
+        let mut main = RenderSettings {
+            render_scale_percent: 67,
+            aa: AntiAliasing::Fsr(FsrQuality::Performance),
+            dlss: true,
+            ..Default::default()
+        };
+        let second = picture_settings(main);
+        assert_eq!(second.render_scale_percent, 100);
+        assert_eq!(second.aa, AntiAliasing::Fsr(FsrQuality::NativeAa));
+        // DLSS stays, at the native size (DLAA)
+        assert!(second.dlss);
+        // the other anti-aliasing modes are the window's
+        for aa in [AntiAliasing::Taa, AntiAliasing::Smaa, AntiAliasing::Msaa(4), AntiAliasing::None] {
+            main.aa = aa;
+            assert_eq!(picture_settings(main).aa, aa);
+        }
     }
 }
