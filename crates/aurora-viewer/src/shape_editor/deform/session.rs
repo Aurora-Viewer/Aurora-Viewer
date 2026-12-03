@@ -54,6 +54,8 @@ pub struct Session {
     /// Joints another worn attachment overrides too.
     pub conflicts: Vec<usize>,
     pub conflicts_checked: Option<std::time::Instant>,
+    /// Other worn meshes whose overrides were written to the log.
+    pub logged: Vec<Uuid>,
     /// The last save's outcome, shown under the sliders.
     pub status: Option<(String, bool)>,
     /// The user's answer to the fee (the dialog), for the app.
@@ -68,6 +70,8 @@ pub struct Session {
     edit_base: Option<Values>,
     /// Frames into `AURORA_DEMO_ADVANCED_DEFORM` (app/deform.rs).
     pub demo_step: u32,
+    /// The demo's Fitted Mesh body with a Bento head, being built.
+    pub demo_body: Option<std::sync::mpsc::Receiver<Result<crate::shape_editor::demo::MeshAsset, String>>>,
     computed_key: u64,
     pub computed: Option<Arc<Computed>>,
 }

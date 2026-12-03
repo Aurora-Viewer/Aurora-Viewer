@@ -76,11 +76,29 @@ impl App {
             } else {
                 None
             };
+            let others = conflicts::worn_skins(&self.world, &self.scene, &meshes);
             let joints = computed.map_or_else(Vec::new, |c| {
-                let others = conflicts::worn_skins(&self.world, &self.scene, &meshes);
                 conflicts::shared_joints(&self.world.avatar_lib.rig, &c.resolved.joints, &others)
             });
             self.shape_ui.deform.conflicts = joints;
+            // what other worn deformers do, once each, to tune the sliders by
+            let new: Vec<_> = others.iter().filter(|(id, _)| !self.shape_ui.deform.logged.contains(id)).collect();
+            if !new.is_empty() {
+                let lib = &self.world.avatar_lib;
+                let shape = lib
+                    .shape_params
+                    .shape(self.world.visual_params(&self.world.agent_id).unwrap_or(&[]), &lib.rig);
+                let base = deform::engine::Base {
+                    local_pos: &shape.local_pos,
+                    scale: &shape.scale,
+                };
+                for (id, skin) in new {
+                    if let Some(line) = conflicts::describe(&lib.rig, &base, skin) {
+                        log::info!("advanced deformation: worn mesh {id}: {line}");
+                    }
+                    self.shape_ui.deform.logged.push(*id);
+                }
+            }
         }
     }
 
@@ -409,6 +427,25 @@ impl App {
         let Ok(mode) = std::env::var("AURORA_DEMO_ADVANCED_DEFORM") else {
             return;
         };
+        if let Some(result) = self.shape_ui.deform.demo_body.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.shape_ui.deform.demo_body = None;
+            match result {
+                Ok(asset) => {
+                    self.scene
+                        .meshes
+                        .insert_local(deform::demo_body::ASSET, asset.data, asset.header, asset.skin);
+                    log::info!("advanced deformation demo body: built");
+                    if let Some(object) = deform::demo_body::object(&self.world) {
+                        log::info!("advanced deformation demo body: worn");
+                        self.world.apply(NetEvent::ObjectUpdates {
+                            handle: self.world.main_region.unwrap_or_default(),
+                            objects: vec![object],
+                        });
+                    }
+                }
+                Err(error) => log::warn!("advanced deformation demo body: {error}"),
+            }
+        }
         let session = &mut self.shape_ui.deform;
         let step = session.demo_step;
         if step == 0 {
@@ -421,14 +458,53 @@ impl App {
             session.store.unlocked = true;
             session.enabled = mode != "off";
             session.advanced_tab = true;
-            // the proof of concept: shoulders, arms, legs, in one deformer
-            for (id, value) in [
-                ("shoulder_width", 70.0),
-                ("arm_length", 30.0),
-                ("leg_length", 25.0),
-                ("neck_length", 20.0),
-            ] {
-                session.values.set(id, 0, value, true);
+            // a Fitted Mesh body with a Bento head for the sliders that need one
+            let body: &[(&str, f32)] = match mode.as_str() {
+                "mesh-body" => &[],
+                "fitted" => &[
+                    ("body_fullness", 100.0),
+                    ("belly_size", 60.0),
+                    ("bust_size", 70.0),
+                    ("butt_size", 60.0),
+                    ("hip_padding", 40.0),
+                ],
+                "muscles" => &[
+                    ("muscle_definition", 90.0),
+                    ("upper_arm_bulk", 60.0),
+                    ("forearm_bulk", 40.0),
+                    ("thigh_bulk", 50.0),
+                    ("calf_bulk", 50.0),
+                    ("body_fullness", -40.0),
+                ],
+                "face" => &[
+                    ("face_width", 50.0),
+                    ("cheek_fullness", 70.0),
+                    ("eye_opening", 60.0),
+                    ("brow_depth", 60.0),
+                    ("nose_bridge", 70.0),
+                    ("upper_lip_fullness", 80.0),
+                    ("lower_lip_fullness", 80.0),
+                    ("mouth_corners", 60.0),
+                    ("jaw_angle", -50.0),
+                ],
+                // the proof of concept: shoulders, arms, legs, in one deformer
+                _ => &[
+                    ("shoulder_width", 70.0),
+                    ("arm_length", 30.0),
+                    ("leg_length", 25.0),
+                    ("neck_length", 20.0),
+                ],
+            };
+            for (id, value) in body {
+                session.values.set(id, 0, *value, true);
+            }
+            if matches!(mode.as_str(), "mesh-body" | "fitted" | "muscles" | "face") {
+                let (tx, rx) = std::sync::mpsc::channel();
+                session.demo_body = Some(rx);
+                let library = self.world.avatar_lib.clone();
+                self.scene.jobs.run(move || {
+                    let _ = tx.send(deform::demo_body::asset(&library));
+                });
             }
             match mode.as_str() {
                 "asymmetric" => {

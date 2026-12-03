@@ -1020,18 +1020,18 @@ pub static SLIDERS: &[Slider] = &[
         Thick,
         false,
         [
-            e("BELLY", X, 0.03),
-            e("LEFT_HANDLE", Out, 0.025),
-            e("RIGHT_HANDLE", Out, 0.025),
-            e("BUTT", X, -0.025),
-            e("LEFT_PEC", X, 0.012),
-            e("RIGHT_PEC", X, 0.012),
-            e("UPPER_BACK", X, -0.012),
-            e("LOWER_BACK", X, -0.015),
-            e("L_UPPER_LEG", Out, 0.015),
-            e("R_UPPER_LEG", Out, 0.015),
-            e("L_UPPER_ARM", X, 0.008),
-            e("R_UPPER_ARM", X, 0.008)
+            e("BELLY", X, 0.048),
+            e("LEFT_HANDLE", Out, 0.04),
+            e("RIGHT_HANDLE", Out, 0.04),
+            e("BUTT", X, -0.04),
+            e("LEFT_PEC", X, 0.0192),
+            e("RIGHT_PEC", X, 0.0192),
+            e("UPPER_BACK", X, -0.0192),
+            e("LOWER_BACK", X, -0.024),
+            e("L_UPPER_LEG", Out, 0.024),
+            e("R_UPPER_LEG", Out, 0.024),
+            e("L_UPPER_ARM", X, 0.0128),
+            e("R_UPPER_ARM", X, 0.0128)
         ],
         "shape-deform-body-fullness",
         "shape-deform-body-fullness-tip"
@@ -1043,18 +1043,18 @@ pub static SLIDERS: &[Slider] = &[
         Thick,
         false,
         [
-            e("LEFT_PEC", X, 0.02),
-            e("RIGHT_PEC", X, 0.02),
-            e("UPPER_BACK", X, -0.015),
-            e("BELLY", X, -0.01),
-            e("L_UPPER_ARM", X, 0.015),
-            e("R_UPPER_ARM", X, 0.015),
-            e("L_LOWER_ARM", X, 0.01),
-            e("R_LOWER_ARM", X, 0.01),
-            e("L_UPPER_LEG", X, 0.015),
-            e("R_UPPER_LEG", X, 0.015),
-            e("L_LOWER_LEG", X, -0.015),
-            e("R_LOWER_LEG", X, -0.015)
+            e("LEFT_PEC", X, 0.036),
+            e("RIGHT_PEC", X, 0.036),
+            e("UPPER_BACK", X, -0.027),
+            e("BELLY", X, -0.018),
+            e("L_UPPER_ARM", X, 0.027),
+            e("R_UPPER_ARM", X, 0.027),
+            e("L_LOWER_ARM", X, 0.018),
+            e("R_LOWER_ARM", X, 0.018),
+            e("L_UPPER_LEG", X, 0.027),
+            e("R_UPPER_LEG", X, 0.027),
+            e("L_LOWER_LEG", X, -0.027),
+            e("R_LOWER_LEG", X, -0.027)
         ],
         "shape-deform-muscle-definition",
         "shape-deform-muscle-definition-tip"
@@ -1066,10 +1066,10 @@ pub static SLIDERS: &[Slider] = &[
         Belly,
         false,
         [
-            e("BELLY", X, 0.06),
-            e("BELLY", Z, -0.01),
-            e("LEFT_HANDLE", Out, 0.012),
-            e("RIGHT_HANDLE", Out, 0.012)
+            e("BELLY", X, 0.078),
+            e("BELLY", Z, -0.013),
+            e("LEFT_HANDLE", Out, 0.0156),
+            e("RIGHT_HANDLE", Out, 0.0156)
         ],
         "shape-deform-belly-size",
         "shape-deform-belly-size-tip"
@@ -1080,7 +1080,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Chest,
         true,
-        [e("LEFT_PEC", X, 0.035), e("LEFT_PEC", Out, 0.008), e("LEFT_PEC", Z, -0.006)],
+        [e("LEFT_PEC", X, 0.049), e("LEFT_PEC", Out, 0.0112), e("LEFT_PEC", Z, -0.0084)],
         "shape-deform-bust-size",
         "shape-deform-bust-size-tip"
     ),
@@ -1090,7 +1090,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Chest,
         false,
-        [e("UPPER_BACK", X, -0.03)],
+        [e("UPPER_BACK", X, -0.039)],
         "shape-deform-upper-back-curve",
         "shape-deform-upper-back-curve-tip"
     ),
@@ -1100,7 +1100,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Belly,
         false,
-        [e("LOWER_BACK", X, 0.025)],
+        [e("LOWER_BACK", X, 0.0325)],
         "shape-deform-lower-back-curve",
         "shape-deform-lower-back-curve-tip"
     ),
@@ -1110,7 +1110,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Arms,
         true,
-        [e("L_UPPER_ARM", X, 0.02), e("L_UPPER_ARM", Z, 0.01)],
+        [e("L_UPPER_ARM", X, 0.03), e("L_UPPER_ARM", Z, 0.015)],
         "shape-deform-upper-arm-bulk",
         "shape-deform-upper-arm-bulk-tip"
     ),
@@ -1120,7 +1120,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Arms,
         true,
-        [e("L_LOWER_ARM", X, 0.015), e("L_LOWER_ARM", Z, 0.008)],
+        [e("L_LOWER_ARM", X, 0.0225), e("L_LOWER_ARM", Z, 0.012)],
         "shape-deform-forearm-bulk",
         "shape-deform-forearm-bulk-tip"
     ),
@@ -1130,7 +1130,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Butt,
         false,
-        [e("BUTT", X, -0.045), e("BUTT", Z, -0.01)],
+        [e("BUTT", X, -0.0585), e("BUTT", Z, -0.013)],
         "shape-deform-butt-size",
         "shape-deform-butt-size-tip"
     ),
@@ -1140,7 +1140,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Hips,
         true,
-        [e("L_UPPER_LEG", Out, 0.025)],
+        [e("L_UPPER_LEG", Out, 0.035)],
         "shape-deform-hip-padding",
         "shape-deform-hip-padding-tip"
     ),
@@ -1150,7 +1150,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Legs,
         true,
-        [e("L_UPPER_LEG", X, 0.02), e("L_UPPER_LEG", Out, 0.012)],
+        [e("L_UPPER_LEG", X, 0.03), e("L_UPPER_LEG", Out, 0.018)],
         "shape-deform-thigh-bulk",
         "shape-deform-thigh-bulk-tip"
     ),
@@ -1160,7 +1160,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Legs,
         true,
-        [e("L_LOWER_LEG", X, -0.02), e("L_LOWER_LEG", Out, 0.006)],
+        [e("L_LOWER_LEG", X, -0.03), e("L_LOWER_LEG", Out, 0.009)],
         "shape-deform-calf-bulk",
         "shape-deform-calf-bulk-tip"
     ),
@@ -1170,7 +1170,7 @@ pub static SLIDERS: &[Slider] = &[
         Fitted,
         Neck,
         false,
-        [e("NECK", X, 0.012)],
+        [e("NECK", X, 0.018)],
         "shape-deform-neck-bulk",
         "shape-deform-neck-bulk-tip"
     ),

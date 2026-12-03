@@ -853,3 +853,22 @@ fn fitted_sliders_move_only_collision_volumes_and_fullness_goes_both_ways() {
         }
     }
 }
+
+#[test]
+fn a_foreign_deformer_is_described_for_the_log() {
+    let rig = rig();
+    let base = Base {
+        local_pos: &rig.local_pos,
+        scale: &rig.scale,
+    };
+    let other = resolve(&rig, &values(&[("belly_size", 60.0)]));
+    let other = mesh::model(&rig, &other).expect("model");
+    let skin = mesh::read_skin(&mesh::local_asset(&other).expect("a")).expect("s");
+    let line = conflicts::describe(&rig, &base, &skin).expect("a line");
+    assert!(line.starts_with("3 joints moved"), "{line}");
+    assert!(line.contains("BELLY (+46.8"), "{line}");
+    assert!(line.contains("closest Advanced values: belly_"), "{line}");
+    let empty = resolve(&rig, &values(&[("shoulder_width", 40.0)]));
+    let empty = mesh::read_skin(&mesh::local_asset(&mesh::model(&rig, &empty).expect("m")).expect("a")).expect("s");
+    assert!(!conflicts::describe(&rig, &base, &empty).expect("collars").contains("BELLY"));
+}

@@ -3245,8 +3245,9 @@ upload request; `save.rs` is the save's state machine (folders Aurora ›
 Appearance › Body Deformers, fee query, the user's yes, upload, wear with
 ATTACHMENT_ADD, then our previous deformer off, then the shape);
 `store.rs` the per-account record (`<account>/advanced_deformation.json`);
-`conflicts.rs` other worn meshes overriding the same joints; `session.rs` the
-open Studio's state and undo. The preview goes through
+`conflicts.rs` other worn meshes overriding the same joints (and the log line
+describing them); `session.rs` the open Studio's state and undo; `demo_body.rs`
+the demo's stand-in Fitted Mesh body with a Bento head. The preview goes through
 `World::preview_deformation` into `Scene::skeleton_of`, standing in for our
 worn Aurora deformers. `app/deform.rs` drives it and the demo
 (`AURORA_DEMO_ADVANCED_DEFORM`); `ui/shape_studio/advanced.rs` draws the tab and dialogs.

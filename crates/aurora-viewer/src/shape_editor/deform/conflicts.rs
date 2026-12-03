@@ -23,6 +23,7 @@ use glam::Vec3;
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::engine::{self, Base};
 use crate::scene::anim::Rig;
 
 /// The joints of `ours` that another worn mesh overrides too.
@@ -78,4 +79,47 @@ pub fn worn_meshes(world: &crate::world::World, items: &[Uuid]) -> Vec<Uuid> {
         }
     }
     meshes
+}
+
+/// A line for the log about another worn mesh's overrides: every joint it
+/// moves against this shape (mm, forward / left / up, largest first), and
+/// the Advanced values that come closest to it. Only read: it helps tune
+/// the sliders against body deformers people wear, nothing is kept.
+pub fn describe(rig: &Rig, base: &Base, skin: &SkinInfo) -> Option<String> {
+    let overrides = super::mesh::overrides_of(rig, skin);
+    if overrides.is_empty() {
+        return None;
+    }
+    let mut moves: Vec<(usize, Vec3)> = overrides
+        .iter()
+        .map(|(j, p)| (*j, *p - base.local_pos.get(*j).copied().unwrap_or(rig.local_pos[*j])))
+        .collect();
+    moves.sort_by(|a, b| b.1.length().total_cmp(&a.1.length()));
+    let joints: Vec<String> = moves
+        .iter()
+        .map(|(j, d)| {
+            let mm = *d * 1000.0;
+            format!("{} ({:+.1}, {:+.1}, {:+.1})", rig.canonical_names[*j], mm.x, mm.y, mm.z)
+        })
+        .collect();
+    let values = engine::recover(rig, base, &overrides);
+    let mut close: Vec<String> = values
+        .iter()
+        .map(|(id, [l, r])| {
+            if l == r {
+                format!("{id} {l:.0}")
+            } else {
+                format!("{id} {l:.0}/{r:.0}")
+            }
+        })
+        .collect();
+    if close.is_empty() {
+        close.push("none".into());
+    }
+    Some(format!(
+        "{} joints moved, in mm: {}; closest Advanced values: {}",
+        overrides.len(),
+        joints.join(", "),
+        close.join(", ")
+    ))
 }

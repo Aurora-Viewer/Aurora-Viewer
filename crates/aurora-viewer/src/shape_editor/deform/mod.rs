@@ -35,6 +35,7 @@
 
 pub mod catalog;
 pub mod conflicts;
+pub mod demo_body;
 pub mod engine;
 pub mod mesh;
 pub mod save;
@@ -89,6 +90,11 @@ impl Values {
 
     pub fn clear(&mut self) {
         self.0.clear();
+    }
+
+    /// The non-neutral sliders, by id.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, [f32; 2])> {
+        self.0.iter().map(|(id, pair)| (id.as_str(), *pair))
     }
 
     pub fn is_neutral(&self) -> bool {
