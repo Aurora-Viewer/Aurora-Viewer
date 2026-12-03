@@ -439,6 +439,11 @@ impl WeatherSettings {
             .clamp(32.0, 64.0)
     }
 
+    /// Whether deep snow is asked for (the setting, or AURORA_SNOW_DEEP).
+    pub fn deep_snow_wanted(&self) -> bool {
+        env_snow_deep().filter(|_| !self.touched).unwrap_or(self.snow_deep)
+    }
+
     pub fn rain_look(&self, wind: &Wind) -> aurora_render::RainLook {
         // in snow, the puddles' switch and distance are the lying snow's
         let snowing = self.snowing();

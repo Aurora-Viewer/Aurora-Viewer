@@ -9141,13 +9141,14 @@ impl Backend {
             self.probes = crate::probes::Probes::new(&self.device, slots);
         }
         // the atlas is two tiles wide
-        let res = s
-            .shadow_resolution
+        // (off, only the weather's shelter map is drawn in it)
+        let asked = if s.shadow_resolution == 0 { s.shelter_resolution } else { s.shadow_resolution };
+        let res = asked
             .clamp(512, 8192)
             .min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = (s.shadow_resolution > 0 && res != self.shadow_size) || count != self.shadow_count;
+        let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
         // (the soft shadows' mask reads the atlas)
         targets_dirty |= shadows_dirty && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;

@@ -3382,6 +3382,8 @@ const SNOW_GRAIN_TILE: f32 = 0.21;
 // How far down into deep snow the view met it (0 its top, 1 30 cm and
 // more: inside a trench), set by `fs_snow_mesh` for `snow_cover_lit`.
 var<private> snow_sunk: f32 = 0.0;
+// The view went through deep snow's grid and met none of its snow.
+var<private> snow_missed: bool = false;
 // The tile of the broken snow round footprints (m).
 const SNOW_ROUGH_TILE: f32 = 0.9;
 // 1 on deep snow's own grid, whose shape holds the soft rolls already.
@@ -3532,7 +3534,15 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // footprints: the snow pressed down, its walls tilting the facing (a
     // dent about as deep as the snow lies, a few centimetres), the thin
     // snow pressed through to what is under it
-    let print = snow_pressed(xy);
+    var print = snow_pressed(xy);
+    // (deep snow's walls are metres of the screen up close: their slope from
+    // the same smooth reading they are traced by, or the map's texels show
+    // as a grid of lines)
+    if (snow_shaped > 0.5 && print.x > 0.002 && dist < 12.0) {
+        let o = 0.02;
+        print.y = (snow_pressed_smooth(xy + vec2<f32>(o, 0.0)) - snow_pressed_smooth(xy - vec2<f32>(o, 0.0))) / (2.0 * o) * 0.03125;
+        print.z = (snow_pressed_smooth(xy + vec2<f32>(0.0, o)) - snow_pressed_smooth(xy - vec2<f32>(0.0, o))) / (2.0 * o) * 0.03125;
+    }
     let pressed = print.x * slope;
     if (pressed > 0.001) {
         // (a pile, deeper than a full cover, tilts them no more)
@@ -4806,9 +4816,16 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
     let g = -n.xy / max(n.z, 0.3);
     // how fast the view sinks below it
     let sink = dot(d.xy, g) - d.z;
-    if (sink <= 0.001) { return top; }
     if (deepest * snow_print_at(top.xy) <= dip) { return top; }
-    let reach = min((deepest - dip) / sink, SNOW_CARVE_REACH);
+    // (a view that rises, from low in a trench, goes on to a wall or out
+    // over the snow: stopped at the grid, it drew it whole above the line
+    // where the view is level, a line across the screen)
+    var reach = SNOW_CARVE_REACH;
+    if (sink > 0.001) {
+        reach = min((deepest - dip) / sink, reach);
+    } else if (sink < -0.001) {
+        reach = min(dip / -sink, reach);
+    }
     let along = max(length(d.xy), 1e-3);
     let steps = clamp(i32(ceil(reach * along * 1.5 / SNOW_CARVE_STEP)), 6, SNOW_CARVE_STEPS);
     // how far above the pressed snow the view is at `t` (below it: < 0)
@@ -4833,6 +4850,8 @@ fn snow_mesh_carve(top: vec3<f32>, base: f32, n: vec3<f32>, pixel: vec2<f32>, di
         lo = t;
         above_lo = above;
     }
+    // (out over the snow again: nothing here, what is past it shows)
+    if (!hit && sink < 0.0) { snow_missed = true; }
     if (!hit) { return top + d * reach; }
     for (var k = 0; k < SNOW_CARVE_REFINE; k++) {
         let t = 0.5 * (lo + hi);
@@ -4923,7 +4942,9 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // work (it read about two thirds of each vertex's shelter map taps)
     // steps up to this high (m) are filled: no edge to the snow
     // (`snow_fill`). Deeper snow fills higher ones
-    let cap = max(c.y * SNOW_FILL_STEP * (1.0 - smoothstep(0.17, 0.32, s)), 0.001);
+    // (the same wherever the snow stands: by its depth there, which differs
+    // from tread to tread, some triangles over a step were left out)
+    let cap = max(SNOW_FILL_STEP * smoothstep(0.02, 0.06, c.y) * (1.0 - smoothstep(0.17, 0.32, s)) * select(0.0, 1.0, snow_map_fine()), 0.001);
     let first = (vertex % 6u) / 3u * 3u;
     var whole = 0.0;
     if (vertex % 6u == first) {
@@ -5128,8 +5149,10 @@ fn vs_snow_mesh(@builtin(vertex_index) vertex: u32) -> SnowMeshOut {
     // the lip: snow holds together and builds out a little past a clear
     // edge (a roof's, a ledge's), round over and tucked back under it. Near
     // my avatar, where the cells draw it
-    let lip_near = 1.0 - smoothstep(0.085, 0.13, span);
-    if (drops > 0.0 && c.y > 0.02 && c.w < 0.5 && lip_near > 0.0) {
+    // (the cells past it, 16 cm, draw it as a dark slab. It goes over two
+    // metres' walk, not at one line)
+    let lip_near = (1.0 - smoothstep(0.085, 0.13, span)) * (1.0 - smoothstep(2.4, 4.4, max(d_me.x, d_me.y)));
+    if (drops > 0.0 && c.y > 0.02 && c.w < 0.5 && lip_near > 0.0 && snow_map_fine()) {
         let edge_at = snow_edge(xy, c.x, ground, SNOW_LIP_WIDE, cap);
         let lip = edge_at.w * lip_near;
         if (lip > 0.0) {
@@ -5291,13 +5314,20 @@ fn snow_mesh_triangle_whole(origin: vec2<f32>, cell_ij: vec2<u32>, first: u32, s
     return select(1.0, 2.0, one);
 }
 
-// The highest step snow fills, against its own depth.
-const SNOW_FILL_STEP: f32 = 2.2;
+// The highest step snow fills (m).
+const SNOW_FILL_STEP: f32 = 0.42;
+
+// Whether the shelter map's texels are fine enough to shape snow at an edge
+// (about 8 or 16 cm; 31 cm on the smallest map: what was read from them
+// stood in spikes and hung in the air).
+fn snow_map_fine() -> bool {
+    return 2.0 / max(abs(rain_shelter_vp()[0].x) * rain_shelter_tile().z, 1e-6) < 0.2;
+}
 
 // How much of an edge a step of `rise` m is to snow that fills steps up to
 // `cap` (0: filled over, 1: a drop or a wall).
 fn snow_step_open(rise: f32, cap: f32) -> f32 {
-    return smoothstep(cap * 0.75, cap, rise);
+    return smoothstep(cap * 0.85, cap, rise);
 }
 
 // The snow lying in the corner under a step at `xy` (its surface `z`, facing
@@ -5534,6 +5564,7 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     // the view's own point on their floor or walls, at its own depth, so
     // the feet standing in them show
     let at = snow_mesh_carve(in.world, in.base, normalize(in.ground), in.clip.xy, in.dip);
+    if (snow_missed) { discard; }
     // (how deep into a trench: its blue floor and walls)
     snow_sunk = clamp((in.world.z + in.dip - at.z) / 0.3, 0.0, 1.0);
     // where it lies by the level ground under it, lit by its own surface
